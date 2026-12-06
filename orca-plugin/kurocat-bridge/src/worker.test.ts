@@ -1,0 +1,209 @@
+// Mounts the worker the way Orca does: real event and hook plumbing, a mock host, fake fetch.
+import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
+import * as main from './worker'
+import type { KurocatEvent } from './kurocat'
+
+const PANE_KEY =
+  'structured-agent-session-d01966c0-fec6-4b9f-9656-dd08d4724f24:d47a2499-54a3-4027-abb5-5f2e0b1cbf73'
+const WORKSPACE_ID = '24ba5619::/Users/me/orca/workspaces/KuroCat/sockeye'
+
+type Call = { url: string; body: KurocatEvent }
+
+/** Installs a fake loopback endpoint for the duration of one test. */
+function fakeKurocat(behaviour: 'up' | 'down' = 'up'): Call[] {
+  const original = globalThis.fetch
+  const calls: (Call[] & { restore?: () => void }) = []
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (behaviour === 'down') throw new Error('connect ECONNREFUSED 127.0.0.1:27420')
+    calls.push({ url: String(url), body: JSON.parse(String(init?.body)) as KurocatEvent })
+    return { ok: true, status: 200 } as Response
+  }) as typeof fetch
+  calls.restore = () => {
+    globalThis.fetch = original
+  }
+  return calls
+}
+
+function restore(calls: Call[]): void {
+  ;(calls as Call[] & { restore?: () => void }).restore?.()
+}
+
+const statusPayload = (
+  state: 'working' | 'blocked' | 'waiting' | 'done',
+  extra: Record<string, unknown> = {}
+) => ({
+  workspaceId: WORKSPACE_ID,
+  workspaceListId: 'identity:wt2:local:66917128',
+  paneKey: PANE_KEY,
+  state,
+  receivedAt: 1_796_575_658_974,
+  mainAgent: { state, stateStartedAt: 1_796_575_574_231 },
+  ...extra
+})
+
+const workspaces = {
+  workspaces: [
+    {
+      id: 'identity:wt2:local:66917128',
+      kind: 'worktree' as const,
+      name: 'KuroCat › sockeye',
+      path: '/Users/me/orca/workspaces/KuroCat/sockeye',
+      branch: 'main',
+      project: 'KuroCat',
+      projectId: null,
+      hostId: 'local'
+    }
+  ],
+  truncated: false
+}
+
+test('a chat agent in an Orca tab reaches the pet', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+
+  await worker.emit('agent.status.changed', statusPayload('working') as never)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, 'http://127.0.0.1:27420/agent/event')
+  assert.equal(calls[0].body.adapter, 'orca')
+  assert.equal(calls[0].body.surface, 'chat')
+  assert.equal(calls[0].body.paneKey, PANE_KEY)
+  assert.equal(calls[0].body.state, 'working')
+  assert.equal(calls[0].body.workspace, 'KuroCat › sockeye')
+
+  // Orca re-reports the same state about once a second; the pet must not see a flood.
+  await worker.emit('agent.status.changed', statusPayload('working', { receivedAt: 1_796_575_659_974 }) as never)
+  assert.equal(calls.length, 1, 'same state is not re-posted')
+
+  // A blocked agent is a state change the owner must see.
+  await worker.emit('agent.status.changed', statusPayload('blocked') as never)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].body.state, 'blocked')
+
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('a terminal agent and its tool calls reach the pet as one session', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+  const terminalId = 'term_0b040c89-46c3-47c3-ae09-2934e2d43a7d'
+
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId,
+    title: 'claude · sockeye'
+  }) as never)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].body.surface, 'terminal')
+  assert.equal(calls[0].body.terminalId, terminalId)
+  assert.equal(calls[0].body.title, 'claude · sockeye')
+
+  const decision = await worker.hooks.fire('agent.tool.before', {
+    agent: 'claude',
+    workspaceId: WORKSPACE_ID,
+    terminalId,
+    tool: 'Edit',
+    input: { file: 'src/main.ts' },
+    callId: 'call-1'
+  } as never)
+  // The hook must never block the agent, even though it feeds a desktop pet.
+  assert.equal(decision.kind, 'continue')
+  const toolCall = calls.find((c) => c.body.tool === 'Edit')
+  assert.ok(toolCall, 'the tool call was forwarded')
+  assert.equal(toolCall.body.state, 'working')
+  assert.equal(toolCall.body.title, 'claude · sockeye', 'tool detail reuses the pane title')
+
+  // After the turn ends, a straggling tool hook must not resurrect the bubble.
+  await worker.emit('agent.status.changed', statusPayload('done', {
+    terminalId,
+    title: 'claude · sockeye',
+    mainAgent: { state: 'done', outcome: 'failure', stateStartedAt: 1 }
+  }) as never)
+  const before = calls.length
+  await worker.hooks.fire('agent.tool.after', {
+    agent: 'claude',
+    workspaceId: null,
+    terminalId,
+    tool: 'Bash',
+    input: {},
+    callId: 'call-2'
+  } as never)
+  assert.equal(calls.length, before, 'no working event after done')
+  assert.equal(calls.at(-1)?.body.outcome, 'failure', 'the failure outcome is forwarded')
+
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('an agent in a workspace Orca cannot name still reaches the pet', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+  // No workspaceListId (Orca could not tie the pane to a workspace): send anyway, unnamed.
+  await worker.emit('agent.status.changed', {
+    workspaceId: null,
+    paneKey: 'structured-agent-session-abc:def',
+    state: 'working',
+    receivedAt: 1
+  } as never)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].body.paneKey, 'structured-agent-session-abc:def')
+  assert.equal(calls[0].body.workspace, undefined)
+  assert.equal(
+    worker.host.callsOf('workspace.list').length,
+    1,
+    'resolved once on activate, not per unnamed event'
+  )
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('KuroCat not running: no throw, no request storm, one log line', async () => {
+  const calls = fakeKurocat('down')
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+  for (const state of ['working', 'waiting', 'done'] as const) {
+    await worker.emit('agent.status.changed', statusPayload(state) as never)
+  }
+  const reachabilityLogs = worker.logs.filter((line) => line.includes('KuroCat unreachable'))
+  assert.equal(reachabilityLogs.length, 1, `logged once: ${JSON.stringify(worker.logs)}`)
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('a refused workspace.list only costs the label, not the event', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, {
+    host: mockHost({
+      capabilities: ['agent:read'],
+      results: { 'workspace.list': hostError('capability_denied', 'workspace:read is not granted') }
+    })
+  })
+  await worker.emit('agent.status.changed', statusPayload('working') as never)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].body.workspace, undefined, 'KuroCat names the repo from the path instead')
+  assert.ok(
+    worker.logs.some((line) => line.includes('workspace.list unavailable')),
+    `the refusal is explained once: ${JSON.stringify(worker.logs)}`
+  )
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('setEndpoint retargets the bridge and validates its input', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+
+  const bad = (await worker.request('setEndpoint' as never, null as never)) as { ok: boolean }
+  assert.equal(bad.ok, false, 'null input is refused, not crashed on')
+
+  const moved = (await worker.request('setEndpoint' as never, {
+    url: 'http://127.0.0.1:27520'
+  } as never)) as { ok: boolean; endpoint: string }
+  assert.equal(moved.ok, true)
+  assert.equal(moved.endpoint, 'http://127.0.0.1:27520/agent/event')
+
+  await worker.emit('agent.status.changed', statusPayload('working') as never)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, 'http://127.0.0.1:27520/agent/event')
+
+  await worker.deactivate()
+  restore(calls)
+})

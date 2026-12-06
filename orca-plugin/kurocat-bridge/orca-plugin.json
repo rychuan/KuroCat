@@ -1,0 +1,24 @@
+{
+  "manifestVersion": 2,
+  "id": "kurocat-bridge",
+  "name": "KuroCat Bridge",
+  "version": "0.1.0",
+  "description": "Feeds Orca agent activity — chats and terminal agents alike — to the KuroCat desktop pet.",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "agent:read" },
+    { "kind": "workspace:read" }
+  ],
+  "contributes": {
+    "events": [{ "on": "agent.status.changed" }],
+    "hooks": [
+      { "event": "agent.tool.before" },
+      { "event": "agent.tool.after" }
+    ]
+  }
+}
