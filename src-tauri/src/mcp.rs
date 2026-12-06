@@ -1725,6 +1725,21 @@ fn post_loopback_json(port: u16, path: &str, payload: &Value) -> bool {
 
 /// CLI entrypoint for `KuroCat --hook` used by Antigravity, Claude Code, WorkBuddy, and Codex hooks.
 /// Never blocks, never slows down the AI host (<=250ms timeout), and always outputs `{}` on stdout.
+/// True when this process is running inside an agent that Orca launched, so Orca's own worker
+/// plugin owns the status feed for it.
+///
+/// A terminal agent gets `ORCA_PANE_KEY`; a chat agent (pi / hermes in an Orca chat tab) has no
+/// terminal and instead gets `ORCA_STRUCTURED_SESSION` plus `ORCA_AGENT_SESSION_ID`. Either way
+/// the KuroCat hook CLI must stay silent, otherwise one agent would put two bubbles on the
+/// island — one from its own hook and one from `orca-plugin/kurocat-bridge`.
+fn in_orca_agent_environment() -> bool {
+    ["ORCA_PANE_KEY", "ORCA_STRUCTURED_SESSION", "ORCA_AGENT_SESSION_ID"]
+        .iter()
+        .any(|key| {
+            std::env::var_os(key).is_some_and(|value| !value.to_string_lossy().trim().is_empty())
+        })
+}
+
 pub fn run_hook_cli(args: &[String]) {
     let mut source_hint: Option<String> = None;
     let mut session_hint: Option<String> = None;
@@ -1776,7 +1791,10 @@ pub fn run_hook_cli(args: &[String]) {
     };
 
     let settings = load_settings();
-    if settings.mcp_enabled {
+    // Orca terminal/chat panes are covered by orca-plugin/kurocat-bridge; stay silent here so a
+    // single agent never produces two bubbles. The hook contract's stdout reply is still
+    // printed so Claude/Cursor hooks see the same `{}` they always did.
+    if settings.mcp_enabled && !in_orca_agent_environment() {
         let port = port_override.unwrap_or(settings.mcp_port);
         if let Some(ev) = parse_hook_payload_with_session(
             &raw_payload,
@@ -2696,6 +2714,177 @@ fn sanitize_direct_agent_event(mut ev: AgentCompanionEvent) -> Option<AgentCompa
     Some(ev)
 }
 
+/// Longest session key accepted from the Orca bridge. An Orca pane key is
+/// `structured-agent-session-<uuid>:<uuid>` (89 chars), so the generic 48-char cap would
+/// truncate it past the point where two chats can be told apart.
+pub(crate) const ORCA_SESSION_KEY_MAX_CHARS: usize = 128;
+/// `Orca · <workspace>` must survive intact for folder workspaces with long names.
+pub(crate) const ORCA_SOURCE_MAX_CHARS: usize = 40;
+
+/// True when `raw` is an Orca agent activity payload rather than a native agent hook payload.
+///
+/// The Orca bridge always sets `"adapter": "orca"`; an unwrapped `agent.status.changed`
+/// payload (`paneKey` + a known `state`, no `kind`) is accepted too so a hand-rolled
+/// `curl` can drive the pet.
+pub(crate) fn is_orca_agent_payload(raw: &Value) -> bool {
+    let payload = raw.get("orca").filter(|v| v.is_object()).unwrap_or(raw);
+    if !matches!(payload.get("kind").and_then(Value::as_str), None | Some("status")) {
+        return false;
+    }
+    let Some(state) = payload.get("state").and_then(Value::as_str) else {
+        return false;
+    };
+    if orca_state_to_status(state, None).is_none() {
+        return false;
+    }
+    let marked = payload
+        .get("adapter")
+        .and_then(Value::as_str)
+        .is_some_and(|a| a.eq_ignore_ascii_case("orca"));
+    // A hand-rolled `curl` without the marker still needs a pane key to be identifiable.
+    marked || payload.get("paneKey").and_then(Value::as_str).is_some()
+}
+
+/// Orca `agent.status.changed` state -> KuroCat companion status.
+///
+/// `blocked` and `waiting` both mean "a person has to act" in Orca, so both land on
+/// `waiting` (the cat looks up at you). A finished turn only turns red when Orca says the
+/// turn actually failed: cancellation, superseded, interruption and unconfirmed outcomes
+/// are not failures.
+pub(crate) fn orca_state_to_status(state: &str, outcome: Option<&str>) -> Option<&'static str> {
+    match state.trim().to_ascii_lowercase().as_str() {
+        "working" => Some("working"),
+        "blocked" | "waiting" => Some("waiting"),
+        "done" => match outcome.map(|o| o.trim().to_ascii_lowercase()) {
+            Some(o) if o == "failure" => Some("error"),
+            _ => Some("done"),
+        },
+        "error" | "failed" => Some("error"),
+        _ => None,
+    }
+}
+
+fn orca_default_text(status: &str) -> &'static str {
+    match status {
+        "working" => "写代码中…",
+        "waiting" => "等你确认操作",
+        "done" => "任务完成！",
+        "error" => "任务出错了",
+        _ => "处理中…",
+    }
+}
+
+/// Workspace label for an Orca agent: `Orca · <workspace>`.
+///
+/// `workspace` is the display name the bridge resolved (`workspace.list`); without it the
+/// last path segment of `workspaceId` / `worktreeId` still gives the repo name.
+fn orca_source_label(payload: &Value) -> String {
+    let name = payload
+        .get("workspace")
+        .or_else(|| payload.get("workspaceName"))
+        .and_then(Value::as_str)
+        .and_then(|s| clean_short_text(s, ORCA_SOURCE_MAX_CHARS.saturating_sub(7)))
+        .or_else(|| {
+            payload
+                .get("workspaceId")
+                .or_else(|| payload.get("worktreeId"))
+                .and_then(Value::as_str)
+                .and_then(|id| id.rsplit('/').find(|seg| !seg.is_empty()))
+                .and_then(|seg| clean_short_text(seg, ORCA_SOURCE_MAX_CHARS.saturating_sub(7)))
+        });
+    match name {
+        Some(name) => format!("Orca · {name}"),
+        None => "Orca".to_string(),
+    }
+}
+
+/// Bubble text: the pane title (or the tool being run), then what the agent is doing.
+fn orca_text(payload: &Value, status: &str) -> String {
+    let explicit = payload
+        .get("text")
+        .and_then(Value::as_str)
+        .and_then(|s| clean_short_text(s, 72));
+    if let Some(text) = explicit {
+        return text;
+    }
+    let tool = payload
+        .get("tool")
+        .and_then(Value::as_str)
+        .and_then(|s| clean_short_text(s, 36));
+    let detail = match (&tool, status) {
+        (Some(tool), "working") => format!("{tool} 中…"),
+        (Some(tool), _) => format!("{tool} · {}", orca_default_text(status)),
+        (None, _) => orca_default_text(status).to_string(),
+    };
+    let title = payload
+        .get("title")
+        .and_then(Value::as_str)
+        .and_then(|s| clean_short_text(s, 30));
+    let composed = match title {
+        Some(title) => format!("{title} · {detail}"),
+        None => detail,
+    };
+    clean_short_text(&composed, 72).unwrap_or_else(|| composed)
+}
+
+/// One bubble per Orca agent. A terminal agent is keyed by its `terminalId` (stable for the
+/// life of the terminal); a chat agent has no terminal, so its `paneKey` is the key.
+fn orca_session_key(payload: &Value) -> Option<String> {
+    payload
+        .get("terminalId")
+        .and_then(Value::as_str)
+        .and_then(|s| clean_short_text(s, ORCA_SESSION_KEY_MAX_CHARS))
+        .or_else(|| {
+            payload
+                .get("paneKey")
+                .and_then(Value::as_str)
+                .and_then(|s| clean_short_text(s, ORCA_SESSION_KEY_MAX_CHARS))
+        })
+}
+
+/// Translates an Orca agent activity payload (see `orca-plugin/kurocat-bridge`) into the
+/// companion event the pet already understands. Returns `None` for states the pet does not
+/// model (e.g. an unknown future Orca state) instead of guessing.
+pub(crate) fn parse_orca_agent_event(raw: &Value) -> Option<AgentCompanionEvent> {
+    let payload = raw
+        .get("orca")
+        .filter(|v| v.is_object())
+        .unwrap_or(raw);
+    if !matches!(payload.get("kind").and_then(Value::as_str), None | Some("status")) {
+        return None;
+    }
+    let state = payload.get("state").and_then(Value::as_str)?;
+    let outcome = payload
+        .get("mainAgent")
+        .and_then(|m| m.get("outcome"))
+        .or_else(|| payload.get("outcome"))
+        .and_then(Value::as_str);
+    let status = orca_state_to_status(state, outcome)?;
+    let session = orca_session_key(payload)?;
+    let ts = payload
+        .get("ts")
+        .and_then(Value::as_u64)
+        .or_else(|| payload.get("receivedAt").and_then(Value::as_u64))
+        .filter(|v| *v > 0)
+        .unwrap_or_else(now_epoch_ms);
+    Some(AgentCompanionEvent {
+        kind: "status".to_string(),
+        status: Some(status.to_string()),
+        action: None,
+        source: Some(orca_source_label(payload)),
+        session: Some(session),
+        text: Some(orca_text(payload, status)),
+        tool: payload
+            .get("tool")
+            .and_then(Value::as_str)
+            .and_then(|s| clean_short_text(s, 36)),
+        auto_type: Some(status == "working"),
+        sound: None,
+        ttl_ms: None,
+        ts,
+    })
+}
+
 fn handle_http_conn(
     mut stream: TcpStream,
     bound_port: u16,
@@ -2905,7 +3094,12 @@ fn handle_http_conn(
         }
 
         let dispatched = if path == "/agent/event" {
-            if let Ok(mut ev) = serde_json::from_value::<AgentCompanionEvent>(parsed.clone()) {
+            if is_orca_agent_payload(&parsed) {
+                parse_orca_agent_event(&parsed).map(|ev| {
+                    on_agent_event(ev.clone());
+                    ev
+                })
+            } else if let Ok(mut ev) = serde_json::from_value::<AgentCompanionEvent>(parsed.clone()) {
                 if ev.session.is_none() {
                     ev.session = session_q.clone();
                 }
@@ -3199,6 +3393,64 @@ mod tests {
         assert!(r4.starts_with("HTTP/1.1 200 OK"), "got: {r4}");
         assert!(!r4.to_ascii_lowercase().contains("access-control-allow-origin"));
         assert!(r4.contains("\"id\":7"));
+    }
+
+    #[test]
+    fn orca_bridge_posts_end_to_end_through_the_loopback_route() {
+        // The whole KuroCat side of the bridge: raw HTTP as the Orca plugin sends it, through the
+        // real router and normalization, down to the event the pet window receives.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let enabled = Arc::new(AtomicBool::new(true));
+        let seen: Arc<std::sync::Mutex<Vec<AgentCompanionEvent>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let post = |body: &str| -> String {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+            let req = format!(
+                "POST /agent/event HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            client.write_all(req.as_bytes()).unwrap();
+            client.flush().unwrap();
+            let (server_stream, _) = listener.accept().unwrap();
+            let noop = || {};
+            let sink = seen.clone();
+            let on_event = move |ev: AgentCompanionEvent| sink.lock().unwrap().push(ev);
+            handle_http_conn(server_stream, port, &enabled, &noop, &on_event);
+            let mut resp = String::new();
+            let _ = client.read_to_string(&mut resp);
+            resp
+        };
+
+        let chat = orca_chat_payload("working", json!({})).to_string();
+        let r = post(&chat);
+        assert!(r.starts_with("HTTP/1.1 200 OK"), "got: {r}");
+        assert!(r.contains("\"dispatched\":true"), "got: {r}");
+
+        let failed = orca_chat_payload(
+            "done",
+            json!({
+                "terminalId": "term_0b040c89-46c3-47c3-ae09-2934e2d43a7d",
+                "title": "claude · sockeye",
+                "tool": "Edit",
+                "mainAgent": { "state": "done", "outcome": "failure", "stateStartedAt": 1 }
+            }),
+        )
+        .to_string();
+        let r2 = post(&failed);
+        assert!(r2.contains("\"dispatched\":true"), "got: {r2}");
+
+        let events = seen.lock().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].status.as_deref(), Some("working"));
+        assert_eq!(events[0].source.as_deref(), Some("Orca · sockeye"));
+        // Chat: the pane key is the session, so two chats never merge.
+        assert!(events[0].session.as_deref().unwrap_or("").starts_with("structured-agent-session-"));
+        // A failed turn is red, keyed by the terminal, and names the tool it died on.
+        assert_eq!(events[1].status.as_deref(), Some("error"));
+        assert_eq!(events[1].session.as_deref(), Some("term_0b040c89-46c3-47c3-ae09-2934e2d43a7d"));
+        assert!(events[1].text.as_deref().unwrap_or("").contains("claude · sockeye"));
     }
 
     #[test]
@@ -3517,5 +3769,127 @@ mod tests {
                 .expect("valid JSON output");
         let cats = payload["cats"].as_array().expect("cats array");
         assert!(!cats.iter().any(|c| c["id"] == "shiba-inu" || c["id"] == "golden-retriever"));
+    }
+
+    // ---- Orca bridge (`orca-plugin/kurocat-bridge`) ----
+
+    fn orca_chat_payload(state: &str, extra: Value) -> Value {
+        let mut payload = json!({
+            "adapter": "orca",
+            "paneKey": "structured-agent-session-d01966c0-fec6-4b9f-9656-dd08d4724f24:d47a2499-54a3-4027-abb5-5f2e0b1cbf73",
+            "workspace": "sockeye",
+            "agent": "pi",
+            "state": state,
+            "receivedAt": 1796575658974u64
+        });
+        if let (Some(obj), Some(extra)) = (payload.as_object_mut(), extra.as_object()) {
+            for (k, v) in extra {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        payload
+    }
+
+    #[test]
+    fn orca_state_mapping_follows_semantics() {
+        // working -> working, blocked/waiting -> waiting
+        assert_eq!(orca_state_to_status("working", None), Some("working"));
+        assert_eq!(orca_state_to_status("blocked", None), Some("waiting"));
+        assert_eq!(orca_state_to_status("waiting", None), Some("waiting"));
+        // done is only red when Orca says the turn failed
+        assert_eq!(orca_state_to_status("done", Some("success")), Some("done"));
+        assert_eq!(orca_state_to_status("done", Some("failure")), Some("error"));
+        assert_eq!(orca_state_to_status("done", Some("cancellation")), Some("done"));
+        assert_eq!(orca_state_to_status("done", Some("superseded")), Some("done"));
+        assert_eq!(orca_state_to_status("done", None), Some("done"));
+        assert_eq!(orca_state_to_status("nonsense", None), None);
+    }
+
+    #[test]
+    fn orca_chat_agent_gets_one_bubble_keyed_by_pane_key() {
+        let ev = parse_orca_agent_event(&orca_chat_payload("working", json!({})))
+            .expect("chat payload should dispatch");
+        assert_eq!(ev.kind, "status");
+        assert_eq!(ev.status.as_deref(), Some("working"));
+        // The full pane key survives: two chats must never collapse into one bubble.
+        assert_eq!(
+            ev.session.as_deref(),
+            Some(
+                "structured-agent-session-d01966c0-fec6-4b9f-9656-dd08d4724f24:d47a2499-54a3-4027-abb5-5f2e0b1cbf73"
+            )
+        );
+        assert_eq!(ev.source.as_deref(), Some("Orca · sockeye"));
+        assert_eq!(ev.auto_type, Some(true));
+        assert_eq!(ev.ts, 1796575658974);
+        assert!(ev.text.as_deref().unwrap_or("").contains("写代码中"));
+    }
+
+    #[test]
+    fn orca_terminal_agent_is_keyed_by_terminal_id_and_shows_the_tool() {
+        let ev = parse_orca_agent_event(&orca_chat_payload(
+            "working",
+            json!({
+                "terminalId": "term_0b040c89-46c3-47c3-ae09-2934e2d43a7d",
+                "title": "claude · sockeye",
+                "tool": "Edit"
+            }),
+        ))
+        .expect("terminal payload should dispatch");
+        assert_eq!(ev.session.as_deref(), Some("term_0b040c89-46c3-47c3-ae09-2934e2d43a7d"));
+        assert_eq!(ev.tool.as_deref(), Some("Edit"));
+        let text = ev.text.unwrap_or_default();
+        assert!(text.contains("claude · sockeye"), "bubble names the pane: {text}");
+        assert!(text.contains("Edit"), "bubble names the tool: {text}");
+    }
+
+    #[test]
+    fn orca_done_reads_outcome_from_main_agent() {
+        let failed = parse_orca_agent_event(&orca_chat_payload(
+            "done",
+            json!({ "mainAgent": { "state": "done", "outcome": "failure", "stateStartedAt": 1 } }),
+        ))
+        .expect("payload should dispatch");
+        assert_eq!(failed.status.as_deref(), Some("error"));
+        assert_eq!(failed.auto_type, Some(false));
+
+        let cancelled = parse_orca_agent_event(&orca_chat_payload(
+            "done",
+            json!({ "mainAgent": { "state": "done", "outcome": "cancellation", "stateStartedAt": 1 } }),
+        ))
+        .expect("payload should dispatch");
+        assert_eq!(cancelled.status.as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn orca_detection_keeps_native_hook_payloads_untouched() {
+        // A Claude Code hook payload without the adapter marker is not an Orca event.
+        assert!(!is_orca_agent_payload(&json!({
+            "hook_event_name": "Stop",
+            "session_id": "abc123"
+        })));
+        // ...and a direct companion event still takes the normal path.
+        assert!(!is_orca_agent_payload(&json!({ "kind": "status", "status": "working" })));
+        assert!(is_orca_agent_payload(&orca_chat_payload("working", json!({}))));
+        // An unwrapped Orca payload (hand-rolled curl) is still recognised.
+        assert!(is_orca_agent_payload(&json!({
+            "paneKey": "structured-agent-session-abc:def",
+            "state": "blocked"
+        })));
+        // Unknown states are dropped instead of guessed at.
+        let unknown = json!({ "adapter": "orca", "paneKey": "p", "state": "hibernating" });
+        assert!(!is_orca_agent_payload(&unknown));
+        assert!(parse_orca_agent_event(&unknown).is_none());
+    }
+
+    #[test]
+    fn orca_source_falls_back_to_the_worktree_name() {
+        let ev = parse_orca_agent_event(&json!({
+            "adapter": "orca",
+            "paneKey": "pane-1",
+            "state": "working",
+            "workspaceId": "24ba5619-b9d9-4113-9085-e4abeac8e5b4::/Users/me/orca/workspaces/KuroCat/sockeye"
+        }))
+        .expect("payload should dispatch");
+        assert_eq!(ev.source.as_deref(), Some("Orca · sockeye"));
     }
 }

@@ -75,6 +75,8 @@ interface SessionBubble {
   tone: BubbleTone;
   status: AgentStatusKind;
   autoType: boolean;
+  /** Bumped on every status transition; ranks equal-priority sessions newest-first. */
+  seq: number;
   ttlTimer: number | null;
 }
 
@@ -84,6 +86,28 @@ interface SessionGuard {
 }
 
 export type AgentBubbleHeadwearTier = 'none' | 'crown' | 'hat' | 'tall';
+
+/**
+ * On-screen priority for a bubble, mirrored by {@link bubbleTonePriority}.
+ *
+ * A machine with eight concurrent agents is normal, so the four visible slots go to whoever
+ * needs a person first: `blocked`/`waiting` (Orca's "needs you") outrank a failed turn, which
+ * outranks active work, and a finished turn never displaces anyone — `done` only appears while
+ * a slot is free. A red failure outranks work because noticing it is the whole point of the
+ * tone, and it would otherwise never surface on a busy machine.
+ */
+const BUBBLE_PRIORITY: Record<BubbleTone, number> = {
+  waiting: 0,
+  error: 1,
+  working: 2,
+  thinking: 2,
+  done: 3,
+  info: 3,
+};
+
+function bubbleTonePriority(tone: BubbleTone): number {
+  return BUBBLE_PRIORITY[tone] ?? BUBBLE_PRIORITY.info;
+}
 
 export interface AgentBubbleAnchorInput {
   stageHeight: number;
@@ -194,6 +218,8 @@ export class AgentCompanionController {
   private lastHand: 'L' | 'R' = 'L';
   private lastVirtualVk = 0;
   private lastSoundAt = 0;
+  /** Monotonic counter stamped on every bubble transition; see {@link SessionBubble.seq}. */
+  private bubbleSeq = 0;
 
   constructor(opts: AgentCompanionOptions) {
     this.bubbleEl = opts.bubbleEl;
@@ -628,9 +654,22 @@ export class AgentCompanionController {
   private enforceCap(keepKey: string): void {
     const max = AgentCompanionController.MAX_SESSIONS;
     while (this.bubbles.size > max) {
-      const oldest = this.bubbles.keys().next().value as string | undefined;
-      if (!oldest || oldest === keepKey) break;
-      this.removeBubble(oldest, false);
+      // Evict by priority first (a finished turn goes before a blocked agent), then oldest.
+      let victim: SessionBubble | null = null;
+      for (const entry of this.bubbles.values()) {
+        if (entry.key === keepKey) continue;
+        if (!victim) {
+          victim = entry;
+          continue;
+        }
+        const rank = bubbleTonePriority(entry.tone);
+        const victimRank = bubbleTonePriority(victim.tone);
+        if (rank > victimRank || (rank === victimRank && entry.seq < victim.seq)) {
+          victim = entry;
+        }
+      }
+      if (!victim) break;
+      this.removeBubble(victim.key, false);
     }
   }
 
@@ -653,13 +692,24 @@ export class AgentCompanionController {
 
     const groups = new Map<
       string,
-      { groupKey: string; label: string; text: string; tone: BubbleTone; count: number }
+      {
+        groupKey: string;
+        label: string;
+        text: string;
+        tone: BubbleTone;
+        count: number;
+        priority: number;
+        seq: number;
+      }
     >();
     for (const b of this.bubbles.values()) {
       const groupKey = `${b.tone}\0${b.label}\0${b.text}`;
+      const priority = bubbleTonePriority(b.tone);
       const prev = groups.get(groupKey);
       if (prev) {
         prev.count += 1;
+        prev.priority = Math.min(prev.priority, priority);
+        prev.seq = Math.max(prev.seq, b.seq);
       } else {
         groups.set(groupKey, {
           groupKey,
@@ -667,11 +717,18 @@ export class AgentCompanionController {
           text: b.text,
           tone: b.tone,
           count: 1,
+          priority,
+          seq: b.seq,
         });
       }
     }
 
-    const activeList = Array.from(groups.values()).slice(-AgentCompanionController.MAX_BUBBLES);
+    // Priority抢位: `waiting`/`blocked` outrank active work, then newest transition, and a
+    // finished turn only takes a slot nobody else wants.
+    const ranked = Array.from(groups.values()).sort(
+      (a, b) => a.priority - b.priority || b.seq - a.seq,
+    );
+    const activeList = ranked.slice(0, AgentCompanionController.MAX_BUBBLES);
     const activeKeys = new Set(activeList.map((g) => g.groupKey));
 
     const staleKeys: string[] = [];
@@ -773,6 +830,27 @@ export class AgentCompanionController {
       domMutated = true;
     }
 
+    // Keep the stack visually ordered by priority too: only reorder when the sequence really
+    // changed, so a steady agent does not churn DComp layers every event.
+    const orderedEls = activeList
+      .map((g) => this.groupEls.get(g.groupKey))
+      .filter((el): el is HTMLDivElement => Boolean(el));
+    let orderChanged = false;
+    const settled = Array.from(host.children).filter(
+      (el): el is HTMLDivElement =>
+        !(el as HTMLElement).classList.contains('leaving'),
+    );
+    for (let i = 0; i < orderedEls.length; i++) {
+      if (settled[i] !== orderedEls[i]) {
+        orderChanged = true;
+        break;
+      }
+    }
+    if (orderChanged) {
+      for (const el of orderedEls) host.appendChild(el);
+      domMutated = true;
+    }
+
     const wasHidden = host.classList.contains('hidden');
     const shouldHide = this.bubbles.size === 0 || this.privacyPaused;
     if (shouldHide) {
@@ -800,10 +878,15 @@ export class AgentCompanionController {
 
     let entry = this.bubbles.get(key);
     if (!entry) {
-      entry = { key, label, text, tone, status, autoType, ttlTimer: null };
+      entry = { key, label, text, tone, status, autoType, seq: ++this.bubbleSeq, ttlTimer: null };
       this.bubbles.set(key, entry);
       this.enforceCap(key);
     } else {
+      // Only a real transition refreshes recency, so a steady `working` agent that re-reports
+      // every second cannot rotate the visible four on its own.
+      if (entry.status !== status) {
+        entry.seq = ++this.bubbleSeq;
+      }
       entry.label = label;
       entry.text = text;
       entry.tone = tone;

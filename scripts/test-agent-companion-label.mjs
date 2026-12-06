@@ -15,6 +15,16 @@ test('agent companion label: hyphenated machine ids fall back to the client name
   assert.equal(labelFor('sess_1a2b3c4d_5e6f', 'Codex'), 'Codex');
 });
 
+test('agent companion label: Orca pane and terminal keys fall back to the workspace name', () => {
+  const chatKey =
+    'structured-agent-session-d01966c0-fec6-4b9f-9656-dd08d4724f24:d47a2499-54a3-4027-abb5-5f2e0b1cbf73';
+  assert.equal(isOpaqueSessionId(chatKey), true);
+  assert.equal(labelFor(chatKey, 'Orca · sockeye'), 'Orca · sockeye');
+  assert.equal(isOpaqueSessionId('term_0b040c89-46c3-47c3-ae09-2934e2d43a7d'), true);
+  assert.equal(labelFor('term_0b040c89-46c3-47c3-ae09-2934e2d43a7d', 'Orca · sockeye'), 'Orca · sockeye');
+  assert.equal(isOpaqueSessionId('structworker_519df281-4dcb-49f3-b563-47ea625020dc'), true);
+});
+
 test('agent companion label: ids that were already opaque stay opaque', () => {
   for (const id of [
     '',
