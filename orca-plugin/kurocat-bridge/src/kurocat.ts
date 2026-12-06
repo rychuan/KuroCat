@@ -286,6 +286,12 @@ export class KurocatBridge {
     }
     if (this.now() < this.nextAttemptAt) return 'backoff'
 
+    // Claim the signature before awaiting. Two identical events can arrive together (Orca emits
+    // the same state from more than one producer), and both would otherwise pass the check above
+    // and post twice. A failed send puts the claim back so the next event retries.
+    const previous = this.lastSent.get(key)
+    this.lastSent.set(key, signature)
+
     try {
       const response = await this.fetchImpl(this.endpoint, {
         method: 'POST',
@@ -294,6 +300,7 @@ export class KurocatBridge {
         signal: requestSignal(REQUEST_TIMEOUT_MS)
       })
       if (!response.ok) {
+        this.restoreClaim(key, previous)
         this.failure(`HTTP ${response.status}`)
         return 'failed'
       }
@@ -313,8 +320,15 @@ export class KurocatBridge {
       }
       return 'sent'
     } catch (error) {
+      this.restoreClaim(key, previous)
       this.failure(error instanceof Error ? error.message : String(error))
       return 'failed'
     }
+  }
+
+  /** Undo the optimistic dedupe claim taken before a request that did not land. */
+  private restoreClaim(key: string, previous: string | undefined): void {
+    if (previous === undefined) this.lastSent.delete(key)
+    else this.lastSent.set(key, previous)
   }
 }

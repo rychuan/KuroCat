@@ -217,3 +217,53 @@ test('tracking is bounded so a long-running Orca does not leak sessions', async 
   assert.equal(bridge.stateOf('term_249'), 'working')
   assert.equal(bridge.stateOf('term_0'), undefined)
 })
+
+test('two identical events arriving together post once', async () => {
+  // Orca can emit the same state from more than one producer; the second must not slip through
+  // the dedupe check while the first request is still in flight.
+  let release: (() => void) | null = null
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let posts = 0
+  const fetchImpl = (async () => {
+    posts += 1
+    await gate
+    return { ok: true, status: 200 } as Response
+  }) as unknown as typeof fetch
+  const bridge = new KurocatBridge({ endpoint: 'http://127.0.0.1:27420/agent/event', fetch: fetchImpl })
+  const event = buildStatusEvent({ ...terminalPayload, state: 'working' })
+  assert.ok(event)
+
+  const first = bridge.send(event)
+  const second = bridge.send(event)
+  release!()
+  const [a, b] = await Promise.all([first, second])
+  assert.equal(posts, 1, 'only one request went out')
+  assert.deepEqual([a, b].sort(), ['duplicate', 'sent'])
+})
+
+test('a failed send puts the claim back so the next event still posts', async () => {
+  const calls: KurocatEvent[] = []
+  let failNext = true
+  const fetchImpl = (async (_url: string, init?: RequestInit) => {
+    if (failNext) {
+      failNext = false
+      throw new Error('connect ECONNREFUSED 127.0.0.1:27420')
+    }
+    calls.push(JSON.parse(String(init?.body)) as KurocatEvent)
+    return { ok: true, status: 200 } as Response
+  }) as unknown as typeof fetch
+  let now = 1_000
+  const bridge = new KurocatBridge({
+    endpoint: 'http://127.0.0.1:27420/agent/event',
+    fetch: fetchImpl,
+    timers: { now: () => now }
+  })
+  const event = buildStatusEvent({ ...terminalPayload, state: 'working' })
+  assert.ok(event)
+  assert.equal(await bridge.send(event), 'failed')
+  now += 1_000
+  assert.equal(await bridge.send(event), 'sent', 'the same state is retried after a failure')
+  assert.equal(calls.length, 1)
+})
