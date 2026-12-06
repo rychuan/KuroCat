@@ -1725,19 +1725,26 @@ fn post_loopback_json(port: u16, path: &str, payload: &Value) -> bool {
 
 /// CLI entrypoint for `KuroCat --hook` used by Antigravity, Claude Code, WorkBuddy, and Codex hooks.
 /// Never blocks, never slows down the AI host (<=250ms timeout), and always outputs `{}` on stdout.
-/// True when this process is running inside an agent that Orca launched, so Orca's own worker
-/// plugin owns the status feed for it.
-///
-/// A terminal agent gets `ORCA_PANE_KEY`; a chat agent (pi / hermes in an Orca chat tab) has no
-/// terminal and instead gets `ORCA_STRUCTURED_SESSION` plus `ORCA_AGENT_SESSION_ID`. Either way
-/// the KuroCat hook CLI must stay silent, otherwise one agent would put two bubbles on the
-/// island — one from its own hook and one from `orca-plugin/kurocat-bridge`.
-fn in_orca_agent_environment() -> bool {
-    ["ORCA_PANE_KEY", "ORCA_STRUCTURED_SESSION", "ORCA_AGENT_SESSION_ID"]
+/// Environment variables Orca sets on an agent it launched: a terminal agent gets
+/// `ORCA_PANE_KEY`, a chat agent (pi / hermes in an Orca chat tab) has no terminal and instead
+/// gets `ORCA_STRUCTURED_SESSION` plus `ORCA_AGENT_SESSION_ID`.
+const ORCA_AGENT_ENV_MARKERS: [&str; 3] =
+    ["ORCA_PANE_KEY", "ORCA_STRUCTURED_SESSION", "ORCA_AGENT_SESSION_ID"];
+
+/// Whether any Orca agent marker is present, given a lookup function so tests do not have to
+/// mutate the process environment. A blank value counts as absent.
+fn has_orca_agent_marker(lookup: impl Fn(&str) -> Option<String>) -> bool {
+    ORCA_AGENT_ENV_MARKERS
         .iter()
-        .any(|key| {
-            std::env::var_os(key).is_some_and(|value| !value.to_string_lossy().trim().is_empty())
-        })
+        .any(|key| lookup(key).is_some_and(|value| !value.trim().is_empty()))
+}
+
+/// True when this process is running inside an agent that Orca launched, so Orca's own worker
+/// plugin owns the status feed for it. Both the hook CLI and the stdio MCP server yield to that
+/// plugin, otherwise one agent would put two bubbles on the island — one from its own push and
+/// one from `orca-plugin/kurocat-bridge`.
+fn in_orca_agent_environment() -> bool {
+    has_orca_agent_marker(|key| std::env::var(key).ok())
 }
 
 pub fn run_hook_cli(args: &[String]) {
@@ -2528,16 +2535,29 @@ pub fn handle_jsonrpc(
 }
 
 /// Transport 1: Zero-dependency native Stdio MCP server (`KuroCat --mcp`)
+/// Sends one agent event raised by the stdio MCP server to the pet.
+///
+/// Inside an Orca-launched agent the bridge plugin already reports that agent, so the MCP entry
+/// yields too (see `in_orca_agent_environment`): the tool call still answers normally, it just
+/// does not push a second bubble. Outside Orca the event goes to the local HTTP endpoint as
+/// before.
+fn emit_mcp_agent_event(port: u16, ev: &AgentCompanionEvent, yield_to_orca_plugin: bool) {
+    if yield_to_orca_plugin {
+        return;
+    }
+    if let Ok(val) = serde_json::to_value(ev) {
+        let _ = post_loopback_json(port, "/agent/event", &val);
+    }
+}
+
 pub fn run_stdio_mcp() {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let noop = || {};
-    let forward_agent = |ev: AgentCompanionEvent| {
-        let port = load_settings().mcp_port;
-        if let Ok(val) = serde_json::to_value(&ev) {
-            let _ = post_loopback_json(port, "/agent/event", &val);
-        }
+    let yield_to_orca_plugin = in_orca_agent_environment();
+    let forward_agent = move |ev: AgentCompanionEvent| {
+        emit_mcp_agent_event(load_settings().mcp_port, &ev, yield_to_orca_plugin);
     };
 
     for line_res in stdin.lock().lines() {
@@ -3891,5 +3911,105 @@ mod tests {
         }))
         .expect("payload should dispatch");
         assert_eq!(ev.source.as_deref(), Some("Orca · sockeye"));
+    }
+
+    // ---- Orca yield: the hook CLI and the stdio MCP server hand over to the bridge plugin ----
+
+    #[test]
+    fn orca_agent_markers_are_recognised_and_blank_values_ignored() {
+        let only = |pairs: Vec<(&'static str, &'static str)>| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| (*v).to_string())
+            }
+        };
+        // Outside Orca nothing is set.
+        assert!(!has_orca_agent_marker(only(vec![])));
+        // A terminal pane.
+        assert!(has_orca_agent_marker(only(vec![(
+            "ORCA_PANE_KEY",
+            "9f93690b-903b-4e9f-b99b-ebf856c3149a:6d267c39-b9eb-4404-83ff-5377cfeca6f3"
+        )])));
+        // A chat tab, which has no terminal id.
+        assert!(has_orca_agent_marker(only(vec![("ORCA_STRUCTURED_SESSION", "1")])));
+        assert!(has_orca_agent_marker(only(vec![(
+            "ORCA_AGENT_SESSION_ID",
+            "d01966c0-fec6-4b9f-9656-dd08d4724f24"
+        )])));
+        // An empty marker is what a shell with `ORCA_PAIRING_CODE=` looks like: not a marker.
+        assert!(!has_orca_agent_marker(only(vec![("ORCA_PANE_KEY", "")])));
+        assert!(!has_orca_agent_marker(only(vec![("ORCA_STRUCTURED_SESSION", "   ")])));
+        // Unrelated Orca variables never make KuroCat go quiet.
+        assert!(!has_orca_agent_marker(only(vec![
+            ("ORCA_CLI_BIN_DIR", "/Applications/Orca.app/Contents/Resources/bin"),
+            ("ORCA_PAIRING_CODE", ""),
+            ("ORCA_USER_DATA_PATH", "/Users/me/Library/Application Support/orca")
+        ])));
+    }
+
+    #[test]
+    fn mcp_agent_events_yield_inside_orca_and_post_outside_it() {
+        // The stdio MCP entry (`KuroCat --mcp`, e.g. `set_agent_status`) must not push a second
+        // bubble for an agent the bridge plugin already reports, but outside Orca it must keep
+        // posting exactly as before.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let ev = AgentCompanionEvent {
+            kind: "status".to_string(),
+            status: Some("working".to_string()),
+            action: None,
+            source: Some("Claude".to_string()),
+            session: Some("mcp-session".to_string()),
+            text: Some("写代码中…".to_string()),
+            tool: None,
+            auto_type: Some(true),
+            sound: None,
+            ttl_ms: None,
+            ts: 1,
+        };
+
+        // 1) Inside an Orca-launched agent: silent.
+        emit_mcp_agent_event(port, &ev, true);
+        listener.set_nonblocking(true).unwrap();
+        let quiet = listener.accept();
+        assert!(
+            quiet.is_err(),
+            "the MCP entry must not post while the bridge plugin owns the feed"
+        );
+        assert_eq!(quiet.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+
+        // 2) Outside Orca: the event reaches /agent/event as before.
+        listener.set_nonblocking(false).unwrap();
+        let reader = std::thread::spawn({
+            let listener = listener.try_clone().unwrap();
+            move || {
+                let (stream, _) = listener.accept().expect("one POST from the MCP entry");
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                let _ = reader.read_line(&mut request_line);
+                let mut body = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let _ = reader.read_to_string(&mut body);
+                let mut stream = stream;
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{\"ok\":true}",
+                );
+                (request_line.trim().to_string(), body)
+            }
+        });
+        emit_mcp_agent_event(port, &ev, false);
+        let (request_line, body) = reader.join().expect("listener thread");
+        assert!(request_line.starts_with("POST /agent/event "), "got: {request_line}");
+        let posted: Value = serde_json::from_str(&body).expect("valid JSON body");
+        assert_eq!(posted["kind"], json!("status"));
+        assert_eq!(posted["status"], json!("working"));
+        assert_eq!(posted["session"], json!("mcp-session"));
     }
 }
