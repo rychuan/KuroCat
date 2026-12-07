@@ -2812,7 +2812,27 @@ pub(crate) fn orca_state_to_status(state: &str, outcome: Option<&str>) -> Option
             _ => Some("done"),
         },
         "error" | "failed" => Some("error"),
+        // Orca has no `idle`: a pane that closes or an agent that disappears never dispatches a
+        // final state. The bridge says so itself, and the pet clears that agent's bubble.
+        "idle" | "gone" | "closed" | "exited" => Some("idle"),
         _ => None,
+    }
+}
+
+/// Bubble lifetime for one Orca state.
+///
+/// Orca only dispatches `agent.status.changed` on a transition, and it dispatches nothing at all
+/// when a pane closes, so a bubble must not outlive its agent by long. A busy agent keeps its
+/// bubble alive on its own: Orca reports every step (per tool call), so a `working` bubble is
+/// refreshed while work continues. An actionable state (`waiting`) is deliberately longer: a
+/// person has to come back to it.
+fn orca_ttl_ms(status: &str) -> u64 {
+    match status {
+        "working" | "thinking" => 60_000,
+        "waiting" => 180_000,
+        "done" => 6_500,
+        "error" => 8_500,
+        _ => 1_000,
     }
 }
 
@@ -2919,20 +2939,30 @@ pub(crate) fn parse_orca_agent_event(raw: &Value) -> Option<AgentCompanionEvent>
         .or_else(|| payload.get("receivedAt").and_then(Value::as_u64))
         .filter(|v| *v > 0)
         .unwrap_or_else(now_epoch_ms);
+    let explicit_ttl = payload
+        .get("ttlMs")
+        .and_then(Value::as_u64)
+        .map(|v| v.clamp(1_000, 300_000));
     Some(AgentCompanionEvent {
         kind: "status".to_string(),
         status: Some(status.to_string()),
         action: None,
         source: Some(orca_source_label(payload)),
         session: Some(session),
-        text: Some(orca_text(payload, status)),
+        // An empty text is how the frontend is told to drop a bubble, which is what a gone
+        // agent needs; a default sentence here would leave it on screen.
+        text: if status == "idle" {
+            None
+        } else {
+            Some(orca_text(payload, status))
+        },
         tool: payload
             .get("tool")
             .and_then(Value::as_str)
             .and_then(|s| clean_short_text(s, 36)),
         auto_type: Some(status == "working"),
         sound: None,
-        ttl_ms: None,
+        ttl_ms: Some(explicit_ttl.unwrap_or_else(|| orca_ttl_ms(status))),
         ts,
     })
 }
@@ -3854,7 +3884,58 @@ mod tests {
         assert_eq!(orca_state_to_status("done", Some("cancellation")), Some("done"));
         assert_eq!(orca_state_to_status("done", Some("superseded")), Some("done"));
         assert_eq!(orca_state_to_status("done", None), Some("done"));
+        // Orca dispatches nothing when a pane closes, so the bridge reports the absence itself.
+        assert_eq!(orca_state_to_status("idle", None), Some("idle"));
+        assert_eq!(orca_state_to_status("gone", None), Some("idle"));
+        assert_eq!(orca_state_to_status("closed", None), Some("idle"));
         assert_eq!(orca_state_to_status("nonsense", None), None);
+    }
+
+    #[test]
+    fn orca_gone_agent_clears_its_bubble_and_a_live_one_expires_sooner_than_a_native_hook() {
+        // A closed pane: no text, because an empty text is the frontend's cue to drop the bubble.
+        let gone = parse_orca_agent_event(&json!({
+            "adapter": "orca",
+            "state": "idle",
+            "terminalId": "term_gone",
+            "workspace": "sockeye",
+            "surface": "terminal"
+        }))
+        .expect("a gone agent should dispatch");
+        assert_eq!(gone.status.as_deref(), Some("idle"));
+        assert_eq!(gone.text, None);
+        assert_eq!(gone.session.as_deref(), Some("term_gone"));
+
+        // A working agent keeps Orca's shorter lifetime: Orca reports every step, so a bubble that
+        // hears nothing for a minute belonged to an agent that is no longer there.
+        let working = parse_orca_agent_event(&json!({
+            "adapter": "orca",
+            "state": "working",
+            "terminalId": "term_live",
+            "workspace": "sockeye"
+        }))
+        .expect("a working agent should dispatch");
+        assert_eq!(working.ttl_ms, Some(60_000));
+
+        // A person has to come back to a blocked agent, so that bubble stays long.
+        let blocked = parse_orca_agent_event(&json!({
+            "adapter": "orca",
+            "state": "blocked",
+            "terminalId": "term_blocked",
+            "workspace": "sockeye"
+        }))
+        .expect("a blocked agent should dispatch");
+        assert_eq!(blocked.ttl_ms, Some(180_000));
+
+        // The bridge may override the lifetime explicitly.
+        let pinned = parse_orca_agent_event(&json!({
+            "adapter": "orca",
+            "state": "working",
+            "terminalId": "term_pinned",
+            "ttlMs": 5_000
+        }))
+        .expect("an explicit ttl should survive");
+        assert_eq!(pinned.ttl_ms, Some(5_000));
     }
 
     #[test]

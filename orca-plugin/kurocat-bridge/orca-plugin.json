@@ -11,14 +11,32 @@
   "pluginApi": 1,
   "main": "src/worker.ts",
   "capabilities": [
-    { "kind": "agent:read" },
-    { "kind": "workspace:read" }
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "workspace:read"
+    }
   ],
   "contributes": {
-    "events": [{ "on": "agent.status.changed" }],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
     "hooks": [
-      { "event": "agent.tool.before" },
-      { "event": "agent.tool.after" }
+      {
+        "event": "agent.tool.before"
+      },
+      {
+        "event": "agent.tool.after"
+      }
     ]
   }
 }

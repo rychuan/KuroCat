@@ -106,7 +106,9 @@ orca plugin dev load ./orca-plugin/kurocat-bridge --approve ap1-…
 
 只申请 `agent:read`（状态事件）与 `workspace:read`（让气泡显示工作区名而不是 UUID）两项能力，事件发往本机回环地址 `POST http://127.0.0.1:27420/agent/event`，端口可用 `KUROCAT_PORT` 覆盖，与设置里的 MCP 端口保持一致。
 
-**不会出现双气泡**：Orca 启动的 Agent 会带上 `ORCA_PANE_KEY`（终端型）或 `ORCA_STRUCTURED_SESSION` / `ORCA_AGENT_SESSION_ID`（chat 型），KuroCat 自己的 `--hook` CLI 与 `--mcp` 入口检测到这些标记就静默让位，状态统一由 Orca 桥上报；在 Orca 之外照常走 Hooks。细节见 [`orca-plugin/kurocat-bridge/README.md`](orca-plugin/kurocat-bridge/README.md)。
+**不会出现双气泡**：Orca 启动的 Agent 会带上 `ORCA_PANE_KEY`（终端型）或 `ORCA_STRUCTURED_SESSION` / `ORCA_AGENT_SESSION_ID`（chat 型），KuroCat 自己的 `--hook` CLI 与 `--mcp` 入口检测到这些标记就静默让位，状态统一由 Orca 桥上报；在 Orca 之外照常走 Hooks。
+
+**关掉 pane 气泡不会赖着**：Orca 不会为关闭的 pane 派发任何结束状态，所以桥会在 `workspace.changed` / `workspace.removed` 时用 Orca 自己的 `agents.list` 对账，把已经消失的 Agent 单独撤销掉；对账不到的情况由超时兜底 —— Orca 的 `working` 气泡静默 60 秒即过期（Orca 按每一步工具调用重发状态，干活中的气泡会持续续期），`waiting` 这类需要人处置的状态仍保留 180 秒。细节见 [`orca-plugin/kurocat-bridge/README.md`](orca-plugin/kurocat-bridge/README.md)。
 
 ### 📸 一张照片 + 一个指令，让你家毛孩子上桌打字
 

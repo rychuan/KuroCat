@@ -72,7 +72,11 @@ export interface KurocatEvent {
   agent?: string
   /** `chat` for an Orca chat tab (pi / hermes), `terminal` for an agent in a terminal pane. */
   surface: 'chat' | 'terminal'
-  state: OrcaAgentState
+  /**
+   * Orca's own states, plus `idle` for a session the bridge watched disappear: Orca dispatches
+   * nothing when a pane closes, so its absence has to be reported here or the bubble outlives it.
+   */
+  state: OrcaAgentState | 'idle'
   outcome?: string
   tool?: string
   text?: string
@@ -116,6 +120,32 @@ export function sessionKeyOf(event: { terminalId?: string; paneKey?: string }): 
 /** A chat tab has no terminal: Orca keeps it in a structured session pane. */
 export function surfaceOf(event: { terminalId?: string; paneKey?: string }): 'chat' | 'terminal' {
   return event.terminalId?.trim() ? 'terminal' : 'chat'
+}
+
+/**
+ * A session the bridge watched disappear: Orca closed its pane, or its workspace was removed, and
+ * Orca will never dispatch a final state for it. An empty `text` is deliberate — KuroCat drops a
+ * bubble whose text is empty, which is exactly what a gone agent needs.
+ */
+export function buildClearEvent(target: {
+  paneKey?: string
+  terminalId?: string
+  workspace?: string
+  title?: string
+}): KurocatEvent | null {
+  const key = sessionKeyOf(target)
+  if (!key) return null
+  const event: KurocatEvent = {
+    adapter: 'orca',
+    paneKey: target.paneKey?.trim() || undefined,
+    terminalId: target.terminalId?.trim() || undefined,
+    surface: surfaceOf(target),
+    state: 'idle',
+    ts: Date.now(),
+  }
+  if (target.workspace?.trim()) event.workspace = target.workspace.trim()
+  if (target.title?.trim()) event.title = target.title.trim()
+  return event
 }
 
 export function buildStatusEvent(
@@ -184,7 +214,7 @@ export class KurocatBridge {
   /** sessionKey -> signature of the last event KuroCat accepted. */
   private readonly lastSent = new Map<string, string>()
   /** sessionKey -> last accepted Orca state, so tool hooks know whether work is in flight. */
-  private readonly lastState = new Map<string, OrcaAgentState>()
+  private readonly lastState = new Map<string, OrcaAgentState | 'idle'>()
   /** sessionKey -> title / workspace / agent, so tool events can reuse the status event's. */
   private readonly remembered = new Map<string, { title?: string; workspace?: string; agent?: string }>()
   private readonly lastToolAt = new Map<string, number>()
@@ -203,7 +233,8 @@ export class KurocatBridge {
 
   /** What KuroCat has already accepted about a session. */
   public stateOf(key: string): OrcaAgentState | undefined {
-    return this.lastState.get(key)
+    const state = this.lastState.get(key)
+    return state === 'idle' ? undefined : state
   }
 
   public detailOf(key: string): { title?: string; workspace?: string; agent?: string } {

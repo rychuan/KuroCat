@@ -207,3 +207,100 @@ test('setEndpoint retargets the bridge and validates its input', async () => {
   await worker.deactivate()
   restore(calls)
 })
+
+test('a closed terminal pane is cleared instead of lingering until its bubble expires', async () => {
+  const calls = fakeKurocat()
+  const terminalId = 'term_0b040c89-46c3-47c3-ae09-2934e2d43a7d'
+  const worker = await mountWorker(main, {
+    host: mockHost({
+      results: {
+        'workspace.list': workspaces,
+        // Orca no longer knows that terminal: the pane was closed.
+        'agents.list': { agents: [] }
+      }
+    })
+  })
+
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId, title: 'claude · sockeye' }) as never)
+  assert.equal(calls.length, 1)
+
+  await worker.emit('workspace.changed', {
+    context: {
+      workspaceId: 'identity:wt2:local:66917128',
+      branch: 'main',
+      displayName: 'KuroCat › sockeye',
+      terminals: []
+    }
+  } as never)
+
+  assert.equal(calls.length, 2, 'the gone agent is reported once')
+  assert.equal(calls[1].body.state, 'idle')
+  assert.equal(calls[1].body.terminalId, terminalId)
+  assert.equal(calls[1].body.text, undefined, 'no text: the pet drops that bubble')
+  assert.equal(calls[1].body.workspace, 'KuroCat › sockeye', 'the clear event keeps the label')
+
+  // Reported gone once, not on every later focus change.
+  await worker.emit('workspace.changed', {
+    context: { workspaceId: 'identity:wt2:local:66917128', branch: 'main', displayName: 'KuroCat › sockeye', terminals: [] }
+  } as never)
+  assert.equal(calls.length, 2)
+
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('a live agent and an agent from another workspace keep their bubbles', async () => {
+  const calls = fakeKurocat()
+  const live = 'term_live-0000'
+  const worker = await mountWorker(main, {
+    host: mockHost({
+      results: {
+        'workspace.list': workspaces,
+        'agents.list': { agents: [{ terminalId: live, title: 'claude', agent: 'claude', state: 'working', stateStartedAt: 1 }] }
+      }
+    })
+  })
+
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId: live }) as never)
+  // A second agent that belongs to a different workspace must never be judged by this one's list.
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId: 'term_other',
+    workspaceListId: 'identity:wt2:local:elsewhere'
+  }) as never)
+  assert.equal(calls.length, 2)
+
+  await worker.emit('workspace.changed', {
+    context: {
+      workspaceId: 'identity:wt2:local:66917128',
+      branch: 'main',
+      displayName: 'KuroCat › sockeye',
+      terminals: [{ id: live, title: 'claude' }]
+    }
+  } as never)
+  assert.equal(calls.length, 2, 'the live agent and the other workspace are left alone')
+
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('a removed workspace takes its agents down with it', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+
+  await worker.emit('agent.status.changed', statusPayload('working') as never)
+  assert.equal(calls.length, 1)
+
+  await worker.emit('workspace.removed', {
+    workspaceId: WORKSPACE_ID,
+    workspaceListId: 'identity:wt2:local:66917128',
+    kind: 'worktree',
+    path: '/Users/me/orca/workspaces/KuroCat/sockeye'
+  } as never)
+
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].body.state, 'idle')
+  assert.equal(calls[1].body.paneKey, PANE_KEY)
+
+  await worker.deactivate()
+  restore(calls)
+})

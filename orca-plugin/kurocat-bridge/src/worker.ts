@@ -12,6 +12,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
   KurocatBridge,
+  buildClearEvent,
   buildStatusEvent,
   buildToolEvent,
   resolveEndpoint,
@@ -72,13 +73,107 @@ export default function activate(orca: OrcaWorkerApi): void {
     return workspaceNames.get(id)
   }
 
+  /**
+   * What the bridge has reported, so a session Orca stops mentioning can be taken back down.
+   * Orca dispatches no final state for a pane that closes, and a bubble outliving its agent is
+   * worse than no bubble at all.
+   */
+  type Tracked = {
+    paneKey: string
+    terminalId?: string
+    sessionId?: string
+    surface: 'chat' | 'terminal'
+    workspaceListId?: string
+    workspace?: string
+  }
+  const tracked = new Map<string, Tracked>()
+
   orca.events.on('agent.status.changed', async (payload) => {
+    const key = sessionKeyOf(payload)
+    if (!key) return
+    const workspace = await workspaceNameFor(payload)
     const event = buildStatusEvent(payload as OrcaStatusPayload, {
-      workspace: await workspaceNameFor(payload),
-      agent: bridge.detailOf(sessionKeyOf(payload)).agent
+      workspace,
+      agent: bridge.detailOf(key).agent
+    })
+    if (!event) return
+    tracked.set(key, {
+      paneKey: payload.paneKey,
+      terminalId: payload.terminalId?.trim() || undefined,
+      sessionId: payload.sessionId?.trim() || undefined,
+      surface: payload.terminalId?.trim() ? 'terminal' : 'chat',
+      workspaceListId: payload.workspaceListId?.trim() || undefined,
+      workspace
+    })
+    await bridge.send(event)
+  })
+
+  /** Takes one tracked session's bubble down and stops tracking it. */
+  const clearSession = async (key: string, info: Tracked): Promise<void> => {
+    tracked.delete(key)
+    const event = buildClearEvent({
+      paneKey: info.paneKey,
+      terminalId: info.terminalId,
+      workspace: info.workspace,
+      title: bridge.detailOf(key).title
     })
     if (!event) return
     await bridge.send(event)
+  }
+
+  /**
+   * Reconciles the sessions believed live in one workspace against Orca's own list for it, and
+   * clears the ones Orca no longer knows. `agents.list` answers for one workspace only, so a
+   * session is only ever cleared when it is attributed to that same workspace; when the call is
+   * refused (an older host), only terminal panes are reconciled, from the terminal list.
+   */
+  const reconcileWorkspace = async (
+    workspaceId: string,
+    terminals: readonly { id: string }[],
+    displayName?: string
+  ): Promise<void> => {
+    let liveKeys: Set<string> | null = null
+    try {
+      const result = await orca.host.call('agents.list', { workspaceId })
+      liveKeys = new Set<string>()
+      for (const agent of result.agents) {
+        if (agent.terminalId) liveKeys.add(agent.terminalId)
+        if (agent.sessionId) liveKeys.add(agent.sessionId)
+      }
+    } catch (error) {
+      liveKeys = null
+      orca.log(`agents.list unavailable: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    const liveTerminals = new Set(terminals.map((terminal) => terminal.id))
+    for (const [key, info] of [...tracked]) {
+      const mine = info.workspaceListId
+        ? info.workspaceListId === workspaceId
+        : Boolean(displayName && info.workspace && info.workspace === displayName)
+      if (!mine) continue
+      const identity = info.terminalId ?? key
+      const stillThere = liveKeys
+        ? liveKeys.has(identity) || (info.sessionId ? liveKeys.has(info.sessionId) : false)
+        : info.terminalId
+          ? liveTerminals.has(info.terminalId)
+          : true
+      if (stillThere) continue
+      await clearSession(key, info)
+    }
+  }
+
+  orca.events.on('workspace.changed', async (payload) => {
+    const context = payload?.context
+    if (!context?.workspaceId) return
+    await reconcileWorkspace(context.workspaceId, context.terminals ?? [], context.displayName)
+  })
+
+  orca.events.on('workspace.removed', async (payload) => {
+    const id = payload?.workspaceListId ?? payload?.workspaceId
+    if (!id) return
+    for (const [key, info] of [...tracked]) {
+      if (info.workspaceListId !== id) continue
+      await clearSession(key, info)
+    }
   })
 
   // Observe-only for Orca (it does not wait on these); a thrown error or a slow answer would

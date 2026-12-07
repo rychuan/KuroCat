@@ -32,6 +32,20 @@ Tests run on the machine, without Orca:
 orca plugin test ./orca-plugin/kurocat-bridge
 ```
 
+## When a pane goes away
+
+Orca dispatches no final state for a pane that closes, so a bubble could outlive its agent. Two
+things keep that honest:
+
+- On `workspace.changed` and `workspace.removed` the bridge reconciles what it believes live
+  against Orca's own `agents.list` for that workspace, and posts an `idle` event (no text, which
+  KuroCat reads as "drop this bubble") for anything Orca no longer lists. A session is only
+  judged by the workspace it was attributed to, so one workspace's list can never clear another
+  workspace's agent.
+- A `working` bubble expires after 60s of silence, and Orca re-reports every step, so a live
+  agent keeps renewing it. `waiting`/`blocked` keeps the longer 180s: a person has to come back
+  to it.
+
 ## Where events go
 
 `POST http://127.0.0.1:27420/agent/event`, the same loopback endpoint KuroCat's own hooks use.
