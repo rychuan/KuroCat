@@ -67,7 +67,8 @@
       }
     },
     "macOS": {
-      "minimumSystemVersion": "10.15"
+      "minimumSystemVersion": "10.15",
+      "signingIdentity": "Apple Development: 283957594@qq.com (CZW2ZSC4ZM)"
     },
     "linux": {
       "deb": {
