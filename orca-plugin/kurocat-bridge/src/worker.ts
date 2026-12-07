@@ -1,0 +1,123 @@
+/**
+ * KuroCat Bridge — Orca side.
+ *
+ * Orca dispatches `agent.status.changed` for both kinds of agent it runs: an agent in a
+ * terminal pane (claude, codex, …) and a chat tab (pi, hermes). `agent.tool.before/after`
+ * only fire for terminal agents, so they are used to add the tool name, never as the source
+ * of truth for status.
+ *
+ * Every event is forwarded to KuroCat's loopback `/agent/event`. KuroCat maps Orca's
+ * vocabulary onto the pet's own statuses, so nothing here guesses what `blocked` means.
+ */
+import type { OrcaWorkerApi } from 'orca/worker'
+import {
+  KurocatBridge,
+  buildStatusEvent,
+  buildToolEvent,
+  resolveEndpoint,
+  sessionKeyOf,
+  type OrcaAgentState,
+  type OrcaStatusPayload,
+  type OrcaToolPayload
+} from './kurocat'
+
+/** Orca's workspace list changes rarely; a minute keeps labels fresh without polling hard. */
+const WORKSPACE_CACHE_MS = 60_000
+
+export default function activate(orca: OrcaWorkerApi): void {
+  // A trusted-worker runs in Node, but Orca's plugin typings carry no Node globals, so read the
+  // environment without depending on `@types/node`.
+  const env =
+    (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {}
+  const bridge = new KurocatBridge({ endpoint: resolveEndpoint(env), log: (m) => orca.log(m) })
+  orca.log(`KuroCat Bridge forwarding to ${bridge.endpointUrl}`)
+
+  const workspaceNames = new Map<string, string>()
+  let workspaceFetchedAt = 0
+  let workspaceRequest: Promise<void> | null = null
+
+  /** `workspaceListId` -> display name, so a bubble reads "Orca › 小马哥" instead of a UUID. */
+  const refreshWorkspaces = (): Promise<void> => {
+    if (workspaceRequest) return workspaceRequest
+    if (Date.now() - workspaceFetchedAt < WORKSPACE_CACHE_MS) return Promise.resolve()
+    workspaceRequest = (async () => {
+      try {
+        const result = await orca.host.call('workspace.list', {})
+        workspaceNames.clear()
+        for (const workspace of result.workspaces) {
+          if (workspace.id && workspace.name) workspaceNames.set(workspace.id, workspace.name)
+        }
+        workspaceFetchedAt = Date.now()
+      } catch (error) {
+        // No workspace:read yet, or Orca is busy: the pet still works, labels fall back to the
+        // worktree path.
+        orca.log(`workspace.list unavailable: ${error instanceof Error ? error.message : String(error)}`)
+        workspaceFetchedAt = Date.now()
+      } finally {
+        workspaceRequest = null
+      }
+    })()
+    return workspaceRequest
+  };
+
+  void refreshWorkspaces()
+
+  const workspaceNameFor = async (payload: { workspaceListId?: string }): Promise<string | undefined> => {
+    const id = payload.workspaceListId?.trim()
+    if (!id) return undefined
+    const known = workspaceNames.get(id)
+    if (known) return known
+    // Resolve once for the first event of a workspace instead of waiting for a later tick.
+    await refreshWorkspaces()
+    return workspaceNames.get(id)
+  }
+
+  orca.events.on('agent.status.changed', async (payload) => {
+    const event = buildStatusEvent(payload as OrcaStatusPayload, {
+      workspace: await workspaceNameFor(payload),
+      agent: bridge.detailOf(sessionKeyOf(payload)).agent
+    })
+    if (!event) return
+    await bridge.send(event)
+  })
+
+  // Observe-only for Orca (it does not wait on these); a thrown error or a slow answer would
+  // also be ignored, but the send is fire-and-forget regardless so an agent never stalls on
+  // a desktop pet that is not running.
+  const onTool = (kind: 'before' | 'after', payload: OrcaToolPayload): void => {
+    if (!payload?.terminalId) return
+    const key = sessionKeyOf(payload)
+    const state: OrcaAgentState | undefined = bridge.stateOf(key)
+    const detail = bridge.detailOf(key)
+    const event = buildToolEvent(payload, kind, {
+      state,
+      title: detail.title,
+      workspace: detail.workspace
+    })
+    if (!event) return
+    void bridge.send(event)
+  }
+
+  orca.hooks.on('agent.tool.before', (event) => {
+    onTool('before', event as OrcaToolPayload)
+  })
+  orca.hooks.on('agent.tool.after', (event) => {
+    onTool('after', event as OrcaToolPayload)
+  })
+
+  // `KUROCAT_URL` / `KUROCAT_PORT` need a restart of the Orca host process, so the same override
+  // is also reachable at runtime:
+  //   orca plugin dev request <dir> setEndpoint --data '{"url":"http://127.0.0.1:27520"}'
+  orca.panels.handle('setEndpoint', (input) => {
+    const raw = input as { url?: unknown; endpoint?: unknown } | null | undefined
+    const url = typeof raw?.url === 'string' ? raw.url : typeof raw?.endpoint === 'string' ? raw.endpoint : ''
+    const next = url.trim()
+    if (!next) {
+      return { ok: false, error: 'expected {"url": "http://127.0.0.1:<port>"}', endpoint: bridge.endpointUrl }
+    }
+    const normalized = /\/agent\/event$/.test(next) ? next : `${next.replace(/\/+$/, '')}/agent/event`
+    bridge.retarget(normalized)
+    orca.log(`KuroCat Bridge now forwarding to ${normalized}`)
+    return { ok: true, endpoint: normalized }
+  })
+}
