@@ -77,21 +77,32 @@ fn is_simplified_chinese(normalized: &str) -> bool {
         .any(|sub| matches!(sub, "hant" | "tw" | "hk" | "mo"))
 }
 
+/// Strip the POSIX encoding/modifier suffixes from a locale value, leaving the bare tag:
+/// `zh_CN.UTF-8` -> `zh_CN`, `sr_RS@latin` -> `sr_RS`, `C.UTF-8` -> `C`.
+fn locale_base(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let without_encoding = trimmed.split('.').next().unwrap_or(trimmed);
+    without_encoding.split('@').next().unwrap_or(without_encoding)
+}
+
+/// True when a locale value carries no language preference at all and detection must keep looking.
+///
+/// Besides the empty string this covers the POSIX sentinels `C`, `POSIX` and every encoding-tagged
+/// spelling of them (`C.UTF-8`, `POSIX.UTF-8`, `C.utf8`, ...). They show up as `LANG` for GUI
+/// bundles launched by launchd and for anything started from an agent shell, and they must never be
+/// read as "this machine speaks English".
+pub fn is_locale_unset(raw: &str) -> bool {
+    let base = locale_base(raw);
+    base.is_empty() || matches!(base.to_ascii_lowercase().as_str(), "c" | "posix")
+}
+
 /// Resolve any BCP-47 / POSIX locale tag onto one of KuroCat's 5 shipped catalogs.
 pub fn resolve_locale_tag(raw: &str) -> &'static str {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return DEFAULT_LOCALE;
     }
-    // Strip POSIX encoding/modifier suffixes like `.UTF-8` or `@euro`
-    let base = trimmed
-        .split('.')
-        .next()
-        .unwrap_or(trimmed)
-        .split('@')
-        .next()
-        .unwrap_or(trimmed);
-    let normalized = base.replace('_', "-").to_ascii_lowercase();
+    let normalized = locale_base(trimmed).replace('_', "-").to_ascii_lowercase();
     let primary = normalized.split('-').next().unwrap_or("");
     match primary {
         "zh" => {
@@ -112,6 +123,71 @@ pub fn resolve_locale_tag(raw: &str) -> &'static str {
     }
 }
 
+/// Everything `detect_system_locale` is allowed to look at, already read, so that the preference
+/// order can be unit-tested on any host instead of only on the machine that happens to be broken.
+pub struct LocaleProbe<'a> {
+    /// `LC_ALL`, `LC_MESSAGES`, `LANG` in POSIX precedence order (`None` = unset / not UTF-8).
+    pub env: [Option<&'a str>; 3],
+    /// macOS `AppleLocale` (`defaults read -g AppleLocale`), `None` elsewhere.
+    pub apple_locale: Option<&'a str>,
+}
+
+/// The order worth trusting for each platform.
+///
+/// macOS puts `AppleLocale` first: it is the language the person picked in System Settings, whereas
+/// the POSIX environment is inherited from whoever launched the app and is routinely `C.UTF-8` for
+/// bundles started by launchd or by an agent shell. Everywhere else the POSIX variables are the
+/// only signal available.
+pub fn ordered_locale_sources<'a>(
+    probe: &LocaleProbe<'a>,
+    prefer_apple_locale: bool,
+) -> [Option<&'a str>; 4] {
+    let env = [probe.env[0], probe.env[1], probe.env[2]];
+    if prefer_apple_locale {
+        [probe.apple_locale, env[0], env[1], env[2]]
+    } else {
+        [None, env[0], env[1], env[2]]
+    }
+}
+
+/// First usable source wins; `C`/`POSIX`/empty are skipped rather than reported as English.
+pub fn locale_from_ordered_sources(sources: [Option<&str>; 4]) -> &'static str {
+    for candidate in sources.into_iter().flatten() {
+        if !is_locale_unset(candidate) {
+            return resolve_locale_tag(candidate);
+        }
+    }
+    DEFAULT_LOCALE
+}
+
+/// Detection with the platform's own preference order applied.
+pub fn locale_from_probe(probe: &LocaleProbe<'_>) -> &'static str {
+    locale_from_ordered_sources(ordered_locale_sources(probe, cfg!(target_os = "macos")))
+}
+
+/// macOS `AppleLocale`, or `None` when the domain is unreadable or the value is blank.
+#[cfg(target_os = "macos")]
+fn read_apple_locale() -> Option<String> {
+    let out = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "-g", "AppleLocale"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let tag = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_apple_locale() -> Option<String> {
+    None
+}
+
 /// Detect the operating system UI language without adding any external crates.
 pub fn detect_system_locale() -> &'static str {
     #[cfg(windows)]
@@ -128,30 +204,12 @@ pub fn detect_system_locale() -> &'static str {
         }
     }
 
-    for env_key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(val) = std::env::var(env_key) {
-            if !val.trim().is_empty() && !val.eq_ignore_ascii_case("C") && !val.eq_ignore_ascii_case("POSIX") {
-                return resolve_locale_tag(&val);
-            }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(out) = std::process::Command::new("/usr/bin/defaults")
-            .args(["read", "-g", "AppleLocale"])
-            .output()
-        {
-            if out.status.success() {
-                let tag = String::from_utf8_lossy(&out.stdout);
-                if !tag.trim().is_empty() {
-                    return resolve_locale_tag(&tag);
-                }
-            }
-        }
-    }
-
-    DEFAULT_LOCALE
+    let env: [Option<String>; 3] =
+        ["LC_ALL", "LC_MESSAGES", "LANG"].map(|key| std::env::var(key).ok());
+    locale_from_probe(&LocaleProbe {
+        env: [env[0].as_deref(), env[1].as_deref(), env[2].as_deref()],
+        apple_locale: read_apple_locale().as_deref(),
+    })
 }
 
 /// Normalize the persisted user language setting (`"auto"` or one of `SHIPPED_LOCALES`).
@@ -276,5 +334,113 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Build the probe by hand so the preference order can be exercised on any host.
+    fn probe<'a>(
+        prefer_apple_locale: bool,
+        env: [Option<&'a str>; 3],
+        apple_locale: Option<&'a str>,
+    ) -> &'static str {
+        let probe = LocaleProbe { env, apple_locale };
+        locale_from_ordered_sources(ordered_locale_sources(&probe, prefer_apple_locale))
+    }
+
+    #[test]
+    fn posix_sentinels_carry_no_language() {
+        for value in [
+            "",
+            "   ",
+            "C",
+            "c",
+            "C.UTF-8",
+            "C.utf8",
+            "POSIX",
+            "posix",
+            "POSIX.UTF-8",
+            "POSIX.utf-8",
+            // No language part at all, only an encoding suffix.
+            ".UTF-8",
+        ] {
+            assert!(is_locale_unset(value), "{value:?} must count as unset");
+        }
+
+        for value in ["zh_CN.UTF-8", "en_US.UTF-8", "ja_JP.UTF-8", "zh-CN"] {
+            assert!(!is_locale_unset(value), "{value:?} must count as a real locale");
+        }
+    }
+
+    #[test]
+    fn resolves_env_style_tags_including_empty_string() {
+        assert_eq!(resolve_locale_tag("zh_CN.UTF-8"), "zh-CN");
+        assert_eq!(resolve_locale_tag("en_US.UTF-8"), "en-US");
+        assert_eq!(resolve_locale_tag("ja_JP.UTF-8@modifier"), "ja-JP");
+        assert_eq!(resolve_locale_tag(""), DEFAULT_LOCALE);
+        // The resolver itself still maps a sentinel to the fallback catalog; only detection is
+        // expected to skip sentinels and keep looking.
+        assert_eq!(resolve_locale_tag("C.UTF-8"), DEFAULT_LOCALE);
+    }
+
+    #[test]
+    fn c_utf8_env_falls_through_instead_of_becoming_english() {
+        // Nothing usable anywhere is still the fallback, but that is reached by falling through
+        // every source rather than by misreading C.UTF-8 as an English tag.
+        assert_eq!(
+            probe(true, [Some("C.UTF-8"), Some("C.UTF-8"), Some("C.UTF-8")], None),
+            DEFAULT_LOCALE
+        );
+        assert_eq!(
+            probe(false, [Some("POSIX.UTF-8"), None, Some("POSIX")], None),
+            DEFAULT_LOCALE
+        );
+    }
+
+    #[test]
+    fn sentinel_lc_all_falls_through_to_a_usable_env_var() {
+        assert_eq!(
+            probe(
+                false,
+                [Some("C.UTF-8"), Some("POSIX.UTF-8"), Some("zh_CN.UTF-8")],
+                None
+            ),
+            "zh-CN"
+        );
+        assert_eq!(
+            probe(false, [None, Some("POSIX.UTF-8"), Some("en_US.UTF-8")], None),
+            "en-US"
+        );
+    }
+
+    #[test]
+    fn macos_prefers_apple_locale_over_a_c_utf8_environment() {
+        // The regression from the field: LANG=C.UTF-8 in the process env while System Settings
+        // says Chinese. AppleLocale must win.
+        assert_eq!(
+            probe(true, [Some("C.UTF-8"), Some("C.UTF-8"), Some("C.UTF-8")], Some("zh_CN\n")),
+            "zh-CN"
+        );
+        // ...and the POSIX environment is still honoured when AppleLocale is absent or blank.
+        assert_eq!(
+            probe(true, [Some("C.UTF-8"), None, Some("ja_JP.UTF-8")], None),
+            "ja-JP"
+        );
+        assert_eq!(
+            probe(true, [Some("C.UTF-8"), None, Some("ja_JP.UTF-8")], Some("  ")),
+            "ja-JP"
+        );
+        // Off macOS the same probe must ignore AppleLocale entirely.
+        assert_eq!(
+            probe(false, [Some("C.UTF-8"), None, Some("ko_KR.UTF-8")], Some("zh_CN")),
+            "ko-KR"
+        );
+    }
+
+    #[test]
+    fn real_detection_only_ever_returns_a_shipped_locale() {
+        let detected = detect_system_locale();
+        assert!(
+            SHIPPED_LOCALES.contains(&detected),
+            "detected {detected:?} is not a shipped locale"
+        );
     }
 }
