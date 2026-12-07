@@ -181,7 +181,8 @@
     "toggle_mcp": "Ativar servidor MCP",
     "copy_mcp": "Copiar config. MCP",
     "mcp_hint": "Pets IA",
-    "copy_hooks": "Sincronizar status IA",
+    "copy_hooks": "Sincronizar status IA",    "copy_orca": "Ponte Orca",
+
     "hooks_hint": "Parceiro IA",
     "mcp_guide_hint": "Envie o prompt para sua IA e veja o status das tarefas em tempo real",
     "copied_hint": "Copiado ✓",

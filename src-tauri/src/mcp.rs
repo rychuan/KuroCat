@@ -1698,6 +1698,38 @@ fn build_ustar_gzip_tgz(entries: &[(&str, &[u8])]) -> Vec<u8> {
     gz
 }
 
+/// Materializes the Orca bridge plugin — a headless `trusted-worker` Orca plugin that claims no
+/// panel — inside KuroCat's app data directory, so an installed app can hand Orca a loadable
+/// folder without a source checkout. Orca transpiles the TypeScript when it loads the folder, so
+/// the tree is the manifest plus its two sources. Returns the plugin folder, or `None` when it
+/// cannot be written.
+pub fn ensure_orca_bridge_plugin() -> Option<std::path::PathBuf> {
+    const MANIFEST: &str = include_str!("../../orca-plugin/kurocat-bridge/orca-plugin.json");
+    const WORKER: &str = include_str!("../../orca-plugin/kurocat-bridge/src/worker.ts");
+    const KUROCAT: &str = include_str!("../../orca-plugin/kurocat-bridge/src/kurocat.ts");
+
+    let plugin_dir = crate::config::app_data_dir()
+        .join("orca-plugin")
+        .join("kurocat-bridge");
+    let src_dir = plugin_dir.join("src");
+    std::fs::create_dir_all(&src_dir).ok()?;
+
+    // Orca reloads a development folder whenever a file in it changes, so only rewrite a file whose
+    // bytes actually differ: restarting the pet must not look like an edit in Orca's plugin log.
+    let write_if_changed = |path: &std::path::Path, content: &str| {
+        let same = std::fs::read(path)
+            .map(|current| current == content.as_bytes())
+            .unwrap_or(false);
+        if !same {
+            let _ = std::fs::write(path, content);
+        }
+    };
+    write_if_changed(&plugin_dir.join("orca-plugin.json"), MANIFEST);
+    write_if_changed(&src_dir.join("worker.ts"), WORKER);
+    write_if_changed(&src_dir.join("kurocat.ts"), KUROCAT);
+    Some(plugin_dir)
+}
+
 fn post_loopback_json(port: u16, path: &str, payload: &Value) -> bool {
     let actual_port = if port == 0 { 27420 } else { port };
     let addr = SocketAddr::from(([127, 0, 0, 1], actual_port));
@@ -3947,6 +3979,23 @@ mod tests {
             ("ORCA_PAIRING_CODE", ""),
             ("ORCA_USER_DATA_PATH", "/Users/me/Library/Application Support/orca")
         ])));
+    }
+
+    #[test]
+    fn orca_bridge_plugin_materializes_a_loadable_folder() {
+        // The menu's copy button hands Orca this folder, so the embedded copy must be a loadable
+        // headless worker: a manifest Orca accepts plus the two sources it transpiles.
+        let dir = ensure_orca_bridge_plugin().expect("orca bridge plugin should materialize");
+        let manifest = std::fs::read_to_string(dir.join("orca-plugin.json")).expect("manifest readable");
+        let parsed: Value = serde_json::from_str(&manifest).expect("manifest is JSON");
+        assert_eq!(parsed["manifestVersion"], json!(2));
+        assert_eq!(parsed["execution"], json!("trusted-worker"));
+        assert_eq!(parsed["main"], json!("src/worker.ts"));
+        assert_eq!(parsed["contributes"]["events"][0]["on"], json!("agent.status.changed"));
+        let worker = std::fs::read_to_string(dir.join("src").join("worker.ts")).expect("worker readable");
+        assert!(worker.contains("export default function activate"));
+        let bridge = std::fs::read_to_string(dir.join("src").join("kurocat.ts")).expect("bridge readable");
+        assert!(bridge.contains("adapter: 'orca'"));
     }
 
     #[test]

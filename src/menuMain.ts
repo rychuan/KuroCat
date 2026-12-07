@@ -1472,6 +1472,10 @@ function syncUI(): void {
   if (hooksHint && !hooksHint.classList.contains('copied')) {
     hooksHint.textContent = t('menu.copy_hooks');
   }
+  const orcaHint = document.getElementById('orca-copy-hint');
+  if (orcaHint && !orcaHint.classList.contains('copied')) {
+    orcaHint.textContent = t('menu.copy_orca');
+  }
   const shortcutHint = document.getElementById('shortcut-hint');
   if (shortcutHint && !shortcutHint.classList.contains('copied')) {
     shortcutHint.textContent = t('menu.desktop_shortcut_short');
@@ -1770,6 +1774,25 @@ async function copyAgentHooksConfig(): Promise<void> {
     }
   } catch (err) {
     console.error('Failed to copy Agent hooks config:', err);
+  }
+}
+
+/** Copies the `orca plugin dev load` commands for the bridge KuroCat materialized in app data. */
+async function copyOrcaBridgeSetup(): Promise<void> {
+  const hint = document.getElementById('orca-copy-hint');
+  try {
+    const setup = await invoke<string>('get_orca_bridge_setup');
+    await copyText(setup);
+    if (hint) {
+      hint.textContent = t('menu.copied_hint');
+      hint.classList.add('copied');
+      setTimeout(() => {
+        hint.textContent = t('menu.copy_orca');
+        hint.classList.remove('copied');
+      }, 1800);
+    }
+  } catch (err) {
+    console.error('Failed to copy Orca bridge setup:', err);
   }
 }
 
@@ -2205,6 +2228,9 @@ async function bootstrap(): Promise<void> {
           break;
         case 'copy-hooks':
           void copyAgentHooksConfig();
+          break;
+        case 'copy-orca':
+          void copyOrcaBridgeSetup();
           break;
         case 'open-wardrobe':
           void invoke('open_wardrobe_window').catch(() => {});

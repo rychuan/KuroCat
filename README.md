@@ -86,6 +86,28 @@
 - **切出 IDE 也不漏审批**：AI 写代码时小猫自动狂敲键盘、跑命令尾巴敲 Enter；需要你点批准或任务完工时立刻亮灯 + 轻快提示音提醒。
 - **零手动配置接入**：右键小猫 → **「发给 AI 自动配置」**，发给 `Claude Code` / `Cursor` / `Codex` / `Antigravity` / `Windsurf` / `DeepSeek` / `OpenCode` / `WorkBuddy` / `豆包工作版` 即可一键接通（原生 Hooks 零 Token 消耗）。
 
+#### 🐋 在 Orca 里跑的 Agent 也能上岛（Orca 桥插件）
+
+Orca（桌面 Agent 工作台）同时跑两种形态的 Agent，桥插件把两类都接进来，**一个 Agent 一个气泡**，气泡打 `Orca · <workspace>` 标签：
+
+| Orca 里的形态 | 例子 | 上报方式 |
+| --- | --- | --- |
+| chat 标签页 | pi · hermes | `agent.status.changed`（只有 `paneKey`，没有 `terminalId`） |
+| 终端 pane | claude · codex | `agent.status.changed` + `agent.tool.before/after`（带工具名） |
+
+Orca 状态到气泡的映射：`working` → 💻 写代码 · `blocked` / `waiting` → ⏳ 等你确认 · `done` → ✅ 完工 · `done` 且 `outcome=failure` → ❌ 报错。
+
+在本仓库根目录安装（headless worker 插件，不会在 Orca 里占一个面板）：
+
+```sh
+orca plugin dev load ./orca-plugin/kurocat-bridge            # 打印指纹
+orca plugin dev load ./orca-plugin/kurocat-bridge --approve ap1-…
+```
+
+只申请 `agent:read`（状态事件）与 `workspace:read`（让气泡显示工作区名而不是 UUID）两项能力，事件发往本机回环地址 `POST http://127.0.0.1:27420/agent/event`，端口可用 `KUROCAT_PORT` 覆盖，与设置里的 MCP 端口保持一致。
+
+**不会出现双气泡**：Orca 启动的 Agent 会带上 `ORCA_PANE_KEY`（终端型）或 `ORCA_STRUCTURED_SESSION` / `ORCA_AGENT_SESSION_ID`（chat 型），KuroCat 自己的 `--hook` CLI 与 `--mcp` 入口检测到这些标记就静默让位，状态统一由 Orca 桥上报；在 Orca 之外照常走 Hooks。细节见 [`orca-plugin/kurocat-bridge/README.md`](orca-plugin/kurocat-bridge/README.md)。
+
 ### 📸 一张照片 + 一个指令，让你家毛孩子上桌打字
 
 不用折腾 JSON 配置文件，也不分 Windows / macOS / Linux。KuroCat 单文件原生内置 **本机 Streamable HTTP（`127.0.0.1:27420`）** 与 **Stdio** 双模式 MCP Server，打开即默认开启，无需安装 Node.js 或 Python。

@@ -181,7 +181,8 @@
     "toggle_mcp": "Enable MCP Server",
     "copy_mcp": "Copy MCP Config",
     "mcp_hint": "AI Pets",
-    "copy_hooks": "Sync AI Status",
+    "copy_hooks": "Sync AI Status",    "copy_orca": "Orca bridge",
+
     "hooks_hint": "AI Companion",
     "mcp_guide_hint": "Paste prompt into AI to show live task status & alerts on your cat",
     "copied_hint": "Copied ✓",
