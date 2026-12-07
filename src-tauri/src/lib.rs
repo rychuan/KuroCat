@@ -1898,6 +1898,46 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
     }
 }
 
+/// Copyable setup text for the Orca bridge plugin: the folder KuroCat just materialized in its own
+/// app data directory plus the two `orca plugin dev load` lines. Kept out of
+/// `get_agent_hooks_config` because that payload is a hooks JSON blob an AI edits into client
+/// configs, whereas an Orca plugin is installed by a CLI the person runs once.
+#[tauri::command]
+fn get_orca_bridge_setup(state: State<'_, AppState>) -> String {
+    let (port, lang) = {
+        let s = state.settings.lock().unwrap();
+        (if s.mcp_port == 0 { 27420 } else { s.mcp_port }, s.language.clone())
+    };
+    let plugin_dir = mcp::ensure_orca_bridge_plugin()
+        .unwrap_or_else(|| config::app_data_dir().join("orca-plugin").join("kurocat-bridge"));
+    let dir = plugin_dir.to_string_lossy().to_string();
+    let resolved = i18n::resolve_locale_tag(&lang);
+    if resolved == "zh-CN" || resolved == "zh-TW" {
+        format!(
+            "# KuroCat 的 Orca 桥\n\
+             # 在 Orca 里跑的任何 Agent（chat 标签页的 pi / hermes，终端 pane 的 claude / codex）都会驱动小猫，\n\
+             # 一个 Agent 一个气泡，不做轮询、不占 token。\n\
+             orca plugin dev load \"{dir}\"             # 会打印指纹\n\
+             orca plugin dev load \"{dir}\" --approve <指纹>\n\n\
+             # 事件地址：http://127.0.0.1:{port}/agent/event（端口跟 KuroCat 设置里的 MCP 端口一致，\n\
+             # 也可用环境变量 KUROCAT_PORT 覆盖）\n\
+             # Orca 的 Agent 里 KuroCat 自带的 hooks 会自动让位，不会出现双气泡。"
+        )
+    } else {
+        format!(
+            "# KuroCat bridge for Orca\n\
+             # Every agent Orca runs drives the pet: a chat tab (pi / hermes) and a terminal pane\n\
+             # (claude / codex) alike — one bubble per agent, no polling and no token cost.\n\
+             orca plugin dev load \"{dir}\"             # prints a fingerprint\n\
+             orca plugin dev load \"{dir}\" --approve <fingerprint>\n\n\
+             # Events go to http://127.0.0.1:{port}/agent/event (same port as KuroCat's MCP setting;\n\
+             # override with the KUROCAT_PORT environment variable).\n\
+             # Inside an Orca-launched agent KuroCat's own hooks stand down, so one agent never shows\n\
+             # two bubbles."
+        )
+    }
+}
+
 /// Must be `async fn` + `spawn_blocking` so window resizes/topmost updates/IPC emits never
 /// re-enter Windows WebView2 COM STA synchronously inside `WebMessageReceived` (which deadlocks
 /// the Win32 message loop and ghosts `KuroCat Menu (未响应)`).
@@ -10943,6 +10983,7 @@ pub fn run() {
             restart_as_admin,
             get_mcp_config,
             get_agent_hooks_config,
+            get_orca_bridge_setup,
             get_obs_url,
             broadcast_pet_interaction,
             trigger_pet_emotion,
