@@ -631,7 +631,7 @@ html.win7-ulw-mode .kc-crown-choice-inner {
   display: flex;
   flex-direction: column-reverse;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   max-width: calc(var(--pet-stage-w, 100vw) - 16px);
   pointer-events: none;
   z-index: 45;
@@ -663,14 +663,14 @@ html.win7-ulw-mode .kc-crown-choice-inner {
   align-items: baseline;
   gap: 6px;
   max-width: 100%;
-  padding: 4px 10px;
+  padding: 3px 8px;
   border-radius: 999px;
   background: rgba(20, 22, 28, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.16);
   color: #f2f4f8;
-  font-size: 11.5px;
+  font-size: 10.5px;
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -759,21 +759,22 @@ html.win7-ulw-mode .kc-crown-choice-inner {
   }
 
   .agent-bubble {
-    padding: 4.5px 10px;
-    border-radius: 14px;
-    font-size: 11.5px;
-    line-height: 1.32;
-    white-space: normal;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    line-height: 1.2;
+    /* Issue #150 Plan A wrapped to three lines to keep 11.5px crisp. A stacked set of four
+       pills then stood ~180px tall, so the pill now shrinks a little and stays on one line
+       with an ellipsis instead — the tool name and tone icon still say what it is doing. */
+    white-space: nowrap;
     text-align: center;
   }
 
   .agent-bubble-text {
-    white-space: normal;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    white-space: nowrap;
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 
@@ -785,10 +786,11 @@ html.win7-ulw-mode .kc-crown-choice-inner {
   }
 
   .agent-bubble {
-    padding: 3.5px 8px;
-    border-radius: 12px;
-    font-size: 10.5px;
-    line-height: 1.26;
+    padding: 2px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    line-height: 1.2;
+    white-space: nowrap;
   }
 }
 

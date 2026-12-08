@@ -3292,8 +3292,15 @@ fn sanitize_direct_agent_event(mut ev: AgentCompanionEvent) -> Option<AgentCompa
 /// `structured-agent-session-<uuid>:<uuid>` (89 chars), so the generic 48-char cap would
 /// truncate it past the point where two chats can be told apart.
 pub(crate) const ORCA_SESSION_KEY_MAX_CHARS: usize = 128;
-/// `Orca · <workspace>` must survive intact for folder workspaces with long names.
+/// A long folder workspace name still has to fit the label, so it is capped, not dropped.
 pub(crate) const ORCA_SOURCE_MAX_CHARS: usize = 40;
+
+/// Bubble text stays on one line at 10.5px inside a ~290px stage, so it is capped to what a
+/// reader can take in at a glance; the bridge and the tool name carry the detail.
+pub(crate) const ORCA_TEXT_MAX_CHARS: usize = 32;
+
+/// A tool name sits mid-sentence ("Bash 中…"), so it gets less room than the sentence itself.
+pub(crate) const ORCA_TOOL_MAX_CHARS: usize = 18;
 
 /// True when `raw` is an Orca agent activity payload rather than a native agent hook payload.
 ///
@@ -3385,7 +3392,7 @@ fn orca_phase_of(payload: &Value) -> Option<&'static str> {
     }
 }
 
-/// Workspace label for an Orca agent: `Orca · <workspace>`.
+/// Workspace label for an Orca agent: the workspace name, with `Orca` as the fallback.
 ///
 /// `workspace` is the display name the bridge resolved (`workspace.list`); without it the
 /// last path segment of `workspaceId` / `worktreeId` still gives the repo name.
@@ -3394,48 +3401,44 @@ fn orca_source_label(payload: &Value) -> String {
         .get("workspace")
         .or_else(|| payload.get("workspaceName"))
         .and_then(Value::as_str)
-        .and_then(|s| clean_short_text(s, ORCA_SOURCE_MAX_CHARS.saturating_sub(7)))
+        .and_then(|s| clean_short_text(s, ORCA_SOURCE_MAX_CHARS))
         .or_else(|| {
             payload
                 .get("workspaceId")
                 .or_else(|| payload.get("worktreeId"))
                 .and_then(Value::as_str)
                 .and_then(|id| id.rsplit('/').find(|seg| !seg.is_empty()))
-                .and_then(|seg| clean_short_text(seg, ORCA_SOURCE_MAX_CHARS.saturating_sub(7)))
+                .and_then(|seg| clean_short_text(seg, ORCA_SOURCE_MAX_CHARS))
         });
-    match name {
-        Some(name) => format!("Orca · {name}"),
-        None => "Orca".to_string(),
-    }
+    // The bubble already stacks under the pet inside Orca, and every pill carries a tone icon,
+    // so an `Orca · ` prefix only costs width. The workspace name alone is what tells two
+    // sessions apart; `Orca` stays the fallback when Orca names no workspace.
+    name.unwrap_or_else(|| "Orca".to_string())
 }
 
 /// Bubble text: the pane title (or the tool being run), then what the agent is doing.
 fn orca_text(payload: &Value, status: &str) -> String {
+    // One line, and short: an Orca pane title already repeats the workspace name the bubble
+    // shows as its label (`claude · sockeye` under label `sockeye`), so composing
+    // `{title} · {detail}` put the same word on screen twice and pushed the pill past the
+    // window width. The pill now carries only what the agent is doing.
     let explicit = payload
         .get("text")
         .and_then(Value::as_str)
-        .and_then(|s| clean_short_text(s, 72));
+        .and_then(|s| clean_short_text(s, ORCA_TEXT_MAX_CHARS));
     if let Some(text) = explicit {
         return text;
     }
     let tool = payload
         .get("tool")
         .and_then(Value::as_str)
-        .and_then(|s| clean_short_text(s, 36));
+        .and_then(|s| clean_short_text(s, ORCA_TOOL_MAX_CHARS));
     let detail = match (&tool, status) {
         (Some(tool), "working") => format!("{tool} 中…"),
         (Some(tool), _) => format!("{tool} · {}", orca_default_text(status)),
         (None, _) => orca_default_text(status).to_string(),
     };
-    let title = payload
-        .get("title")
-        .and_then(Value::as_str)
-        .and_then(|s| clean_short_text(s, 30));
-    let composed = match title {
-        Some(title) => format!("{title} · {detail}"),
-        None => detail,
-    };
-    clean_short_text(&composed, 72).unwrap_or_else(|| composed)
+    clean_short_text(&detail, ORCA_TEXT_MAX_CHARS).unwrap_or(detail)
 }
 
 /// One bubble per Orca agent. A terminal agent is keyed by its `terminalId` (stable for the
@@ -4091,13 +4094,17 @@ mod tests {
         // chin-rest `thinking` pose rather than the typing `working` pose.
         assert_eq!(events[0].status.as_deref(), Some("thinking"));
         assert_eq!(events[0].auto_type, Some(false));
-        assert_eq!(events[0].source.as_deref(), Some("Orca · sockeye"));
+        assert_eq!(events[0].source.as_deref(), Some("sockeye"));
         // Chat: the pane key is the session, so two chats never merge.
         assert!(events[0].session.as_deref().unwrap_or("").starts_with("structured-agent-session-"));
         // A failed turn is red, keyed by the terminal, and names the tool it died on.
         assert_eq!(events[1].status.as_deref(), Some("error"));
         assert_eq!(events[1].session.as_deref(), Some("term_0b040c89-46c3-47c3-ae09-2934e2d43a7d"));
-        assert!(events[1].text.as_deref().unwrap_or("").contains("claude · sockeye"));
+        let failed_text = events[1].text.as_deref().unwrap_or("");
+        assert!(
+            !failed_text.contains("claude · sockeye"),
+            "the pill must not repeat the workspace the label already shows: {failed_text}"
+        );
     }
 
     #[test]
@@ -4531,7 +4538,7 @@ mod tests {
                 "structured-agent-session-d01966c0-fec6-4b9f-9656-dd08d4724f24:d47a2499-54a3-4027-abb5-5f2e0b1cbf73"
             )
         );
-        assert_eq!(ev.source.as_deref(), Some("Orca · sockeye"));
+        assert_eq!(ev.source.as_deref(), Some("sockeye"));
         assert_eq!(ev.auto_type, Some(false));
         assert_eq!(ev.ts, 1796575658974);
         assert!(ev.text.as_deref().unwrap_or("").contains("思考中"));
@@ -4650,7 +4657,10 @@ mod tests {
         assert_eq!(ev.session.as_deref(), Some("term_0b040c89-46c3-47c3-ae09-2934e2d43a7d"));
         assert_eq!(ev.tool.as_deref(), Some("Edit"));
         let text = ev.text.unwrap_or_default();
-        assert!(text.contains("claude · sockeye"), "bubble names the pane: {text}");
+        assert!(
+            !text.contains("claude · sockeye"),
+            "the pane title repeats the label and is dropped from the pill: {text}"
+        );
         assert!(text.contains("Edit"), "bubble names the tool: {text}");
     }
 
@@ -4702,7 +4712,7 @@ mod tests {
             "workspaceId": "24ba5619-b9d9-4113-9085-e4abeac8e5b4::/Users/me/orca/workspaces/KuroCat/sockeye"
         }))
         .expect("payload should dispatch");
-        assert_eq!(ev.source.as_deref(), Some("Orca · sockeye"));
+        assert_eq!(ev.source.as_deref(), Some("sockeye"));
     }
 
     // ---- Orca yield: the hook CLI and the stdio MCP server hand over to the bridge plugin ----
