@@ -450,7 +450,7 @@ export class AgentCompanionController {
         this.showBubble(
           sessionKey,
           displayLabel,
-          ev.text || '思考中…',
+          hintText(ev.text || '思考中…'),
           meta,
           'thinking',
           'thinking',

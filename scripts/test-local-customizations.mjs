@@ -181,3 +181,92 @@ test('the Orca bridge plugin manifest points at a real entry file', () => {
   const entry = path.posix.join('orca-plugin/kurocat-bridge', manifest.main);
   assert.ok(exists(entry), lost(`orca-plugin.json 的 main 指向不存在的文件：${entry}`));
 });
+
+test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
+  const count = (rel) => (read(rel).match(/LOCAL-FORK:/g) ?? []).length;
+
+  // The point of the markers is that `grep -rn 'LOCAL-FORK:'` is the replay checklist after an
+  // upstream merge. A file that keeps growing them has stopped being a hot file with a hookup and
+  // started being ours again, which is exactly what this fork is built to avoid.
+  const budgets = {
+    'src/agentCompanion.ts': 10,
+    'src/main.ts': 4,
+    'src-tauri/src/lib.rs': 4,
+    'src/obsMain.ts': 2,
+    'src-tauri/src/mcp.rs': 1,
+    'src-tauri/src/obs.rs': 1,
+  };
+  for (const [rel, budget] of Object.entries(budgets)) {
+    const n = count(rel);
+    assert.ok(
+      n <= budget,
+      lost(`${rel} 的 LOCAL-FORK: 标记涨到 ${n} 处（上限 ${budget}）——新逻辑该搬进我们自己的文件`),
+    );
+  }
+
+  // A file that lost a call site entirely is just as broken as one that grew: this is the number
+  // the owner can check against `grep -rn 'LOCAL-FORK:' src src-tauri/src | wc -l`.
+  const total = [
+    'src/agentCompanion.ts',
+    'src/main.ts',
+    'src-tauri/src/lib.rs',
+    'src-tauri/src/mcp.rs',
+    'src-tauri/src/obs.rs',
+    'src/obsMain.ts',
+  ].reduce((sum, rel) => sum + count(rel), 0);
+  assert.equal(total, 19, lost(`LOCAL-FORK: 标记总数从 19 变成了 ${total}`));
+});
+
+test('the bubble features live in our own files, not in the upstream hot files', () => {
+  for (const rel of [
+    'src/localBubblePolicy.ts',
+    'src/localBubbleUi.ts',
+    'src-tauri/src/local_bubble_hit.rs',
+    'src-tauri/src/local_orca_jump.rs',
+    'src-tauri/src/local_obs_gate.rs',
+  ]) {
+    assert.ok(exists(rel), lost(`${rel} 不见了（这一项定制没有家了）`));
+  }
+
+  const policy = read('src/localBubblePolicy.ts');
+  for (const symbol of [
+    'shouldDropOutOfOrder',
+    'bubbleTtlMs',
+    'withElapsed',
+    'bubbleText',
+    'PhaseClock',
+    'phaseHint',
+    'foldWorkspaceGroups',
+    'selectVisiblePills',
+    'createCoalescer',
+    'createPhaseTicker',
+    'MAX_PILLS_PER_WORKSPACE',
+    'BUBBLE_TONE_PRIORITY',
+  ]) {
+    assert.match(policy, new RegExp(`\\b${symbol}\\b`), lost(`localBubblePolicy.ts 里没有 ${symbol}`));
+  }
+  assert.match(policy, /MAX_PILLS_PER_WORKSPACE = 3\b/, lost('每个 workspace 的钉子数不再是 3'));
+  assert.match(policy, /withElapsed/, lost('localBubblePolicy.ts 不再提供耗时标签'));
+
+  // The render loop may call into our modules; it may not grow the rules back.
+  const companion = read('src/agentCompanion.ts');
+  for (const definition of [
+    /function\s+phaseHint\s*\(/,
+    /function\s+withElapsed\s*\(/,
+    /function\s+foldWorkspaceGroups\s*\(/,
+    /function\s+selectVisiblePills\s*\(/,
+    /function\s+createCoalescer\s*\(/,
+    /const\s+BUBBLE_PRIORITY\s*:/,
+  ]) {
+    assert.ok(
+      !definition.test(companion),
+      lost(`agentCompanion.ts 里又长出了我们的规则：${definition}`),
+    );
+  }
+
+  // The native half of the bubble work is our own module, not lines inside lib.rs.
+  const lib = read('src-tauri/src/lib.rs');
+  assert.match(lib, /^mod local_bubble_hit;$/m, lost('lib.rs 里没有 mod local_bubble_hit'));
+  assert.match(lib, /^mod local_orca_jump;$/m, lost('lib.rs 里没有 mod local_orca_jump'));
+  assert.match(lib, /^mod local_obs_gate;$/m, lost('lib.rs 里没有 mod local_obs_gate'));
+});

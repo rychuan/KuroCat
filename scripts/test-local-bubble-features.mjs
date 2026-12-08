@@ -380,6 +380,12 @@ test('the sub-agent sentence replaces the copy and nothing else', () => {
     visible(host)[0].includes('Bash 中…'),
     `agreement keeps the plain copy: ${JSON.stringify(visible(host))}`,
   );
+  // The same split reaches the pet as `thinking` for a chat turn, so that case speaks too.
+  send(controller, 'term_think', 'thinking', { text: '思考中…', mainAgentState: 'blocked' });
+  assert.ok(
+    visible(host).some((t) => t.includes(SUB_AGENT_HINT)),
+    `thinking also names the split: ${JSON.stringify(visible(host))}`,
+  );
   controller.dispose();
 });
 

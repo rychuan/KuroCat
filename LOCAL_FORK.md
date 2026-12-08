@@ -33,11 +33,34 @@
 | 14 | Fork 说明文档 | `README.md`（Orca 一节）、本文件、`orca-plugin/kurocat-bridge/README.md` | **ours**（README 冲突时两边都留） | — | 上游天天改 README |
 | 15 | 更新检查：本地比官方多一个补丁号不能被判成「有新版」 | `src-tauri/src/updater.rs`（断言） | **手合** | `cargo test --lib` | 上游每版改 `updater.rs` |
 | 16 | 生成物/构建卫生：`src-tauri/gen/schemas/macOS-schema.json` 等 | `src-tauri/gen/…` | **theirs / 重生成**（`cargo build` 会重写） | — | 上游每次 schema 变更 |
+| 17 | 气泡悬停全文 + 点击跳转：8.5px 单行必被截断，`title` 承载全文；点击用 `orca terminal switch` 拉起终端会话，聊天气泡（CLI 还不能切）退化为复制标签。只为气泡本身恢复 `pointer-events: auto`，猫身上仍是穿透 | `src/localBubbleUi.ts`（新文件，整份归我们）+ `src-tauri/src/local_bubble_hit.rs`（新文件：气泡堆的命中框）+ `src-tauri/src/local_orca_jump.rs`（新文件：跳转命令）+ `src/local-overrides.css`（`pointer-events: auto` / `cursor` / 点击回执环）；调用点：`main.ts` 三行（`attachBubbleStack`、`reportBubbleHitRect`、import 行）、`lib.rs` 三行（`mod`、穿透判定里的 `cursor_over`、`invoke_handler`）、`agentCompanion.ts` 渲染循环里写 `title` + `dataset.jumpKey` | **手合**（上游重写 `renderGroupedBubbles` 后把这两行重新插回） | `test-local-bubble-features.mjs` #1 | 无对应（新功能） |
+| 18 | 长任务耗时 `Bash 中… · 2m`、主/子 agent 文案 `主 agent 等待子 agent…`、同 workspace 折叠成 `+N`（每个 workspace 3 个） | `src/localBubblePolicy.ts`（`PhaseClock`、`bubbleText`、`phaseHint`、`selectVisiblePills`、`BUBBLE_TONE_PRIORITY`）；调用点：`agentCompanion.ts`（`phaseClock.enter`、`bubbleText`、`phaseHintText`、`selectVisiblePills`、`createPhaseTicker`，见下表标记预算）、`mcp.rs` 的 `main_agent_state` 字段、`orca.rs` 的 `orca_main_agent_state`、桥插件 `kurocat.ts` 转发 `mainAgentState` | **手合**（`main_agent_state` 是 `AgentCompanionEvent` 尾部的一个字段，上游改了结构就把它补回） | `test-local-bubble-features.mjs` #2–#4 | 无对应（新功能） |
+| 19 | OBS `agentEvent` 合帧：100ms 窗口只发最后一条，OBS 关着时零开销 | `src-tauri/src/local_obs_gate.rs`（新文件，整份归我们）+ `src-tauri/src/obs.rs` 里唯一的 `has_clients()` 探针；调用点：`lib.rs` 一行 `local_obs_gate::emit_agent_event(&raw)` | **手合** | `test-local-bubble-features.mjs` #5 | 上游每次改 `start_http_mcp_server` 的事件回调，把那行重新插回 |
+| 20 | `LOCAL-FORK:` 标记预算（合并时的重放清单）：总数 19，`agentCompanion.ts` ≤ 10、`main.ts` ≤ 4、`lib.rs` ≤ 4、`obsMain.ts` ≤ 2、`mcp.rs` ≤ 1、`obs.rs` ≤ 1 | 六个上游文件里的注释 | **手合**（超预算说明新逻辑该搬进我们自己的文件，不是继续往上堆） | `test-local-customizations.mjs` #7 | — |
+| 21 | 只用我们自己的样式：气泡的悬停/点击回执不新增上游选择器，全在 `local-overrides.css` | `src/local-overrides.css` | **ours** | #1、`test-local-bubble-features.mjs` #1 | — |
 
-**当前仍然重叠的上游热文件**（`git diff --stat 98aec89 -- .` ∩ 上游 v5.2.2 改过的文件）= 16 个：
+
+**当前仍然重叠的上游热文件**（`git diff --stat 98aec89 -- .` ∩ 上游 v5.2.2 改过的文件）= 17 个：
 
 - 机械文件 6 个（合并不需要动脑子）：`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`、`README.md`
-- Orca 桥功能接入点 10 个（上游没有这个功能，冲突都是「我们加几行」）：`src-tauri/src/lib.rs`、`src-tauri/src/mcp.rs`、`src-tauri/src/updater.rs`、`src/agentCompanion.ts`、`src/agentCompanionLabel.ts`、`src/main.ts`、`src/menuMain.ts`、`src/obsMain.ts`、`menu.html`、`scripts/test-agent-companion-label.mjs`
+- Orca 桥 / 本地气泡功能接入点 11 个（上游没有这些功能，冲突都是「我们加几行」）：`src-tauri/src/lib.rs`、`src-tauri/src/mcp.rs`、`src-tauri/src/obs.rs`、`src-tauri/src/updater.rs`、`src/agentCompanion.ts`、`src/agentCompanionLabel.ts`、`src/main.ts`、`src/menuMain.ts`、`src/obsMain.ts`、`menu.html`、`scripts/test-agent-companion-label.mjs`
+
+`src-tauri/src/obs.rs` 只多了一个 `has_clients()` 探针（3 行），给第 19 项的合帧用：OBS 关着时合帧模块直接早退，不为此付一次定时器。
+
+### 气泡五项功能（第 17–19 项）为什么不会挡猫
+
+- **鼠标归属**：窗口默认整块穿透，猫的点击/拖动靠 `lib.rs` 里的剪影判定。气泡改用「前端上报
+  气泡堆自己的矩形 → `local_bubble_hit::cursor_over(rx, ry)` 只回答那一个矩形」：穿透判定里
+  只多了一个 `||`，猫的剪影、键盘、尾巴、桌面的判定一行没动，气泡堆以外的像素照旧穿透。
+  矩形在隐藏时上报 `null`，不会留下一个吃桌面点击的幽灵框。
+- **样式归属**：`pet.css` 保持上游原样（`pointer-events: none` 在 `.agent-bubble-stack` 上），
+  我们只在 `local-overrides.css` 里给 `.agent-bubble` 自己加回 `pointer-events: auto`。
+- **点击去哪**：`term_<uuid>` 用 `orca terminal switch --terminal …` 真的切过去；聊天气泡的
+  key 是 `structured-agent-session-<uuid>:<uuid>`，Orca CLI 目前只能改名不能切换，所以先尽力
+  试一次同一条命令，失败就把气泡自己的标签复制到剪贴板（气泡上有一圈蓝环作为回执）。
+- **Linux**：X11 的穿透用的是静态剪影 input region（`linux_webview.rs`），本机（macOS）的
+  `cursor_over` 分支不参与，所以 Linux 上气泡仍不可点。要补就得改 input region 的 spec，
+  属于另一件事，没做。
 
 已经被挤出重叠名单的（这次抽离的成果）：`src/pet.css` 与 9 个 `locales/*.json`——它们现在与上游 **逐字节一致**。
 
@@ -114,7 +137,24 @@ node scripts/test-local-customizations.mjs
    （Orca 生产代码非注释行 ≤ 30 行，且不存在第二份 `parse_orca_agent_event`）；
 4. `locales/*.json` 里没有任何含 `orca` 的 key（值里提到 Orca 不管）；
 5. 版本号三段 semver，`package.json` / `tauri.conf.json` / `Cargo.toml` 三处一致；
-6. `orca-plugin/kurocat-bridge/orca-plugin.json` 存在且 `main` 指向的文件真实存在。
+6. `orca-plugin/kurocat-bridge/orca-plugin.json` 存在且 `main` 指向的文件真实存在；
+7. `LOCAL-FORK:` 标记数与预算（总数 19，逐文件见上表第 20 项）——涨出预算说明新逻辑没搬进
+   我们自己的文件，掉到 0 说明某个调用点被上游合并吃掉了；
+8. 五项气泡功能的家还在（`localBubblePolicy.ts` / `localBubbleUi.ts` / `local_*.rs`），并且
+   `agentCompanion.ts` 里没有重新长出 `phaseHint` / `withElapsed` / `foldWorkspaceGroups` /
+   `selectVisiblePills` / `createCoalescer` / `BUBBLE_PRIORITY` 的第二份实现。
 
 每一条都做过反向验证：把 9.5px 改回 11.5px、删掉 `mod orca;`、往 `zh-CN.json` 加回
-`copy_orca`，对应测试都会红。
+`copy_orca`、往 `main.ts` 多塞两个 `LOCAL-FORK:` 标记、把 `selectVisiblePills` 改名，
+对应测试都会红。
+
+行为本身由另一个脚本盯：
+
+```sh
+node scripts/test-local-bubble-features.mjs
+```
+
+它既跑纯函数（`localBubblePolicy.ts` / `localBubbleUi.ts` 直接 import），也用 `vite.ssrLoadModule`
+把 `AgentCompanionController` 真的渲染一遍（`document` 用最小 shim），所以「调用点被删掉」比
+「函数被删掉」更容易先被它发现。Rust 侧的两个新模块各有 `cargo test --lib` 的单测（命中框、
+会话 handle、合帧窗口）。
