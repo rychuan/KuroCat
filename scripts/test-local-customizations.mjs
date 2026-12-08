@@ -43,8 +43,8 @@ test('bubble sizing lives in src/local-overrides.css, not pet.css', () => {
   // The base rule is the first one; it carries the owner's sizing.
   assert.match(
     bubbleRules[0],
-    /font-size:\s*9\.5px/,
-    lost('local-overrides.css 的 .agent-bubble 字号不是 9.5px'),
+    /font-size:\s*8\.5px/,
+    lost('local-overrides.css 的 .agent-bubble 字号不是 8.5px'),
   );
   assert.match(
     bubbleRules[0],
@@ -99,9 +99,10 @@ test('pet.css keeps upstream styling and none of our bubble customization', () =
   // Our numbers may not sneak back in: a merge that keeps both copies is worse than
   // either one, because the winner then depends on rule order.
   for (const body of ruleBodies(pet, '.agent-bubble')) {
-    assert.ok(!/font-size:\s*9\.5px/.test(body), lost('pet.css 的 .agent-bubble 又出现了我们的 9.5px'));
-    assert.ok(!/padding:\s*2px 7px/.test(body), lost('pet.css 的 .agent-bubble 又出现了我们的 padding'));
-    assert.ok(!/line-height:\s*1\.2;/.test(body), lost('pet.css 的 .agent-bubble 又出现了我们的 line-height'));
+    assert.ok(!/font-size:\s*8\.5px/.test(body), lost('pet.css 的 .agent-bubble 又出现了我们的 8.5px'));
+    assert.ok(!/font-size:\s*9\.5px/.test(body), lost('pet.css 的 .agent-bubble 又出现了旧的 9.5px'));
+    assert.ok(!/padding:\s*2px 6px/.test(body), lost('pet.css 的 .agent-bubble 又出现了我们的 padding'));
+    assert.ok(!/line-height:\s*1\.18;/.test(body), lost('pet.css 的 .agent-bubble 又出现了我们的 line-height'));
   }
 });
 

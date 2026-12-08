@@ -14,7 +14,7 @@
  *   SMALLER and SHORTER bubble that never grows tall — a stack of four
  *   wrapped 11.5px pills stood ~180px high and covered the cat.
  *
- *   So locally: 9.5px text, tighter padding, tighter stack gap, and a single
+ *   So locally: 8.5px text, tighter padding, tighter stack gap, and a single
  *   nowrap line with an ellipsis at every breakpoint (including the <=340px
  *   and <=220px fallbacks upstream uses for wrapping). No line-clamp path
  *   may remain reachable.
@@ -33,9 +33,9 @@
 }
 
 .agent-bubble {
-  padding: 2px 7px;
-  font-size: 9.5px;
-  line-height: 1.2;
+  padding: 2px 6px;
+  font-size: 8.5px;
+  line-height: 1.18;
   white-space: nowrap;
 }
 
@@ -47,10 +47,10 @@
   }
 
   .agent-bubble {
-    padding: 2px 7px;
+    padding: 2px 6px;
     border-radius: 999px;
-    font-size: 9.5px;
-    line-height: 1.2;
+    font-size: 8.5px;
+    line-height: 1.18;
     white-space: nowrap;
     text-align: center;
   }
@@ -73,8 +73,8 @@
   .agent-bubble {
     padding: 2px 5px;
     border-radius: 999px;
-    font-size: 9px;
-    line-height: 1.18;
+    font-size: 8px;
+    line-height: 1.15;
     white-space: nowrap;
   }
 }
