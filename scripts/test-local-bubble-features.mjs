@@ -524,3 +524,41 @@ test('five agents in one workspace show as three pills and a count', () => {
   assert.ok(foldEl.dataset.jumpKey?.startsWith('term_pane_'), `fold pill has a handle: ${foldEl.dataset.jumpKey}`);
   controller.dispose();
 });
+
+// ---------------------------------------------------------------- 5. OBS gets one frame per burst
+
+test('the OBS source hears the last agent event of a burst, not all of them', () => {
+  const lib = read('src-tauri/src/lib.rs');
+  assert.match(lib, /^mod local_obs_gate;$/m, lost('lib.rs 里没有 mod local_obs_gate'));
+  assert.match(
+    lib,
+    /local_obs_gate::emit_agent_event\(&raw\)/,
+    lost('lib.rs 不再走合帧的 agentEvent 出口'),
+  );
+  // Nothing else may broadcast agentEvent straight to OBS any more: that is the frame storm.
+  const agentBroadcasts = [
+    ...lib.matchAll(/obs::broadcast_raw\(\s*"agentEvent"/g),
+  ];
+  assert.equal(
+    agentBroadcasts.length,
+    0,
+    lost('lib.rs 又直接向 OBS 广播 agentEvent（每事件一帧）'),
+  );
+
+  const gate = read('src-tauri/src/local_obs_gate.rs');
+  assert.match(gate, /AGENT_EVENT_WINDOW_MS: u64 = 100/, lost('合帧窗口不再是 100ms'));
+  assert.match(gate, /if !crate::obs::has_clients\(\)/, lost('OBS 关着时不再是零开销的早退'));
+  assert.match(gate, /broadcast_raw\("agentEvent"/, lost('合帧模块不再真正发送 agentEvent'));
+  assert.match(read('src-tauri/src/obs.rs'), /pub fn has_clients\(\)/, lost('obs.rs 没有 has_clients'));
+});
+
+test('the pet window still gets every event, unfiltered', () => {
+  // The coalescer is for OBS only: a dropped event there costs a repaint, a dropped event in the
+  // pet would cost a bubble.
+  const lib = read('src-tauri/src/lib.rs');
+  assert.match(
+    lib,
+    /agent_handle\.emit\("kuro-agent-event", &ev\);\s*\n\s*if let Ok\(raw\) = serde_json::to_string\(&ev\) \{\s*\n\s*\/\/ LOCAL-FORK/,
+    lost('kuro-agent-event 的直发被合帧吃掉了'),
+  );
+});

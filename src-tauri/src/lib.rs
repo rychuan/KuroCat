@@ -10,8 +10,9 @@ mod handover_stage;
 mod i18n;
 mod input_hook;
 mod linux_webview;
-// LOCAL-FORK: our own modules (bubble hit rect, Orca jump; the OBS gate joins them below).
+// LOCAL-FORK: our own modules (bubble hit rect, Orca jump, OBS agentEvent gate).
 mod local_bubble_hit;
+mod local_obs_gate;
 mod local_orca_jump;
 #[cfg(any(target_os = "macos", test))]
 mod mac_keycodes;
@@ -10995,7 +10996,8 @@ pub fn run() {
                 move |ev| {
                     let _ = agent_handle.emit("kuro-agent-event", &ev);
                     if let Ok(raw) = serde_json::to_string(&ev) {
-                        obs::broadcast_raw("agentEvent", &raw);
+                        // LOCAL-FORK: one OBS frame per 100 ms instead of one per event.
+                        local_obs_gate::emit_agent_event(&raw);
                     }
                 },
             );
