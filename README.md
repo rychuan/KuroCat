@@ -322,6 +322,26 @@ KuroCat 完全免费开源。小猫都会钓鱼了，作者还没钓到晚饭—
   <a href="https://buymeacoffee.com/qianyiaikurocat" target="_blank" rel="noopener"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="40" /></a>
 </p>
 
+<details>
+<summary>♪ <b>想蹲新皮肤、新功能与版本动态？</b> 关注抖音 <b>@谦一.KuroCat</b>（点击展开二维码）</summary>
+
+<br />
+
+<table>
+  <tr>
+    <td align="center" width="156">
+      <img src="docs/douyin-follow-qr.png" width="132" height="132" alt="抖音官方账号 @谦一.KuroCat 二维码" /><br />
+      <sub>抖音扫一扫关注</sub>
+    </td>
+    <td>
+      <strong>抖音扫一扫 · 关注 @谦一.KuroCat</strong> &nbsp;<code>抖音号 846359441</code><br />
+      新皮肤抢先看、版本更新预告、开发花絮与隐藏彩蛋都会第一时间发在抖音，您的每一次关注、点赞与收藏都是对我最大的鼓励！
+    </td>
+  </tr>
+</table>
+
+</details>
+
 ---
 
 ## 📈 实时增长曲线
