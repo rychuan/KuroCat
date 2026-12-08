@@ -32,6 +32,35 @@ Tests run on the machine, without Orca:
 orca plugin test ./orca-plugin/kurocat-bridge
 ```
 
+## Which agents earn a bubble
+
+Orca keeps every tab the person ever opened, and a coordinator can wake an agent in a workspace
+nobody is looking at, so "one bubble per agent" alone still fills the pet with work the person is
+not doing. The bridge therefore scopes bubbles to the workspace Orca reports as focused:
+
+| Situation | Bubble? |
+| --- | --- |
+| ordinary activity (`working`) in the focused workspace | yes |
+| ordinary activity in any other workspace | no |
+| `blocked` / `waiting` in any workspace (a person has to act) | yes |
+| `error` in any workspace | yes |
+| focused workspace not reported yet | yes (never hide real work on a guess) |
+
+Widen it to every workspace — the way a wall display would want — with a runtime request, no
+restart:
+
+```sh
+orca plugin dev request ./orca-plugin/kurocat-bridge setScope --data '{"mode":"all"}'
+orca plugin dev request ./orca-plugin/kurocat-bridge setScope --data '{"mode":"focused"}'
+```
+
+The answer names the workspace the bridge believes is focused, which is the quickest way to see
+why a given agent stayed quiet:
+
+```json
+{ "ok": true, "scope": "focused", "focusedWorkspace": "sockeye" }
+```
+
 ## When a pane goes away
 
 Orca dispatches no final state for a pane that closes, so a bubble could outlive its agent. Two

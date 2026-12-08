@@ -344,3 +344,78 @@ test('a terminal agent stays in its working phase for the whole of a long tool c
   await worker.deactivate()
   restore(calls)
 })
+
+test('only the focused workspace earns an ordinary bubble', async () => {
+  const calls = fakeKurocat()
+  const twoWorkspaces = {
+    workspaces: [
+      { ...workspaces.workspaces[0] },
+      {
+        id: 'identity:wt2:local:elsewhere',
+        kind: 'worktree' as const,
+        name: 'KuroCat › main',
+        path: '/Users/me/orca/workspaces/KuroCat/main',
+        branch: 'main',
+        project: 'KuroCat',
+        projectId: null,
+        hostId: 'local'
+      }
+    ],
+    truncated: false
+  }
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': twoWorkspaces } }) })
+
+  // Orca says which workspace the person is looking at.
+  await worker.emit('workspace.changed', {
+    context: {
+      workspaceId: 'identity:wt2:local:66917128',
+      branch: 'main',
+      displayName: 'KuroCat › sockeye',
+      terminals: []
+    }
+  } as never)
+
+  // A coordinator waking an agent in another workspace must not put a pill on the pet.
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId: 'term_background',
+    workspaceListId: 'identity:wt2:local:elsewhere'
+  }) as never)
+  assert.equal(calls.length, 0, 'background work stays off the pet')
+
+  // The focused workspace's own work does bubble.
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId: 'term_focused' }) as never)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].body.terminalId, 'term_focused')
+
+  // A blocked agent needs a person, so it bubbles from any workspace.
+  await worker.emit('agent.status.changed', statusPayload('blocked', {
+    terminalId: 'term_background',
+    workspaceListId: 'identity:wt2:local:elsewhere'
+  }) as never)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].body.state, 'blocked')
+
+  // `setScope all` widens it back to every workspace.
+  const widened = (await worker.request('setScope' as never, { mode: 'all' } as never)) as { ok: boolean }
+  assert.equal(widened.ok, true)
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId: 'term_background',
+    workspaceListId: 'identity:wt2:local:elsewhere'
+  }) as never)
+  assert.equal(calls.length, 3, 'scope all forwards background work')
+
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('before Orca names a focused workspace nothing is dropped', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+
+  // Silence before `workspace.changed` would hide real work, so everything goes through.
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId: 'term_early' }) as never)
+  assert.equal(calls.length, 1)
+
+  await worker.deactivate()
+  restore(calls)
+})

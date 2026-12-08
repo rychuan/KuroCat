@@ -131,6 +131,8 @@ orca plugin dev load ./orca-plugin/kurocat-bridge --approve ap1-…
 
 **不会出现双气泡**：Orca 启动的 Agent 会带上 `ORCA_PANE_KEY`（终端型）或 `ORCA_STRUCTURED_SESSION` / `ORCA_AGENT_SESSION_ID`（chat 型），KuroCat 自己的 `--hook` CLI 与 `--mcp` 入口检测到这些标记就静默让位，状态统一由 Orca 桥上报；在 Orca 之外照常走 Hooks。
 
+**气泡只跟你看的那个工作区走**：Orca 里开过的标签会一直留着，协调者（coordinator）还会唤醒别的 workspace 里的 Agent，所以「一 agent 一泡」仍然会让岛上堆满你并没在做的活。桥默认只让 **Orca 当前聚焦 workspace** 的普通活动上岛；`blocked` / `waiting` / `error` 无论来自哪个 workspace 都会上岛（需要人处置，不能藏）。想改成全量显示：`orca plugin dev request <插件目录> setScope --data '{"mode":"all"}'`。
+
 **关掉 pane 气泡不会赖着**：Orca 不会为关闭的 pane 派发任何结束状态，所以桥会在 `workspace.changed` / `workspace.removed` 时用 Orca 自己的 `agents.list` 对账，把已经消失的 Agent 单独撤销掉；对账不到的情况由超时兜底 —— Orca 的 `working` 气泡静默 60 秒即过期（Orca 按每一步工具调用重发状态，干活中的气泡会持续续期），`waiting` 这类需要人处置的状态仍保留 180 秒。细节见 [`orca-plugin/kurocat-bridge/README.md`](orca-plugin/kurocat-bridge/README.md)。
 
 ### 📸 一张照片 + 一个指令，让你家毛孩子上桌打字

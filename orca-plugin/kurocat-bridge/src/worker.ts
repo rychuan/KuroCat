@@ -89,6 +89,31 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
   const tracked = new Map<string, Tracked>()
 
+  /**
+   * The workspace the person is looking at, and how strictly that narrows the pet.
+   *
+   * `focused` (default): ordinary activity only bubbles for the focused workspace.
+   * `all`: every workspace bubbles, the way a wall display would want.
+   */
+  let focusedWorkspace: string | undefined
+  let scope: 'focused' | 'all' = 'focused'
+
+  /** Whether one status event deserves a bubble under the current scope. */
+  const shouldForward = (
+    payload: { state?: string },
+    workspace: string | undefined
+  ): boolean => {
+    const state = String(payload.state ?? '').toLowerCase()
+    // A person has to act, or something broke: that earns a bubble from any workspace.
+    if (state === 'blocked' || state === 'waiting' || state === 'error' || state === 'failed') {
+      return true
+    }
+    if (scope === 'all') return true
+    // Before Orca has told us what is focused, staying silent would hide real work.
+    if (!focusedWorkspace) return true
+    return Boolean(workspace) && workspace === focusedWorkspace
+  }
+
   orca.events.on('agent.status.changed', async (payload) => {
     const key = sessionKeyOf(payload)
     if (!key) return
@@ -98,6 +123,15 @@ export default function activate(orca: OrcaWorkerApi): void {
       agent: bridge.detailOf(key).agent
     })
     if (!event) return
+    // One bubble per agent is only half the job: Orca keeps every tab the person ever opened
+    // alive, and a coordinator wakes agents in workspaces nobody is looking at, so a stack of
+    // pills appears for work the person is not doing. Only the focused workspace's ordinary
+    // activity earns a bubble; anything that needs a person (`blocked`, `waiting`) or reports a
+    // failure always does, whichever workspace it came from. `setScope` widens this at runtime.
+    if (!shouldForward(payload, workspace)) {
+      orca.log(`KuroCat skipped ${payload.state} for ${workspace ?? 'an unfocused workspace'}`)
+      return
+    }
     tracked.set(key, {
       paneKey: payload.paneKey,
       terminalId: payload.terminalId?.trim() || undefined,
@@ -165,6 +199,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.events.on('workspace.changed', async (payload) => {
     const context = payload?.context
     if (!context?.workspaceId) return
+    focusedWorkspace = context.displayName?.trim() || focusedWorkspace
     await reconcileWorkspace(context.workspaceId, context.terminals ?? [], context.displayName)
   })
 
@@ -212,6 +247,17 @@ export default function activate(orca: OrcaWorkerApi): void {
   // `KUROCAT_URL` / `KUROCAT_PORT` need a restart of the Orca host process, so the same override
   // is also reachable at runtime:
   //   orca plugin dev request <dir> setEndpoint --data '{"url":"http://127.0.0.1:27520"}'
+  orca.panels.handle('setScope', (input) => {
+    const raw = input as { mode?: unknown } | null | undefined
+    const mode = typeof raw?.mode === 'string' ? raw.mode.trim().toLowerCase() : ''
+    if (mode !== 'focused' && mode !== 'all') {
+      return { ok: false, error: 'expected {"mode": "focused" | "all"}', scope }
+    }
+    scope = mode
+    orca.log(`KuroCat Bridge scope is now ${scope} (focused workspace: ${focusedWorkspace ?? 'not reported yet'})`)
+    return { ok: true, scope, focusedWorkspace: focusedWorkspace ?? null }
+  })
+
   orca.panels.handle('setEndpoint', (input) => {
     const raw = input as { url?: unknown; endpoint?: unknown } | null | undefined
     const url = typeof raw?.url === 'string' ? raw.url : typeof raw?.endpoint === 'string' ? raw.endpoint : ''
