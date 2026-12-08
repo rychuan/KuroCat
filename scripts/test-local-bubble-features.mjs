@@ -13,11 +13,20 @@
  */
 
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { after, test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
 
+import {
+  PHASE_CLOCK_MAX_GAP_MS,
+  PHASE_CLOCK_MAX_SESSIONS,
+  PhaseClock,
+  bubbleText,
+  hasRunningStatus,
+  wantsElapsedLabel,
+} from '../src/localBubblePolicy.ts';
 import {
   bubbleTooltipText,
   jumpTargetOf,
@@ -27,6 +36,120 @@ import {
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
 const lost = (what) => `本地气泡定制丢了：${what}`;
+
+/*
+ * `AgentCompanionController` touches the DOM only through `document.createElement` and the bubble
+ * host, so a small shim drives the real render path under Node (same arrangement as
+ * `scripts/test-orca-bubble-priority.mjs`). Proving the call site renders is worth more than
+ * proving the pure rule in isolation: a merge that drops the call site leaves the rule intact.
+ */
+class FakeEl {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.dataset = {};
+    this.title = '';
+    this.textContent = '';
+    this._classes = new Set();
+    this.classList = {
+      add: (...names) => names.forEach((n) => this._classes.add(n)),
+      remove: (...names) => names.forEach((n) => this._classes.delete(n)),
+      contains: (name) => this._classes.has(name),
+    };
+  }
+  get className() {
+    return [...this._classes].join(' ');
+  }
+  set className(value) {
+    this._classes = new Set(String(value).split(/\s+/).filter(Boolean));
+  }
+  appendChild(child) {
+    if (child.parentNode) {
+      child.parentNode.children = child.parentNode.children.filter((c) => c !== child);
+    }
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+  append(...nodes) {
+    for (const node of nodes) this.appendChild(node);
+  }
+  remove() {
+    if (this.parentNode) {
+      this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+    }
+    this.parentNode = null;
+  }
+  _walk(out = []) {
+    for (const child of this.children) {
+      out.push(child);
+      child._walk(out);
+    }
+    return out;
+  }
+  querySelectorAll(selector) {
+    const cls = selector.replace(/^\./, '');
+    return this._walk().filter((el) => el._classes.has(cls));
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+}
+
+const nativeSetTimeout = globalThis.setTimeout;
+globalThis.window = {
+  setTimeout: (fn, ms) => {
+    const handle = nativeSetTimeout(fn, ms);
+    handle.unref?.();
+    return handle;
+  },
+  clearTimeout: (handle) => globalThis.clearTimeout(handle),
+};
+globalThis.document = { createElement: (tag) => new FakeEl(tag) };
+
+const vite = await createServer({
+  configFile: false,
+  optimizeDeps: { noDiscovery: true, include: [] },
+  server: { middlewareMode: true, ws: false },
+});
+after(() => vite.close());
+const { AgentCompanionController } = await vite.ssrLoadModule('/src/agentCompanion.ts');
+
+function makeController() {
+  const host = new FakeEl('div');
+  host.classList.add('agent-bubble-host');
+  const controller = new AgentCompanionController({
+    bubbleEl: host,
+    getTarget: () => null,
+    is3DTarget: () => false,
+    allowSound: () => false,
+    isTypingBlocked: () => false,
+    onLayoutChange: () => {},
+  });
+  return { host, controller };
+}
+
+function send(controller, key, status, extra = {}) {
+  controller.handleEvent({
+    kind: 'status',
+    status,
+    session: key,
+    source: 'Orca · sockeye',
+    autoType: false,
+    ttlMs: 180_000,
+    ts: Date.now(),
+    ...extra,
+  });
+  controller.flushBubbleRender();
+}
+
+/** Visible pill texts, in on-screen order. */
+function visible(host) {
+  return host.children
+    .filter((el) => !el.classList.contains('leaving'))
+    .map((el) => el.querySelector('.agent-bubble-text')?.textContent ?? '');
+}
 
 // ---------------------------------------------------------------- 1. hover + click
 
@@ -110,4 +233,97 @@ test('the pill, not the stack, takes the mouse back from click-through', () => {
   const companion = read('src/agentCompanion.ts');
   assert.match(companion, /el\.dataset\.jumpKey = g\.sessionKey/, lost('气泡不再带跳转用的会话 key'));
   assert.match(companion, /el\.title = tip/, lost('气泡不再设置悬停全文（title）'));
+});
+
+// ---------------------------------------------------------------- 2. how long this turn has run
+
+test('only a busy turn says how long it has been running', () => {
+  // `done`/`error` are moments, and a pinned `waiting` already asks for a person: an age there
+  // reads as nagging instead of information.
+  assert.equal(wantsElapsedLabel('working'), true);
+  assert.equal(wantsElapsedLabel('thinking'), true);
+  assert.equal(wantsElapsedLabel('done'), false);
+  assert.equal(wantsElapsedLabel('error'), false);
+  assert.equal(wantsElapsedLabel('waiting'), false);
+  assert.equal(wantsElapsedLabel('blocked'), false);
+  assert.equal(wantsElapsedLabel('idle'), false);
+  assert.equal(wantsElapsedLabel(''), false);
+  assert.equal(wantsElapsedLabel(undefined), false);
+  assert.equal(hasRunningStatus([{ status: 'done' }, { status: 'working' }]), true);
+  assert.equal(hasRunningStatus([{ status: 'done' }]), false);
+  assert.equal(hasRunningStatus([]), false);
+});
+
+test('the age is appended to a long turn and to nothing else', () => {
+  const started = 1_000_000;
+  assert.equal(bubbleText('Bash 中…', 'working', started, started + 125_000), 'Bash 中… · 2m');
+  assert.equal(bubbleText('Bash 中…', 'working', started, started + 45_000), 'Bash 中…');
+  assert.equal(bubbleText('任务完成！', 'done', started, started + 125_000), '任务完成！');
+  assert.equal(bubbleText('任务出错了', 'error', started, started + 125_000), '任务出错了');
+  assert.equal(bubbleText('等你确认操作', 'waiting', started, started + 600_000), '等你确认操作');
+  assert.equal(bubbleText('Bash 中…', 'working', 0, started), 'Bash 中…', 'no clock, no age');
+});
+
+test('the clock times the turn, not the event that just arrived', () => {
+  const clock = new PhaseClock();
+  const t0 = 5_000_000;
+  assert.equal(clock.enter('term_a', 'working', t0), t0);
+  // Orca re-reports `working` about once a second; each report must not restart the age.
+  assert.equal(clock.enter('term_a', 'working', t0 + 1_000), t0);
+  assert.equal(clock.startedAt('term_a'), t0);
+  // A real transition starts a new clock.
+  assert.equal(clock.enter('term_a', 'thinking', t0 + 2_000), t0 + 2_000);
+  assert.equal(clock.startedAt('term_a'), t0 + 2_000);
+  // Silence longer than the gap means this is a different turn, not a long one.
+  assert.equal(
+    clock.enter('term_a', 'thinking', t0 + 2_000 + PHASE_CLOCK_MAX_GAP_MS + 1),
+    t0 + 2_000 + PHASE_CLOCK_MAX_GAP_MS + 1,
+  );
+  assert.equal(clock.startedAt('term_nothing'), 0, 'an untracked session has no start');
+  // The map stays bounded on a machine that has seen a lot of agents.
+  for (let i = 0; i < PHASE_CLOCK_MAX_SESSIONS + 20; i++) clock.enter(`pane-${i}`, 'working', t0);
+  assert.ok(
+    clock.tracked <= PHASE_CLOCK_MAX_SESSIONS,
+    `the clock must stay bounded, tracked ${clock.tracked}`,
+  );
+});
+
+test('a two-minute turn shows its age on the pill', () => {
+  const realNow = Date.now;
+  let fake = 1_700_000_000_000;
+  Date.now = () => fake;
+  try {
+    const { host, controller } = makeController();
+    send(controller, 'term_long', 'working', { text: 'Bash 中…' });
+    assert.ok(
+      visible(host)[0].includes('Bash 中…'),
+      `the pill renders the tool line: ${JSON.stringify(visible(host))}`,
+    );
+    assert.ok(!visible(host)[0].includes('· 2m'), 'no age under a minute');
+    fake += 125_000;
+    // A re-report of the same state keeps the clock, and the age shows up in the pill text.
+    send(controller, 'term_long', 'working', { text: 'Bash 中…' });
+    assert.ok(
+      visible(host)[0].includes('· 2m'),
+      `the finished tool line carries the age: ${JSON.stringify(visible(host))}`,
+    );
+    // A finished turn is a snapshot, so its age goes away.
+    send(controller, 'term_long', 'done', { text: '任务完成！' });
+    assert.match(visible(host)[0], /任务完成！$/, `no age on done: ${visible(host)[0]}`);
+    controller.dispose();
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('the age refresh lives in the policy module, not in the render loop', () => {
+  const companion = read('src/agentCompanion.ts');
+  assert.match(companion, /this\.phaseClock\.enter\(key, status, Date\.now\(\)\)/, lost('不再记录状态开始时间'));
+  assert.match(companion, /bubbleText\(g\.text, g\.tone, g\.startedAt, Date\.now\(\)\)/, lost('气泡不再显示耗时'));
+  assert.match(companion, /createPhaseTicker\(/, lost('每秒刷新耗时的 ticker 不见了'));
+  assert.match(
+    companion,
+    /hasRunningStatus\(this\.bubbles\.values\(\)\)/,
+    lost('ticker 不再只在有长任务时才刷新'),
+  );
 });

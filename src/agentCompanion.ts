@@ -1,6 +1,6 @@
 import { catAudio } from './audio';
 // LOCAL-FORK: our own bubble policy and DOM helpers (see LOCAL_FORK.md).
-import { advanceGuardTs, bubbleTtlMs, createCoalescer, shouldDropOutOfOrder } from './localBubblePolicy'
+import { advanceGuardTs, bubbleText, bubbleTtlMs, createCoalescer, createPhaseTicker, hasRunningStatus, PhaseClock, shouldDropOutOfOrder } from './localBubblePolicy'
 import { bubbleTooltipText } from './localBubbleUi'
 import { formatAgentUsageMeta, resolveDisplayLabel } from './agentCompanionLabel';
 import { t } from './i18n';
@@ -369,6 +369,7 @@ export class AgentCompanionController {
     // Orca stamps `receivedAt` while the bridge stamps its own clock, so two producers are never
     // perfectly ordered. Only a genuinely stale arrival is dropped; the rule lives in
     // localBubblePolicy.ts so an upstream rewrite of this file keeps it to one line.
+    // LOCAL-FORK: drop only a genuinely stale arrival (see shouldDropOutOfOrder).
     if (shouldDropOutOfOrder(evTs, guard.lastTs)) {
       return;
     }
@@ -796,6 +797,7 @@ export class AgentCompanionController {
       window.clearTimeout(entry.ttlTimer);
       entry.ttlTimer = null;
     }
+    // LOCAL-FORK: a pinned pill (an agent that needs a person) never expires.
     const ttl = bubbleTtlMs(entry.status, ms);
     entry.ttlTimer = window.setTimeout(() => {
       entry.ttlTimer = null;
@@ -809,12 +811,25 @@ export class AgentCompanionController {
   private renderPending = false;
 
   /** One render per animation frame: several agents can land events in the same frame. */
+  // LOCAL-FORK: one render per frame, plus a once-a-second beat while a pill is worth an age label.
   private readonly renderCoalescer = createCoalescer(() => {
     const animate = this.pendingRenderAnimate;
     this.pendingRenderAnimate = false;
     this.renderPending = false;
     this.renderGroupedBubbles(animate);
   });
+
+  /** When each session entered the state it is in now, for the `2m` age on a long turn. */
+  private readonly phaseClock = new PhaseClock();
+
+  /**
+   * A once-a-second beat that only redraws while some pill would show an age: an age label has to
+   * advance without a repaint per event, and an idle pet must not tick at all.
+   */
+  private readonly phaseTicker = createPhaseTicker(
+    () => hasRunningStatus(this.bubbles.values()),
+    () => this.scheduleRender(false),
+  );
 
   private scheduleRender(animate: boolean): void {
     this.pendingRenderAnimate = this.pendingRenderAnimate || animate;
@@ -853,6 +868,8 @@ export class AgentCompanionController {
         seq: number;
         /** The session a click on this pill should raise (see localBubbleUi.ts). */
         sessionKey: string;
+        /** When the state behind this pill began, for the age label. */
+        startedAt: number;
       }
     >();
     for (const b of this.bubbles.values()) {
@@ -875,7 +892,9 @@ export class AgentCompanionController {
           count: 1,
           priority,
           seq: b.seq,
+          // LOCAL-FORK: the session to raise on click, and when its current state began.
           sessionKey: b.key,
+          startedAt: this.phaseClock.startedAt(b.key),
         });
       }
     }
@@ -967,9 +986,13 @@ export class AgentCompanionController {
                   ? '❌'
                   : '🐾';
       const hasLabel = Boolean(g.label && g.label !== 'AI' && g.label !== 'MCP');
+      // LOCAL-FORK: the age of a long turn on the text, and the tooltip + jump handle stamped
+      // below — those live in localBubblePolicy.ts / localBubbleUi.ts. The group key above stays
+      // untouched, so `2m` advancing never re-groups the pills.
+      const shownText = bubbleText(g.text, g.tone, g.startedAt, Date.now());
       const formatted = hasLabel
-        ? `${icon} ${g.label}${g.count > 1 ? ` ×${g.count}` : ''} · ${g.text}`
-        : `${icon} ${g.count > 1 ? `×${g.count} ` : ''}${g.text}`;
+        ? `${icon} ${g.label}${g.count > 1 ? ` ×${g.count}` : ''} · ${shownText}`
+        : `${icon} ${g.count > 1 ? `×${g.count} ` : ''}${shownText}`;
 
       if (el.dataset.tone !== g.tone) {
         el.dataset.tone = g.tone;
@@ -980,11 +1003,10 @@ export class AgentCompanionController {
         textEl.textContent = formatted;
         contentChanged = true;
       }
-      // LOCAL-FORK: the pill is one clipped line — the tooltip carries all of it, and the click
-      // needs the session handle this pill belongs to (localBubbleUi.ts).
+      // The tooltip is where a clipped pill can be read in full; the jump handle is what a click uses.
       const tip = bubbleTooltipText({
         label: g.label,
-        text: g.text,
+        text: shownText,
         meta: g.meta,
         count: g.count,
       });
@@ -1100,6 +1122,8 @@ export class AgentCompanionController {
       entry.autoType = autoType;
     }
 
+    // LOCAL-FORK: remember when this session entered this state, so a long turn can say `2m`.
+    this.phaseClock.enter(key, status, Date.now());
     this.armTtl(entry, ttlMs);
     this.scheduleRender(false);
   }

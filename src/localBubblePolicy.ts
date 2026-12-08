@@ -151,3 +151,119 @@ export function createCoalescer(flush: () => void): { schedule: () => void; canc
     }
   }
 }
+
+/**
+ * Does a pill in this state earn an age label (`2m`)?
+ *
+ * Only the two states where an agent is actually busy: `done`/`error` are snapshots of a moment,
+ * and a `waiting`/`blocked` pill is pinned for a person to act on, so "how long" there reads as
+ * nagging instead of information. Takes a status or a tone — they are the same words.
+ */
+export function wantsElapsedLabel(phase: string | undefined | null): boolean {
+  const s = String(phase ?? '').toLowerCase()
+  return s === 'working' || s === 'thinking'
+}
+
+/** Any session in the set that would show an age label right now? */
+export function hasRunningStatus(entries: Iterable<{ status?: string | null }>): boolean {
+  for (const entry of entries) {
+    if (wantsElapsedLabel(entry.status)) return true
+  }
+  return false
+}
+
+/** The pill text, with its age appended while the turn is long enough to say so. */
+export function bubbleText(
+  text: string,
+  phase: string | undefined | null,
+  startedAt: number,
+  now: number
+): string {
+  if (!wantsElapsedLabel(phase)) return text
+  return withElapsed(text, startedAt, now)
+}
+
+/**
+ * A session that has been silent this long is not "still in the same state": its next event starts
+ * a new turn. Orca re-reports a live agent about once a second, so five minutes of silence means
+ * the pill went away in between and a fresh `working` must not inherit the old age.
+ */
+export const PHASE_CLOCK_MAX_GAP_MS = 5 * 60_000
+
+/** How many sessions the clock remembers before it drops the oldest. */
+export const PHASE_CLOCK_MAX_SESSIONS = 64
+
+/**
+ * When each session first entered the state it is in now.
+ *
+ * The age on a pill has to be the age of the *turn*, not of the latest event: Orca re-reports
+ * `working` about once a second, so timing from the last event would always show `0s`.
+ */
+export class PhaseClock {
+  private readonly phases = new Map<
+    string,
+    { phase: string; startedAt: number; lastSeen: number }
+  >()
+
+  /** Records one event and answers "when did this state begin?". */
+  public enter(key: string, phase: string, now: number): number {
+    const prev = this.phases.get(key)
+    if (
+      prev &&
+      prev.phase === phase &&
+      now >= prev.lastSeen &&
+      now - prev.lastSeen <= PHASE_CLOCK_MAX_GAP_MS
+    ) {
+      prev.lastSeen = now
+      return prev.startedAt
+    }
+    if (!prev && this.phases.size >= PHASE_CLOCK_MAX_SESSIONS) {
+      const oldest = this.phases.keys().next().value
+      if (oldest !== undefined) this.phases.delete(oldest)
+    }
+    this.phases.set(key, { phase, startedAt: now, lastSeen: now })
+    return now
+  }
+
+  /** Start of this session's current state, or `0` when it is not tracked. */
+  public startedAt(key: string): number {
+    return this.phases.get(key)?.startedAt ?? 0
+  }
+
+  public get tracked(): number {
+    return this.phases.size
+  }
+}
+
+/**
+ * Re-renders once a second while something on screen actually needs it.
+ *
+ * A timer per event would repaint the stack constantly; a timer that fires regardless would do
+ * that on an idle machine too. This one wakes up on a slow beat, asks the caller whether anything
+ * is worth refreshing, and only then lets the caller's diff-render run.
+ */
+export function createPhaseTicker(
+  isWanted: () => boolean,
+  onTick: () => void,
+  intervalMs = 1_000
+): { stop: () => void } {
+  let handle: ReturnType<typeof setTimeout> | null = null
+  const arm = (): void => {
+    handle = setTimeout(() => {
+      handle = null
+      try {
+        if (isWanted()) onTick()
+      } finally {
+        arm()
+      }
+    }, Math.max(100, Math.round(intervalMs)))
+    ;(handle as unknown as { unref?: () => void }).unref?.()
+  }
+  arm()
+  return {
+    stop(): void {
+      if (handle !== null) clearTimeout(handle)
+      handle = null
+    },
+  }
+}
