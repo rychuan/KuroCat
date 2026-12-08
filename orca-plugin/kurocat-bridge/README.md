@@ -43,8 +43,9 @@ things keep that honest:
   judged by the workspace it was attributed to, so one workspace's list can never clear another
   workspace's agent.
 - A `working` bubble expires after 60s of silence, and Orca re-reports every step, so a live
-  agent keeps renewing it. `waiting`/`blocked` keeps the longer 180s: a person has to come back
-  to it.
+  agent keeps renewing it (`thinking` bubbles share that lifetime; a pet that is really thinking
+  still hears from Orca once a second). `waiting`/`blocked` keeps the longer 180s: a person has
+  to come back to it.
 
 ## Where events go
 
@@ -83,7 +84,8 @@ in one place (`src-tauri/src/mcp.rs`, `orca_state_to_status`):
 
 | Orca | KuroCat |
 | --- | --- |
-| `working` | `working` |
+| `working` + `phase: "working"` | `working` (typing) |
+| `working` + `phase: "thinking"` | `thinking` (chin rest) |
 | `blocked` | `waiting` (needs a person) |
 | `waiting` | `waiting` |
 | `done` + `mainAgent.outcome: "success"` | `done` |
@@ -105,6 +107,7 @@ Example body (trimmed):
   "workspace": "KuroCat › sockeye",
   "surface": "terminal",
   "state": "working",
+  "phase": "working",
   "outcome": "success",
   "tool": "Edit",
   "ts": 1796575658974
@@ -114,3 +117,40 @@ Example body (trimmed):
 One bubble per agent: a terminal agent is keyed by its `terminalId`, a chat tab by its
 `paneKey`. Orca re-reports an unchanged state roughly once a second, so the bridge only posts
 a state the pet has not already seen, and tool chatter is limited to one update per 400 ms.
+
+## The `phase` field: thinking vs. working
+
+Orca reports one `working` state for two very different things: the model pondering its next
+step (the pet rests its chin) and the agent actually executing (the pet types). KuroCat 5.2.2
+splits them into `thinking` and `working`, and the bridge — not KuroCat — decides which one a
+`working` event means, because only the plugin sees tool hooks and per-second status events
+interleaved for the same session.
+
+Contract: every event whose `state` is `working` also carries
+`"phase": "thinking" | "working"`. Other states (`waiting`, `blocked`, `done`, `idle`) carry
+no `phase`. The rules, in order:
+
+1. **A tool call is in flight** (`agent.tool.before` seen, no matching `agent.tool.after`) →
+   `working`. A `sleep 20` keeps the typing pose instead of flickering back to chin-resting on
+   the next bare status event.
+2. **No tool in flight and the pane is a terminal** (`terminalId` present) → `thinking`: Orca
+   fires tool hooks for terminal panes, so the absence of a tool really means the model is
+   between steps.
+3. **No tool in flight and it is a chat tab** (pi / hermes, no `terminalId`) → `thinking` for
+   the first **3 s** of a `working` stretch, `working` after that. Chat tabs get no tool hooks at
+   all, so without this rule a chat turn would look like endless thinking and never type.
+
+Constants (`src/kurocat.ts`):
+
+| Constant | Value | Why |
+| --- | --- | --- |
+| `CHAT_TYPING_GRACE_MS` | `3000` | Time for the prompt to be accepted and the first tokens to arrive; a chat that is still silent after it is producing output. |
+| `TOOL_INFLIGHT_MAX_MS` | `600000` | A lost `agent.tool.after` (crashed pane, Orca restart) must not pin a bubble to `working` forever. 10 min is far beyond any sane tool call. |
+| `MAX_INFLIGHT_TOOLS` | `8` | Parallel tool calls are normal; more unanswered calls than this means `after` is not coming. |
+
+A `thinking` bubble shares `working`'s 60 s lifetime on the KuroCat side: Orca re-reports a
+live agent about once a second, so 60 s of silence means the agent is gone, not thinking.
+
+KuroCat treats `phase` as the source of truth when it is present and valid, and otherwise falls
+back to its own heuristic (a `working` step that names a tool is executing, a bare one is
+thinking). So a hand-rolled `curl` posting a raw Orca payload, or an older bridge, still works.

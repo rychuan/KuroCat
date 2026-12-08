@@ -17,6 +17,7 @@ import {
   buildToolEvent,
   resolveEndpoint,
   sessionKeyOf,
+  toolCallIdOf,
   type OrcaAgentState,
   type OrcaStatusPayload,
   type OrcaToolPayload
@@ -179,9 +180,17 @@ export default function activate(orca: OrcaWorkerApi): void {
   // Observe-only for Orca (it does not wait on these); a thrown error or a slow answer would
   // also be ignored, but the send is fire-and-forget regardless so an agent never stalls on
   // a desktop pet that is not running.
+  //
+  // The tool call is booked before the event is built: only the plugin sees `before`/`after`
+  // against Orca's per-second status events, so this is what lets a bare `working` mean "still
+  // executing" while a long command runs and "thinking" once it is done (see `phaseOf`).
   const onTool = (kind: 'before' | 'after', payload: OrcaToolPayload): void => {
-    if (!payload?.terminalId) return
     const key = sessionKeyOf(payload)
+    if (!key) return
+    if (kind === 'before') bridge.noteToolStart(key, toolCallIdOf(payload))
+    else bridge.noteToolEnd(key, toolCallIdOf(payload))
+    // Tool hooks only fire for terminal agents; a chat tab has nothing to add here.
+    if (!payload?.terminalId) return
     const state: OrcaAgentState | undefined = bridge.stateOf(key)
     const detail = bridge.detailOf(key)
     const event = buildToolEvent(payload, kind, {

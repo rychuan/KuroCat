@@ -18,6 +18,23 @@ const FAILURE_LOG_INTERVAL_MS = 30_000
 /** Tool-level updates are chatter; the pet only needs a hint that the agent is busy. */
 const TOOL_MIN_GAP_MS = 400
 const MAX_TRACKED_SESSIONS = 200
+/**
+ * How long a chat turn counts as "still thinking" before it starts typing.
+ *
+ * Orca's tool hooks only fire for terminal agents, so a chat tab (pi / hermes) never reports a
+ * tool name and would otherwise look like it is thinking for its entire turn — the pet would rest
+ * its chin and never type. A real chat turn spends its first seconds thinking (prompt in, first
+ * token out) and then types, which is exactly this long.
+ */
+export const CHAT_TYPING_GRACE_MS = 3_000
+/**
+ * A tool whose `agent.tool.after` never arrived (a crashed pane, an Orca restart) must not pin a
+ * session to `working` forever. Ten minutes is far longer than any sane tool call and short
+ * enough that a stuck session recovers on its own.
+ */
+export const TOOL_INFLIGHT_MAX_MS = 600_000
+/** At most this many unanswered tool calls are remembered per session (parallel tool calls). */
+const MAX_INFLIGHT_TOOLS = 8
 
 /** A request deadline that does not hold the process open once the answer is in. */
 function requestSignal(ms: number): AbortSignal {
@@ -79,9 +96,22 @@ export interface KurocatEvent {
   state: OrcaAgentState | 'idle'
   outcome?: string
   tool?: string
+  /**
+   * Present on `working` events only, and always decided here rather than by KuroCat: only the
+   * bridge sees the order of tool hooks against the roughly once-a-second status events. Absent
+   * on `idle`/`waiting`/`done`. KuroCat falls back to its own tool-name heuristic without it.
+   */
+  phase?: AgentPhase
   text?: string
   ts: number
 }
+
+/**
+ * The half of `working` Orca itself does not distinguish: `thinking` is the chin-rest pose (no
+ * typing hands), `working` is the typing animation. KuroCat picks its status from this when it is
+ * present, so a chat turn that is really typing does not spend its whole life looking pensive.
+ */
+export type AgentPhase = 'thinking' | 'working'
 
 export type SendOutcome = 'sent' | 'duplicate' | 'backoff' | 'throttled' | 'failed'
 
@@ -115,6 +145,15 @@ export function resolveEndpoint(env: Record<string, string | undefined> = {}): s
 /** One bubble per agent: a terminal is keyed by its id, a chat tab by its pane key. */
 export function sessionKeyOf(event: { terminalId?: string; paneKey?: string }): string {
   return event.terminalId?.trim() || event.paneKey?.trim() || ''
+}
+
+/**
+ * Identity of one tool call, so `before` and `after` can be paired. Orca always sends a `callId`;
+ * the tool name is the fallback for a host that does not, and a constant ultimate fallback keeps
+ * an unpaired call from being silently dropped.
+ */
+export function toolCallIdOf(event: { callId?: string; tool?: string }): string {
+  return event.callId?.trim() || `tool:${event.tool?.trim() || 'unknown'}`
 }
 
 /** A chat tab has no terminal: Orca keeps it in a structured session pane. */
@@ -218,6 +257,10 @@ export class KurocatBridge {
   /** sessionKey -> title / workspace / agent, so tool events can reuse the status event's. */
   private readonly remembered = new Map<string, { title?: string; workspace?: string; agent?: string }>()
   private readonly lastToolAt = new Map<string, number>()
+  /** sessionKey -> callId -> start time of a tool call that is still running (no `after` yet). */
+  private readonly inflightTools = new Map<string, Map<string, number>>()
+  /** sessionKey -> when it rose into `working` from some other state, for the chat typing grace. */
+  private readonly workingSince = new Map<string, number>()
   private nextAttemptAt = 0
   private failures = 0
   private lastFailureLogAt = 0
@@ -239,6 +282,65 @@ export class KurocatBridge {
 
   public detailOf(key: string): { title?: string; workspace?: string; agent?: string } {
     return this.remembered.get(key) ?? {}
+  }
+
+  /**
+   * Records tool calls so a status event knows whether work is actually in flight.
+   *
+   * Orca re-reports `working` about once a second with no tool name; without this the bridge could
+   * not tell "a long command is still running" from "the model is thinking" and a `sleep 20`
+   * would flicker back to the chin-rest pose.
+   */
+  public noteToolStart(key: string, callId: string, now: number = this.now()): void {
+    if (!key) return
+    const calls = this.inflightTools.get(key) ?? new Map<string, number>()
+    calls.set(callId, now)
+    // Parallel tool calls are normal; more than a handful unanswered means `after` is not coming.
+    while (calls.size > MAX_INFLIGHT_TOOLS) {
+      const oldest = calls.keys().next().value as string | undefined
+      if (oldest === undefined) break
+      calls.delete(oldest)
+    }
+    this.inflightTools.set(key, calls)
+  }
+
+  public noteToolEnd(key: string, callId: string): void {
+    const calls = this.inflightTools.get(key)
+    if (!calls) return
+    calls.delete(callId)
+    if (calls.size === 0) this.inflightTools.delete(key)
+  }
+
+  /** Is a tool call still running for this session? Expired calls are forgotten, not trusted. */
+  private runningTool(key: string, now: number): boolean {
+    const calls = this.inflightTools.get(key)
+    if (!calls) return false
+    for (const [callId, startedAt] of [...calls]) {
+      if (now - startedAt > TOOL_INFLIGHT_MAX_MS) calls.delete(callId)
+    }
+    if (calls.size === 0) {
+      this.inflightTools.delete(key)
+      return false
+    }
+    return true
+  }
+
+  /**
+   * `thinking` or `working` for a `working` event, or `undefined` for a state that is neither.
+   *
+   * 1. A tool call is in flight -> `working`, whatever the surface: something is really executing.
+   * 2. A terminal agent with no tool in flight -> `thinking`: it is between tool calls, and Orca
+   *    only fires tool hooks for terminal panes, so the absence of a tool is real information.
+   * 3. A chat tab has no tool hooks at all, so it types once it has been working long enough that
+   *    the prompt is followed by output; before that it is still thinking.
+   */
+  public phaseOf(key: string, event: KurocatEvent, now: number = this.now()): AgentPhase | undefined {
+    if (event.state !== 'working' || !key) return undefined
+    if (this.runningTool(key, now)) return 'working'
+    if (event.surface === 'terminal') return 'thinking'
+    const since = this.workingSince.get(key)
+    if (since === undefined) return 'thinking'
+    return now - since < CHAT_TYPING_GRACE_MS ? 'thinking' : 'working'
   }
 
   public get sentCount(): number {
@@ -265,11 +367,28 @@ export class KurocatBridge {
   private signatureOf(event: KurocatEvent): string {
     // `title` counts: Orca renames a terminal pane to the prompt it is on, and the bubble shows
     // that title, so a rename is information even when the state stays `working`.
-    return [event.state, event.outcome ?? '', event.tool ?? '', event.text ?? '', event.title ?? ''].join('|')
+    // `phase` counts: it is the one thing that changes while the state does not, and it is what
+    // turns a chat turn from chin-resting into typing (see `phaseOf`).
+    return [
+      event.state,
+      event.outcome ?? '',
+      event.tool ?? '',
+      event.phase ?? '',
+      event.text ?? '',
+      event.title ?? ''
+    ].join('|')
   }
 
   private remember(key: string, event: KurocatEvent): void {
+    const previousState = this.lastState.get(key)
     this.lastState.set(key, event.state)
+    // The chat typing grace starts when the session rises into `working`; any other state clears it
+    // so the next turn waits again instead of typing from its first second.
+    if (event.state === 'working') {
+      if (previousState !== 'working') this.workingSince.set(key, this.now())
+    } else {
+      this.workingSince.delete(key)
+    }
     const previous = this.remembered.get(key) ?? {}
     this.remembered.set(key, {
       title: event.title ?? previous.title,
@@ -283,6 +402,8 @@ export class KurocatBridge {
       this.lastState.delete(oldest)
       this.lastSent.delete(oldest)
       this.lastToolAt.delete(oldest)
+      this.inflightTools.delete(oldest)
+      this.workingSince.delete(oldest)
     }
   }
 
@@ -309,6 +430,11 @@ export class KurocatBridge {
   public async send(event: KurocatEvent): Promise<SendOutcome> {
     const key = sessionKeyOf(event)
     if (!key) return 'failed'
+    // Decide the phase here, synchronously, before the state is remembered: the answer depends on
+    // the state this event is leaving, and on tool hooks that may land between two status events.
+    const phase = this.phaseOf(key, event)
+    if (phase) event.phase = phase
+    else delete event.phase
     const signature = this.signatureOf(event)
     if (this.lastSent.get(key) === signature) return 'duplicate'
     if (event.tool) {
@@ -344,10 +470,13 @@ export class KurocatBridge {
       // pet actually accepted the event (a building without the Orca adapter says `false`).
       const body = typeof response.text === 'function' ? await response.text().catch(() => '') : ''
       const label = event.title || `${event.surface} ${key.slice(-12)}`
+      // The phase is in the line because it is the half of `working` the pet acts out, and the only
+      // part a reader can confirm from outside the app.
+      const detail = event.phase ? `${event.state}/${event.phase}` : event.state
       if (/"dispatched"\s*:\s*false/.test(body)) {
-        this.log(`KuroCat ignored ${event.state} for ${label}: ${body.slice(0, 160)}`)
+        this.log(`KuroCat ignored ${detail} for ${label}: ${body.slice(0, 160)}`)
       } else {
-        this.log(`KuroCat took ${event.state} for ${label}`)
+        this.log(`KuroCat took ${detail} for ${label}`)
       }
       return 'sent'
     } catch (error) {

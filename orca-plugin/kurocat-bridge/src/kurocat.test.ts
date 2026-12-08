@@ -2,15 +2,20 @@
 // KuroCat is tolerated. Runs under `orca plugin test` (plain Node, fake fetch, no Orca app).
 import { assert, test } from 'orca/testing'
 import {
+  CHAT_TYPING_GRACE_MS,
   DEFAULT_PORT,
   KurocatBridge,
+  TOOL_INFLIGHT_MAX_MS,
   buildStatusEvent,
   buildToolEvent,
   resolveEndpoint,
   sessionKeyOf,
   surfaceOf,
+  toolCallIdOf,
   type KurocatEvent
 } from './kurocat'
+
+const ENDPOINT = 'http://127.0.0.1:27420/agent/event'
 
 const chatPayload = {
   workspaceId: '24ba5619::/Users/me/orca/workspaces/KuroCat/sockeye',
@@ -266,4 +271,145 @@ test('a failed send puts the claim back so the next event still posts', async ()
   now += 1_000
   assert.equal(await bridge.send(event), 'sent', 'the same state is retried after a failure')
   assert.equal(calls.length, 1)
+})
+
+// ---- phase: the half of `working` Orca itself does not report -------------------------------
+
+/** A bridge on a fake clock, so the 3 s chat grace and the 10 min tool ceiling are testable. */
+function clockedBridge(start: number) {
+  const { calls, fetchImpl } = okFetch()
+  const clock = { now: start }
+  const bridge = new KurocatBridge({
+    endpoint: ENDPOINT,
+    fetch: fetchImpl,
+    timers: { now: () => clock.now }
+  })
+  return { calls, bridge, clock }
+}
+
+test('a chat turn rests its chin first, then types, without a post per second', async () => {
+  const { calls, bridge, clock } = clockedBridge(10_000)
+  // Orca re-reports the same `working` state about once a second; chat tabs never get a tool hook,
+  // so the bridge owns the thinking -> typing flip and must still post it exactly once.
+  const repeat = async (at: number) => {
+    clock.now = at
+    const event = buildStatusEvent({ ...chatPayload, state: 'working', receivedAt: at })
+    assert.ok(event)
+    return bridge.send(event)
+  }
+
+  assert.equal(await repeat(10_000), 'sent')
+  assert.equal(calls[0].body.phase, 'thinking', 'the first seconds of a chat turn are the model thinking')
+  assert.equal(await repeat(11_000), 'duplicate')
+  assert.equal(await repeat(12_000), 'duplicate')
+
+  clock.now = 10_000 + CHAT_TYPING_GRACE_MS
+  assert.equal(await repeat(clock.now), 'sent', 'the flip to typing is worth one event')
+  assert.equal(calls[1].body.phase, 'working')
+  assert.equal(await repeat(clock.now + 1_000), 'duplicate', 'and then it settles: no per-second jitter')
+  assert.equal(calls.length, 2, `one post per phase, got ${JSON.stringify(calls.map((c) => c.body.phase))}`)
+})
+
+test('a chat that comes back from waiting waits again before it types', async () => {
+  const { calls, bridge, clock } = clockedBridge(20_000)
+  const send = async (state: 'working' | 'waiting' | 'done', at: number) => {
+    clock.now = at
+    const event = buildStatusEvent({ ...chatPayload, state, receivedAt: at })
+    assert.ok(event)
+    return bridge.send(event)
+  }
+
+  await send('working', 20_000)
+  clock.now = 20_000 + CHAT_TYPING_GRACE_MS
+  await send('working', clock.now)
+  assert.deepEqual(calls.map((c) => c.body.phase), ['thinking', 'working'])
+
+  // A person answered Orca's question; the next turn starts thinking again instead of typing.
+  await send('waiting', clock.now + 1_000)
+  assert.equal(calls[2].body.phase, undefined, 'waiting is neither thinking nor working')
+  await send('working', clock.now + 2_000)
+  assert.equal(calls[3].body.phase, 'thinking')
+
+  await send('done', clock.now + 3_000)
+  assert.equal(calls[4].body.phase, undefined, 'a finished turn carries no phase')
+})
+
+test('a terminal agent types while its tool runs and thinks between tools', async () => {
+  const { calls, bridge, clock } = clockedBridge(30_000)
+  const key = terminalPayload.terminalId
+  const bareWorking = async (at: number) => {
+    clock.now = at
+    const event = buildStatusEvent({ ...terminalPayload, state: 'working', receivedAt: at })
+    assert.ok(event)
+    return bridge.send(event)
+  }
+  const tool = (kind: 'before' | 'after', callId: string) => {
+    const event = buildToolEvent(
+      { agent: 'claude', terminalId: key, tool: 'Bash', callId },
+      kind,
+      { state: 'working', title: 'claude · sockeye' }
+    )
+    assert.ok(event)
+    return event
+  }
+
+  // No tool in flight: Orca only fires tool hooks for terminals, so this really is the model
+  // thinking its next step — no 3 s grace for a terminal, it knows.
+  assert.equal(await bareWorking(30_000), 'sent')
+  assert.equal(calls[0].body.phase, 'thinking')
+
+  bridge.noteToolStart(key, toolCallIdOf({ callId: 'call-1', tool: 'Bash' }), 30_000)
+  clock.now = 30_500
+  assert.equal(await bridge.send(tool('before', 'call-1')), 'sent')
+  assert.equal(calls[1].body.phase, 'working')
+
+  // `sleep 20`: Orca keeps re-reporting `working` with no tool name, and the pet keeps typing.
+  clock.now = 40_000
+  assert.equal(await bareWorking(40_000), 'sent')
+  assert.equal(calls[2].body.phase, 'working', 'a long command must not flicker back to thinking')
+  clock.now = 41_000
+  assert.equal(await bareWorking(41_000), 'duplicate', 'and the repeats stay quiet')
+
+  // The tool finished: the model is between tool calls again.
+  bridge.noteToolEnd(key, 'call-1')
+  clock.now = 41_500
+  assert.equal(await bridge.send(tool('after', 'call-1')), 'sent')
+  assert.equal(calls[3].body.phase, 'thinking')
+})
+
+test('an `after` that never arrives stops holding the session in working', async () => {
+  const { calls, bridge, clock } = clockedBridge(50_000)
+  const key = terminalPayload.terminalId
+  const bareWorking = async (at: number) => {
+    clock.now = at
+    const event = buildStatusEvent({ ...terminalPayload, state: 'working', receivedAt: at })
+    assert.ok(event)
+    return bridge.send(event)
+  }
+
+  bridge.noteToolStart(key, 'ghost-call', 50_000)
+  assert.equal(await bareWorking(50_000), 'sent')
+  assert.equal(calls[0].body.phase, 'working')
+
+  // Still inside the ceiling: a slow tool is still a tool.
+  clock.now = 50_000 + TOOL_INFLIGHT_MAX_MS - 1
+  assert.equal(await bareWorking(clock.now), 'duplicate')
+
+  // Past it the call is forgotten, so the session falls back to thinking instead of typing forever.
+  clock.now = 50_000 + TOOL_INFLIGHT_MAX_MS + 1
+  assert.equal(await bareWorking(clock.now), 'sent')
+  assert.equal(calls.at(-1)?.body.phase, 'thinking')
+})
+
+test('two overlapping tool calls keep the session working until both finish', async () => {
+  const { bridge } = clockedBridge(60_000)
+  const key = terminalPayload.terminalId
+  bridge.noteToolStart(key, 'a', 60_000)
+  bridge.noteToolStart(key, 'b', 60_000)
+  bridge.noteToolEnd(key, 'a')
+  const event = buildStatusEvent({ ...terminalPayload, state: 'working', receivedAt: 60_500 })
+  assert.ok(event)
+  assert.equal(bridge.phaseOf(key, event, 60_500), 'working')
+  bridge.noteToolEnd(key, 'b')
+  assert.equal(bridge.phaseOf(key, event, 60_500), 'thinking')
 })

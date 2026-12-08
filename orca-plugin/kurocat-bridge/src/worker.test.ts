@@ -304,3 +304,43 @@ test('a removed workspace takes its agents down with it', async () => {
   await worker.deactivate()
   restore(calls)
 })
+
+test('a terminal agent stays in its working phase for the whole of a long tool call', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+  const terminalId = 'term_0b040c89-46c3-47c3-ae09-2934e2d43a7d'
+  const title = 'claude · sockeye'
+
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId, title }) as never)
+  assert.equal(calls.at(-1)?.body.phase, 'thinking', 'between tool calls the model is thinking')
+
+  await worker.hooks.fire('agent.tool.before', {
+    agent: 'claude',
+    workspaceId: WORKSPACE_ID,
+    terminalId,
+    tool: 'Bash',
+    input: { command: 'sleep 20' },
+    callId: 'call-sleep'
+  } as never)
+  assert.equal(calls.at(-1)?.body.phase, 'working', 'a tool in flight is real execution')
+
+  // Orca re-reports `working` every second with no tool name; the bridge must not demote it.
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId, title }) as never)
+  assert.equal(calls.at(-1)?.body.phase, 'working', 'a long command keeps the typing pose')
+
+  await worker.hooks.fire('agent.tool.after', {
+    agent: 'claude',
+    workspaceId: WORKSPACE_ID,
+    terminalId,
+    tool: 'Bash',
+    input: { command: 'sleep 20' },
+    callId: 'call-sleep'
+  } as never)
+  // Tool chatter is capped at one update per 400 ms, so the pet hears the flip on Orca's next
+  // one-second report rather than on the `after` hook itself.
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId, title }) as never)
+  assert.equal(calls.at(-1)?.body.phase, 'thinking', 'the tool finished: back to thinking')
+
+  await worker.deactivate()
+  restore(calls)
+})
