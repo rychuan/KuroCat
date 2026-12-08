@@ -3350,6 +3350,9 @@ pub(crate) fn orca_state_to_status(state: &str, outcome: Option<&str>) -> Option
 /// person has to come back to it.
 fn orca_ttl_ms(status: &str) -> u64 {
     match status {
+        // `thinking` is the quieter half of the same state: Orca re-reports a live agent about
+        // once a second whichever phase it is in, so the two deserve the same lifetime. A
+        // shorter one for `thinking` would blink out during a long silent reasoning step.
         "working" | "thinking" => 60_000,
         "waiting" => 180_000,
         "done" => 6_500,
@@ -3366,6 +3369,19 @@ fn orca_default_text(status: &str) -> &'static str {
         "done" => "任务完成！",
         "error" => "任务出错了",
         _ => "处理中…",
+    }
+}
+
+/// The bridge's `phase` field, when it says something KuroCat models.
+///
+/// Only `thinking` and `working` are accepted, and only for a `working` state. Anything else —
+/// absent, misspelled, a future phase — is ignored so a stray value can never leave the pet
+/// stuck in a pose, and the caller falls back to its own heuristic.
+fn orca_phase_of(payload: &Value) -> Option<&'static str> {
+    match payload.get("phase").and_then(Value::as_str).map(str::trim) {
+        Some("thinking") => Some("thinking"),
+        Some("working") => Some("working"),
+        _ => None,
     }
 }
 
@@ -3460,12 +3476,15 @@ pub(crate) fn parse_orca_agent_event(raw: &Value) -> Option<AgentCompanionEvent>
         .and_then(Value::as_str)
         .and_then(|s| clean_short_text(s, 36));
     // 5.2.2 splits `thinking` (continuous chin-rest pose) from `working` (typing hands), but
-    // Orca reports one `working` state for both, so the tool name is the only tell it gives us:
-    // a step that names a tool is really executing, a step without one is the model thinking.
+    // Orca reports one `working` state for both. The bridge plugin is the source of truth here:
+    // only it compares `agent.tool.before/after` against Orca's once-a-second status events, so
+    // it sends the answer as `phase`. The tool-name heuristic below stays as the fallback for a
+    // raw payload POSTed by hand and for an older plugin that predates the field.
     // Only the Orca adapter is reinterpreted here; hook sources (claude/codex/DSH) already
     // distinguish the two themselves and must keep their own mapping untouched.
-    let status = if status == "working" && tool.is_none() {
-        "thinking"
+    let status = if status == "working" {
+        orca_phase_of(payload)
+            .unwrap_or(if tool.is_none() { "thinking" } else { "working" })
     } else {
         status
     };
@@ -4539,6 +4558,82 @@ mod tests {
             .expect("payload should dispatch");
         assert_eq!(bare.status.as_deref(), Some("thinking"));
         assert_eq!(bare.ttl_ms, Some(60_000));
+    }
+
+    #[test]
+    fn orca_phase_field_decides_the_half_of_working_the_bridge_measured() {
+        // A chat tab never sees a tool hook, so the bridge is the only thing that can say a turn
+        // has started typing; its `phase` must win over the tool-name heuristic, which without a
+        // tool would read `thinking` forever.
+        let typing = parse_orca_agent_event(&orca_chat_payload("working", json!({ "phase": "working" })))
+            .expect("payload should dispatch");
+        assert_eq!(typing.status.as_deref(), Some("working"));
+        assert_eq!(typing.auto_type, Some(true), "typing means hands on the keyboard");
+        assert!(typing.text.as_deref().unwrap_or("").contains("写代码"));
+
+        // The same shape without a tool, declared as thinking: the chin-rest pose.
+        let pondering =
+            parse_orca_agent_event(&orca_chat_payload("working", json!({ "phase": "thinking" })))
+                .expect("payload should dispatch");
+        assert_eq!(pondering.status.as_deref(), Some("thinking"));
+        assert_eq!(pondering.auto_type, Some(false));
+
+        // A tool name in the payload does not override the bridge: a terminal agent keeping its
+        // typing pose through a long command names the tool on every hook, but a plain repeat of
+        // the status event says `thinking` once it is done.
+        let finished = parse_orca_agent_event(&orca_chat_payload(
+            "working",
+            json!({ "tool": "Bash", "phase": "thinking" }),
+        ))
+        .expect("payload should dispatch");
+        assert_eq!(finished.status.as_deref(), Some("thinking"));
+        assert_eq!(finished.auto_type, Some(false));
+
+        // Only `working` has two halves; a phase on any other state is meaningless and ignored.
+        let blocked = parse_orca_agent_event(&orca_chat_payload(
+            "blocked",
+            json!({ "phase": "working" }),
+        ))
+        .expect("payload should dispatch");
+        assert_eq!(blocked.status.as_deref(), Some("waiting"));
+    }
+
+    #[test]
+    fn orca_unknown_phase_is_ignored_and_the_tool_heuristic_still_decides() {
+        // A malformed or future `phase` must not be trusted into either pose.
+        for phase in [json!("napping"), json!("Thinking"), json!(""), json!(7), json!(null)] {
+            let bare = parse_orca_agent_event(&orca_chat_payload("working", json!({ "phase": phase })))
+                .expect("payload should dispatch");
+            assert_eq!(
+                bare.status.as_deref(),
+                Some("thinking"),
+                "invalid phase {phase} falls back to the bare-step heuristic"
+            );
+            let with_tool = parse_orca_agent_event(&orca_chat_payload(
+                "working",
+                json!({ "phase": phase, "tool": "Edit" }),
+            ))
+            .expect("payload should dispatch");
+            assert_eq!(with_tool.status.as_deref(), Some("working"), "phase {phase} with a tool");
+        }
+    }
+
+    #[test]
+    fn orca_payload_without_a_phase_keeps_the_pre_bridge_behaviour() {
+        // A hand-rolled `curl` and an older plugin send no `phase` at all: the 5.2.2 heuristic
+        // (tool name present = executing) has to keep working exactly as before.
+        let bare = parse_orca_agent_event(&orca_chat_payload("working", json!({})))
+            .expect("payload should dispatch");
+        assert_eq!(bare.status.as_deref(), Some("thinking"));
+        assert_eq!(bare.ttl_ms, Some(60_000));
+        let with_tool = parse_orca_agent_event(&orca_chat_payload("working", json!({ "tool": "Bash" })))
+            .expect("payload should dispatch");
+        assert_eq!(with_tool.status.as_deref(), Some("working"));
+        assert_eq!(with_tool.auto_type, Some(true));
+        // And the two phases keep sharing the 60 s lifetime Orca's re-reporting justifies.
+        let typing = parse_orca_agent_event(&orca_chat_payload("working", json!({ "phase": "working" })))
+            .expect("payload should dispatch");
+        assert_eq!(typing.ttl_ms, Some(60_000));
     }
 
     #[test]
