@@ -72,6 +72,9 @@ test('2D input handler passes the event label to its bubble', async () => {
     getKeyWorldCenter: () => ({ x: 0 }),
     nameTag2d: { onTypingImpulse: noop },
     shouldUseTailForKey: () => false,
+    // 5.2.2 routes 2D key input through `activeAnimeRenderer()`, which reads `animeChibi`; the
+    // prototype-only fake never runs the constructor, so stub it like the rest of the renderer.
+    animeChibi: { isActive: () => false },
     buildDaFeiYuLayout: () => ({}),
     dafeiyu: { onKeyDown: noop },
     spawnBubble: (label) => bubbles.push(label),

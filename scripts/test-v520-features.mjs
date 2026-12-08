@@ -127,8 +127,9 @@ test('knittingState: monotonic merge, sticky one-time bubble dismiss, unlock tra
   assert.equal(dismissed.santaHatBubbleDismissed, true);
 
   // Stale external broadcast with lower totalSeconds, unlocked=false, bubbleDismissed=false
-  // MUST NOT regress totalSeconds, sessionsCount, santaHatUnlocked, or santaHatBubbleDismissed,
-  // while still honoring explicit wearSantaHat toggle!
+  // MUST NOT regress totalSeconds, sessionsCount, santaHatUnlocked, or santaHatBubbleDismissed.
+  // 5.2.2 extends that guard to `wearSantaHat`: a profile that has not reached the unlock yet is
+  // stale by definition, so it cannot switch off a hat the unlocked state says is being worn.
   const afterStaleToggleOff = knitting.mergeKnittingPersisted(dismissed, {
     totalSeconds: 1200,
     sessionsCount: 1,
@@ -140,7 +141,15 @@ test('knittingState: monotonic merge, sticky one-time bubble dismiss, unlock tra
   assert.equal(afterStaleToggleOff.sessionsCount, 4);
   assert.equal(afterStaleToggleOff.santaHatUnlocked, true);
   assert.equal(afterStaleToggleOff.santaHatBubbleDismissed, true);
-  assert.equal(afterStaleToggleOff.wearSantaHat, false);
+  assert.equal(afterStaleToggleOff.wearSantaHat, true);
+
+  // An unlocked peer is authoritative, so an explicit toggle from it is still honored.
+  const peerToggleOff = knitting.mergeKnittingPersisted(dismissed, {
+    totalSeconds: 5400,
+    santaHatUnlocked: true,
+    wearSantaHat: false,
+  });
+  assert.equal(peerToggleOff.wearSantaHat, false);
 
   // Toggle wearSantaHat back on & verify localStorage persistence round-trip
   const store = new Map();
