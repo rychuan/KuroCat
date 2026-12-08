@@ -20,6 +20,7 @@
 
   <p>
     <a href="https://kurocat.org/"><img src="https://img.shields.io/badge/Website-kurocat.org-d4f044?style=flat-square&logo=googlechrome&logoColor=111" alt="Official Website" /></a>
+    <a href="https://kurocat.org/skins/"><img src="https://img.shields.io/badge/%E7%9A%AE%E8%82%A4%E5%B9%BF%E5%9C%BA-kurocat.org%2Fskins-d4f044?style=flat-square&amp;labelColor=18181b" alt="KuroCat 皮肤广场" /></a>
     <a href="https://github.com/qianyiai/KuroCat/stargazers"><img src="https://img.shields.io/github/stars/qianyiai/KuroCat?style=flat-square&color=eab308" alt="GitHub Stars" /></a>
     <a href="https://github.com/qianyiai/KuroCat/releases/latest"><img src="https://img.shields.io/github/v/release/qianyiai/KuroCat?style=flat-square&color=38bdf8" alt="Latest Release" /></a>
     <a href="https://github.com/qianyiai/KuroCat/blob/main/LICENSE"><img src="https://img.shields.io/github/license/qianyiai/KuroCat?style=flat-square&color=22c55e" alt="MIT License" /></a>
@@ -27,13 +28,14 @@
   </p>
 
   <p>
-    <a href="https://pan.quark.cn/s/673684ea4103"><strong>☁️ 夸克网盘</strong></a> &nbsp;·&nbsp;
-    <a href="https://kurocat.org/"><strong>🌐 官网试玩</strong></a> &nbsp;·&nbsp;
-    <a href="#download"><strong>📥 快速下载</strong></a> &nbsp;·&nbsp;
-    <a href="https://kurocat.org/vs/bongo-cat/"><strong>⚡ vs Bongo Cat</strong></a> &nbsp;·&nbsp;
-    <a href="https://kurocat.org/obs/"><strong>🎥 OBS 源</strong></a> &nbsp;·&nbsp;
-    <a href="#mcp"><strong>✦ AI 伴侣</strong></a> &nbsp;·&nbsp;
-    <a href="https://github.com/qianyiai/homebrew-tap"><strong>🍺 Homebrew</strong></a>
+    <a href="https://pan.quark.cn/s/673684ea4103"><strong>☁️&nbsp;夸克网盘</strong></a> ·
+    <a href="https://kurocat.org/"><strong>🌐&nbsp;官网试玩</strong></a> ·
+    <a href="https://kurocat.org/skins/"><strong>🎨&nbsp;皮肤广场</strong></a> ·
+    <a href="#download"><strong>📥&nbsp;快速下载</strong></a> ·
+    <a href="https://kurocat.org/vs/bongo-cat/"><strong>⚡&nbsp;vs&nbsp;Bongo&nbsp;Cat</strong></a> ·
+    <a href="https://kurocat.org/obs/"><strong>🎥&nbsp;OBS&nbsp;源</strong></a> ·
+    <a href="#mcp"><strong>✦&nbsp;AI&nbsp;伴侣</strong></a> ·
+    <a href="https://github.com/qianyiai/homebrew-tap"><strong>🍺&nbsp;Homebrew</strong></a>
   </p>
 </div>
 
@@ -51,6 +53,27 @@
   <a href="https://kurocat.org/media/wake-pet-9s.mp4">🐈‍⬛ 9s 含音效 MP4</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/whale-douyin-14s.mp4">🐳 大肥鱼 1080P 原片</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/fishing-v519-18s.mp4">⛵ 帆船钓鱼 1080P 原片</a>
+</p>
+
+---
+
+<a id="skins"></a>
+
+## 🎨 社区皮肤与角色广场（免费领养 · 在线捏猫 · AI 投稿）
+
+<a href="https://kurocat.org/skins/" target="_blank" rel="noopener">
+  <img src="docs/skins-plaza-demo.webp" alt="KuroCat 社区皮肤与角色广场：免费领养 3D/2D 社区桌宠、饰品库、网页捏猫工坊与 AI 零代码投稿" width="100%" />
+</a>
+
+- **不止是猫，全网社区免费领养**：汇聚 **3D / 2D 参数猫** 与 **开放角色**（`sprite_2d` / `procedural_3d` / `glb_3d`，如像素柴犬、机甲猫、二次元形象等），复制 `KC-` 领养码即可在桌面端一键导入上桌。
+- **头饰 / 脸饰 / 颈饰自由叠戴**：内置光环、礼帽、墨镜、蝴蝶结等饰品库，3D 骨骼跟随与 2D 矢量实时同步，并按皮肤独立记忆。
+- **网页在线捏猫工坊 &amp; AI 零代码投稿**：浏览器免安装实时定制毛色、五官与配饰；也能把照片或脑洞发给 `豆包 / DeepSeek / Claude / Cursor`，AI 自动生成并投稿上架，获得专属领养码与作者署名。
+
+<p align="center">
+  <strong>🎨 <a href="https://kurocat.org/skins/">打开 KuroCat 皮肤广场免费领养（kurocat.org/skins）→</a></strong> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skins/?tab=accessories">🎩 饰品库</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skins/?tab=studio">🖌️ 网页捏猫工坊</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skins/?tab=api">✦ AI 捏宠投稿</a>
 </p>
 
 ---
@@ -198,20 +221,20 @@ orca plugin dev load ./orca-plugin/kurocat-bridge --approve ap1-…
 
 <a id="download"></a>
 
-## 📥 快速下载（`v5.2.0`）
+## 📥 快速下载（`v5.2.2`）
 
-> ✨ **v5.2.0 亮点**：全新 3D 离线角色 **🐸 奶蛙（Naiwa）**（键鼠联动、大笑互动与织帽彩蛋）· **皮肤广场 &amp; 本地衣橱**（直连 [kurocat.org/skins](https://kurocat.org/skins)，支持 2D/3D 皮肤与饰品一键导入换装）· **1.5 小时挂机织圣诞帽**惊喜彩蛋（3D/2D 猫咪、奶蛙、大肥鱼全支持，零剧透解锁）· 多端稳定性升级：macOS 老吴换班扩窗与 Safari 13–15 兼容修复、Win7 喂猫条左键挤压与分层浮窗修复、麒麟 V10 / 龙芯衣橱对齐 · 社区 PR 鸣谢 [@Fav](https://github.com/Fav) (#237)。
+> ✨ **v5.2.2 亮点**：皮肤广场社区饰品（`KCA-XXXXXX`：`procedural_3d` / `sticker_2d` / `glb_3d`）客户端与 OBS 全端打通 · 钓鱼王冠/金杆与圣诞帽改存独立本地文件并自动抢救历史存档，升级永不丢失（[#243](https://github.com/qianyiai/KuroCat/issues/243)）· AI 思考中新增全角色托腮与 `• o O` 气泡动画（[#250](https://github.com/qianyiai/KuroCat/issues/250)）及费用/缓存命中双行提示（[#247](https://github.com/qianyiai/KuroCat/issues/247)）· 更新提示保留极简单行胶囊并支持点击「详情 ▾」展开亮点与更新日志（[#248](https://github.com/qianyiai/KuroCat/issues/248)）· Win7 SP1 ULW / 银河麒麟 V10 / 龙芯 LoongArch64 / macOS / Linux / Android 全平台 14 包同步发版。
 
 | 平台 | 版本说明 | 体积 | 下载链接 |
 | --- | --- | :---: | --- |
-| **🪟 Win 10/11** | x64 安装版（65%/98/108/Mac） | 4.13&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/#download) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.0/KuroCat-5.2.0-x64-setup.exe) |
-| **🍎 macOS 10.15+** | M1–M4 &amp; Intel 通用 DMG | 10.37&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/releases/v5.2.0/KuroCat-v5.2.0-macos-universal.dmg) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.0/KuroCat-v5.2.0-macos-universal.dmg) |
-| **🐧 Linux x64** | Ubuntu 22.04+ / Debian 12+ | 4.67&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**.deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.0/KuroCat-v5.2.0-linux-amd64.deb) · [**.AppImage**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.0/KuroCat-v5.2.0-linux-amd64.AppImage) · [**官网**](https://kurocat.org/#linux-download) |
-| **🐧 Linux ARM64** | 飞腾 / 鲲鹏 / 树莓派 | 4.70&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**.deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.0/KuroCat-v5.2.0-linux-arm64.deb) · [**.AppImage**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.0/KuroCat-v5.2.0-linux-arm64.AppImage) · [**官网**](https://kurocat.org/#linux-download) |
-| **🐉 麒麟 V10 SP1** | GTK3 + WebKitGTK (GLIBC 2.31) | 3.06&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**x64 .deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.0/KuroCat-v5.2.0-kylin-v10-amd64.deb) · [**ARM64 .deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.0/KuroCat-v5.2.0-kylin-v10-arm64.deb) |
-| **🖥️ Win7 x64** | 64 位离线绿包（含 WebView2） | 181.1&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/releases/v5.2.0/KuroCat-v5.2.0-win7-x64-portable.zip) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.0/KuroCat-v5.2.0-win7-x64-portable.zip) |
-| **🖥️ Win7 x86** | 32 位离线绿包（含 WebView2） | 161.3&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/releases/v5.2.0/KuroCat-v5.2.0-win7-x86-portable.zip) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.0/KuroCat-v5.2.0-win7-x86-portable.zip) |
-| **📱 Android** | Android 客户端 APK | 7.17&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/releases/v5.2.0/KuroCat-v5.2.0-android.apk) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.0/KuroCat-v5.2.0-android.apk) |
+| **🪟 Win 10/11** | x64 安装版（65%/98/108/Mac） | 4.21&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/#download) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.2/KuroCat-5.2.2-x64-setup.exe) |
+| **🍎 macOS 10.15+** | M1–M4 &amp; Intel 通用 DMG | 10.54&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/releases/v5.2.2/KuroCat-v5.2.2-macos-universal.dmg) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.2/KuroCat-v5.2.2-macos-universal.dmg) |
+| **🐧 Linux x64** | Ubuntu 22.04+ / Debian 12+ | 4.76&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**.deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.2/KuroCat-v5.2.2-linux-amd64.deb) · [**.AppImage**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.2/KuroCat-v5.2.2-linux-amd64.AppImage) · [**官网**](https://kurocat.org/#linux-download) |
+| **🐧 Linux ARM64** | 飞腾 / 鲲鹏 / 树莓派 | 4.79&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**.deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.2/KuroCat-v5.2.2-linux-arm64.deb) · [**.AppImage**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.2/KuroCat-v5.2.2-linux-arm64.AppImage) · [**官网**](https://kurocat.org/#linux-download) |
+| **🐉 麒麟 V10 SP1** | GTK3 + WebKitGTK (GLIBC 2.31) | 3.13&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**x64 .deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.2/KuroCat-v5.2.2-kylin-v10-amd64.deb) · [**ARM64 .deb**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.2/KuroCat-v5.2.2-kylin-v10-arm64.deb) |
+| **🖥️ Win7 x64** | 64 位离线绿包（含 WebView2） | 181.2&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/releases/v5.2.2/KuroCat-v5.2.2-win7-x64-portable.zip) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.2/KuroCat-v5.2.2-win7-x64-portable.zip) |
+| **🖥️ Win7 x86** | 32 位离线绿包（含 WebView2） | 161.4&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/releases/v5.2.2/KuroCat-v5.2.2-win7-x86-portable.zip) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.2/KuroCat-v5.2.2-win7-x86-portable.zip) |
+| **📱 Android** | Android 客户端 APK | 7.20&nbsp;MB | [**☁️ 夸克**](https://pan.quark.cn/s/673684ea4103) · [**官网直链**](https://kurocat.org/releases/v5.2.2/KuroCat-v5.2.2-android.apk) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.2.2/KuroCat-v5.2.2-android.apk) |
 
 **🍺 macOS Homebrew 一键安装**（推荐，自动清理隔离属性、免手动 `xattr`）：
 
@@ -283,6 +306,22 @@ irm https://kurocat.org/install.ps1 | iex
 
 ---
 
+## ☕ 请作者喝杯奶茶
+
+KuroCat 完全免费开源。小猫都会钓鱼了，作者还没钓到晚饭——如果它陪你度过了愉快的时光，可以用微信扫一扫，请作者喝杯奶茶 ☕ 谢谢支持！
+
+<p>
+  <img src="docs/support-kurocat.webp" width="200" height="200" alt="KuroCat 端着小猫碗水汪汪大眼睛求投喂" />
+  &nbsp;&nbsp;
+  <img src="docs/wechat-reward-qr.png" width="200" height="200" alt="微信赞赏码" />
+</p>
+
+<p>
+  <a href="https://buymeacoffee.com/qianyiaikurocat" target="_blank" rel="noopener"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="40" /></a>
+</p>
+
+---
+
 ## 📈 实时增长曲线
 
 <a href="https://kurocat.org/#growth">
@@ -295,18 +334,6 @@ irm https://kurocat.org/install.ps1 | iex
 
 <p align="center">
   <sub>📡 实时同步全渠道累计下载量与 GitHub Stars · <a href="https://kurocat.org/#growth">前往官网查看可交互双轴曲线 →</a></sub>
-</p>
-
----
-
-## ☕ 请作者喝杯奶茶
-
-KuroCat 完全免费开源。小猫都会钓鱼了，作者还没钓到晚饭——如果它陪你度过了愉快的时光，可以用微信扫一扫，请作者喝杯奶茶 ☕ 谢谢支持！
-
-<img src="docs/wechat-reward-qr.png" width="200" alt="微信赞赏码" />
-
-<p>
-  <a href="https://buymeacoffee.com/qianyiaikurocat" target="_blank" rel="noopener"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="40" /></a>
 </p>
 
 ---
@@ -344,7 +371,7 @@ gh secret set MACOS_SIGNING_CERT_PASSWORD < /path/outside/repo/kurocat-signing/k
 
 - **🐳 大肥鱼（鲸鱼娘）** 运行时素材基于 MIT 开源项目 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（衍生自 [QCYTSN/dsh-dafeiyu](https://github.com/QCYTSN/dsh-dafeiyu)），详见 `src/assets/dafeiyu/LICENSE-MIT.txt`。
 - **🔐 Windows 代码签名**：免费代码签名由 [SignPath.io](https://signpath.io/) 提供，证书由 [SignPath Foundation](https://signpath.org/) 签发（Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)），详见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)。
-- **社区贡献者**：特别感谢 [@XYZliang](https://github.com/XYZliang)、[@CandySunPlus](https://github.com/CandySunPlus)（#51）、[@Jack-GPT](https://github.com/Jack-GPT)（#47, #64）、[@Mangome](https://github.com/Mangome)（#67, #68）、[@Zyred9](https://github.com/Zyred9)（#42, #48）、[@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao)（#65, #93）、[@hacksmo](https://github.com/hacksmo)（#45）、[@LiMuhua](https://github.com/LiMuhua)（#75）、[@wte-81](https://github.com/wte-81)（#56, #83, #111）、[@Perfect9s](https://github.com/Perfect9s)（#86, #180）、[@oitsukiii](https://github.com/oitsukiii)（#123）、[@hsm-lv](https://github.com/hsm-lv)（#141）。
+- **社区贡献者**：特别感谢 [@XYZliang](https://github.com/XYZliang)、[@CandySunPlus](https://github.com/CandySunPlus)（#51）、[@Jack-GPT](https://github.com/Jack-GPT)（#47, #64）、[@Mangome](https://github.com/Mangome)（#67, #68）、[@Zyred9](https://github.com/Zyred9)（#42, #48）、[@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao)（#65, #93）、[@hacksmo](https://github.com/hacksmo)（#45）、[@LiMuhua](https://github.com/LiMuhua)（#75）、[@wte-81](https://github.com/wte-81)（#56, #83, #111）、[@Perfect9s](https://github.com/Perfect9s)（#86, #180）、[@oitsukiii](https://github.com/oitsukiii)（#123）、[@hsm-lv](https://github.com/hsm-lv)（#141）、[@Fav](https://github.com/Fav)（#237）、[@XunYeVicky](https://github.com/XunYeVicky)（#242）。
 
 ---
 
