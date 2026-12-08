@@ -1,4 +1,5 @@
 import { catAudio } from './audio';
+import { advanceGuardTs, bubbleTtlMs, createCoalescer, shouldDropOutOfOrder } from './localBubblePolicy'
 import { formatAgentUsageMeta, resolveDisplayLabel } from './agentCompanionLabel';
 import { t } from './i18n';
 
@@ -363,7 +364,10 @@ export class AgentCompanionController {
       }
     }
     const evTs = typeof ev.ts === 'number' && Number.isFinite(ev.ts) ? ev.ts : 0;
-    if (evTs > 0 && guard.lastTs > 0 && evTs < guard.lastTs) {
+    // Orca stamps `receivedAt` while the bridge stamps its own clock, so two producers are never
+    // perfectly ordered. Only a genuinely stale arrival is dropped; the rule lives in
+    // localBubblePolicy.ts so an upstream rewrite of this file keeps it to one line.
+    if (shouldDropOutOfOrder(evTs, guard.lastTs)) {
       return;
     }
 
@@ -379,7 +383,7 @@ export class AgentCompanionController {
       return;
     }
     if (evTs > 0) {
-      guard.lastTs = evTs;
+      guard.lastTs = advanceGuardTs(guard.lastTs, evTs);
     }
 
     const typingBlocked = Boolean(this.isTypingBlocked?.());
@@ -790,11 +794,43 @@ export class AgentCompanionController {
       window.clearTimeout(entry.ttlTimer);
       entry.ttlTimer = null;
     }
-    const ttl = Math.max(600, Math.min(300_000, ms));
+    const ttl = bubbleTtlMs(entry.status, ms);
     entry.ttlTimer = window.setTimeout(() => {
       entry.ttlTimer = null;
       this.removeBubble(entry.key, true);
     }, ttl);
+  }
+
+  /** Pending removal animation flag for the coalesced render below. */
+  private pendingRenderAnimate = false;
+
+  private renderPending = false;
+
+  /** One render per animation frame: several agents can land events in the same frame. */
+  private readonly renderCoalescer = createCoalescer(() => {
+    const animate = this.pendingRenderAnimate;
+    this.pendingRenderAnimate = false;
+    this.renderPending = false;
+    this.renderGroupedBubbles(animate);
+  });
+
+  private scheduleRender(animate: boolean): void {
+    this.pendingRenderAnimate = this.pendingRenderAnimate || animate;
+    this.renderPending = true;
+    this.renderCoalescer.schedule();
+  }
+
+  /**
+   * Renders now if a frame is still pending. Callers that measure the stack (the headroom maths
+   * in main.ts) must do this first, or they read last frame's heights.
+   */
+  public flushBubbleRender(): void {
+    if (!this.renderPending) return;
+    this.renderCoalescer.cancel();
+    const animate = this.pendingRenderAnimate;
+    this.pendingRenderAnimate = false;
+    this.renderPending = false;
+    this.renderGroupedBubbles(animate);
   }
 
   private renderGroupedBubbles(animateRemoved: boolean): void {
@@ -1050,7 +1086,7 @@ export class AgentCompanionController {
     }
 
     this.armTtl(entry, ttlMs);
-    this.renderGroupedBubbles(false);
+    this.scheduleRender(false);
   }
 
   private removeBubble(key: string, animate: boolean): void {
@@ -1066,7 +1102,7 @@ export class AgentCompanionController {
     }
     this.syncTyping();
     this.syncThinking();
-    this.renderGroupedBubbles(animate);
+    this.scheduleRender(animate);
   }
 
   private hideBubble(key?: string): void {

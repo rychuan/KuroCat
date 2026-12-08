@@ -113,6 +113,8 @@ function send(controller, key, status, { source = 'Orca · sockeye', text, autoT
     ttlMs: 180_000,
     ts: Date.now(),
   });
+  // The controller renders once per animation frame; tests read the DOM synchronously.
+  controller.flushBubbleRender();
 }
 
 test('eight agents on the island: waiting outranks working, done never displaces anyone', () => {

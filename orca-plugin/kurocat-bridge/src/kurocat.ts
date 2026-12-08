@@ -208,7 +208,9 @@ export function expiryTtlMs(payload: { state?: string; ttlMs?: number }): number
     return Math.max(20, Math.min(300_000, explicit))
   }
   const state = String(payload.state ?? '').toLowerCase()
-  if (state === 'blocked' || state === 'waiting') return 180_000
+  // A state that needs a person must not quietly disappear: the pet pins it (no TTL), so this is
+  // only a safety net for an agent that dies without Orca ever saying so.
+  if (state === 'blocked' || state === 'waiting') return 1_800_000
   if (state === 'done') return 6_500
   if (state === 'error' || state === 'failed') return 8_500
   if (state === 'working') return 60_000

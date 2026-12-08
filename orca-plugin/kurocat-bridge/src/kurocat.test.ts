@@ -418,8 +418,9 @@ test('two overlapping tool calls keep the session working until both finish', as
 test('expiry deadlines mirror the pet and honour an explicit one', async () => {
   // KuroCat's own orca_ttl_ms values, so the two deadlines agree.
   assert.equal(expiryTtlMs({ state: 'working' }), 60_000)
-  assert.equal(expiryTtlMs({ state: 'blocked' }), 180_000)
-  assert.equal(expiryTtlMs({ state: 'waiting' }), 180_000)
+  // Pinned in the pet; the bridge only keeps a 30 minute safety net for a pane that dies silently.
+  assert.equal(expiryTtlMs({ state: 'blocked' }), 1_800_000)
+  assert.equal(expiryTtlMs({ state: 'waiting' }), 1_800_000)
   assert.equal(expiryTtlMs({ state: 'done' }), 6_500)
   assert.equal(expiryTtlMs({ state: 'error' }), 8_500)
   assert.equal(expiryTtlMs({ state: 'idle' }), 1_000)

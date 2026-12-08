@@ -2353,6 +2353,8 @@ function scheduleAgentBubbleLayout(immediate = false): void {
   if (bubbleLayoutRafId !== null) return;
   bubbleLayoutRafId = requestAnimationFrame(() => {
     bubbleLayoutRafId = null;
+    // The controller renders once per frame; measure after it, never before.
+    agentCompanion.flushBubbleRender();
     syncAgentBubbleLayout();
   });
 }
