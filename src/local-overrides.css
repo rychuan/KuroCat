@@ -1,0 +1,80 @@
+/* ============================================================================
+ * LOCAL FORK CUSTOMIZATIONS — this file is OURS, not upstream's.
+ *
+ * Loaded from src/main.ts immediately after './pet.css', so that at equal
+ * specificity our rules win by source order. Never use @import here (an
+ * @import at the end of a stylesheet is invalid and is silently dropped);
+ * the import must live in src/main.ts.
+ *
+ * What and why:
+ *   Upstream Issue #150 "Plan A" deliberately keeps the AI task pill at a
+ *   crisp 11.5px and lets it WRAP to 2-3 lines (with -webkit-line-clamp) so
+ *   narrow desktop windows stay readable, expanding a transparent bubble
+ *   apron around the cat. The owner of this fork wants the opposite: a
+ *   SMALLER and SHORTER bubble that never grows tall — a stack of four
+ *   wrapped 11.5px pills stood ~180px high and covered the cat.
+ *
+ *   So locally: 9.5px text, tighter padding, tighter stack gap, and a single
+ *   nowrap line with an ellipsis at every breakpoint (including the <=340px
+ *   and <=220px fallbacks upstream uses for wrapping). No line-clamp path
+ *   may remain reachable.
+ *
+ * WHEN MERGING UPSTREAM: keep OUR numbers. The only upstream changes worth a
+ * manual look are structural ones (new selectors, new stack mechanics). See
+ * LOCAL_FORK.md for the per-file resolution table, and
+ * scripts/test-local-customizations.mjs for the lock test that fails loudly
+ * if upstream styling ever wins back.
+ * ==========================================================================*/
+
+/* ---- base (every viewport width) ---------------------------------------- */
+
+.agent-bubble-stack {
+  gap: 3px;
+}
+
+.agent-bubble {
+  padding: 2px 7px;
+  font-size: 9.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+/* ---- narrow window: upstream wraps to 3 lines here, we stay on one ------ */
+
+@media (max-width: 340px) {
+  .agent-bubble-stack {
+    gap: 3px;
+  }
+
+  .agent-bubble {
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 9.5px;
+    line-height: 1.2;
+    white-space: nowrap;
+    text-align: center;
+  }
+
+  .agent-bubble-text {
+    white-space: nowrap;
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+/* ---- ultra-tiny viewport (OBS source / clamped edge) -------------------- */
+
+@media (max-width: 220px) {
+  .agent-bubble-stack {
+    gap: 3px;
+  }
+
+  .agent-bubble {
+    padding: 2px 5px;
+    border-radius: 999px;
+    font-size: 9px;
+    line-height: 1.18;
+    white-space: nowrap;
+  }
+}

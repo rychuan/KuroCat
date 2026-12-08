@@ -1,4 +1,5 @@
 import './pet.css';
+import './local-overrides.css';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
