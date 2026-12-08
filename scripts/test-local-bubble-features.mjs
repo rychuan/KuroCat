@@ -23,8 +23,12 @@ import {
   PHASE_CLOCK_MAX_GAP_MS,
   PHASE_CLOCK_MAX_SESSIONS,
   PhaseClock,
+  SUB_AGENT_HINT,
+  SUB_AGENT_NEEDS_YOU_HINT,
   bubbleText,
   hasRunningStatus,
+  phaseHint,
+  phaseHintText,
   wantsElapsedLabel,
 } from '../src/localBubblePolicy.ts';
 import {
@@ -326,4 +330,64 @@ test('the age refresh lives in the policy module, not in the render loop', () =>
     /hasRunningStatus\(this\.bubbles\.values\(\)\)/,
     lost('ticker 不再只在有长任务时才刷新'),
   );
+});
+
+// ---------------------------------------------------------------- 3. main agent vs sub-agent
+
+test('a pane that handed its work to a sub-agent says so', () => {
+  // Orca's top-level state counts the sub-agents' work, so `working` + a waiting main agent means
+  // the main agent is parked: that disagreement is the whole signal.
+  assert.equal(phaseHint('working', 'waiting'), SUB_AGENT_HINT);
+  assert.equal(phaseHint('thinking', 'blocked'), SUB_AGENT_HINT);
+  // The mirror case: the pane wants a person while the main agent is still running.
+  assert.equal(phaseHint('waiting', 'working'), SUB_AGENT_NEEDS_YOU_HINT);
+  assert.equal(phaseHint('blocked', 'thinking'), SUB_AGENT_NEEDS_YOU_HINT);
+
+  // Agreement, absence and unrelated pairs all leave the ordinary sentence alone.
+  assert.equal(phaseHint('working', 'working'), '');
+  assert.equal(phaseHint('waiting', 'waiting'), '');
+  assert.equal(phaseHint('done', 'done'), '');
+  assert.equal(phaseHint('working', undefined), '');
+  assert.equal(phaseHint(undefined, 'waiting'), '');
+  assert.equal(phaseHint('working', ''), '');
+  assert.equal(phaseHint('done', 'working'), '');
+  assert.equal(phaseHint('working', 'done'), '');
+
+  // Case and padding come from two different producers, so neither may matter.
+  assert.equal(phaseHint(' Working ', 'WAITING'), SUB_AGENT_HINT);
+
+  assert.equal(phaseHintText('working', 'waiting', '写代码中…'), SUB_AGENT_HINT);
+  assert.equal(phaseHintText('working', 'working', '写代码中…'), '写代码中…');
+});
+
+test('the sub-agent sentence replaces the copy and nothing else', () => {
+  const { host, controller } = makeController();
+  send(controller, 'term_split', 'working', { text: 'Bash 中…', mainAgentState: 'waiting' });
+  assert.ok(
+    visible(host)[0].includes(SUB_AGENT_HINT),
+    `the pill says which agent is busy: ${JSON.stringify(visible(host))}`,
+  );
+  const pill = host.children.find((el) => !el.classList.contains('leaving'));
+  assert.equal(pill.dataset.tone, 'working', 'tone stays the pane state, not the hint');
+  assert.equal(controller.getStatus(), 'working', 'priority is untouched');
+
+  // With the two states in agreement the pill is the ordinary sentence again.
+  send(controller, 'term_split', 'working', { text: 'Bash 中…', mainAgentState: 'working' });
+  assert.ok(
+    visible(host)[0].includes('Bash 中…'),
+    `agreement keeps the plain copy: ${JSON.stringify(visible(host))}`,
+  );
+  controller.dispose();
+});
+
+test('the sub-agent state reaches the pet from Orca intact', () => {
+  const orca = read('src-tauri/src/orca.rs');
+  assert.match(orca, /fn orca_main_agent_state/, lost('orca.rs 不再读取 mainAgent.state'));
+  assert.match(orca, /main_agent_state: orca_main_agent_state\(payload\)/, lost('orca.rs 不再转发 mainAgent.state'));
+  const mcp = read('src-tauri/src/mcp.rs');
+  assert.match(mcp, /pub main_agent_state: Option<String>/, lost('AgentCompanionEvent 丢了 main_agent_state'));
+  const bridge = read('orca-plugin/kurocat-bridge/src/kurocat.ts');
+  assert.match(bridge, /event\.mainAgentState = payload\.mainAgent\.state/, lost('桥插件不再转发 mainAgent.state'));
+  const companion = read('src/agentCompanion.ts');
+  assert.match(companion, /phaseHintText\(status, ev\.mainAgentState/, lost('气泡不再套用 phaseHint'));
 });

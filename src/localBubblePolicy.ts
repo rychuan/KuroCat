@@ -267,3 +267,51 @@ export function createPhaseTicker(
     },
   }
 }
+
+/**
+ * Copy for the case Orca models with one state and two agents.
+ *
+ * `agent.status.changed` describes the *pane*, and a pane's state includes whatever its sub-agents
+ * are doing: a main agent that handed work to a sub-agent still shows `working` at the top level
+ * while `mainAgent.state` says `waiting`. Only the disagreement is signal — when the two agree the
+ * ordinary sentence is right — so this stays purely cosmetic: tone, priority and the pill's
+ * lifetime are decided elsewhere and are never touched here.
+ */
+export const SUB_AGENT_HINT = '主 agent 等待子 agent…'
+
+/** The mirror case: the pane needs a person while the main agent is still working. */
+export const SUB_AGENT_NEEDS_YOU_HINT = '子 agent 等你确认…'
+
+const BUSY_PHASES = ['working', 'thinking']
+const PARKED_PHASES = ['waiting', 'blocked']
+
+function phaseKey(value: string | undefined | null): string {
+  return String(value ?? '').trim().toLowerCase()
+}
+
+/**
+ * What the pill should say instead of the default sentence, or `''` when the two states agree.
+ *
+ * `state` is Orca's top-level state (already mapped to a KuroCat status — the words match) and
+ * `mainAgentState` is Orca's own `mainAgent.state` passed through untouched.
+ */
+export function phaseHint(
+  state: string | undefined | null,
+  mainAgentState: string | undefined | null
+): string {
+  const top = phaseKey(state)
+  const main = phaseKey(mainAgentState)
+  if (!top || !main || top === main) return ''
+  if (BUSY_PHASES.includes(top) && PARKED_PHASES.includes(main)) return SUB_AGENT_HINT
+  if (PARKED_PHASES.includes(top) && BUSY_PHASES.includes(main)) return SUB_AGENT_NEEDS_YOU_HINT
+  return ''
+}
+
+/** The hint when there is one, otherwise the sentence the caller would have used. */
+export function phaseHintText(
+  state: string | undefined | null,
+  mainAgentState: string | undefined | null,
+  base: string
+): string {
+  return phaseHint(state, mainAgentState) || base
+}

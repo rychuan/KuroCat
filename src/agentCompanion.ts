@@ -1,6 +1,6 @@
 import { catAudio } from './audio';
 // LOCAL-FORK: our own bubble policy and DOM helpers (see LOCAL_FORK.md).
-import { advanceGuardTs, bubbleText, bubbleTtlMs, createCoalescer, createPhaseTicker, hasRunningStatus, PhaseClock, shouldDropOutOfOrder } from './localBubblePolicy'
+import { advanceGuardTs, bubbleText, bubbleTtlMs, createCoalescer, createPhaseTicker, hasRunningStatus, phaseHintText, PhaseClock, shouldDropOutOfOrder } from './localBubblePolicy'
 import { bubbleTooltipText } from './localBubbleUi'
 import { formatAgentUsageMeta, resolveDisplayLabel } from './agentCompanionLabel';
 import { t } from './i18n';
@@ -35,6 +35,9 @@ export interface AgentCompanionEvent {
    * Falls back to `source` when omitted, preserving single-session behavior.
    */
   session?: string;
+  // LOCAL-FORK: Orca's own `mainAgent.state`, for the sub-agent copy (see localBubblePolicy.ts).
+  /** `working` | `thinking` | `waiting` | `blocked` | `done` as Orca reports it for the main agent. */
+  mainAgentState?: string;
   text?: string;
   tool?: string;
   autoType?: boolean;
@@ -434,6 +437,10 @@ export class AgentCompanionController {
     this.activeStatus = status;
     this.cancelThinkingDemo();
 
+    // LOCAL-FORK: Orca reports one state per pane and one per main agent; say which one is busy
+    // (see phaseHint in localBubblePolicy.ts — copy only, never tone or priority).
+    const hintText = (base: string): string => phaseHintText(status, ev.mainAgentState, base);
+
     switch (status) {
       case 'working': {
         guard.doneAt = 0;
@@ -441,7 +448,7 @@ export class AgentCompanionController {
         this.showBubble(
           sessionKey,
           displayLabel,
-          ev.text || '写代码中…',
+          hintText(ev.text || '写代码中…'),
           meta,
           'working',
           'working',
@@ -476,7 +483,7 @@ export class AgentCompanionController {
         this.showBubble(
           sessionKey,
           displayLabel,
-          ev.text || '等你确认操作',
+          hintText(ev.text || '等你确认操作'),
           meta,
           'waiting',
           'waiting',

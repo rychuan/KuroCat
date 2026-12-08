@@ -95,6 +95,12 @@ export interface KurocatEvent {
    */
   state: OrcaAgentState | 'idle'
   outcome?: string
+  /**
+   * Orca's `mainAgent.state`, verbatim. The top-level `state` describes the pane, which includes
+   * whatever its sub-agents are doing; when the two disagree KuroCat says a sub-agent has the
+   * floor. Forwarded un-mapped so the pet owns that wording (`phaseHint`).
+   */
+  mainAgentState?: OrcaAgentState
   tool?: string
   /**
    * Present on `working` events only, and always decided here rather than by KuroCat: only the
@@ -238,6 +244,9 @@ export function buildStatusEvent(
   if (agent) event.agent = agent
   const outcome = payload.mainAgent?.outcome?.trim()
   if (outcome) event.outcome = outcome
+  // A main agent waiting on its sub-agents must be distinguishable from a busy pane, and it is
+  // part of the event's identity: the copy changes while the top-level state does not.
+  if (payload.mainAgent?.state) event.mainAgentState = payload.mainAgent.state
   return event
 }
 
@@ -442,6 +451,7 @@ export class KurocatBridge {
     return [
       event.state,
       event.outcome ?? '',
+      event.mainAgentState ?? '',
       event.tool ?? '',
       event.phase ?? '',
       event.text ?? '',

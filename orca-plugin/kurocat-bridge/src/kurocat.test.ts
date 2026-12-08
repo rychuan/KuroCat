@@ -85,6 +85,24 @@ test("Orca's own vocabulary is forwarded, not pre-chewed", () => {
   assert.equal(failed.outcome, 'failure')
 })
 
+test('the main agent\'s own state travels beside the pane\'s', () => {
+  // The pane says working while the main agent says waiting: that disagreement is the only signal
+  // Orca gives for "a sub-agent has the floor", and the pet words the sentence itself.
+  const split = buildStatusEvent({ ...chatPayload, mainAgent: { state: 'waiting', stateStartedAt: 1 } })
+  assert.ok(split)
+  assert.equal(split.state, 'working')
+  assert.equal(split.mainAgentState, 'waiting')
+
+  const busy = buildStatusEvent({ ...chatPayload, mainAgent: { state: 'working', stateStartedAt: 1 } })
+  assert.ok(busy)
+  assert.equal(busy.mainAgentState, 'working')
+
+  // A payload without `mainAgent` says nothing rather than inventing agreement.
+  const bare = buildStatusEvent({ ...chatPayload, mainAgent: undefined })
+  assert.ok(bare)
+  assert.equal(bare.mainAgentState, undefined)
+})
+
 test('tool calls only add detail to an agent the bridge already knows is working', () => {
   const tool = { agent: 'claude', terminalId: terminalPayload.terminalId, tool: 'Edit', callId: 'c1' }
   assert.equal(buildToolEvent(tool, 'before', {}), null, 'no known state: stay quiet')

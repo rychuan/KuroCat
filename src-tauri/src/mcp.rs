@@ -236,6 +236,10 @@ pub struct AgentCompanionEvent {
     pub cache_read_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_tokens: Option<u64>,
+    // LOCAL-FORK: Orca's own `mainAgent.state`, so the pill can say which side of the agent tree is
+    // actually busy (see phaseHint in localBubblePolicy.ts). Absent for every other client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_agent_state: Option<String>,
 }
 
 const MAX_AGENT_USAGE_COST: f64 = 1_000_000.0;

@@ -72,6 +72,22 @@ fn orca_state_to_status(state: &str, outcome: Option<&str>) -> Option<&'static s
     }
 }
 
+/// Orca's `mainAgent.state`, forwarded as its own vocabulary.
+///
+/// The top-level `state` describes the pane, which includes whatever its sub-agents are doing; a
+/// disagreeing `mainAgent.state` is the only signal Orca sends for "the main agent is waiting on
+/// them". It travels verbatim (not pre-mapped to a KuroCat status) so the frontend's `phaseHint`
+/// stays the single place that decides what the copy says.
+fn orca_main_agent_state(payload: &Value) -> Option<String> {
+    payload
+        .get("mainAgent")
+        .and_then(|m| m.get("state"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+}
+
 /// Bubble lifetime for one Orca state.
 ///
 /// Orca only dispatches `agent.status.changed` on a transition, and it dispatches nothing at all
@@ -252,6 +268,9 @@ pub(crate) fn parse_orca_agent_event(raw: &Value) -> Option<AgentCompanionEvent>
         output_tokens: None,
         cache_read_tokens: None,
         cache_write_tokens: None,
+        // Orca reports the main agent's own state next to the pane's: when the two disagree, a
+        // sub-agent is doing the work, and the frontend says so in the pill's copy.
+        main_agent_state: orca_main_agent_state(payload),
     })
 }
 
@@ -303,6 +322,37 @@ mod tests {
         assert_eq!(orca_state_to_status("gone", None), Some("idle"));
         assert_eq!(orca_state_to_status("closed", None), Some("idle"));
         assert_eq!(orca_state_to_status("nonsense", None), None);
+    }
+
+    #[test]
+    fn orca_forwards_the_main_agents_own_state_beside_the_panes() {
+        // The pane says working; the main agent says waiting. That disagreement is the only thing
+        // Orca sends for "a sub-agent is doing the work", and it must survive the adapter intact.
+        let split = parse_orca_agent_event(&orca_chat_payload(
+            "working",
+            json!({ "mainAgent": { "state": "waiting", "stateStartedAt": 1 } }),
+        ))
+        .expect("payload should dispatch");
+        assert_eq!(split.status.as_deref(), Some("thinking"));
+        assert_eq!(split.main_agent_state.as_deref(), Some("waiting"));
+
+        // A matching state is still forwarded (the frontend is the one that decides they agree),
+        // and an absent or blank one is simply None.
+        let agreed = parse_orca_agent_event(&orca_chat_payload(
+            "working",
+            json!({ "mainAgent": { "state": "Working" } }),
+        ))
+        .expect("payload should dispatch");
+        assert_eq!(agreed.main_agent_state.as_deref(), Some("working"));
+        let bare = parse_orca_agent_event(&orca_chat_payload("working", json!({})))
+            .expect("payload should dispatch");
+        assert_eq!(bare.main_agent_state, None);
+        let empty = parse_orca_agent_event(&orca_chat_payload(
+            "working",
+            json!({ "mainAgent": { "state": "  " } }),
+        ))
+        .expect("payload should dispatch");
+        assert_eq!(empty.main_agent_state, None);
     }
 
     #[test]
