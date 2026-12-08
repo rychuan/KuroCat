@@ -192,6 +192,62 @@ export function computeAgentBubbleAnchor(input: AgentBubbleAnchorInput): AgentBu
   };
 }
 
+export interface AgentBubbleStackLayoutInput {
+  /** Where the bottom of the stack belongs, already lifted above the pet and its headwear. */
+  anchor: AgentBubbleAnchorResult;
+  /** Height of the whole `.agent-bubble-stack` container: every pill in the visible stack, plus 0 for an empty one. */
+  stackHeightPx: number;
+  /** True when at least one pill is on screen; an invisible stack keeps the anchor untouched. */
+  visible: boolean;
+  /** Height of the un-expanded pet stage the pet itself is drawn in. */
+  stageHeight: number;
+  /** Current window height, which already includes any bubble headroom the native window granted. */
+  windowHeight: number;
+  /** Headroom the native window has already added above the pet, in px. */
+  appliedHeadroomPx?: number;
+  /** Breathing room the top pill keeps from the window edge, in px. */
+  topMarginPx?: number;
+}
+
+export interface AgentBubbleStackLayout {
+  /** CSS `bottom` for the stack container. The pills grow upward from here, so this is the pill nearest the pet. */
+  bottomPx: number;
+  /** Transparent height the native window has to add above the pet so the *top* pill is not clipped. */
+  headroomPx: number;
+  /** True when the window could not fit the stack, which moved it down over the pet's headwear. */
+  clamped: boolean;
+}
+
+/**
+ * Turns the headwear-aware anchor plus the measured stack height into the two numbers the bubble
+ * stack needs.
+ *
+ * Deliberately written against the *container* height, not a single pill: four concurrent agents
+ * stack four pills upward from the same anchor, so both the window headroom and the "does it fit"
+ * clamp have to account for the tallest stack, not the tallest bubble. The anchor itself already
+ * carries the headwear lift ({@link computeAgentBubbleAnchor}), so a tall hat moves the whole
+ * stack, and the pills pile up above the hat from there.
+ */
+export function computeAgentBubbleStackLayout(
+  input: AgentBubbleStackLayoutInput,
+): AgentBubbleStackLayout {
+  const topMargin = Math.max(0, Math.round(input.topMarginPx ?? 6));
+  const stackH = Math.max(0, input.stackHeightPx);
+  const applied = Math.max(0, Math.round(input.appliedHeadroomPx ?? 0));
+  const desired = Math.max(0, Math.round(input.anchor.desiredBottomPx));
+  // The tallest the window can be right now: the base stage plus the apron already granted. The
+  // stack must fit inside it, because `html, body { overflow: hidden }` clips anything above the
+  // window instead of letting it hang out — so a stack that is too tall moves down over the pet
+  // (`clamped`) rather than losing its top pill.
+  const effectiveWinH = Math.max(input.stageHeight, input.windowHeight, input.stageHeight + applied);
+  const maxSafeBottom = Math.max(0, Math.floor(effectiveWinH - stackH - topMargin));
+  const bottomPx = input.visible ? Math.min(desired, maxSafeBottom) : desired;
+  // `builtInHeadroomPx` can be negative (a tall hat reaches past the top of the base stage), which
+  // is exactly when the whole stack lives in the expanded apron above it.
+  const headroomPx = input.visible ? Math.max(0, Math.ceil(stackH - input.anchor.builtInHeadroomPx)) : 0;
+  return { bottomPx, headroomPx, clamped: input.visible && bottomPx < desired };
+}
+
 export interface AgentCompanionOptions {
   bubbleEl: HTMLDivElement | null;
   getTarget: () => AgentCompanionTarget | null;

@@ -9,6 +9,7 @@ import { catAudio } from './audio';
 import {
   AgentCompanionController,
   computeAgentBubbleAnchor,
+  computeAgentBubbleStackLayout,
   type AgentBubbleHeadwearTier,
   type AgentCompanionEvent,
 } from './agentCompanion';
@@ -664,11 +665,17 @@ function syncObsAgentBubbleLayout(): void {
   const visible =
     !agentBubbleEl.classList.contains('hidden') && obsAgentCompanion.getActiveSessionCount() > 0;
   const stackH = visible ? agentBubbleEl.offsetHeight : 0;
-  const maxSafeBottom = Math.max(0, Math.floor(stageH - stackH - 6));
-  const finalBottom = visible
-    ? Math.min(anchor.desiredBottomPx, maxSafeBottom)
-    : anchor.desiredBottomPx;
-  agentBubbleEl.style.setProperty('--agent-bubble-bottom', `${finalBottom}px`);
+  // A browser source cannot grow upward the way the desktop window does, so there is no headroom
+  // to request: the whole stack has to fit in the source and is clamped when it cannot.
+  const layout = computeAgentBubbleStackLayout({
+    anchor,
+    stackHeightPx: stackH,
+    visible,
+    stageHeight: stageH,
+    windowHeight: stageH,
+  });
+  agentBubbleEl.style.setProperty('--agent-bubble-bottom', `${layout.bottomPx}px`);
+  agentBubbleEl.dataset.stackClamped = layout.clamped ? '1' : '0';
 }
 
 const obsAgentCompanion = new AgentCompanionController({

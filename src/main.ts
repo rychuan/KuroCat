@@ -14,6 +14,7 @@ import { catAudio } from './audio';
 import {
   AgentCompanionController,
   computeAgentBubbleAnchor,
+  computeAgentBubbleStackLayout,
   type AgentBubbleHeadwearTier,
   type AgentCompanionEvent,
 } from './agentCompanion';
@@ -2089,25 +2090,27 @@ function applyAgentBubbleStackPosition(): {
   const santaTailPx = santaVisible && !agentVisible ? 6 : 0;
   const stackGap = agentVisible && santaVisible ? 6 : 0;
   const totalStackH = agentH + stackGap + santaH + santaTailPx;
-  const topMargin = 6;
-  const neededHeadroomLog = visible
-    ? Math.max(0, Math.ceil(totalStackH - anchor.builtInHeadroomPx))
-    : 0;
   const handoverActive = Boolean(document.documentElement.style.getPropertyValue('--pet-stage-w'));
   const neededHorizLog =
     visible && !handoverActive
       ? Math.max(0, Math.ceil(MIN_BUBBLE_STAGE_W_LOG - stageW))
       : 0;
 
-  // Clamp bottom against the actual window height so even when parked at the top bezel of the
-  // monitor (where native headroom expansion clamps to work_area.top), the top pill never clips.
-  const effectiveWinH = Math.max(stageH, window.innerHeight, stageH + appliedBubbleHeadroomLog);
-  const maxSafeBottom = Math.max(0, Math.floor(effectiveWinH - totalStackH - topMargin));
-  const baseBottom = visible
-    ? Math.min(anchor.desiredBottomPx, maxSafeBottom)
-    : anchor.desiredBottomPx;
+  // The whole stack is measured, so four concurrent agents need four pills' worth of headroom and
+  // the tall-accessory lift moves all of them together (`computeAgentBubbleStackLayout`).
+  const stackLayout = computeAgentBubbleStackLayout({
+    anchor,
+    stackHeightPx: totalStackH,
+    visible,
+    stageHeight: stageH,
+    windowHeight: window.innerHeight,
+    appliedHeadroomPx: appliedBubbleHeadroomLog,
+  });
+  const neededHeadroomLog = stackLayout.headroomPx;
+  const baseBottom = stackLayout.bottomPx;
   if (agentBubbleEl) {
     agentBubbleEl.style.setProperty('--agent-bubble-bottom', `${baseBottom}px`);
+    agentBubbleEl.dataset.stackClamped = stackLayout.clamped ? '1' : '0';
   }
   if (santaHatBubbleEl) {
     santaHatBubbleEl.dataset.stacked = agentVisible ? 'above' : 'solo';
