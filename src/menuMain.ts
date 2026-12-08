@@ -43,6 +43,7 @@ import {
   type KnittingPersistedState,
 } from './knittingState';
 import { isKeyboardLayoutId, normalizeKeyboardLayout, type KeyboardLayoutId } from './keyboardLayout';
+import { orcaBridgeLabel } from './local-strings';
 import { normalizeObsEyeAnchor, type ObsEyeAnchor } from './obsEyeAnchor';
 import {
   applyDomTranslations,
@@ -1504,7 +1505,7 @@ function syncUI(): void {
   }
   const orcaHint = document.getElementById('orca-copy-hint');
   if (orcaHint && !orcaHint.classList.contains('copied')) {
-    orcaHint.textContent = t('menu.copy_orca');
+    orcaHint.textContent = orcaBridgeLabel();
   }
   const shortcutHint = document.getElementById('shortcut-hint');
   if (shortcutHint && !shortcutHint.classList.contains('copied')) {
@@ -1817,7 +1818,7 @@ async function copyOrcaBridgeSetup(): Promise<void> {
       hint.textContent = t('menu.copied_hint');
       hint.classList.add('copied');
       setTimeout(() => {
-        hint.textContent = t('menu.copy_orca');
+        hint.textContent = orcaBridgeLabel();
         hint.classList.remove('copied');
       }, 1800);
     }

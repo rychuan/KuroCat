@@ -1,5 +1,6 @@
 import './pet.css';
 import './local-overrides.css';
+import { orcaBridgeLabel } from './local-strings';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
@@ -3812,7 +3813,7 @@ async function copyOrcaBridgeSetup(): Promise<void> {
       hint.textContent = t('menu.copied_hint');
       hint.classList.add('copied');
       setTimeout(() => {
-        hint.textContent = t('menu.copy_orca');
+        hint.textContent = orcaBridgeLabel();
         hint.classList.remove('copied');
       }, 1800);
     }

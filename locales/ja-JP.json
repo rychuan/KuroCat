@@ -181,8 +181,7 @@
     "toggle_mcp": "MCP サーバーを有効化",
     "copy_mcp": "MCP 設定をコピー",
     "mcp_hint": "AI 作成",
-    "copy_hooks": "AI 状態同期プロンプト",    "copy_orca": "Orca ブリッジ",
-
+    "copy_hooks": "AI 状態同期プロンプト",
     "hooks_hint": "作業通知",
     "mcp_guide_hint": "プロンプトを AI に送るだけで作業状況と完了を猫がリアルタイム表示",
     "copied_hint": "コピー済 ✓",

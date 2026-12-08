@@ -181,8 +181,7 @@
     "toggle_mcp": "开启 MCP 扩展",
     "copy_mcp": "复制 MCP 配置",
     "mcp_hint": "AI 捏猫",
-    "copy_hooks": "同步 AI 任务状态",    "copy_orca": "Orca 桥",
-
+    "copy_hooks": "同步 AI 任务状态",
     "hooks_hint": "写代码提醒",
     "mcp_guide_hint": "复制提示词发给 AI，桌面实时显示任务状态与完成提醒",
     "copied_hint": "已复制 ✓",

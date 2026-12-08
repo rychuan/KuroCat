@@ -181,8 +181,7 @@
     "toggle_mcp": "MCP 서버 켜기",
     "copy_mcp": "MCP 설정 복사",
     "mcp_hint": "AI 펫",
-    "copy_hooks": "AI 작업 상태 연동",    "copy_orca": "Orca 브리지",
-
+    "copy_hooks": "AI 작업 상태 연동",
     "hooks_hint": "코딩 알림",
     "mcp_guide_hint": "프롬프트를 AI에 보내면 고양이가 작업 진행과 완료를 실시간 표시",
     "copied_hint": "복사됨 ✓",

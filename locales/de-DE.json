@@ -181,8 +181,7 @@
     "toggle_mcp": "MCP-Server aktivieren",
     "copy_mcp": "MCP-Konfig kopieren",
     "mcp_hint": "KI-Haustiere",
-    "copy_hooks": "KI-Status verknüpfen",    "copy_orca": "Orca-Brücke",
-
+    "copy_hooks": "KI-Status verknüpfen",
     "hooks_hint": "KI-Begleiter",
     "mcp_guide_hint": "Prompt an KI senden – deine Katze zeigt live Aufgabenstatus & Fertig-Hinweise",
     "copied_hint": "Kopiert ✓",
