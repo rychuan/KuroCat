@@ -69,7 +69,8 @@ orca plugin validate ./orca-plugin/kurocat-bridge
 # 5. 版本号：上游版本 + 1 个补丁号（三个文件一起改，三段 semver）
 #    package.json / src-tauri/tauri.conf.json / src-tauri/Cargo.toml
 
-# 6. 构建 + 签名 + 安装（先备份当前装好的 app）
+# 6. 构建 + 签名 + 安装（每次合并后都做，即使这次只有文档/CI 改动：
+#    owner 要求本机装的应用永远对应最新 HEAD，先备份当前装好的 app）
 ditto /Applications/KuroCat.app /tmp/kurocat-orca-<旧版本>-backup.app
 npm run tauri:build
 # 产物：src-tauri/target/release/bundle/macos/KuroCat.app（tauri.conf.json 里的
