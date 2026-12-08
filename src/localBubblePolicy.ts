@@ -315,3 +315,98 @@ export function phaseHintText(
 ): string {
   return phaseHint(state, mainAgentState) || base
 }
+
+/**
+ * On-screen priority for a pill, lower wins.
+ *
+ * A machine with eight concurrent agents is normal, so the four visible slots go to whoever needs
+ * a person first: `blocked`/`waiting` (Orca's "needs you") outrank a failed turn, which outranks
+ * active work, and a finished turn never displaces anyone — `done` only appears while a slot is
+ * free. Kept here rather than in `agentCompanion.ts` so folding, which has to pick the tone of a
+ * `+N` pill, reads the same table the ranking does.
+ */
+export const BUBBLE_TONE_PRIORITY: Record<string, number> = {
+  waiting: 0,
+  error: 1,
+  working: 2,
+  thinking: 2,
+  done: 3,
+  info: 3,
+}
+
+export function bubbleTonePriority(tone: string | undefined | null): number {
+  const key = String(tone ?? '')
+  return BUBBLE_TONE_PRIORITY[key] ?? BUBBLE_TONE_PRIORITY.info
+}
+
+/** How many pills one workspace may show before the rest fold into a single `+N` pill. */
+export const MAX_PILLS_PER_WORKSPACE = 3
+
+/** Marks the group key of a folded pill, which is not a tone/label/text/meta group. */
+export const FOLD_PILL_MARK = '\u0000fold\u0000'
+
+/** One pill: what the renderer needs to draw it and what the hit test needs to rank it. */
+export interface BubblePill {
+  groupKey: string
+  label: string
+  text: string
+  meta: string
+  tone: string
+  count: number
+  priority: number
+  seq: number
+  /** The workspace this pill belongs to; folding groups by it. */
+  workspace: string
+  /** `waiting`/`blocked` — a pill that needs a person never folds away. */
+  pinned: boolean
+  /** The session a click should raise. */
+  sessionKey?: string
+  /** When the state behind this pill began, for the age label. */
+  startedAt?: number
+}
+
+/** Group key for the `+N` pill of one workspace. */
+export function foldPillKey(workspace: string): string {
+  return `${FOLD_PILL_MARK}${workspace}`
+}
+
+/**
+ * Turns the ranked pills into the ones that actually get a slot.
+ *
+ * A workspace with more than `perWorkspace` pills keeps its three most urgent and shows the rest
+ * as one `+N` pill, which takes the tone (and therefore the colour and the icon) of the most urgent
+ * pill it stands for. Two invariants matter: a pinned pill (`waiting`/`blocked`) is never folded
+ * away — it is the one thing a person has to act on — and the stack still never exceeds `cap`.
+ *
+ * The input must already be ranked by `priority`/`seq`, because "the three most urgent" and the
+ * tone of the `+N` pill are read off that order.
+ */
+export function selectVisiblePills(
+  pills: readonly BubblePill[],
+  perWorkspace: number = MAX_PILLS_PER_WORKSPACE,
+  cap: number = 4
+): BubblePill[] {
+  const { shown, folded } = foldWorkspaceGroups(pills, perWorkspace)
+  const candidates = shown.slice()
+  for (const [workspace, members] of folded) {
+    if (members.length === 0) continue
+    const lead = members[0]
+    candidates.push({
+      groupKey: foldPillKey(workspace),
+      label: workspace,
+      // The count is the whole message, so it does not also ride in the `×N` prefix.
+      text: `+${members.length}`,
+      meta: '',
+      tone: lead.tone,
+      count: 1,
+      priority: Math.min(...members.map((m) => m.priority)),
+      seq: Math.max(...members.map((m) => m.seq)),
+      workspace,
+      pinned: false,
+      sessionKey: lead.sessionKey,
+      startedAt: 0,
+    })
+  }
+  candidates.sort((a, b) => a.priority - b.priority || b.seq - a.seq)
+  return candidates.slice(0, Math.max(0, Math.floor(cap)))
+}

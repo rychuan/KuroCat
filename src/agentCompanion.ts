@@ -1,6 +1,6 @@
 import { catAudio } from './audio';
 // LOCAL-FORK: our own bubble policy and DOM helpers (see LOCAL_FORK.md).
-import { advanceGuardTs, bubbleText, bubbleTtlMs, createCoalescer, createPhaseTicker, hasRunningStatus, phaseHintText, PhaseClock, shouldDropOutOfOrder } from './localBubblePolicy'
+import { advanceGuardTs, bubbleText, bubbleTtlMs, bubbleTonePriority, createCoalescer, createPhaseTicker, hasRunningStatus, isPinnedStatus, MAX_PILLS_PER_WORKSPACE, phaseHintText, PhaseClock, selectVisiblePills, shouldDropOutOfOrder, type BubblePill } from './localBubblePolicy'
 import { bubbleTooltipText } from './localBubbleUi'
 import { formatAgentUsageMeta, resolveDisplayLabel } from './agentCompanionLabel';
 import { t } from './i18n';
@@ -106,29 +106,11 @@ interface SessionGuard {
   doneAt: number;
 }
 
-export type AgentBubbleHeadwearTier = 'none' | 'crown' | 'hat' | 'tall';
-
 /**
- * On-screen priority for a bubble, mirrored by {@link bubbleTonePriority}.
- *
- * A machine with eight concurrent agents is normal, so the four visible slots go to whoever
- * needs a person first: `blocked`/`waiting` (Orca's "needs you") outrank a failed turn, which
- * outranks active work, and a finished turn never displaces anyone — `done` only appears while
- * a slot is free. A red failure outranks work because noticing it is the whole point of the
- * tone, and it would otherwise never surface on a busy machine.
+ * On-screen priority for a bubble lives in localBubblePolicy.ts (`BUBBLE_TONE_PRIORITY`):
+ * `waiting`/`blocked` first, then a failure, then active work, then a finished turn.
  */
-const BUBBLE_PRIORITY: Record<BubbleTone, number> = {
-  waiting: 0,
-  error: 1,
-  working: 2,
-  thinking: 2,
-  done: 3,
-  info: 3,
-};
-
-function bubbleTonePriority(tone: BubbleTone): number {
-  return BUBBLE_PRIORITY[tone] ?? BUBBLE_PRIORITY.info;
-}
+export type AgentBubbleHeadwearTier = 'none' | 'crown' | 'hat' | 'tall';
 
 export interface AgentBubbleAnchorInput {
   stageHeight: number;
@@ -862,23 +844,7 @@ export class AgentCompanionController {
     if (!host) return;
     const orphansPruned = this.pruneOrphans();
 
-    const groups = new Map<
-      string,
-      {
-        groupKey: string;
-        label: string;
-        text: string;
-        meta: string;
-        tone: BubbleTone;
-        count: number;
-        priority: number;
-        seq: number;
-        /** The session a click on this pill should raise (see localBubbleUi.ts). */
-        sessionKey: string;
-        /** When the state behind this pill began, for the age label. */
-        startedAt: number;
-      }
-    >();
+    const groups = new Map<string, BubblePill>();
     for (const b of this.bubbles.values()) {
       // Group by tone/label/text/meta (meta is the cost pill upstream added in 5.2.2) while
       // still tracking priority + seq so Orca's blocked/waiting sessions can outrank active work.
@@ -899,7 +865,10 @@ export class AgentCompanionController {
           count: 1,
           priority,
           seq: b.seq,
-          // LOCAL-FORK: the session to raise on click, and when its current state began.
+          // LOCAL-FORK: the workspace to fold by, whether it needs a person, the session to raise
+          // on click, and when its current state began.
+          workspace: b.label,
+          pinned: isPinnedStatus(b.status),
           sessionKey: b.key,
           startedAt: this.phaseClock.startedAt(b.key),
         });
@@ -907,11 +876,12 @@ export class AgentCompanionController {
     }
 
     // Priority抢位: `waiting`/`blocked` outrank active work, then newest transition, and a
-    // finished turn only takes a slot nobody else wants.
+    // finished turn only takes a slot nobody else wants. LOCAL-FORK: a busy workspace then folds
+    // to three pills plus one `+N` (selectVisiblePills), and the four slots still cap the stack.
     const ranked = Array.from(groups.values()).sort(
       (a, b) => a.priority - b.priority || b.seq - a.seq,
     );
-    const activeList = ranked.slice(0, AgentCompanionController.MAX_BUBBLES);
+    const activeList = selectVisiblePills(ranked, MAX_PILLS_PER_WORKSPACE, AgentCompanionController.MAX_BUBBLES);
     const activeKeys = new Set(activeList.map((g) => g.groupKey));
 
     const staleKeys: string[] = [];
@@ -996,7 +966,7 @@ export class AgentCompanionController {
       // LOCAL-FORK: the age of a long turn on the text, and the tooltip + jump handle stamped
       // below — those live in localBubblePolicy.ts / localBubbleUi.ts. The group key above stays
       // untouched, so `2m` advancing never re-groups the pills.
-      const shownText = bubbleText(g.text, g.tone, g.startedAt, Date.now());
+      const shownText = bubbleText(g.text, g.tone, g.startedAt ?? 0, Date.now());
       const formatted = hasLabel
         ? `${icon} ${g.label}${g.count > 1 ? ` ×${g.count}` : ''} · ${shownText}`
         : `${icon} ${g.count > 1 ? `×${g.count} ` : ''}${shownText}`;

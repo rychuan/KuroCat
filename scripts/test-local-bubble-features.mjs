@@ -20,9 +20,12 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 
 import {
+  MAX_PILLS_PER_WORKSPACE,
   PHASE_CLOCK_MAX_GAP_MS,
   PHASE_CLOCK_MAX_SESSIONS,
   PhaseClock,
+  FOLD_PILL_MARK,
+  selectVisiblePills,
   SUB_AGENT_HINT,
   SUB_AGENT_NEEDS_YOU_HINT,
   bubbleText,
@@ -323,7 +326,7 @@ test('a two-minute turn shows its age on the pill', () => {
 test('the age refresh lives in the policy module, not in the render loop', () => {
   const companion = read('src/agentCompanion.ts');
   assert.match(companion, /this\.phaseClock\.enter\(key, status, Date\.now\(\)\)/, lost('不再记录状态开始时间'));
-  assert.match(companion, /bubbleText\(g\.text, g\.tone, g\.startedAt, Date\.now\(\)\)/, lost('气泡不再显示耗时'));
+  assert.match(companion, /bubbleText\(g\.text, g\.tone, g\.startedAt \?\? 0, Date\.now\(\)\)/, lost('气泡不再显示耗时'));
   assert.match(companion, /createPhaseTicker\(/, lost('每秒刷新耗时的 ticker 不见了'));
   assert.match(
     companion,
@@ -390,4 +393,134 @@ test('the sub-agent state reaches the pet from Orca intact', () => {
   assert.match(bridge, /event\.mainAgentState = payload\.mainAgent\.state/, lost('桥插件不再转发 mainAgent.state'));
   const companion = read('src/agentCompanion.ts');
   assert.match(companion, /phaseHintText\(status, ev\.mainAgentState/, lost('气泡不再套用 phaseHint'));
+});
+
+// ---------------------------------------------------------------- 4. a busy workspace folds to +N
+
+/** A ranked pill, the way the render loop hands them over. */
+function pill(index, over = {}) {
+  const tone = over.tone ?? 'working';
+  return {
+    groupKey: `${tone}\0ws\0text-${index}\0`,
+    label: over.workspace ?? 'sockeye',
+    text: `text-${index}`,
+    meta: '',
+    tone,
+    count: 1,
+    priority: over.priority ?? 2,
+    seq: over.seq ?? index,
+    workspace: over.workspace ?? 'sockeye',
+    pinned: over.pinned ?? false,
+    sessionKey: over.sessionKey ?? `term_${index}`,
+    startedAt: 1_000,
+  };
+}
+
+test('a workspace with more than three pills keeps three and counts the rest', () => {
+  assert.equal(MAX_PILLS_PER_WORKSPACE, 3, 'the owner asked for three per workspace');
+  const ranked = [0, 1, 2, 3, 4, 5].map((i) => pill(i));
+  const visible = selectVisiblePills(ranked, MAX_PILLS_PER_WORKSPACE, 4);
+  assert.equal(visible.length, 4, 'three pills plus one count, and the stack still caps at four');
+  const fold = visible.find((g) => g.groupKey.startsWith(FOLD_PILL_MARK));
+  assert.ok(fold, `some pills must fold: ${JSON.stringify(visible.map((g) => g.text))}`);
+  assert.equal(fold.text, '+3');
+  assert.equal(fold.label, 'sockeye', 'the fold says which workspace it stands for');
+  assert.equal(fold.count, 1, 'the count lives in the text, not in a second ×N prefix');
+  assert.equal(fold.workspace, 'sockeye');
+  assert.equal(fold.pinned, false);
+  assert.equal(fold.sessionKey, ranked[3].sessionKey, 'a click raises the most urgent folded session');
+  assert.equal(fold.startedAt, 0, 'a folded pill has no turn of its own to time');
+  // The three survivors are the three most urgent, and equal priority still renders newest first.
+  assert.deepEqual(
+    visible.filter((g) => !g.groupKey.startsWith(FOLD_PILL_MARK)).map((g) => g.text),
+    ['text-2', 'text-1', 'text-0'],
+  );
+});
+
+test('two workspaces fold separately and four pills never fold', () => {
+  const one = selectVisiblePills([pill(0), pill(1), pill(2)], MAX_PILLS_PER_WORKSPACE, 4);
+  assert.equal(one.length, 3);
+  assert.ok(!one.some((g) => g.groupKey.startsWith(FOLD_PILL_MARK)), 'three is not too many');
+
+  const two = selectVisiblePills(
+    [pill(0), pill(1), pill(2), pill(3, { workspace: 'other' }), pill(4, { workspace: 'other' }),
+     pill(5, { workspace: 'other' }), pill(6, { workspace: 'other' })],
+    MAX_PILLS_PER_WORKSPACE,
+    4,
+  );
+  const folds = two.filter((g) => g.groupKey.startsWith(FOLD_PILL_MARK));
+  assert.equal(folds.length, 1, 'only the over-full workspace folds');
+  assert.equal(folds[0].label, 'other');
+  assert.equal(folds[0].text, '+1');
+  assert.equal(two.length, 4, 'the four-slot cap holds across workspaces');
+});
+
+test('an agent that needs a person never folds away', () => {
+  // Four waiting agents in one workspace, all ranked before a busy one: a pinned pill is the one
+  // thing a person has to act on, so folding must never hide it behind a count.
+  const ranked = [
+    pill(0, { tone: 'waiting', priority: 0, pinned: true }),
+    pill(1, { tone: 'waiting', priority: 0, pinned: true }),
+    pill(2, { tone: 'waiting', priority: 0, pinned: true }),
+    pill(3, { tone: 'waiting', priority: 0, pinned: true }),
+    pill(4),
+    pill(5),
+    pill(6),
+    pill(7),
+  ];
+  const visible = selectVisiblePills(ranked, MAX_PILLS_PER_WORKSPACE, 4);
+  assert.equal(visible.length, 4);
+  assert.deepEqual(
+    visible.slice(0, 4).map((g) => g.tone),
+    ['waiting', 'waiting', 'waiting', 'waiting'],
+    'pinned pills take the slots first',
+  );
+  const fold = selectVisiblePills(ranked, MAX_PILLS_PER_WORKSPACE, 8).find((g) =>
+    g.groupKey.startsWith(FOLD_PILL_MARK),
+  );
+  assert.ok(fold, 'the unpinned surplus still folds');
+  assert.equal(fold.tone, 'working');
+  assert.equal(fold.text, '+1');
+});
+
+test('the +N pill wears the colour of the most urgent pill it hides', () => {
+  // Ranked input: a failure first, then running work, then a finished turn.
+  const ranked = [
+    pill(0, { tone: 'error', priority: 1 }),
+    pill(1),
+    pill(2),
+    pill(3),
+    pill(4, { tone: 'done', priority: 3 }),
+  ];
+  const visible = selectVisiblePills(ranked, MAX_PILLS_PER_WORKSPACE, 8);
+  const fold = visible.find((g) => g.groupKey.startsWith(FOLD_PILL_MARK));
+  assert.ok(fold);
+  // The count hides running work and a finished turn, so it is tinted green-white, not grey.
+  assert.equal(fold.tone, 'working');
+  assert.equal(fold.priority, 2);
+  assert.equal(fold.seq, 4, 'a count is as new as the newest pill it hides');
+
+  // A failure is never *inside* a count while a slot is free: `error` outranks running work.
+  assert.equal(visible[0].tone, 'error');
+});
+
+test('five agents in one workspace show as three pills and a count', () => {
+  const { host, controller } = makeController();
+  // Opaque handles, exactly as Orca sends them: the label falls back to the workspace name, which
+  // is what folding groups by.
+  for (let i = 0; i < 5; i++) {
+    send(controller, `term_pane_${i}`, 'working', { text: `job ${i}` });
+  }
+  const texts = visible(host);
+  assert.equal(texts.length, 4, `three pills plus the count: ${JSON.stringify(texts)}`);
+  const fold = texts.find((t) => t.includes('+2'));
+  assert.ok(fold, `the surplus folded into +2: ${JSON.stringify(texts)}`);
+  assert.ok(fold.includes('sockeye'), `the count names its workspace: ${fold}`);
+
+  // The fold pill is clickable too, and it carries the tooltip of the session it raises.
+  const foldEl = host.children.find(
+    (el) => (el.querySelector('.agent-bubble-text')?.textContent ?? '').includes('+2'),
+  );
+  assert.ok(foldEl.dataset.jumpKey?.startsWith('term_pane_'), `fold pill has a handle: ${foldEl.dataset.jumpKey}`);
+  controller.dispose();
 });
