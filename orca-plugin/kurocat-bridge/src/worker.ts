@@ -13,6 +13,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import {
   KurocatBridge,
   buildClearEvent,
+  expiryTtlMs,
   buildStatusEvent,
   buildToolEvent,
   resolveEndpoint,
@@ -31,7 +32,16 @@ export default function activate(orca: OrcaWorkerApi): void {
   // environment without depending on `@types/node`.
   const env =
     (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {}
-  const bridge = new KurocatBridge({ endpoint: resolveEndpoint(env), log: (m) => orca.log(m) })
+  const bridge = new KurocatBridge({
+    endpoint: resolveEndpoint(env),
+    log: (m) => orca.log(m),
+    // A session nobody spoke about any more loses its pill even if the pet window's own timer is
+    // throttled: the deadline lives here, next to what Orca last said.
+    onExpire: (key) => {
+      const info = tracked.get(key)
+      if (info) void clearSession(key, info)
+    }
+  })
   orca.log(`KuroCat Bridge forwarding to ${bridge.endpointUrl}`)
 
   const workspaceNames = new Map<string, string>()
@@ -148,11 +158,16 @@ export default function activate(orca: OrcaWorkerApi): void {
       workspaceListId: payload.workspaceListId?.trim() || undefined,
       workspace
     })
+    // Armed before the send resolves: a slow or refused send must not leave a pill with no
+    // deadline at all. A duplicate report is Orca saying the agent is still alive, so it pushes
+    // the deadline out just like a fresh one.
+    bridge.scheduleExpiry(key, expiryTtlMs(payload as { state?: string; ttlMs?: number }))
     await bridge.send(event)
   })
 
   /** Takes one tracked session's bubble down and stops tracking it. */
   const clearSession = async (key: string, info: Tracked): Promise<void> => {
+    bridge.cancelExpiry(key)
     tracked.delete(key)
     const event = buildClearEvent({
       paneKey: info.paneKey,

@@ -117,6 +117,8 @@ export type SendOutcome = 'sent' | 'duplicate' | 'backoff' | 'throttled' | 'fail
 
 export interface BridgeTimers {
   now: () => number
+  setTimeout: (handler: () => void, ms: number) => unknown
+  clearTimeout: (handle: unknown) => void
 }
 
 export interface KurocatBridgeOptions {
@@ -124,6 +126,8 @@ export interface KurocatBridgeOptions {
   log?: (message: string) => void
   fetch?: typeof fetch
   timers?: Partial<BridgeTimers>
+  /** Called when a session's deadline runs out: the worker clears that bubble. */
+  onExpire?: (key: string) => void
 }
 
 /**
@@ -185,6 +189,30 @@ export function buildClearEvent(target: {
   if (target.workspace?.trim()) event.workspace = target.workspace.trim()
   if (target.title?.trim()) event.title = target.title.trim()
   return event
+}
+
+/**
+ * How long the pet may keep showing a session that has gone quiet.
+ *
+ * Mirrors KuroCat's own `orca_ttl_ms` so the bridge can retire a bubble itself instead of
+ * leaving it to the pet window's `setTimeout`: WKWebView throttles timers down to about once a
+ * minute while the pet is occluded or in the background, and a pill that outlives its agent is
+ * worse than one that leaves early. Orca re-reports a live agent about once a second, so a
+ * working session keeps pushing its own deadline out; only silence lets this run out.
+ */
+export function expiryTtlMs(payload: { state?: string; ttlMs?: number }): number {
+  // A payload that names its own lifetime wins (KuroCat honours the same field), which is also
+  // what lets the tests drive this in milliseconds instead of minutes.
+  const explicit = payload.ttlMs
+  if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit > 0) {
+    return Math.max(20, Math.min(300_000, explicit))
+  }
+  const state = String(payload.state ?? '').toLowerCase()
+  if (state === 'blocked' || state === 'waiting') return 180_000
+  if (state === 'done') return 6_500
+  if (state === 'error' || state === 'failed') return 8_500
+  if (state === 'working') return 60_000
+  return 1_000
 }
 
 export function buildStatusEvent(
@@ -261,6 +289,11 @@ export class KurocatBridge {
   private readonly inflightTools = new Map<string, Map<string, number>>()
   /** sessionKey -> when it rose into `working` from some other state, for the chat typing grace. */
   private readonly workingSince = new Map<string, number>()
+  private readonly setTimeoutImpl: BridgeTimers['setTimeout']
+  private readonly clearTimeoutImpl: BridgeTimers['clearTimeout']
+  private readonly onExpire: ((key: string) => void) | undefined
+  /** sessionKey -> pending deadline, so a new report retires the old one. */
+  private readonly expiries = new Map<string, unknown>()
   private nextAttemptAt = 0
   private failures = 0
   private lastFailureLogAt = 0
@@ -272,6 +305,10 @@ export class KurocatBridge {
     this.log = options.log ?? (() => {})
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init))
     this.now = options.timers?.now ?? (() => Date.now())
+    this.setTimeoutImpl =
+      options.timers?.setTimeout ?? ((handler, ms) => globalThis.setTimeout(handler, ms))
+    this.clearTimeoutImpl = options.timers?.clearTimeout ?? ((handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>))
+    this.onExpire = options.onExpire
   }
 
   /** What KuroCat has already accepted about a session. */
@@ -352,12 +389,43 @@ export class KurocatBridge {
   }
 
   /**
+   * Starts (or restarts) the clock on one session's bubble.
+   *
+   * Orca re-reports a live agent about once a second, so every report pushes the deadline out;
+   * only silence lets it run out, and then `onExpire` takes the pill down. Doing this here rather
+   * than in the pet window matters: WKWebView throttles timers to roughly once a minute while
+   * the pet is occluded, which would leave a pill hanging over a cat whose agent is long gone.
+   */
+  public scheduleExpiry(key: string, ttlMs: number): void {
+    if (!this.onExpire) return
+    this.cancelExpiry(key)
+    const handle = this.setTimeoutImpl(() => {
+      this.expiries.delete(key)
+      this.onExpire?.(key)
+    }, Math.max(20, ttlMs))
+    ;(handle as { unref?: () => void } | undefined)?.unref?.()
+    this.expiries.set(key, handle)
+  }
+
+  public cancelExpiry(key: string): void {
+    const handle = this.expiries.get(key)
+    if (handle === undefined) return
+    this.expiries.delete(key)
+    this.clearTimeoutImpl(handle)
+  }
+
+  private cancelAllExpiries(): void {
+    for (const key of [...this.expiries.keys()]) this.cancelExpiry(key)
+  }
+
+  /**
    * Points the bridge at another KuroCat, the way `KUROCAT_URL` does at startup. Used by the
    * `setEndpoint` request so the port can be changed on a running Orca without restarting it.
    */
   public retarget(endpoint: string): void {
     this.endpoint = endpoint
     // Everything known about the old peer is irrelevant to the new one.
+    this.cancelAllExpiries()
     this.lastSent.clear()
     this.nextAttemptAt = 0
     this.failures = 0

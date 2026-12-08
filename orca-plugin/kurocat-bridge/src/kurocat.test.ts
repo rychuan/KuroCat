@@ -8,6 +8,7 @@ import {
   TOOL_INFLIGHT_MAX_MS,
   buildStatusEvent,
   buildToolEvent,
+  expiryTtlMs,
   resolveEndpoint,
   sessionKeyOf,
   surfaceOf,
@@ -412,4 +413,52 @@ test('two overlapping tool calls keep the session working until both finish', as
   assert.equal(bridge.phaseOf(key, event, 60_500), 'working')
   bridge.noteToolEnd(key, 'b')
   assert.equal(bridge.phaseOf(key, event, 60_500), 'thinking')
+})
+
+test('expiry deadlines mirror the pet and honour an explicit one', async () => {
+  // KuroCat's own orca_ttl_ms values, so the two deadlines agree.
+  assert.equal(expiryTtlMs({ state: 'working' }), 60_000)
+  assert.equal(expiryTtlMs({ state: 'blocked' }), 180_000)
+  assert.equal(expiryTtlMs({ state: 'waiting' }), 180_000)
+  assert.equal(expiryTtlMs({ state: 'done' }), 6_500)
+  assert.equal(expiryTtlMs({ state: 'error' }), 8_500)
+  assert.equal(expiryTtlMs({ state: 'idle' }), 1_000)
+  // A payload that names its own lifetime wins, clamped to something sane.
+  assert.equal(expiryTtlMs({ state: 'working', ttlMs: 40 }), 40)
+  assert.equal(expiryTtlMs({ state: 'working', ttlMs: 5 }), 20)
+  assert.equal(expiryTtlMs({ state: 'working', ttlMs: 10_000_000 }), 300_000)
+})
+
+test('a quiet session retires its bubble on the bridge clock', async () => {
+  // A fake clock, so the test does not wait a real minute and can watch the deadline move.
+  let pending: { handler: () => void; ms: number } | null = null
+  const fired: string[] = []
+  const bridge = new KurocatBridge({
+    endpoint: 'http://127.0.0.1:27420/agent/event',
+    fetch: (async () => ({ ok: true, status: 200, text: async () => '{}' }) as Response) as typeof fetch,
+    timers: {
+      setTimeout: (handler, ms) => {
+        pending = { handler, ms }
+        return 1
+      },
+      clearTimeout: () => {
+        pending = null
+      }
+    },
+    onExpire: (key) => fired.push(key)
+  })
+
+  bridge.scheduleExpiry('term_a', 60_000)
+  assert.equal((pending as { ms: number } | null)?.ms, 60_000, 'the deadline mirrors the state')
+  ;(pending as unknown as { handler: () => void }).handler()
+  assert.deepEqual(fired, ['term_a'], 'the bridge retires the session itself')
+
+  // A live agent re-reports about once a second, which pushes the deadline out instead of
+  // firing it, and a cancelled session never fires at all.
+  fired.length = 0
+  bridge.scheduleExpiry('term_b', 60_000)
+  bridge.scheduleExpiry('term_b', 60_000)
+  assert.ok(pending !== null, 'still waiting')
+  bridge.cancelExpiry('term_b')
+  assert.equal(fired.length, 0, 'a cancelled deadline never fires')
 })

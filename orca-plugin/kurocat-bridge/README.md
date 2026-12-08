@@ -62,6 +62,18 @@ why a given agent stayed quiet:
 { "ok": true, "scope": "focused", "focusedWorkspace": "sockeye" }
 ```
 
+## When a session goes quiet
+
+The pet expires its own pills, but a `WKWebView` throttles timers to roughly once a minute while
+its window is occluded or in the background, so a pill could hang over the cat long after its
+agent stopped. The bridge therefore keeps the deadline itself: every report about a session
+(`sent` or a deduplicated repeat — Orca re-reports a live agent about once a second) pushes it
+out, and when it runs out the bridge posts the same `idle` clear it uses for a closed pane.
+Whichever deadline fires first wins; a clear for a pill that is already gone is a no-op.
+
+Lifetimes mirror KuroCat's own `orca_ttl_ms`: `working`/`thinking` 60s, `blocked`/`waiting` 180s,
+`done` 6.5s, `error` 8.5s.
+
 ## When a pane goes away
 
 Orca dispatches no final state for a pane that closes, so a bubble could outlive its agent. Two
