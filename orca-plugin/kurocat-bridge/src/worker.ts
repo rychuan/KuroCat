@@ -104,8 +104,16 @@ export default function activate(orca: OrcaWorkerApi): void {
     workspace: string | undefined
   ): boolean => {
     const state = String(payload.state ?? '').toLowerCase()
-    // A person has to act, or something broke: that earns a bubble from any workspace.
-    if (state === 'blocked' || state === 'waiting' || state === 'error' || state === 'failed') {
+    // A person has to act, something broke, or a turn ended: those earn a bubble from any
+    // workspace. A turn finishing where the person is not looking is the news a coordinator
+    // would otherwise miss, and it is transient, so it never crowds out focused work.
+    if (
+      state === 'blocked' ||
+      state === 'waiting' ||
+      state === 'error' ||
+      state === 'failed' ||
+      state === 'done'
+    ) {
       return true
     }
     if (scope === 'all') return true

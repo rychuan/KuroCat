@@ -408,6 +408,54 @@ test('only the focused workspace earns an ordinary bubble', async () => {
   restore(calls)
 })
 
+test('a turn that ends in another workspace still reports', async () => {
+  const calls = fakeKurocat()
+  const twoWorkspaces = {
+    workspaces: [
+      { ...workspaces.workspaces[0] },
+      {
+        id: 'identity:wt2:local:elsewhere',
+        kind: 'worktree' as const,
+        name: 'KuroCat \u203a main',
+        path: '/Users/me/orca/workspaces/KuroCat/main',
+        branch: 'main',
+        project: 'KuroCat',
+        projectId: null,
+        hostId: 'local'
+      }
+    ],
+    truncated: false
+  }
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': twoWorkspaces } }) })
+
+  await worker.emit('workspace.changed', {
+    context: {
+      workspaceId: 'identity:wt2:local:66917128',
+      branch: 'main',
+      displayName: 'KuroCat \u203a sockeye',
+      terminals: []
+    }
+  } as never)
+
+  // Ordinary activity elsewhere stays quiet.
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId: 'term_bg_done',
+    workspaceListId: 'identity:wt2:local:elsewhere'
+  }) as never)
+  assert.equal(calls.length, 0, 'background work stays quiet')
+
+  // The turn ending there is news the person would otherwise miss, and it is transient.
+  await worker.emit('agent.status.changed', statusPayload('done', {
+    terminalId: 'term_bg_done',
+    workspaceListId: 'identity:wt2:local:elsewhere'
+  }) as never)
+  assert.equal(calls.length, 1, 'a finish elsewhere still reports')
+  assert.equal(calls[0].body.state, 'done')
+
+  await worker.deactivate()
+  restore(calls)
+})
+
 test('before Orca names a focused workspace nothing is dropped', async () => {
   const calls = fakeKurocat()
   const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })

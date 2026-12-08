@@ -44,6 +44,7 @@ not doing. The bridge therefore scopes bubbles to the workspace Orca reports as 
 | ordinary activity in any other workspace | no |
 | `blocked` / `waiting` in any workspace (a person has to act) | yes |
 | `error` in any workspace | yes |
+| `done` in any workspace (a turn ending where you are not looking is news you would otherwise miss, and it is transient) | yes |
 | focused workspace not reported yet | yes (never hide real work on a guess) |
 
 Widen it to every workspace — the way a wall display would want — with a runtime request, no
