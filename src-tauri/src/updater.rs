@@ -1743,6 +1743,9 @@ mod tests {
         assert!(is_newer_version("5.0.0", "4.9.9"));
         assert!(!is_newer_version("4.4.0", "4.4.0"));
         assert!(!is_newer_version("v4.3.9", "4.4.0"));
+        // A local build one patch ahead of the official release (5.2.2 -> 5.2.3)
+        // must not be reported as out of date.
+        assert!(!is_newer_version("5.2.2", "5.2.3"));
     }
 
     #[test]
