@@ -18,6 +18,7 @@ mod mac_modifier_mapping;
 mod macos_window;
 mod mcp;
 mod obs;
+mod orca;
 mod privacy;
 mod progress;
 mod tray;
