@@ -1,5 +1,7 @@
 import { catAudio } from './audio';
+// LOCAL-FORK: our own bubble policy and DOM helpers (see LOCAL_FORK.md).
 import { advanceGuardTs, bubbleTtlMs, createCoalescer, shouldDropOutOfOrder } from './localBubblePolicy'
+import { bubbleTooltipText } from './localBubbleUi'
 import { formatAgentUsageMeta, resolveDisplayLabel } from './agentCompanionLabel';
 import { t } from './i18n';
 
@@ -849,6 +851,8 @@ export class AgentCompanionController {
         count: number;
         priority: number;
         seq: number;
+        /** The session a click on this pill should raise (see localBubbleUi.ts). */
+        sessionKey: string;
       }
     >();
     for (const b of this.bubbles.values()) {
@@ -871,6 +875,7 @@ export class AgentCompanionController {
           count: 1,
           priority,
           seq: b.seq,
+          sessionKey: b.key,
         });
       }
     }
@@ -975,6 +980,16 @@ export class AgentCompanionController {
         textEl.textContent = formatted;
         contentChanged = true;
       }
+      // LOCAL-FORK: the pill is one clipped line — the tooltip carries all of it, and the click
+      // needs the session handle this pill belongs to (localBubbleUi.ts).
+      const tip = bubbleTooltipText({
+        label: g.label,
+        text: g.text,
+        meta: g.meta,
+        count: g.count,
+      });
+      if (el.title !== tip) el.title = tip;
+      if (el.dataset.jumpKey !== g.sessionKey) el.dataset.jumpKey = g.sessionKey;
       const hasMetaVal = g.meta ? '1' : '0';
       if (el.dataset.hasMeta !== hasMetaVal) {
         el.dataset.hasMeta = hasMetaVal;

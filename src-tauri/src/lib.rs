@@ -10,6 +10,9 @@ mod handover_stage;
 mod i18n;
 mod input_hook;
 mod linux_webview;
+// LOCAL-FORK: our own modules (bubble hit rect, Orca jump; the OBS gate joins them below).
+mod local_bubble_hit;
+mod local_orca_jump;
 #[cfg(any(target_os = "macos", test))]
 mod mac_keycodes;
 #[cfg(any(target_os = "macos", test))]
@@ -9375,6 +9378,8 @@ fn start_hit_test_loop(
             #[cfg(not(target_os = "linux"))]
             let should_ignore = if is_drag
                 || win_drag_armed
+                // LOCAL-FORK: the pills above the cat take the mouse, and only their own box does.
+                || local_bubble_hit::cursor_over(rx, ry)
                 || (!is_win7_ulw && (over_banner || over_headroom_banner))
                 || over_tail_picker
                 || is_treat
@@ -11085,6 +11090,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            // LOCAL-FORK: bubble hover/click plumbing (see local_bubble_hit.rs / local_orca_jump.rs).
+            local_bubble_hit::set_bubble_hit_rect,
+            local_orca_jump::local_orca_jump,
             obs::load_local_whale_avatar,
             get_settings,
             trackpad_unavailable,

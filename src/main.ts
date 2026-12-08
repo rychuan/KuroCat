@@ -1,5 +1,8 @@
 import './pet.css';
+// LOCAL-FORK: our stylesheet (after pet.css, so our bubble sizing wins) and the pill's
+// hover/click wiring — see LOCAL_FORK.md.
 import './local-overrides.css';
+import { attachBubbleStack, reportBubbleHitRect } from './localBubbleUi';
 import { orcaBridgeLabel } from './local-strings';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
@@ -2113,6 +2116,8 @@ function applyAgentBubbleStackPosition(): {
   if (agentBubbleEl) {
     agentBubbleEl.style.setProperty('--agent-bubble-bottom', `${baseBottom}px`);
     agentBubbleEl.dataset.stackClamped = stackLayout.clamped ? '1' : '0';
+    // LOCAL-FORK: the stack just moved, so the native hit-test box the pills claim must follow.
+    reportBubbleHitRect(agentBubbleEl);
   }
   if (santaHatBubbleEl) {
     santaHatBubbleEl.dataset.stacked = agentVisible ? 'above' : 'solo';
@@ -2370,6 +2375,9 @@ const agentCompanion = new AgentCompanionController({
   isTypingBlocked: () => Boolean(fishingSnapshot.active || fishingController?.isActive() || treatModeActive),
   onLayoutChange: () => scheduleAgentBubbleLayout(),
 });
+
+// LOCAL-FORK: hover reads a pill's whole line, a click raises its Orca session (localBubbleUi.ts).
+attachBubbleStack(agentBubbleEl);
 
 window.addEventListener('resize', () => {
   // Gate canvas resize & bubble layout while native headroom frame change is in-flight;

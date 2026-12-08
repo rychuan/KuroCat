@@ -78,3 +78,28 @@
     white-space: nowrap;
   }
 }
+
+/* ---- clickable pill: hover reads the whole line, click jumps to the agent ------ */
+
+/*
+ * Upstream keeps `.agent-bubble-stack { pointer-events: none }` end to end, because a transparent
+ * window should never eat a desktop click. We hand the mouse back to the PILL alone: the stack
+ * still passes every click through the gaps between pills, and the native hit test only stops
+ * click-through over the stack's own reported box (`local_bubble_hit.rs`), never over the cat.
+ */
+.agent-bubble {
+  pointer-events: auto;
+}
+
+.agent-bubble[data-jump-key]:not([data-jump-key='']) {
+  cursor: pointer;
+}
+
+/* A click that found a session, or one that only managed to copy its label. */
+.agent-bubble[data-jump-feedback='jumped'] {
+  box-shadow: 0 0 0 2px rgba(110, 231, 154, 0.75);
+}
+
+.agent-bubble[data-jump-feedback='copied'] {
+  box-shadow: 0 0 0 2px rgba(114, 196, 255, 0.75);
+}
