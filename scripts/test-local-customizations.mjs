@@ -1,0 +1,182 @@
+/**
+ * Locks every local customization in this fork so an upstream merge cannot quietly
+ * take it away.
+ *
+ *   node scripts/test-local-customizations.mjs
+ *
+ * Every assertion reads a file as text — no build, no probe tooling, no network.
+ * When something fails the message starts with `上游覆盖了本地定制：` and names the
+ * item, which is the whole point: after `git merge main` this file says exactly
+ * what the merge broke. See LOCAL_FORK.md for the resolution table this mirrors.
+ */
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
+const exists = (rel) => existsSync(path.join(ROOT, rel));
+
+/** The one failure phrasing this file uses, so a red run is self-explanatory. */
+const lost = (what) => `上游覆盖了本地定制：${what}`;
+
+/** Drop `/* ... *\/` comments so prose in a header note never trips an assertion. */
+const stripComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '');
+
+/** Bodies of every `selector { ... }` rule, flattened (no nested blocks in these files). */
+function ruleBodies(css, selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, 'g');
+  return [...css.matchAll(re)].map((m) => m[1]);
+}
+
+test('bubble sizing lives in src/local-overrides.css, not pet.css', () => {
+  assert.ok(exists('src/local-overrides.css'), lost('src/local-overrides.css 不见了'));
+
+  const overrides = stripComments(read('src/local-overrides.css'));
+  const bubbleRules = ruleBodies(overrides, '.agent-bubble');
+  assert.ok(bubbleRules.length > 0, lost('local-overrides.css 里没有 .agent-bubble 规则'));
+
+  // The base rule is the first one; it carries the owner's sizing.
+  assert.match(
+    bubbleRules[0],
+    /font-size:\s*9\.5px/,
+    lost('local-overrides.css 的 .agent-bubble 字号不是 9.5px'),
+  );
+  assert.match(
+    bubbleRules[0],
+    /white-space:\s*nowrap/,
+    lost('local-overrides.css 的 .agent-bubble 不再是单行（white-space: nowrap）'),
+  );
+
+  // All three breakpoints must stay overridden: upstream wraps at 340px and shrinks
+  // at 220px, and a lone base rule would lose to those media queries.
+  for (const width of ['340px', '220px']) {
+    assert.match(
+      overrides,
+      new RegExp(`@media\\s*\\(max-width:\\s*${width.replace('px', '')}px\\)`),
+      lost(`local-overrides.css 缺少 @media (max-width: ${width}) 覆盖`),
+    );
+  }
+  assert.match(
+    overrides,
+    /\.agent-bubble-text\s*\{[^}]*white-space:\s*nowrap/,
+    lost('local-overrides.css 的 .agent-bubble-text 不再是单行'),
+  );
+
+  // No wrapping path may survive anywhere in our file.
+  assert.ok(!/line-clamp/.test(overrides), lost('local-overrides.css 里又出现了 line-clamp'));
+  assert.ok(!/-webkit-box/.test(overrides), lost('local-overrides.css 里又出现了 -webkit-box 换行盒子'));
+
+  // Load order is what makes equal specificity go our way.
+  const main = read('src/main.ts');
+  const petIdx = main.indexOf(`import './pet.css';`);
+  const overrideIdx = main.indexOf(`import './local-overrides.css';`);
+  assert.ok(petIdx >= 0, lost('src/main.ts 不再引入 pet.css'));
+  assert.ok(
+    overrideIdx > petIdx,
+    lost('src/main.ts 里 local-overrides.css 必须在 pet.css 之后导入'),
+  );
+});
+
+test('pet.css keeps upstream styling and none of our bubble customization', () => {
+  const pet = stripComments(read('src/pet.css'));
+
+  // upstream Issue #150 values: 11.5px, 4px 10px padding, gap 4px, 3-line clamp
+  const baseBubble = ruleBodies(pet, '.agent-bubble')[0] ?? '';
+  assert.match(baseBubble, /font-size:\s*11\.5px/, lost('pet.css 的 .agent-bubble 不再是上游的 11.5px'));
+  assert.match(baseBubble, /padding:\s*4px 10px/, lost('pet.css 的 .agent-bubble 不再是上游的 padding'));
+
+  const baseStack = ruleBodies(pet, '.agent-bubble-stack')[0] ?? '';
+  assert.match(baseStack, /gap:\s*4px/, lost('pet.css 的 .agent-bubble-stack 不再是上游的 gap 4px'));
+
+  assert.match(pet, /line-clamp/, lost('pet.css 丢了上游的 3 行 clamp'));
+  assert.match(pet, /font-size:\s*11\.5px/, lost('pet.css 丢了上游的 11.5px'));
+
+  // Our numbers may not sneak back in: a merge that keeps both copies is worse than
+  // either one, because the winner then depends on rule order.
+  for (const body of ruleBodies(pet, '.agent-bubble')) {
+    assert.ok(!/font-size:\s*9\.5px/.test(body), lost('pet.css 的 .agent-bubble 又出现了我们的 9.5px'));
+    assert.ok(!/padding:\s*2px 7px/.test(body), lost('pet.css 的 .agent-bubble 又出现了我们的 padding'));
+    assert.ok(!/line-height:\s*1\.2;/.test(body), lost('pet.css 的 .agent-bubble 又出现了我们的 line-height'));
+  }
+});
+
+test('the Orca adapter lives in orca.rs and mcp.rs keeps only the hookup', () => {
+  assert.ok(exists('src-tauri/src/orca.rs'), lost('src-tauri/src/orca.rs 不见了'));
+
+  const orca = read('src-tauri/src/orca.rs');
+  assert.match(orca, /pub\(crate\)\s+fn\s+parse_orca_agent_event/, lost('orca.rs 里没有 parse_orca_agent_event'));
+  assert.match(orca, /fn\s+is_orca_agent_payload/, lost('orca.rs 里没有 is_orca_agent_payload'));
+
+  const lib = read('src-tauri/src/lib.rs');
+  assert.match(lib, /^mod orca;$/m, lost('lib.rs 里不再声明 mod orca'));
+
+  const mcp = read('src-tauri/src/mcp.rs');
+  // Production code only: the test module may legitimately mention Orca.
+  const testModuleAt = mcp.indexOf('#[cfg(test)]');
+  const prod = testModuleAt >= 0 ? mcp.slice(0, testModuleAt) : mcp;
+
+  assert.ok(
+    !/\bfn\s+parse_orca_agent_event\s*\(/.test(mcp),
+    lost('mcp.rs 里又长出了 parse_orca_agent_event 的第二份实现'),
+  );
+  assert.match(prod, /parse_orca_agent_event/, lost('mcp.rs 不再调用 parse_orca_agent_event'));
+  assert.match(prod, /is_orca_agent_payload/, lost('mcp.rs 不再判断 Orca payload'));
+
+  // Hookup + yield logic + plugin materialization only. Anything near the old ~240
+  // lines means the adapter was written back into mcp.rs.
+  const orcaLines = prod
+    .split('\n')
+    .filter((line) => /orca/i.test(line) && !line.trim().startsWith('//'));
+  assert.ok(
+    orcaLines.length <= 30,
+    lost(`mcp.rs 的 Orca 代码又变多了（${orcaLines.length} 行，上限 30）：` +
+      orcaLines.filter((line) => /=|match|json!|\.map\(/.test(line)).slice(0, 6).join(' | ')),
+  );
+});
+
+test('no Orca string sneaks back into the locale files', () => {
+  const dir = path.join(ROOT, 'locales');
+  const files = readdirSync(dir).filter((name) => name.endsWith('.json'));
+  assert.ok(files.length > 0, lost('locales/ 里没有语言包'));
+
+  for (const name of files) {
+    const raw = read(path.join('locales', name));
+    // A key (not a value) containing "orca": values may mention Orca freely.
+    const bad = [...raw.matchAll(/"([^"\n]*orca[^"\n]*)"\s*:/gi)].map((m) => m[1]);
+    assert.deepEqual(bad, [], lost(`locales/${name} 里又出现了 Orca key：${bad.join(', ')}`));
+    JSON.parse(raw); // and the file must still be valid JSON
+  }
+
+  const strings = read('src/local-strings.ts');
+  assert.match(strings, /export function orcaBridgeLabel/, lost('src/local-strings.ts 里没有 orcaBridgeLabel'));
+});
+
+test('the app version is a plain three-part semver, consistent across manifests', () => {
+  const semver = /^\d+\.\d+\.\d+$/;
+  const pkg = JSON.parse(read('package.json')).version;
+  const tauri = JSON.parse(read('src-tauri/tauri.conf.json')).version;
+  const cargo = read('src-tauri/Cargo.toml').match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+
+  assert.match(pkg, semver, lost(`package.json 版本不是三段 semver：${pkg}`));
+  assert.match(String(tauri), semver, lost(`tauri.conf.json 版本不是三段 semver：${tauri}`));
+  assert.match(String(cargo), semver, lost(`Cargo.toml 版本不是三段 semver：${cargo}`));
+  assert.equal(pkg, tauri, lost(`package.json (${pkg}) 与 tauri.conf.json (${tauri}) 版本不一致`));
+  assert.equal(pkg, cargo, lost(`package.json (${pkg}) 与 Cargo.toml (${cargo}) 版本不一致`));
+});
+
+test('the Orca bridge plugin manifest points at a real entry file', () => {
+  const manifestRel = 'orca-plugin/kurocat-bridge/orca-plugin.json';
+  assert.ok(exists(manifestRel), lost(`${manifestRel} 不见了`));
+
+  const manifest = JSON.parse(read(manifestRel));
+  assert.equal(manifest.id, 'kurocat-bridge', lost('orca-plugin.json 的 id 变了'));
+  assert.ok(typeof manifest.main === 'string' && manifest.main.length > 0, lost('orca-plugin.json 没有 main'));
+
+  const entry = path.posix.join('orca-plugin/kurocat-bridge', manifest.main);
+  assert.ok(exists(entry), lost(`orca-plugin.json 的 main 指向不存在的文件：${entry}`));
+});
