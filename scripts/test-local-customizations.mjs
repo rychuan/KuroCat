@@ -195,6 +195,9 @@ test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
     'src/obsMain.ts': 2,
     'src-tauri/src/mcp.rs': 1,
     'src-tauri/src/obs.rs': 1,
+    // Anger tuning: one marker per engine block, all numbers in src/localGrumpyPolicy.ts.
+    'src/catEngine.ts': 2,
+    'src/catEngine3d.ts': 2,
   };
   for (const [rel, budget] of Object.entries(budgets)) {
     const n = count(rel);
@@ -213,8 +216,10 @@ test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
     'src-tauri/src/mcp.rs',
     'src-tauri/src/obs.rs',
     'src/obsMain.ts',
+    'src/catEngine.ts',
+    'src/catEngine3d.ts',
   ].reduce((sum, rel) => sum + count(rel), 0);
-  assert.equal(total, 19, lost(`LOCAL-FORK: 标记总数从 19 变成了 ${total}`));
+  assert.equal(total, 23, lost(`LOCAL-FORK: 标记总数从 23 变成了 ${total}`));
 });
 
 test('the bubble features live in our own files, not in the upstream hot files', () => {
@@ -269,4 +274,20 @@ test('the bubble features live in our own files, not in the upstream hot files',
   assert.match(lib, /^mod local_bubble_hit;$/m, lost('lib.rs 里没有 mod local_bubble_hit'));
   assert.match(lib, /^mod local_orca_jump;$/m, lost('lib.rs 里没有 mod local_orca_jump'));
   assert.match(lib, /^mod local_obs_gate;$/m, lost('lib.rs 里没有 mod local_obs_gate'));
+});
+
+test('both engines read their anger numbers from our policy module', () => {
+  for (const rel of ['src/catEngine.ts', 'src/catEngine3D.ts']) {
+    const body = read(rel);
+    assert.match(body, /from '\.\/localGrumpyPolicy'/, lost(`${rel} 不再引用 localGrumpyPolicy`));
+    assert.match(body, /grumpyParams\(\)/, lost(`${rel} 不再调用 grumpyParams()`));
+    // The old inline numbers must not come back: they are what upstream overwrites.
+    for (const stale of ['(cps - 8.5) * 0.055', 'annoy >= 0.62', 'crossCooldownUntil = t + 8.0']) {
+      assert.ok(!body.includes(stale), lost(`${rel} 又写死了 ${stale}`));
+    }
+  }
+  assert.ok(
+    read('src/localGrumpyPolicy.ts').includes("ACTIVE_GRUMPY_PRESET: keyof typeof GRUMPY_PRESETS = 'sensitive'"),
+    lost('默认档位不再是 owner 选的 sensitive'),
+  );
 });

@@ -7,6 +7,7 @@ import {
   formatBubbleForVk,
   resolveKeyByVk,
 } from './keyboardLayout';
+import { angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './localGrumpyPolicy'
 import { macbookFinishes } from './macbookFinish';
 import { paintMacBookLegend } from './macbookLegend';
 import {
@@ -3692,8 +3693,9 @@ export class KuroCatEngine {
         if (now - this.recentKeyTimes[i] <= 180) burstCount++;
         else break;
       }
-      if (burstCount >= 4) {
-        this.pokeAnnoy(0.32, now);
+      // LOCAL-FORK: grumpy numbers live in src/localGrumpyPolicy.ts (see LOCAL_FORK.md).
+      if (isMashingBurst(burstCount, grumpyParams())) {
+        this.pokeAnnoy(grumpyParams().burstReward, now);
       }
     }
 
@@ -4623,25 +4625,28 @@ export class KuroCatEngine {
     // Annoyance accumulates from sustained furious typing (>8.5 CPS) or key mashing (in onKeyDown),
     // caps grumpy outbursts to <=4.5s with an 8s cooldown so continuous typing never traps the cat angry (#188)
     if (isCatMode && !this.privacyMode && !this.asleep && !scruffWanted) {
+      // LOCAL-FORK: every number below comes from src/localGrumpyPolicy.ts.
+      const grumpy = grumpyParams();
       if (this.isCross) {
         this.annoy = Math.max(0, this.annoy - 0.18 * dt);
         const crossAge = now - this.crossSince;
-        if (crossAge >= 4500 || (crossAge > 3200 && this.annoy < 0.26)) {
+        if (outburstOver(crossAge / 1000, this.annoy, grumpy)) {
           this.isCross = false;
           this.annoy = 0;
-          this.crossCooldownUntil = now + 8000;
+          this.crossCooldownUntil = now + grumpy.cooldownSec * 1000;
         }
       } else if (now < this.crossCooldownUntil) {
         this.annoy = 0;
       } else {
         const cps = this.recentKeyTimes.length / 0.95;
-        if (cps > 8.5) {
-          this.pokeAnnoy((cps - 8.5) * 0.055 * dt, now);
+        const gain = angerPerSecond(cps, grumpy) * dt;
+        if (gain > 0) {
+          this.pokeAnnoy(gain, now);
         }
-        if (now - this.lastPokeAt > 2200) {
-          this.annoy = Math.max(0, this.annoy - 0.15 * dt);
+        if (now - this.lastPokeAt > grumpy.decayAfterSec * 1000) {
+          this.annoy = Math.max(0, this.annoy - grumpy.decayPerSec * dt);
         }
-        if (this.annoy >= 0.62) {
+        if (this.annoy >= grumpy.angerThreshold) {
           this.isCross = true;
           this.crossSince = now;
           this.crossHuffDir = this.cursorRelX >= 0.5 ? -1 : 1;
