@@ -11108,6 +11108,7 @@ pub fn run() {
             get_cats,
             // LOCAL-FORK: the pull side of the media-activity poller (kuro-media-active).
             local_media_activity::local_media_active,
+            local_media_activity::local_media_trace,
             get_game_active,
             get_gpu_eco_active,
             get_tablet_active,

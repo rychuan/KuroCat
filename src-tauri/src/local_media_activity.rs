@@ -104,51 +104,70 @@ pub fn output_running_somewhere() -> bool {
     read_u32(device, PROP_DEVICE_IS_RUNNING_SOMEWHERE).unwrap_or(0) != 0
 }
 
-/// `MRMediaRemoteGetNowPlayingApplicationIsPlaying`, or `None` when it cannot answer.
+/// Whether a known local player is actually playing, or `None` when it cannot say.
 ///
-/// Private framework: loaded lazily, and every failure mode (missing symbol, no session, a
-/// handler that never fires) becomes `None`, which the caller reads as "keep the device answer".
-fn now_playing_is_playing() -> Option<bool> {
-    use std::ffi::{c_char, c_void, CString};
-    use std::sync::mpsc;
-    use std::time::Duration;
+/// The CoreAudio device flag cannot tell a paused track from a playing one (Apple Music keeps the
+/// output device open while paused — measured on this machine), and the private MediaRemote
+/// framework answers Apple-signed callers only: from this app it returns `false` while Music
+/// plays, which is worse than useless. A music app can be asked directly instead, through the
+/// same AppleScript bridge the player exposes to everything: one Automation consent the first
+/// time, and a plain truth afterwards.
+///
+/// Only players are asked. Anything else (a browser video, an unusual app) keeps the device
+/// answer, so the feature degrades instead of silently going quiet.
+fn known_player_playing() -> Option<bool> {
+    const PLAYERS: [(&str, &str); 2] = [
+        (
+            "Music",
+            "tell application \"Music\" to if it is running then get player state",
+        ),
+        (
+            "Spotify",
+            "tell application \"Spotify\" to if it is running then get player state",
+        ),
+    ];
+    for (_, script) in PLAYERS {
+        if let Some(state) = ask_player(script) {
+            return Some(state);
+        }
+    }
+    None
+}
 
-    type IsPlayingFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
+/// Runs one AppleScript with a short timeout; `None` means "no answer" (not running, not allowed,
+/// or too slow), which the caller treats as "ask the device instead".
+fn ask_player(script: &str) -> Option<bool> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
-    #[link(name = "System")]
-    extern "C" {
-        fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
-        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-        fn dispatch_get_global_queue(identifier: isize, flags: u64) -> *mut c_void;
-    }
-    let path = CString::new("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote").ok()?;
-    // RTLD_NOW = 2; the framework is already mapped if any media app is running.
-    let handle = unsafe { dlopen(path.as_ptr(), 2) };
-    if handle.is_null() {
-        return None;
-    }
-    let symbol = CString::new("MRMediaRemoteGetNowPlayingApplicationIsPlaying").ok()?;
-    let function = unsafe { dlsym(handle, symbol.as_ptr()) };
-    if function.is_null() {
-        return None;
-    }
-    let is_playing: IsPlayingFn = unsafe { std::mem::transmute(function) };
-    let queue = unsafe { dispatch_get_global_queue(0, 0) };
-    if queue.is_null() {
-        return None;
-    }
-
-    let (sender, receiver) = mpsc::channel::<u8>();
-    let block = block2::RcBlock::new(move |playing: u8| {
-        let _ = sender.send(playing);
-    });
-    unsafe {
-        is_playing(queue, &*block as *const _ as *mut c_void);
-    }
-    // A media app answers in microseconds; the timeout only guards a hung or absent session.
-    match receiver.recv_timeout(Duration::from_millis(400)) {
-        Ok(value) => Some(value != 0),
-        Err(_) => None,
+    let mut child = Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(script)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_millis(1_500);
+    loop {
+        match child.try_wait().ok()? {
+            Some(status) if status.success() => {
+                let output = child.wait_with_output().ok()?;
+                let state = String::from_utf8_lossy(&output.stdout).trim().to_lowercase();
+                return match state.as_str() {
+                    "playing" => Some(true),
+                    "paused" | "stopped" => Some(false),
+                    // "not running" and anything unexpected: no opinion.
+                    _ => None,
+                };
+            }
+            Some(_) => return None,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            None => std::thread::sleep(Duration::from_millis(25)),
+        }
     }
 }
 
@@ -164,6 +183,39 @@ pub(crate) fn compose_media_active(device_running: bool, now_playing: Option<boo
         // Playing, or unknown (no session published): believe the device.
         Some(true) | None => true,
     }
+}
+
+/// TEMPORARY DIAGNOSTIC: appends one line per step to /tmp/kurocat-media.log so the chain from
+/// CoreAudio to `setHeadphones` can be followed on a real machine. Remove once the headphones
+/// behave; kept tiny and self-truncating in the meantime.
+pub fn trace_detail(stage: &str, active: bool, detail: &str) {
+    use std::io::Write;
+    let path = std::path::Path::new("/tmp/kurocat-media.log");
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > 64 * 1024 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(
+            file,
+            "{{\"stage\":\"{stage}\",\"active\":{active},\"detail\":\"{detail}\",\"at\":{stamp}}}"
+        );
+    }
+}
+
+/// Lets the frontend record its own steps in the same log.
+#[tauri::command]
+pub fn local_media_trace(stage: String, active: bool, detail: Option<String>) {
+    trace_detail(&stage, active, &detail.unwrap_or_default());
+}
+
+fn trace(stage: &str, active: bool) {
+    trace_detail(stage, active, "");
 }
 
 /// The current answer, for the frontend to pull once after it subscribes.
@@ -183,7 +235,7 @@ pub fn media_active_now() -> bool {
         // Fast path, and the common case: nothing holds the output device at all.
         return false;
     }
-    compose_media_active(device, now_playing_is_playing())
+    compose_media_active(device, known_player_playing())
 }
 
 /// Polls the raw device state and emits `kuro-media-active` whenever it changes.
@@ -193,12 +245,27 @@ pub fn media_active_now() -> bool {
 pub fn spawn_poller(app: AppHandle) {
     std::thread::spawn(move || {
         let mut last = media_active_now();
+        let device = output_running_somewhere();
+        let now_playing = known_player_playing();
+        trace_detail(
+            "poll-initial",
+            last,
+            &format!("device={device} player={now_playing:?}"),
+        );
         let _ = app.emit(MEDIA_EVENT, serde_json::json!({ "active": last }));
         loop {
             std::thread::sleep(Duration::from_millis(1500));
             let now = media_active_now();
+            let device = output_running_somewhere();
+            let now_playing = known_player_playing();
+            trace_detail(
+                "poll",
+                now,
+                &format!("device={device} player={now_playing:?}"),
+            );
             if now != last {
                 last = now;
+                trace("emit", now);
                 let _ = app.emit(MEDIA_EVENT, serde_json::json!({ "active": now }));
             }
         }
@@ -230,13 +297,13 @@ mod tests {
         assert_eq!(compose_media_active(false, None), false);
     }
 
-    /// Dlopens MediaRemote and waits for the block to fire: the whole plumbing (symbol,
-    /// dispatch queue, `RcBlock` callback) either works or is honestly unavailable.
+    /// The player question either answers or honestly says it cannot; both are fine, a wrong
+    /// answer is not. Prints what this machine says so a regression is visible in the log.
     #[test]
-    fn the_now_playing_service_answers() {
-        match now_playing_is_playing() {
-            Some(playing) => eprintln!("now playing reports playing={playing}"),
-            None => eprintln!("skipping: the Now Playing service did not answer on this machine"),
+    fn the_player_question_answers_or_declines() {
+        match known_player_playing() {
+            Some(playing) => eprintln!("player reports playing={playing}"),
+            None => eprintln!("skipping: no player answered (not running, or no consent yet)"),
         }
     }
 
@@ -271,5 +338,54 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert!(seen, "playing audio never showed up in the output device property");
+    }
+
+    /// TEMPORARY: compares the two MediaRemote entry points from the same process.
+    #[test]
+    fn media_remote_entry_points() {
+        use std::ffi::{c_char, c_void, CStr, CString};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        type InfoFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
+        #[link(name = "System")]
+        extern "C" {
+            fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+            fn dispatch_get_global_queue(identifier: isize, flags: u64) -> *mut c_void;
+        }
+        let path = CString::new("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote").unwrap();
+        let handle = unsafe { dlopen(path.as_ptr(), 2) };
+        assert!(!handle.is_null());
+        let sym = CString::new("MRMediaRemoteGetNowPlayingInfo").unwrap();
+        let f = unsafe { dlsym(handle, sym.as_ptr()) };
+        assert!(!f.is_null(), "no MRMediaRemoteGetNowPlayingInfo");
+        let info: InfoFn = unsafe { std::mem::transmute(f) };
+        let queue = unsafe { dispatch_get_global_queue(0, 0) };
+        let (tx, rx) = mpsc::channel::<usize>();
+        let block = block2::RcBlock::new(move |dict: *mut c_void| {
+            let n = if dict.is_null() {
+                0
+            } else {
+                unsafe {
+                    let count: isize = {
+                        // CFDictionaryGetCount
+                        #[link(name = "CoreFoundation", kind = "framework")]
+                        extern "C" {
+                            fn CFDictionaryGetCount(dict: *const c_void) -> isize;
+                        }
+                        CFDictionaryGetCount(dict)
+                    };
+                    count.max(0) as usize
+                }
+            };
+            let _ = tx.send(n);
+        });
+        unsafe { info(queue, &*block as *const _ as *mut c_void) };
+        match rx.recv_timeout(Duration::from_millis(600)) {
+            Ok(count) => eprintln!("now playing dict entries = {count}"),
+            Err(_) => eprintln!("now playing dict: no answer"),
+        }
+        let _ = CStr::from_bytes_with_nul(b"\0");
     }
 }

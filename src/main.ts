@@ -5273,6 +5273,7 @@ async function bootstrap(): Promise<void> {
     onChange: (active) => {
       mediaActive = active;
       const wearNow = shouldWearHeadphonesNow();
+      void invoke('local_media_trace', { stage: 'gate', active: wearNow, detail: `media=${active}` }).catch(() => {});
       engine?.setHeadphones(wearNow);
       engine3d?.setHeadphones(wearNow);
       scheduleAgentBubbleLayout();
@@ -5345,7 +5346,9 @@ async function bootstrap(): Promise<void> {
     }),
     // LOCAL-FORK: 2 s of playback before the cans go on, 6 s of silence before they come off.
     listen<{ active?: boolean }>('kuro-media-active', (ev) => {
-      mediaGate.setRaw(Boolean(ev.payload?.active));
+      const raw = Boolean(ev.payload?.active);
+      void invoke('local_media_trace', { stage: 'event', active: raw, detail: 'listener' }).catch(() => {});
+      mediaGate.setRaw(raw);
     }),
   ]);
 
@@ -5360,6 +5363,7 @@ async function bootstrap(): Promise<void> {
     // already playing at launch would otherwise never reach the gate at all.
     try {
       const mediaNow = await invoke<boolean>('local_media_active').catch(() => false);
+      void invoke('local_media_trace', { stage: 'pull', active: Boolean(mediaNow), detail: 'boot' }).catch(() => {});
       mediaGate.setRaw(Boolean(mediaNow));
     } catch {
       // older backend or non-Tauri
