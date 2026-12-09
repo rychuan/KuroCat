@@ -314,7 +314,7 @@ test('the headphones auto pill follows media, not just games', () => {
   assert.match(policy, /MEDIA_OFF_DELAY_MS = 6_000/, lost('摘下延迟不是 6 秒'));
   // And the label no longer lies about games.
   assert.ok(
-    read('src/local-strings.ts').includes('媒体自动'),
-    lost('耳机 auto 标签没改成媒体语义'),
+    read('src/local-strings.ts').includes("'zh-CN': '自动'"),
+    lost('耳机 auto 标签不是「自动」'),
   );
 });

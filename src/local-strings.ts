@@ -41,19 +41,19 @@ function pick(table: Record<string, string>, locale: string): string {
 }
 
 /**
- * `媒体自动` — the headphone row's `auto` pill. Upstream calls it "游戏自动", which stopped being
- * true when this fork made `auto` follow music and video.
+ * `自动` — the headphone row's `auto` pill. Upstream called it "游戏自动"; this fork made `auto`
+ * follow music and video as well, so the label says nothing about games either way.
  */
 const HEADPHONE_AUTO_LABEL: Record<string, string> = {
-  'zh-CN': '🎵 媒体自动',
-  'zh-TW': '🎵 媒體自動',
-  'en-US': '🎵 Media auto',
-  'ja-JP': '🎵 メディア自動',
-  'ko-KR': '🎵 미디어 자동',
-  'de-DE': '🎵 Medien-Auto',
-  'es-ES': '🎵 Medios auto',
-  'pt-BR': '🎵 Mídia auto',
-  'ru-RU': '🎵 Медиа-авто',
+  'zh-CN': '自动',
+  'zh-TW': '自動',
+  'en-US': 'Auto',
+  'ja-JP': '自動',
+  'ko-KR': '자동',
+  'de-DE': 'Auto',
+  'es-ES': 'Auto',
+  'pt-BR': 'Auto',
+  'ru-RU': 'Авто',
 };
 
 /** Label for the headphones `auto` pill, which this fork redefines as media playback. */
