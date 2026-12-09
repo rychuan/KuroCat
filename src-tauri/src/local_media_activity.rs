@@ -189,83 +189,40 @@ fn producing_app_paths() -> Vec<String> {
     paths
 }
 
-/// Which AppleScript-able player owns this executable path, if any.
-fn player_for_path(path: &str) -> Option<&'static str> {
-    // Compare on the bundle name, so a helper process or an unusual install location still
-    // resolves to the same app.
-    if path.contains("/Music.app/") || path.contains("/Spotify.app/") {
-        if path.contains("/Spotify.app/") {
-            return Some("Spotify");
-        }
-        return Some("Music");
-    }
-    None
+/// Bundle paths whose process flag means "this app is playing something right now".
+///
+/// The per-process flag is the good signal and the device flag is not: on this machine Lark's
+/// helper and FineTune hold the output device open permanently, so `runningSomewhere` is always
+/// 1 and pausing a player changes nothing. A player's own `IsRunningOutput` does flip — measured
+/// with NetEase paused (its entry disappears) and with Music paused (same) — so the question
+/// becomes "is any app from this list producing audio".
+///
+/// Extend the list rather than adding per-app code: the check is just a path match.
+const PLAYER_PATHS: [&str; 12] = [
+    "/Music.app/",
+    "/Spotify.app/",
+    "/NeteaseMusic.app/",
+    "/QQMusic.app/",
+    "/KugouMusic.app/",
+    "/VLC.app/",
+    "/IINA.app/",
+    "/Safari.app/",
+    "/Google Chrome.app/",
+    "/Arc.app/",
+    "/Firefox.app/",
+    "/Microsoft Edge.app/",
+];
+
+/// Whether this executable path belongs to an app we treat as a media player.
+pub(crate) fn is_player_path(path: &str) -> bool {
+    PLAYER_PATHS.iter().any(|marker| path.contains(marker))
 }
 
-/// Whether a known local player is actually playing, or `None` when it cannot say.
-///
-/// The CoreAudio device flag cannot tell a paused track from a playing one (Apple Music keeps the
-/// output device open while paused — measured on this machine), and the private MediaRemote
-/// framework answers Apple-signed callers only: from this app it returns `false` while Music
-/// plays, which is worse than useless. A music app can be asked directly instead, through the
-/// same AppleScript bridge the player exposes to everything: one Automation consent the first
-/// time, and a plain truth afterwards.
-///
-/// Only players are asked. Anything else (a browser video, an unusual app) keeps the device
-/// answer, so the feature degrades instead of silently going quiet.
-fn known_player_playing() -> Option<bool> {
-    // Only the apps that are actually producing audio can answer for this moment. Asking a
-    // paused player that happens to be installed reported the whole machine as silent while
-    // NetEase was playing.
-    for path in producing_app_paths() {
-        let Some(player) = player_for_path(&path) else {
-            continue;
-        };
-        let script = format!(
-            "tell application \"{player}\" to if it is running then get player state"
-        );
-        if let Some(state) = ask_player(&script) {
-            return Some(state);
-        }
-    }
-    None
-}
-
-/// Runs one AppleScript with a short timeout; `None` means "no answer" (not running, not allowed,
-/// or too slow), which the caller treats as "ask the device instead".
-fn ask_player(script: &str) -> Option<bool> {
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-
-    let mut child = Command::new("/usr/bin/osascript")
-        .arg("-e")
-        .arg(script)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + Duration::from_millis(1_500);
-    loop {
-        match child.try_wait().ok()? {
-            Some(status) if status.success() => {
-                let output = child.wait_with_output().ok()?;
-                let state = String::from_utf8_lossy(&output.stdout).trim().to_lowercase();
-                return match state.as_str() {
-                    "playing" => Some(true),
-                    "paused" | "stopped" => Some(false),
-                    // "not running" and anything unexpected: no opinion.
-                    _ => None,
-                };
-            }
-            Some(_) => return None,
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            None => std::thread::sleep(Duration::from_millis(25)),
-        }
-    }
+/// Whether any app from the list is producing audio right now.
+fn player_producing() -> bool {
+    producing_app_paths()
+        .iter()
+        .any(|path| is_player_path(path))
 }
 
 /// Combines the two signals; split out so the rule is unit-tested without any audio.
@@ -332,7 +289,9 @@ pub fn media_active_now() -> bool {
         // Fast path, and the common case: nothing holds the output device at all.
         return false;
     }
-    compose_media_active(device, known_player_playing())
+    // Only a player counts. Other apps that hold the device open (a chat app's call helper, an
+    // audio utility) would otherwise report "playing" forever.
+    compose_media_active(device, Some(player_producing()))
 }
 
 /// Polls the raw device state and emits `kuro-media-active` whenever it changes.
@@ -343,7 +302,7 @@ pub fn spawn_poller(app: AppHandle) {
     std::thread::spawn(move || {
         let mut last = media_active_now();
         let device = output_running_somewhere();
-        let now_playing = known_player_playing();
+        let now_playing = player_producing();
         trace_detail(
             "poll-initial",
             last,
@@ -354,7 +313,7 @@ pub fn spawn_poller(app: AppHandle) {
             std::thread::sleep(Duration::from_millis(1500));
             let now = media_active_now();
             let device = output_running_somewhere();
-            let now_playing = known_player_playing();
+            let now_playing = player_producing();
             trace_detail(
                 "poll",
                 now,
@@ -394,14 +353,23 @@ mod tests {
         assert_eq!(compose_media_active(false, None), false);
     }
 
-    /// The player question either answers or honestly says it cannot; both are fine, a wrong
-    /// answer is not. Prints what this machine says so a regression is visible in the log.
     #[test]
-    fn the_player_question_answers_or_declines() {
-        match known_player_playing() {
-            Some(playing) => eprintln!("player reports playing={playing}"),
-            None => eprintln!("skipping: no player answered (not running, or no consent yet)"),
-        }
+    fn only_players_count_as_playback() {
+        assert!(is_player_path("/System/Applications/Music.app/Contents/MacOS/Music"));
+        assert!(is_player_path(
+            "/Applications/NeteaseMusic.app/Contents/MacOS/NeteaseMusic"
+        ));
+        assert!(is_player_path(
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        ));
+        // The two processes that hold the device open on the owner's machine and must not count.
+        assert!(!is_player_path(
+            "/Applications/FineTune.app/Contents/MacOS/FineTune"
+        ));
+        assert!(!is_player_path(
+            "/Applications/Lark.app/Contents/Frameworks/Lark Framework.framework/Versions/1/Helpers/Lark Helper.app/Contents/MacOS/Lark Helper"
+        ));
+        assert!(!is_player_path("/usr/sbin/coreaudiod"));
     }
 
     /// Plays a real sound and watches the property flip. Skipped when something is already
