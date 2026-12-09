@@ -10,8 +10,9 @@ mod handover_stage;
 mod i18n;
 mod input_hook;
 mod linux_webview;
-// LOCAL-FORK: our own modules (bubble hit rect, Orca jump, OBS agentEvent gate).
+// LOCAL-FORK: our own modules (bubble hit rect, Orca jump, OBS agentEvent gate, media activity).
 mod local_bubble_hit;
+mod local_media_activity;
 mod local_obs_gate;
 mod local_orca_jump;
 #[cfg(any(target_os = "macos", test))]
@@ -10965,6 +10966,10 @@ pub fn run() {
                 paused_for_setup.clone(),
             );
             gamepad::start_gamepad_watcher(handle.clone(), paused_for_setup.clone());
+            // LOCAL-FORK: asks CoreAudio whether audio is playing, so `auto` headphones follow
+            // music and video instead of only games (src/localMediaPolicy.ts debounces it).
+            #[cfg(target_os = "macos")]
+            local_media_activity::spawn_poller(handle.clone());
             start_hit_test_loop(
                 handle.clone(),
                 settings_for_setup,

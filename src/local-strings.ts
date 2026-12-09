@@ -40,6 +40,27 @@ function pick(table: Record<string, string>, locale: string): string {
   return locale.toLowerCase().startsWith('zh') ? table['zh-CN'] : table['en-US'];
 }
 
+/**
+ * `媒体自动` — the headphone row's `auto` pill. Upstream calls it "游戏自动", which stopped being
+ * true when this fork made `auto` follow music and video.
+ */
+const HEADPHONE_AUTO_LABEL: Record<string, string> = {
+  'zh-CN': '🎵 媒体自动',
+  'zh-TW': '🎵 媒體自動',
+  'en-US': '🎵 Media auto',
+  'ja-JP': '🎵 メディア自動',
+  'ko-KR': '🎵 미디어 자동',
+  'de-DE': '🎵 Medien-Auto',
+  'es-ES': '🎵 Medios auto',
+  'pt-BR': '🎵 Mídia auto',
+  'ru-RU': '🎵 Медиа-авто',
+};
+
+/** Label for the headphones `auto` pill, which this fork redefines as media playback. */
+export function headphoneAutoLabel(locale: string = getActiveLocale()): string {
+  return pick(HEADPHONE_AUTO_LABEL, locale);
+}
+
 /** Hint text for the menu's Orca bridge button. */
 export function orcaBridgeLabel(locale: string = getActiveLocale()): string {
   return pick(ORCA_BRIDGE_LABEL, locale);

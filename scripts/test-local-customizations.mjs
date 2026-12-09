@@ -190,8 +190,9 @@ test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
   // started being ours again, which is exactly what this fork is built to avoid.
   const budgets = {
     'src/agentCompanion.ts': 10,
-    'src/main.ts': 4,
-    'src-tauri/src/lib.rs': 4,
+    'src/main.ts': 8,
+    'src-tauri/src/lib.rs': 5,
+    'src/menuMain.ts': 1,
     'src/obsMain.ts': 2,
     'src-tauri/src/mcp.rs': 1,
     'src-tauri/src/obs.rs': 1,
@@ -216,10 +217,11 @@ test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
     'src-tauri/src/mcp.rs',
     'src-tauri/src/obs.rs',
     'src/obsMain.ts',
+    'src/menuMain.ts',
     'src/catEngine.ts',
     'src/catEngine3d.ts',
   ].reduce((sum, rel) => sum + count(rel), 0);
-  assert.equal(total, 23, lost(`LOCAL-FORK: 标记总数从 23 变成了 ${total}`));
+  assert.equal(total, 30, lost(`LOCAL-FORK: 标记总数从 30 变成了 ${total}`));
 });
 
 test('the bubble features live in our own files, not in the upstream hot files', () => {
@@ -289,5 +291,30 @@ test('both engines read their anger numbers from our policy module', () => {
   assert.ok(
     read('src/localGrumpyPolicy.ts').includes("ACTIVE_GRUMPY_PRESET: keyof typeof GRUMPY_PRESETS = 'sensitive'"),
     lost('默认档位不再是 owner 选的 sensitive'),
+  );
+});
+
+test('the headphones auto pill follows media, not just games', () => {
+  const main = read('src/main.ts');
+  assert.match(
+    main,
+    /return gameActive \|\| gamepadActive \|\| mediaActive/,
+    lost('auto 模式不再把「有音频在播」算进去'),
+  );
+  assert.ok(main.includes("'kuro-media-active'"), lost('前端不再监听 kuro-media-active'));
+  assert.ok(main.includes('createMediaGate('), lost('去抖闸门不见了'));
+  assert.ok(
+    read('src-tauri/src/local_media_activity.rs').includes('kAudioDevicePropertyDeviceIsRunningSomewhere')
+      || read('src-tauri/src/local_media_activity.rs').includes('PROP_DEVICE_IS_RUNNING_SOMEWHERE'),
+    lost('CoreAudio 的「设备在跑」属性不见了'),
+  );
+  // The delays are the ones the plan promised.
+  const policy = read('src/localMediaPolicy.ts');
+  assert.match(policy, /MEDIA_ON_DELAY_MS = 2_000/, lost('戴上延迟不是 2 秒'));
+  assert.match(policy, /MEDIA_OFF_DELAY_MS = 6_000/, lost('摘下延迟不是 6 秒'));
+  // And the label no longer lies about games.
+  assert.ok(
+    read('src/local-strings.ts').includes('媒体自动'),
+    lost('耳机 auto 标签没改成媒体语义'),
   );
 });

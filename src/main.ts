@@ -3,7 +3,8 @@ import './pet.css';
 // hover/click wiring — see LOCAL_FORK.md.
 import './local-overrides.css';
 import { attachBubbleStack, reportBubbleHitRect } from './localBubbleUi';
-import { orcaBridgeLabel } from './local-strings';
+import { headphoneAutoLabel, orcaBridgeLabel } from './local-strings';
+import { createMediaGate } from './localMediaPolicy';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
@@ -1796,6 +1797,8 @@ let padUnavailable = false;
 let active3d = false;
 let privacyActive = false;
 let gameActive = false;
+// LOCAL-FORK: debounced "audio is playing" from src/localMediaPolicy.ts.
+let mediaActive = false;
 let gpuEcoActive = false;
 let tabletActive = false;
 let gamepadActive = false;
@@ -2548,7 +2551,8 @@ function shouldWearHeadphonesNow(): boolean {
       : 'off';
   if (hm === 'on') return true;
   if (hm === 'off') return false;
-  return gameActive || gamepadActive;
+  // LOCAL-FORK: upstream's `auto` meant games only; this fork follows music and video too.
+  return gameActive || gamepadActive || mediaActive;
 }
 
 function shouldUseTabletNow(): boolean {
@@ -3383,6 +3387,8 @@ function syncMenuUI(): void {
         : 'off';
     menuEl.querySelectorAll<HTMLButtonElement>('[data-headphonemode]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.headphonemode === headphoneMode);
+      // LOCAL-FORK: this fork's `auto` means music and video, not just games.
+      if (btn.dataset.headphonemode === 'auto') btn.textContent = headphoneAutoLabel();
     });
     const headphoneRowEl = document.getElementById('headphone-row');
     if (headphoneRowEl) {
@@ -5262,6 +5268,17 @@ async function bootstrap(): Promise<void> {
   // Subscribe to ALL live activity listeners BEFORE pulling initial snapshots so a startup
   // transition (e.g. CAD / game / GPU-eco / tablet / gamepad firing mid-boot) can never slip
   // into the pull-before-subscribe gap, and live events can never be clobbered by stale snapshots.
+  // LOCAL-FORK: debounces the raw CoreAudio signal; see src/localMediaPolicy.ts.
+  const mediaGate = createMediaGate({
+    onChange: (active) => {
+      mediaActive = active;
+      const wearNow = shouldWearHeadphonesNow();
+      engine?.setHeadphones(wearNow);
+      engine3d?.setHeadphones(wearNow);
+      scheduleAgentBubbleLayout();
+    },
+  });
+
   let sawGameActiveEvent = false;
   let sawTabletActiveEvent = false;
   let sawGamepadEvent = false;
@@ -5325,6 +5342,10 @@ async function bootstrap(): Promise<void> {
     }),
     listen<GamepadPayload>('kuro-gamepad', (ev) => {
       handleKuroGamepad(ev.payload);
+    }),
+    // LOCAL-FORK: 2 s of playback before the cans go on, 6 s of silence before they come off.
+    listen<{ active?: boolean }>('kuro-media-active', (ev) => {
+      mediaGate.setRaw(Boolean(ev.payload?.active));
     }),
   ]);
 

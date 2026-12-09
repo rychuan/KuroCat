@@ -1,4 +1,5 @@
 import './style.css';
+import { headphoneAutoLabel } from './local-strings';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -1656,6 +1657,8 @@ function syncUI(): void {
       : 'off';
   document.querySelectorAll<HTMLButtonElement>('[data-headphonemode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.headphonemode === headphoneMode);
+    // LOCAL-FORK: this fork's `auto` means music and video, not just games.
+    if (btn.dataset.headphonemode === 'auto') btn.textContent = headphoneAutoLabel();
   });
   const headphoneRowEl = document.getElementById('headphone-row');
   if (headphoneRowEl) {
