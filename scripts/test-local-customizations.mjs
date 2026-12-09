@@ -12,6 +12,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { execSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -317,4 +318,31 @@ test('the headphones auto pill follows media, not just games', () => {
     read('src/local-strings.ts').includes("'zh-CN': '自动'"),
     lost('耳机 auto 标签不是「自动」'),
   );
+});
+
+test('files upstream ships with CRLF keep them (LF-only rewrites make merges whole-file)', () => {
+  // This fork edits upstream files constantly; an editor that rewrites them LF-only turns the
+  // next upstream merge into a whole-file conflict. Measured once: main.ts went from +93/-12 to
+  // +6720/-6639 of noise. The assertion compares line endings against the merge base, so it also
+  // stops being relevant the day upstream itself moves to LF.
+  const git = (args) => execSync(`git ${args}`, { cwd: ROOT, encoding: 'utf8' });
+  const base = git('merge-base HEAD main').trim();
+  const changed = git(`diff --name-only ${base} HEAD`)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((rel) => rel && /\.(ts|tsx|rs|css|json|md)$/.test(rel));
+
+  const broken = [];
+  for (const rel of changed) {
+    let upstream;
+    try {
+      upstream = git(`show ${base}:${rel}`);
+    } catch {
+      continue; // our own new file: no upstream convention to keep
+    }
+    if (!upstream.includes('\r\n')) continue;
+    const current = read(rel);
+    if (!current.includes('\r\n')) broken.push(rel);
+  }
+  assert.deepEqual(broken, [], lost(`这些文件被改成了纯 LF，合上游会整文件冲突：${broken.join(', ')}`));
 });
