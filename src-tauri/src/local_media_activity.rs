@@ -226,17 +226,11 @@ fn player_producing() -> bool {
 }
 
 /// Combines the two signals; split out so the rule is unit-tested without any audio.
-pub(crate) fn compose_media_active(device_running: bool, now_playing: Option<bool>) -> bool {
-    if !device_running {
-        return false;
-    }
-    match now_playing {
-        // The device is open but nothing is playing: a paused track, a muted tab, or a stream a
-        // media app is holding open. Treat it as silence.
-        Some(false) => false,
-        // Playing, or unknown (no session published): believe the device.
-        Some(true) | None => true,
-    }
+pub(crate) fn compose_media_active(device_running: bool, player_producing: bool) -> bool {
+    // Both halves matter: the device proves something could be heard (and is the cheap early
+    // exit), and a player's own flag proves it is this moment rather than a paused stream or a
+    // chat app holding the device open.
+    device_running && player_producing
 }
 
 /// TEMPORARY DIAGNOSTIC: appends one line per step to /tmp/kurocat-media.log so the chain from
@@ -262,12 +256,6 @@ pub fn trace_detail(stage: &str, active: bool, detail: &str) {
     }
 }
 
-/// Lets the frontend record its own steps in the same log.
-#[tauri::command]
-pub fn local_media_trace(stage: String, active: bool, detail: Option<String>) {
-    trace_detail(&stage, active, &detail.unwrap_or_default());
-}
-
 fn trace(stage: &str, active: bool) {
     trace_detail(stage, active, "");
 }
@@ -291,7 +279,7 @@ pub fn media_active_now() -> bool {
     }
     // Only a player counts. Other apps that hold the device open (a chat app's call helper, an
     // audio utility) would otherwise report "playing" forever.
-    compose_media_active(device, Some(player_producing()))
+    compose_media_active(device, player_producing())
 }
 
 /// Polls the raw device state and emits `kuro-media-active` whenever it changes.
@@ -306,7 +294,7 @@ pub fn spawn_poller(app: AppHandle) {
         trace_detail(
             "poll-initial",
             last,
-            &format!("device={device} player={now_playing:?}"),
+            &format!("device={device} player={now_playing}"),
         );
         let _ = app.emit(MEDIA_EVENT, serde_json::json!({ "active": last }));
         loop {
@@ -314,14 +302,13 @@ pub fn spawn_poller(app: AppHandle) {
             let now = media_active_now();
             let device = output_running_somewhere();
             let now_playing = player_producing();
-            trace_detail(
-                "poll",
-                now,
-                &format!("device={device} player={now_playing:?}"),
-            );
             if now != last {
                 last = now;
-                trace("emit", now);
+                trace_detail(
+                    "emit",
+                    now,
+                    &format!("device={device} player={now_playing}"),
+                );
                 let _ = app.emit(MEDIA_EVENT, serde_json::json!({ "active": now }));
             }
         }
@@ -343,14 +330,13 @@ mod tests {
     }
 
     #[test]
-    fn paused_playback_reads_as_silence() {
-        // The bug this fixes: Music keeps the device running while paused.
-        assert_eq!(compose_media_active(true, Some(false)), false);
-        assert_eq!(compose_media_active(true, Some(true)), true);
-        assert_eq!(compose_media_active(false, Some(true)), false, "no device, no sound");
-        // A player that publishes no Now Playing session still counts on the device signal.
-        assert_eq!(compose_media_active(true, None), true);
-        assert_eq!(compose_media_active(false, None), false);
+    fn playback_needs_both_halves() {
+        assert_eq!(compose_media_active(true, true), true);
+        // Paused player: the device is still held open by Lark's helper and FineTune on this
+        // machine, so the device half is not evidence of anything.
+        assert_eq!(compose_media_active(true, false), false);
+        assert_eq!(compose_media_active(false, true), false, "no device, no sound");
+        assert_eq!(compose_media_active(false, false), false);
     }
 
     #[test]
