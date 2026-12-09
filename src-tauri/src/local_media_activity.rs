@@ -55,6 +55,13 @@ struct AudioObjectPropertyAddress {
 
 #[link(name = "CoreAudio", kind = "framework")]
 extern "C" {
+    fn AudioObjectGetPropertyDataSize(
+        object_id: u32,
+        address: *const AudioObjectPropertyAddress,
+        qualifier_size: u32,
+        qualifier: *const c_void,
+        data_size: *mut u32,
+    ) -> i32;
     fn AudioObjectGetPropertyData(
         object_id: u32,
         address: *const AudioObjectPropertyAddress,
@@ -104,6 +111,97 @@ pub fn output_running_somewhere() -> bool {
     read_u32(device, PROP_DEVICE_IS_RUNNING_SOMEWHERE).unwrap_or(0) != 0
 }
 
+/// Paths of the applications currently producing audio on the default output device.
+///
+/// CoreAudio answers this per process (`kAudioHardwarePropertyProcessObjectList` plus
+/// `kAudioProcessPropertyIsRunningOutput`), which is how the module knows *which* player to ask
+/// instead of interrogating every app it knows: with Music paused and NetEase playing, asking
+/// Music first reported the whole machine as silent.
+fn producing_app_paths() -> Vec<String> {
+    use std::ffi::c_void;
+
+    const OBJECT_LIST: u32 = fourcc(*b"prs#");
+    const PROP_PID: u32 = fourcc(*b"ppid");
+    const PROP_RUNNING_OUTPUT: u32 = fourcc(*b"piro");
+
+    // `proc_pidpath` lives in libSystem, which every macOS binary links already.
+    extern "C" {
+        fn proc_pidpath(pid: i32, buffer: *mut c_void, buffer_size: u32) -> i32;
+    }
+
+    let address = |selector: u32| AudioObjectPropertyAddress {
+        selector,
+        scope: SCOPE_GLOBAL,
+        element: ELEMENT_MAIN,
+    };
+
+    let list_address = address(OBJECT_LIST);
+    let mut size: u32 = 0;
+    let status = unsafe {
+        AudioObjectGetPropertyDataSize(
+            SYSTEM_OBJECT,
+            &list_address,
+            0,
+            std::ptr::null(),
+            &mut size,
+        )
+    };
+    if status != 0 || size == 0 {
+        return Vec::new();
+    }
+    let count = size as usize / std::mem::size_of::<u32>();
+    let mut ids = vec![0u32; count];
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            SYSTEM_OBJECT,
+            &list_address,
+            0,
+            std::ptr::null(),
+            &mut size,
+            ids.as_mut_ptr() as *mut c_void,
+        )
+    };
+    if status != 0 {
+        return Vec::new();
+    }
+
+    let mut paths = Vec::new();
+    for id in ids {
+        let running = read_u32(id, PROP_RUNNING_OUTPUT).unwrap_or(0);
+        if running == 0 {
+            continue;
+        }
+        let Some(pid) = read_u32(id, PROP_PID).map(|pid| pid as i32) else {
+            continue;
+        };
+        let mut buffer = [0i8; 4096];
+        let written = unsafe {
+            proc_pidpath(pid, buffer.as_mut_ptr() as *mut c_void, buffer.len() as u32)
+        };
+        if written <= 0 {
+            continue;
+        }
+        let path = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }
+            .to_string_lossy()
+            .to_string();
+        paths.push(path);
+    }
+    paths
+}
+
+/// Which AppleScript-able player owns this executable path, if any.
+fn player_for_path(path: &str) -> Option<&'static str> {
+    // Compare on the bundle name, so a helper process or an unusual install location still
+    // resolves to the same app.
+    if path.contains("/Music.app/") || path.contains("/Spotify.app/") {
+        if path.contains("/Spotify.app/") {
+            return Some("Spotify");
+        }
+        return Some("Music");
+    }
+    None
+}
+
 /// Whether a known local player is actually playing, or `None` when it cannot say.
 ///
 /// The CoreAudio device flag cannot tell a paused track from a playing one (Apple Music keeps the
@@ -116,18 +214,17 @@ pub fn output_running_somewhere() -> bool {
 /// Only players are asked. Anything else (a browser video, an unusual app) keeps the device
 /// answer, so the feature degrades instead of silently going quiet.
 fn known_player_playing() -> Option<bool> {
-    const PLAYERS: [(&str, &str); 2] = [
-        (
-            "Music",
-            "tell application \"Music\" to if it is running then get player state",
-        ),
-        (
-            "Spotify",
-            "tell application \"Spotify\" to if it is running then get player state",
-        ),
-    ];
-    for (_, script) in PLAYERS {
-        if let Some(state) = ask_player(script) {
+    // Only the apps that are actually producing audio can answer for this moment. Asking a
+    // paused player that happens to be installed reported the whole machine as silent while
+    // NetEase was playing.
+    for path in producing_app_paths() {
+        let Some(player) = player_for_path(&path) else {
+            continue;
+        };
+        let script = format!(
+            "tell application \"{player}\" to if it is running then get player state"
+        );
+        if let Some(state) = ask_player(&script) {
             return Some(state);
         }
     }
