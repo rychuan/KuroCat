@@ -85,7 +85,7 @@
  * Upstream keeps `.agent-bubble-stack { pointer-events: none }` end to end, because a transparent
  * window should never eat a desktop click. We hand the mouse back to the PILL alone: the stack
  * still passes every click through the gaps between pills, and the native hit test only stops
- * click-through over the stack's own reported box (`local_bubble_hit.rs`), never over the cat.
+ * click-through over the stack's own reported box (`src-tauri/src/local/bubble_hit.rs`), never over the cat.
  */
 .agent-bubble {
   pointer-events: auto;

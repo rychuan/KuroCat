@@ -1,10 +1,8 @@
 import './pet.css';
-// LOCAL-FORK: our stylesheet (after pet.css, so our bubble sizing wins) and the pill's
-// hover/click wiring — see LOCAL_FORK.md.
-import './local-overrides.css';
-import { attachBubbleStack, reportBubbleHitRect } from './localBubbleUi';
-import { headphoneAutoLabel, orcaBridgeLabel } from './local-strings';
-import { createMediaGate } from './localMediaPolicy';
+// LOCAL-FORK: our stylesheet (after pet.css, so our bubble sizing wins) plus every other
+// local customization — all of it lives in src/local/ (see LOCAL_FORK.md).
+import './local/overrides.css';
+import { attachBubbleStack, attachMediaHeadphones, headphoneAutoLabel, orcaBridgeLabel, reportBubbleHitRect } from './local';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
@@ -1797,7 +1795,7 @@ let padUnavailable = false;
 let active3d = false;
 let privacyActive = false;
 let gameActive = false;
-// LOCAL-FORK: debounced "audio is playing" from src/localMediaPolicy.ts.
+/** Debounced "audio is playing", published by `attachMediaHeadphones` (src/local/mediaWiring.ts). */
 let mediaActive = false;
 let gpuEcoActive = false;
 let tabletActive = false;
@@ -2379,7 +2377,7 @@ const agentCompanion = new AgentCompanionController({
   onLayoutChange: () => scheduleAgentBubbleLayout(),
 });
 
-// LOCAL-FORK: hover reads a pill's whole line, a click raises its Orca session (localBubbleUi.ts).
+// LOCAL-FORK: hover reads a pill's whole line, a click raises its Orca session (src/local/bubbleUi.ts).
 attachBubbleStack(agentBubbleEl);
 
 window.addEventListener('resize', () => {
@@ -5268,16 +5266,6 @@ async function bootstrap(): Promise<void> {
   // Subscribe to ALL live activity listeners BEFORE pulling initial snapshots so a startup
   // transition (e.g. CAD / game / GPU-eco / tablet / gamepad firing mid-boot) can never slip
   // into the pull-before-subscribe gap, and live events can never be clobbered by stale snapshots.
-  // LOCAL-FORK: debounces the raw CoreAudio signal; see src/localMediaPolicy.ts.
-  const mediaGate = createMediaGate({
-    onChange: (active) => {
-      mediaActive = active;
-      const wearNow = shouldWearHeadphonesNow();
-      engine?.setHeadphones(wearNow);
-      engine3d?.setHeadphones(wearNow);
-      scheduleAgentBubbleLayout();
-    },
-  });
 
   let sawGameActiveEvent = false;
   let sawTabletActiveEvent = false;
@@ -5343,10 +5331,18 @@ async function bootstrap(): Promise<void> {
     listen<GamepadPayload>('kuro-gamepad', (ev) => {
       handleKuroGamepad(ev.payload);
     }),
-    // LOCAL-FORK: 2 s of playback before the cans go on, 6 s of silence before they come off.
-    listen<{ active?: boolean }>('kuro-media-active', (ev) => {
-      const raw = Boolean(ev.payload?.active);
-      mediaGate.setRaw(raw);
+    // LOCAL-FORK: subscribe + the startup pull + the 2 s/6 s debounce for "audio is playing",
+    // all of it in src/local/mediaWiring.ts.
+    attachMediaHeadphones({
+      getAuto: shouldWearHeadphonesNow,
+      apply: (wear) => {
+        engine?.setHeadphones(wear);
+        engine3d?.setHeadphones(wear);
+        scheduleAgentBubbleLayout();
+      },
+      publish: (active) => {
+        mediaActive = active;
+      },
     }),
   ]);
 
@@ -5357,14 +5353,6 @@ async function bootstrap(): Promise<void> {
       invoke<boolean>('get_tablet_active').catch(() => false),
       invoke<boolean>('get_gamepad_active').catch(() => false),
     ]);
-    // LOCAL-FORK: the poller only emits transitions, so pull the current answer once: music
-    // already playing at launch would otherwise never reach the gate at all.
-    try {
-      const mediaNow = await invoke<boolean>('local_media_active').catch(() => false);
-      mediaGate.setRaw(Boolean(mediaNow));
-    } catch {
-      // older backend or non-Tauri
-    }
     let headphonesOrLayoutDirty = false;
     if (!sawGameActiveEvent) {
       gameActive = Boolean(activeGame);

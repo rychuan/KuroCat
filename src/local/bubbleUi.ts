@@ -3,7 +3,7 @@
  *
  * The DOM half of our bubble work: the hover tooltip and the click-to-jump handler.
  *
- * The pill is one 8.5px nowrap line (`local-overrides.css`), so a long sentence is clipped by
+ * The pill is one 8.5px nowrap line (`local/overrides.css`), so a long sentence is clipped by
  * CSS and there is no way to read it. Upstream's stack is also `pointer-events: none` end to
  * end: it never wanted to be interactive. We keep upstream's rule untouched and hand the mouse
  * back to the pill alone from our own stylesheet, then wire the two behaviours here.

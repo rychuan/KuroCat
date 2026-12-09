@@ -17,7 +17,7 @@
  * key reappears in `locales/`.
  */
 
-import { getActiveLocale } from './i18n';
+import { getActiveLocale } from '../i18n';
 
 /** `Orca 桥` — the tooltip/hint on the menu's "copy the Orca bridge setup" button. */
 const ORCA_BRIDGE_LABEL: Record<string, string> = {

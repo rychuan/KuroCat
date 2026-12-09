@@ -34,23 +34,23 @@ function ruleBodies(css, selector) {
   return [...css.matchAll(re)].map((m) => m[1]);
 }
 
-test('bubble sizing lives in src/local-overrides.css, not pet.css', () => {
-  assert.ok(exists('src/local-overrides.css'), lost('src/local-overrides.css 不见了'));
+test('bubble sizing lives in src/local/overrides.css, not pet.css', () => {
+  assert.ok(exists('src/local/overrides.css'), lost('src/local/overrides.css 不见了'));
 
-  const overrides = stripComments(read('src/local-overrides.css'));
+  const overrides = stripComments(read('src/local/overrides.css'));
   const bubbleRules = ruleBodies(overrides, '.agent-bubble');
-  assert.ok(bubbleRules.length > 0, lost('local-overrides.css 里没有 .agent-bubble 规则'));
+  assert.ok(bubbleRules.length > 0, lost('src/local/overrides.css 里没有 .agent-bubble 规则'));
 
   // The base rule is the first one; it carries the owner's sizing.
   assert.match(
     bubbleRules[0],
     /font-size:\s*8\.5px/,
-    lost('local-overrides.css 的 .agent-bubble 字号不是 8.5px'),
+    lost('src/local/overrides.css 的 .agent-bubble 字号不是 8.5px'),
   );
   assert.match(
     bubbleRules[0],
     /white-space:\s*nowrap/,
-    lost('local-overrides.css 的 .agent-bubble 不再是单行（white-space: nowrap）'),
+    lost('src/local/overrides.css 的 .agent-bubble 不再是单行（white-space: nowrap）'),
   );
 
   // All three breakpoints must stay overridden: upstream wraps at 340px and shrinks
@@ -59,27 +59,27 @@ test('bubble sizing lives in src/local-overrides.css, not pet.css', () => {
     assert.match(
       overrides,
       new RegExp(`@media\\s*\\(max-width:\\s*${width.replace('px', '')}px\\)`),
-      lost(`local-overrides.css 缺少 @media (max-width: ${width}) 覆盖`),
+      lost(`src/local/overrides.css 缺少 @media (max-width: ${width}) 覆盖`),
     );
   }
   assert.match(
     overrides,
     /\.agent-bubble-text\s*\{[^}]*white-space:\s*nowrap/,
-    lost('local-overrides.css 的 .agent-bubble-text 不再是单行'),
+    lost('src/local/overrides.css 的 .agent-bubble-text 不再是单行'),
   );
 
   // No wrapping path may survive anywhere in our file.
-  assert.ok(!/line-clamp/.test(overrides), lost('local-overrides.css 里又出现了 line-clamp'));
-  assert.ok(!/-webkit-box/.test(overrides), lost('local-overrides.css 里又出现了 -webkit-box 换行盒子'));
+  assert.ok(!/line-clamp/.test(overrides), lost('src/local/overrides.css 里又出现了 line-clamp'));
+  assert.ok(!/-webkit-box/.test(overrides), lost('src/local/overrides.css 里又出现了 -webkit-box 换行盒子'));
 
   // Load order is what makes equal specificity go our way.
   const main = read('src/main.ts');
   const petIdx = main.indexOf(`import './pet.css';`);
-  const overrideIdx = main.indexOf(`import './local-overrides.css';`);
+  const overrideIdx = main.indexOf(`import './local/overrides.css';`);
   assert.ok(petIdx >= 0, lost('src/main.ts 不再引入 pet.css'));
   assert.ok(
     overrideIdx > petIdx,
-    lost('src/main.ts 里 local-overrides.css 必须在 pet.css 之后导入'),
+    lost('src/main.ts 里 src/local/overrides.css 必须在 pet.css 之后导入'),
   );
 });
 
@@ -154,8 +154,8 @@ test('no Orca string sneaks back into the locale files', () => {
     JSON.parse(raw); // and the file must still be valid JSON
   }
 
-  const strings = read('src/local-strings.ts');
-  assert.match(strings, /export function orcaBridgeLabel/, lost('src/local-strings.ts 里没有 orcaBridgeLabel'));
+  const strings = read('src/local/strings.ts');
+  assert.match(strings, /export function orcaBridgeLabel/, lost('src/local/strings.ts 里没有 orcaBridgeLabel'));
 });
 
 test('the app version is a plain three-part semver, consistent across manifests', () => {
@@ -190,14 +190,17 @@ test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
   // upstream merge. A file that keeps growing them has stopped being a hot file with a hookup and
   // started being ours again, which is exactly what this fork is built to avoid.
   const budgets = {
-    'src/agentCompanion.ts': 10,
-    'src/main.ts': 9,
+    // Narrowed on purpose: the wiring lives in src/local/companionWiring.ts, so this file keeps
+    // one hook per region (imports, the event guard, the bubble lifetime, the render rules).
+    'src/agentCompanion.ts': 4,
+    // Narrowed on purpose: media listen + startup pull + debounce are one `attachMediaHeadphones`.
+    'src/main.ts': 6,
     'src-tauri/src/lib.rs': 6,
     'src/menuMain.ts': 1,
     'src/obsMain.ts': 2,
     'src-tauri/src/mcp.rs': 1,
     'src-tauri/src/obs.rs': 1,
-    // Anger tuning: one marker per engine block, all numbers in src/localGrumpyPolicy.ts.
+    // Anger tuning: one marker per engine block, all numbers in src/local/grumpy.ts.
     'src/catEngine.ts': 2,
     'src/catEngine3d.ts': 2,
   };
@@ -222,13 +225,13 @@ test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
     'src/catEngine.ts',
     'src/catEngine3d.ts',
   ].reduce((sum, rel) => sum + count(rel), 0);
-  assert.equal(total, 32, lost(`LOCAL-FORK: 标记总数从 32 变成了 ${total}`));
+  assert.equal(total, 23, lost(`LOCAL-FORK: 标记总数从 23 变成了 ${total}`));
 });
 
 test('the bubble features live in our own files, not in the upstream hot files', () => {
   for (const rel of [
-    'src/localBubblePolicy.ts',
-    'src/localBubbleUi.ts',
+    'src/local/bubblePolicy.ts',
+    'src/local/bubbleUi.ts',
     'src-tauri/src/local_bubble_hit.rs',
     'src-tauri/src/local_orca_jump.rs',
     'src-tauri/src/local_obs_gate.rs',
@@ -236,7 +239,7 @@ test('the bubble features live in our own files, not in the upstream hot files',
     assert.ok(exists(rel), lost(`${rel} 不见了（这一项定制没有家了）`));
   }
 
-  const policy = read('src/localBubblePolicy.ts');
+  const policy = read('src/local/bubblePolicy.ts');
   for (const symbol of [
     'shouldDropOutOfOrder',
     'bubbleTtlMs',
@@ -251,10 +254,10 @@ test('the bubble features live in our own files, not in the upstream hot files',
     'MAX_PILLS_PER_WORKSPACE',
     'BUBBLE_TONE_PRIORITY',
   ]) {
-    assert.match(policy, new RegExp(`\\b${symbol}\\b`), lost(`localBubblePolicy.ts 里没有 ${symbol}`));
+    assert.match(policy, new RegExp(`\\b${symbol}\\b`), lost(`src/local/bubblePolicy.ts 里没有 ${symbol}`));
   }
   assert.match(policy, /MAX_PILLS_PER_WORKSPACE = 3\b/, lost('每个 workspace 的钉子数不再是 3'));
-  assert.match(policy, /withElapsed/, lost('localBubblePolicy.ts 不再提供耗时标签'));
+  assert.match(policy, /withElapsed/, lost('src/local/bubblePolicy.ts 不再提供耗时标签'));
 
   // The render loop may call into our modules; it may not grow the rules back.
   const companion = read('src/agentCompanion.ts');
@@ -282,7 +285,7 @@ test('the bubble features live in our own files, not in the upstream hot files',
 test('both engines read their anger numbers from our policy module', () => {
   for (const rel of ['src/catEngine.ts', 'src/catEngine3D.ts']) {
     const body = read(rel);
-    assert.match(body, /from '\.\/localGrumpyPolicy'/, lost(`${rel} 不再引用 localGrumpyPolicy`));
+    assert.match(body, /from '\.\/local'/, lost(`${rel} 不再从 ./local 取 grumpyParams`));
     assert.match(body, /grumpyParams\(\)/, lost(`${rel} 不再调用 grumpyParams()`));
     // The old inline numbers must not come back: they are what upstream overwrites.
     for (const stale of ['(cps - 8.5) * 0.055', 'annoy >= 0.62', 'crossCooldownUntil = t + 8.0']) {
@@ -290,7 +293,7 @@ test('both engines read their anger numbers from our policy module', () => {
     }
   }
   assert.ok(
-    read('src/localGrumpyPolicy.ts').includes("ACTIVE_GRUMPY_PRESET: keyof typeof GRUMPY_PRESETS = 'sensitive'"),
+    read('src/local/grumpy.ts').includes("ACTIVE_GRUMPY_PRESET: keyof typeof GRUMPY_PRESETS = 'sensitive'"),
     lost('默认档位不再是 owner 选的 sensitive'),
   );
 });
@@ -302,20 +305,25 @@ test('the headphones auto pill follows media, not just games', () => {
     /return gameActive \|\| gamepadActive \|\| mediaActive/,
     lost('auto 模式不再把「有音频在播」算进去'),
   );
-  assert.ok(main.includes("'kuro-media-active'"), lost('前端不再监听 kuro-media-active'));
-  assert.ok(main.includes('createMediaGate('), lost('去抖闸门不见了'));
+  // The listen, the startup pull and the debounce are one hook in our module; main.ts's side of
+  // it is the call plus the flag it publishes.
+  const wiring = read('src/local/mediaWiring.ts');
+  assert.ok(main.includes('attachMediaHeadphones('), lost('main.ts 不再挂上媒体→耳机这条线'));
+  assert.ok(wiring.includes("'kuro-media-active'"), lost('前端不再监听 kuro-media-active'));
+  assert.ok(wiring.includes('createMediaGate('), lost('去抖闸门不见了'));
+  assert.ok(wiring.includes("'local_media_active'"), lost('启动时不再主动拉一次音频状态'));
   assert.ok(
     read('src-tauri/src/local_media_activity.rs').includes('kAudioDevicePropertyDeviceIsRunningSomewhere')
       || read('src-tauri/src/local_media_activity.rs').includes('PROP_DEVICE_IS_RUNNING_SOMEWHERE'),
     lost('CoreAudio 的「设备在跑」属性不见了'),
   );
   // The delays are the ones the plan promised.
-  const policy = read('src/localMediaPolicy.ts');
+  const policy = read('src/local/media.ts');
   assert.match(policy, /MEDIA_ON_DELAY_MS = 2_000/, lost('戴上延迟不是 2 秒'));
   assert.match(policy, /MEDIA_OFF_DELAY_MS = 6_000/, lost('摘下延迟不是 6 秒'));
   // And the label no longer lies about games.
   assert.ok(
-    read('src/local-strings.ts').includes("'zh-CN': '自动'"),
+    read('src/local/strings.ts').includes("'zh-CN': '自动'"),
     lost('耳机 auto 标签不是「自动」'),
   );
 });

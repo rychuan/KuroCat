@@ -7,7 +7,7 @@ import {
   grumpyParams,
   isMashingBurst,
   outburstOver,
-} from '../src/localGrumpyPolicy.ts';
+} from '../src/local/grumpy.ts';
 
 // The three tiers the owner picked between. A merge that drops the engines' LOCAL-FORK call
 // fails in scripts/test-local-customizations.mjs; these tests pin the numbers themselves.

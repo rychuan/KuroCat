@@ -11,7 +11,7 @@ import {
   isPinnedStatus,
   shouldDropOutOfOrder,
   withElapsed,
-} from '../src/localBubblePolicy.ts';
+} from '../src/local/bubblePolicy.ts';
 
 // These rules are ours, not upstream's: the tests live here so an upstream merge that drops a
 // call site from agentCompanion.ts still fails loudly instead of silently losing the behaviour.

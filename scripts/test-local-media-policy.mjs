@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MEDIA_OFF_DELAY_MS, MEDIA_ON_DELAY_MS, createMediaGate } from '../src/localMediaPolicy.ts';
+import { MEDIA_OFF_DELAY_MS, MEDIA_ON_DELAY_MS, createMediaGate } from '../src/local/media.ts';
 
 // The headphones-while-playing rule: a notification blip must not count, a pause must not strip
 // the cans instantly. Timers are injected, so these run in microseconds.

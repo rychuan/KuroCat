@@ -1,5 +1,5 @@
 import './style.css';
-import { headphoneAutoLabel } from './local-strings';
+import { headphoneAutoLabel, orcaBridgeLabel } from './local';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -44,7 +44,6 @@ import {
   type KnittingPersistedState,
 } from './knittingState';
 import { isKeyboardLayoutId, normalizeKeyboardLayout, type KeyboardLayoutId } from './keyboardLayout';
-import { orcaBridgeLabel } from './local-strings';
 import { normalizeObsEyeAnchor, type ObsEyeAnchor } from './obsEyeAnchor';
 import {
   applyDomTranslations,

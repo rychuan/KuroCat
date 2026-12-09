@@ -1,0 +1,59 @@
+/**
+ * LOCAL FORK CUSTOMIZATIONS — the single door into `src/local/`.
+ *
+ * Every file under this directory is ours; upstream has no reason to look here, so an upstream
+ * merge never touches them. Hot upstream files (`src/main.ts`, `src/agentCompanion.ts`,
+ * `src/catEngine.ts`, …) therefore import from `'./local'` and nothing else in here: one import
+ * line to re-insert after a merge instead of five, and the module paths stay free to move.
+ *
+ * What is re-exported is what an outside file actually calls — not every symbol in here. The
+ * barrel is deliberately shallow (no side effects, no top-level Tauri import) so the pure
+ * helpers stay loadable from Node in `scripts/test-*.mjs`.
+ *
+ * See LOCAL_FORK.md for the merge rules.
+ */
+
+// Bubble rules: out-of-order tolerance, render coalescing, age labels, workspace folding.
+export {
+  advanceGuardTs,
+  bubbleText,
+  bubbleTonePriority,
+  bubbleTtlMs,
+  createCoalescer,
+  createPhaseTicker,
+  elapsedLabel,
+  foldWorkspaceGroups,
+  hasRunningStatus,
+  isPinnedStatus,
+  MAX_PILLS_PER_WORKSPACE,
+  phaseHint,
+  phaseHintText,
+  PhaseClock,
+  selectVisiblePills,
+  shouldDropOutOfOrder,
+  withElapsed,
+  type BubblePill,
+} from './bubblePolicy';
+
+// The DOM half: hover tooltip, click-to-jump, the native hit rect.
+export {
+  attachBubbleStack,
+  bubbleTooltipText,
+  reportBubbleHitRect,
+} from './bubbleUi';
+
+// Media debounce: 2 s before wearing the headphones, 6 s of silence before taking them off.
+export { createMediaGate, MEDIA_OFF_DELAY_MS, MEDIA_ON_DELAY_MS } from './media';
+export type { MediaGate } from './media';
+
+// Strings this fork adds on top of `locales/*.json`.
+export { headphoneAutoLabel, orcaBridgeLabel } from './strings';
+
+// Anger tuning for both cat engines.
+export { angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './grumpy';
+
+// Wiring: the few aggregate hooks the upstream hot files keep as call sites.
+export { localAfterBubbleShown, localGuardEvent } from './companionWiring';
+export type { LocalBubbleEntry, LocalBubbleShownHost } from './companionWiring';
+export { attachMediaHeadphones } from './mediaWiring';
+export type { MediaHeadphonesHandle, MediaHeadphonesOptions } from './mediaWiring';

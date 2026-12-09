@@ -2,7 +2,7 @@
  * LOCAL FORK CUSTOMIZATIONS — this file is OURS, not upstream's.
  *
  * Turns the raw "some process is running the output device" signal from
- * `src-tauri/src/local_media_activity.rs` into "the person is listening to something", so the cat
+ * `src-tauri/src/local/media_activity.rs` into "the person is listening to something", so the cat
  * can wear its headphones while music or a video plays (upstream's `auto` only means game /
  * gamepad).
  *

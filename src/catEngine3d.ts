@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './localGrumpyPolicy'
+import { angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -6233,7 +6233,7 @@ export class KuroCatEngine3D {
     if (!synthetic) {
       this.lastRealKey = this.elapsed;
       this.strokes.push(this.elapsed);
-      // LOCAL-FORK: grumpy numbers live in src/localGrumpyPolicy.ts.
+      // LOCAL-FORK: grumpy numbers live in src/local/grumpy.ts.
       const grumpy = grumpyParams();
       const burst = this.strokes.filter((s) => this.elapsed - s < grumpy.burstWindowSec).length;
       if (isMashingBurst(burst, grumpy) && this.currentSkin?.id !== 'naiwa') {
@@ -8039,7 +8039,7 @@ export class KuroCatEngine3D {
 
     // Grumpy annoyance state
     if (!isNaiwa && !this.privacyMode && !this.asleep && !scruffWanted) {
-      // LOCAL-FORK: every number below comes from src/localGrumpyPolicy.ts.
+      // LOCAL-FORK: every number below comes from src/local/grumpy.ts.
       const grumpy = grumpyParams();
       if (this.isCross) {
         // Always cool down even while the user keeps typing so the cat never stays stuck angry (#188).

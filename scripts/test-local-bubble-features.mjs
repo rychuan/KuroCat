@@ -3,8 +3,8 @@
  *
  *   node scripts/test-local-bubble-features.mjs
  *
- * Each feature has a home of its own — `src/localBubblePolicy.ts` for the rules,
- * `src/localBubbleUi.ts` for the DOM, `src-tauri/src/local_*.rs` for the native half — and only a
+ * Each feature has a home of its own — `src/local/bubblePolicy.ts` for the rules,
+ * `src/local/bubbleUi.ts` for the DOM, `src-tauri/src/local/*.rs` for the native half — and only a
  * one-line call site inside the upstream hot files. The tests below lock BOTH halves: the rule
  * itself (pure functions, loaded straight from the `.ts` sources) and the call site (read as text,
  * because a merge can drop a line without breaking a type).
@@ -33,12 +33,12 @@ import {
   phaseHint,
   phaseHintText,
   wantsElapsedLabel,
-} from '../src/localBubblePolicy.ts';
+} from '../src/local/bubblePolicy.ts';
 import {
   bubbleTooltipText,
   jumpTargetOf,
   stackHitRect,
-} from '../src/localBubbleUi.ts';
+} from '../src/local/bubbleUi.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
@@ -202,11 +202,11 @@ test('the reported hit box is normalized to the pet stage', () => {
 });
 
 test('the pill, not the stack, takes the mouse back from click-through', () => {
-  const css = read('src/local-overrides.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  const css = read('src/local/overrides.css').replace(/\/\*[\s\S]*?\*\//g, '');
   assert.match(
     css,
     /\.agent-bubble\s*\{[^}]*pointer-events:\s*auto/,
-    lost('local-overrides.css 没有为 .agent-bubble 恢复 pointer-events: auto'),
+    lost('src/local/overrides.css 没有为 .agent-bubble 恢复 pointer-events: auto'),
   );
   // Upstream keeps the stack itself transparent to clicks: the gaps must stay click-through.
   const pet = read('src/pet.css');
@@ -232,9 +232,9 @@ test('the pill, not the stack, takes the mouse back from click-through', () => {
   const main = read('src/main.ts');
   assert.match(main, /attachBubbleStack\(agentBubbleEl\)/, lost('main.ts 没有挂上气泡的悬停/点击'));
   assert.match(main, /reportBubbleHitRect\(agentBubbleEl\)/, lost('main.ts 不再上报气泡堆的命中框'));
-  const ui = read('src/localBubbleUi.ts');
-  assert.match(ui, /addEventListener\('click'/, lost('localBubbleUi.ts 没有点击处理'));
-  assert.match(ui, /closest\?\.\('\.agent-bubble'\)/, lost('localBubbleUi.ts 不是委托式的点击处理'));
+  const ui = read('src/local/bubbleUi.ts');
+  assert.match(ui, /addEventListener\('click'/, lost('src/local/bubbleUi.ts 没有点击处理'));
+  assert.match(ui, /closest\?\.\('\.agent-bubble'\)/, lost('src/local/bubbleUi.ts 不是委托式的点击处理'));
 
   // The render loop only stamps the two attributes the UI needs.
   const companion = read('src/agentCompanion.ts');
@@ -325,7 +325,18 @@ test('a two-minute turn shows its age on the pill', () => {
 
 test('the age refresh lives in the policy module, not in the render loop', () => {
   const companion = read('src/agentCompanion.ts');
-  assert.match(companion, /this\.phaseClock\.enter\(key, status, Date\.now\(\)\)/, lost('不再记录状态开始时间'));
+  const wiring = read('src/local/companionWiring.ts');
+  // One hook at the render-loop side, the clock itself in our own module.
+  assert.match(
+    companion,
+    /localAfterBubbleShown\(this, entry, ttlMs\)/,
+    lost('showBubble 里不再记录状态开始时间'),
+  );
+  assert.match(
+    wiring,
+    /host\.phaseClock\.enter\(entry\.key, entry\.status, Date\.now\(\)\)/,
+    lost('不再记录状态开始时间'),
+  );
   assert.match(companion, /bubbleText\(g\.text, g\.tone, g\.startedAt \?\? 0, Date\.now\(\)\)/, lost('气泡不再显示耗时'));
   assert.match(companion, /createPhaseTicker\(/, lost('每秒刷新耗时的 ticker 不见了'));
   assert.match(

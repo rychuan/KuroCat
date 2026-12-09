@@ -7,7 +7,7 @@ import {
   formatBubbleForVk,
   resolveKeyByVk,
 } from './keyboardLayout';
-import { angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './localGrumpyPolicy'
+import { angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './local'
 import { macbookFinishes } from './macbookFinish';
 import { paintMacBookLegend } from './macbookLegend';
 import {
@@ -3693,7 +3693,7 @@ export class KuroCatEngine {
         if (now - this.recentKeyTimes[i] <= 180) burstCount++;
         else break;
       }
-      // LOCAL-FORK: grumpy numbers live in src/localGrumpyPolicy.ts (see LOCAL_FORK.md).
+      // LOCAL-FORK: grumpy numbers live in src/local/grumpy.ts (see LOCAL_FORK.md).
       if (isMashingBurst(burstCount, grumpyParams())) {
         this.pokeAnnoy(grumpyParams().burstReward, now);
       }
@@ -4625,7 +4625,7 @@ export class KuroCatEngine {
     // Annoyance accumulates from sustained furious typing (>8.5 CPS) or key mashing (in onKeyDown),
     // caps grumpy outbursts to <=4.5s with an 8s cooldown so continuous typing never traps the cat angry (#188)
     if (isCatMode && !this.privacyMode && !this.asleep && !scruffWanted) {
-      // LOCAL-FORK: every number below comes from src/localGrumpyPolicy.ts.
+      // LOCAL-FORK: every number below comes from src/local/grumpy.ts.
       const grumpy = grumpyParams();
       if (this.isCross) {
         this.annoy = Math.max(0, this.annoy - 0.18 * dt);

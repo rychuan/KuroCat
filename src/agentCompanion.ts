@@ -1,7 +1,7 @@
 import { catAudio } from './audio';
-// LOCAL-FORK: our own bubble policy and DOM helpers (see LOCAL_FORK.md).
-import { advanceGuardTs, bubbleText, bubbleTtlMs, bubbleTonePriority, createCoalescer, createPhaseTicker, hasRunningStatus, isPinnedStatus, MAX_PILLS_PER_WORKSPACE, phaseHintText, PhaseClock, selectVisiblePills, shouldDropOutOfOrder, type BubblePill } from './localBubblePolicy'
-import { bubbleTooltipText } from './localBubbleUi'
+// LOCAL-FORK: this fork's bubble policy, DOM helpers and the aggregate hooks called below all
+// live in src/local/ (see LOCAL_FORK.md).
+import { bubbleText, bubbleTonePriority, bubbleTooltipText, createCoalescer, createPhaseTicker, hasRunningStatus, isPinnedStatus, localAfterBubbleShown, localGuardEvent, MAX_PILLS_PER_WORKSPACE, phaseHintText, PhaseClock, selectVisiblePills, type BubblePill } from './local'
 import { formatAgentUsageMeta, resolveDisplayLabel } from './agentCompanionLabel';
 import { t } from './i18n';
 
@@ -35,7 +35,6 @@ export interface AgentCompanionEvent {
    * Falls back to `source` when omitted, preserving single-session behavior.
    */
   session?: string;
-  // LOCAL-FORK: Orca's own `mainAgent.state`, for the sub-agent copy (see localBubblePolicy.ts).
   /** `working` | `thinking` | `waiting` | `blocked` | `done` as Orca reports it for the main agent. */
   mainAgentState?: string;
   text?: string;
@@ -107,7 +106,7 @@ interface SessionGuard {
 }
 
 /**
- * On-screen priority for a bubble lives in localBubblePolicy.ts (`BUBBLE_TONE_PRIORITY`):
+ * On-screen priority for a bubble lives in src/local/bubblePolicy.ts (`BUBBLE_TONE_PRIORITY`):
  * `waiting`/`blocked` first, then a failure, then active work, then a finished turn.
  */
 export type AgentBubbleHeadwearTier = 'none' | 'crown' | 'hat' | 'tall';
@@ -350,12 +349,14 @@ export class AgentCompanionController {
         }
       }
     }
-    const evTs = typeof ev.ts === 'number' && Number.isFinite(ev.ts) ? ev.ts : 0;
     // Orca stamps `receivedAt` while the bridge stamps its own clock, so two producers are never
-    // perfectly ordered. Only a genuinely stale arrival is dropped; the rule lives in
-    // localBubblePolicy.ts so an upstream rewrite of this file keeps it to one line.
-    // LOCAL-FORK: drop only a genuinely stale arrival (see shouldDropOutOfOrder).
-    if (shouldDropOutOfOrder(evTs, guard.lastTs)) {
+    // perfectly ordered. Only a genuinely stale arrival is dropped.
+    // LOCAL-FORK: this method's two event-side rules are one hook each — `localGuardEvent`
+    // (src/local/companionWiring.ts) decides the drop *and* hands back the guard's next `lastTs`,
+    // committed further down after the tool-race check, and `phaseHintText` below words the
+    // sub-agent copy from `ev.mainAgentState` (a field this fork added to AgentCompanionEvent).
+    const localGuard = localGuardEvent(ev, guard);
+    if (localGuard.drop) {
       return;
     }
 
@@ -370,9 +371,7 @@ export class AgentCompanionController {
     ) {
       return;
     }
-    if (evTs > 0) {
-      guard.lastTs = advanceGuardTs(guard.lastTs, evTs);
-    }
+    guard.lastTs = localGuard.lastTs;
 
     const typingBlocked = Boolean(this.isTypingBlocked?.());
     const target = this.privacyPaused || typingBlocked ? null : this.getTarget();
@@ -419,8 +418,8 @@ export class AgentCompanionController {
     this.activeStatus = status;
     this.cancelThinkingDemo();
 
-    // LOCAL-FORK: Orca reports one state per pane and one per main agent; say which one is busy
-    // (see phaseHint in localBubblePolicy.ts — copy only, never tone or priority).
+    // Orca reports one state per pane and one per main agent; say which one is busy (see
+    // phaseHint in src/local/bubblePolicy.ts — copy only, never tone or priority).
     const hintText = (base: string): string => phaseHintText(status, ev.mainAgentState, base);
 
     switch (status) {
@@ -781,17 +780,19 @@ export class AgentCompanionController {
     }
   }
 
-  private armTtl(entry: SessionBubble, ms: number): void {
+  /**
+   * Arms the expiry timer with an already-decided lifetime: `bubbleTtlMs` (src/local/bubblePolicy.ts,
+   * where a pinned `waiting`/`blocked` pill never expires) is applied by `localAfterBubbleShown`.
+   */
+  public armTtl(entry: SessionBubble, ms: number): void {
     if (entry.ttlTimer !== null) {
       window.clearTimeout(entry.ttlTimer);
       entry.ttlTimer = null;
     }
-    // LOCAL-FORK: a pinned pill (an agent that needs a person) never expires.
-    const ttl = bubbleTtlMs(entry.status, ms);
     entry.ttlTimer = window.setTimeout(() => {
       entry.ttlTimer = null;
       this.removeBubble(entry.key, true);
-    }, ttl);
+    }, ms);
   }
 
   /** Pending removal animation flag for the coalesced render below. */
@@ -799,8 +800,10 @@ export class AgentCompanionController {
 
   private renderPending = false;
 
-  /** One render per animation frame: several agents can land events in the same frame. */
-  // LOCAL-FORK: one render per frame, plus a once-a-second beat while a pill is worth an age label.
+  /**
+   * One render per animation frame: several agents can land events in the same frame. The coalescer
+   * and the once-a-second age beat next to it are src/local/bubblePolicy.ts.
+   */
   private readonly renderCoalescer = createCoalescer(() => {
     const animate = this.pendingRenderAnimate;
     this.pendingRenderAnimate = false;
@@ -809,7 +812,7 @@ export class AgentCompanionController {
   });
 
   /** When each session entered the state it is in now, for the `2m` age on a long turn. */
-  private readonly phaseClock = new PhaseClock();
+  public readonly phaseClock = new PhaseClock();
 
   /**
    * A once-a-second beat that only redraws while some pill would show an age: an age label has to
@@ -820,7 +823,7 @@ export class AgentCompanionController {
     () => this.scheduleRender(false),
   );
 
-  private scheduleRender(animate: boolean): void {
+  public scheduleRender(animate: boolean): void {
     this.pendingRenderAnimate = this.pendingRenderAnimate || animate;
     this.renderPending = true;
     this.renderCoalescer.schedule();
@@ -839,6 +842,12 @@ export class AgentCompanionController {
     this.renderGroupedBubbles(animate);
   }
 
+  /**
+   * Draws the stack. LOCAL-FORK: every pill rule in here is ours and lives in src/local/ — the
+   * priority ranking, the fields a pill carries for folding and clicking, the pinned-aware
+   * `selectVisiblePills`, the `2m` age on the text and the tooltip + jump handle. The group key
+   * stays upstream's, so an advancing age never re-groups the pills.
+   */
   private renderGroupedBubbles(animateRemoved: boolean): void {
     const host = this.bubbleEl;
     if (!host) return;
@@ -865,8 +874,8 @@ export class AgentCompanionController {
           count: 1,
           priority,
           seq: b.seq,
-          // LOCAL-FORK: the workspace to fold by, whether it needs a person, the session to raise
-          // on click, and when its current state began.
+          // What folding needs (the workspace), what outranks the cap (pinned), what a click
+          // raises (the session) and when this state began (for the age label).
           workspace: b.label,
           pinned: isPinnedStatus(b.status),
           sessionKey: b.key,
@@ -876,8 +885,9 @@ export class AgentCompanionController {
     }
 
     // Priority抢位: `waiting`/`blocked` outrank active work, then newest transition, and a
-    // finished turn only takes a slot nobody else wants. LOCAL-FORK: a busy workspace then folds
-    // to three pills plus one `+N` (selectVisiblePills), and the four slots still cap the stack.
+    // finished turn only takes a slot nobody else wants; a busy workspace then folds to three
+    // pills plus one `+N` (selectVisiblePills - src/local/bubblePolicy.ts), and the four slots
+    // still cap the stack.
     const ranked = Array.from(groups.values()).sort(
       (a, b) => a.priority - b.priority || b.seq - a.seq,
     );
@@ -963,9 +973,8 @@ export class AgentCompanionController {
                   ? '❌'
                   : '🐾';
       const hasLabel = Boolean(g.label && g.label !== 'AI' && g.label !== 'MCP');
-      // LOCAL-FORK: the age of a long turn on the text, and the tooltip + jump handle stamped
-      // below — those live in localBubblePolicy.ts / localBubbleUi.ts. The group key above stays
-      // untouched, so `2m` advancing never re-groups the pills.
+      // The age of a long turn rides on the text; the group key above stays untouched, so `2m`
+      // advancing never re-groups the pills.
       const shownText = bubbleText(g.text, g.tone, g.startedAt ?? 0, Date.now());
       const formatted = hasLabel
         ? `${icon} ${g.label}${g.count > 1 ? ` ×${g.count}` : ''} · ${shownText}`
@@ -1099,10 +1108,9 @@ export class AgentCompanionController {
       entry.autoType = autoType;
     }
 
-    // LOCAL-FORK: remember when this session entered this state, so a long turn can say `2m`.
-    this.phaseClock.enter(key, status, Date.now());
-    this.armTtl(entry, ttlMs);
-    this.scheduleRender(false);
+    // LOCAL-FORK: the `2m` clock, the pin-aware lifetime and the coalesced render are one hook —
+    // `localAfterBubbleShown` in src/local/companionWiring.ts.
+    localAfterBubbleShown(this, entry, ttlMs);
   }
 
   private removeBubble(key: string, animate: boolean): void {
