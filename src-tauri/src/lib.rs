@@ -11106,6 +11106,8 @@ pub fn run() {
             get_resolved_locale,
             trim_idle_memory,
             get_cats,
+            // LOCAL-FORK: the pull side of the media-activity poller (kuro-media-active).
+            local_media_activity::local_media_active,
             get_game_active,
             get_gpu_eco_active,
             get_tablet_active,

@@ -190,8 +190,8 @@ test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
   // started being ours again, which is exactly what this fork is built to avoid.
   const budgets = {
     'src/agentCompanion.ts': 10,
-    'src/main.ts': 8,
-    'src-tauri/src/lib.rs': 5,
+    'src/main.ts': 9,
+    'src-tauri/src/lib.rs': 6,
     'src/menuMain.ts': 1,
     'src/obsMain.ts': 2,
     'src-tauri/src/mcp.rs': 1,
@@ -221,7 +221,7 @@ test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
     'src/catEngine.ts',
     'src/catEngine3d.ts',
   ].reduce((sum, rel) => sum + count(rel), 0);
-  assert.equal(total, 30, lost(`LOCAL-FORK: 标记总数从 30 变成了 ${total}`));
+  assert.equal(total, 32, lost(`LOCAL-FORK: 标记总数从 32 变成了 ${total}`));
 });
 
 test('the bubble features live in our own files, not in the upstream hot files', () => {

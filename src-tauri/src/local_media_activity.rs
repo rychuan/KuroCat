@@ -93,6 +93,16 @@ pub fn output_running_somewhere() -> bool {
     read_u32(device, PROP_DEVICE_IS_RUNNING_SOMEWHERE).unwrap_or(0) != 0
 }
 
+/// The current answer, for the frontend to pull once after it subscribes.
+///
+/// The poller only emits *transitions*, so a machine already playing music when the window loads
+/// would never report anything: the first emit happens before the webview listens. The frontend
+/// therefore reads this once at startup, the same way it pulls `get_game_active`.
+#[tauri::command]
+pub fn local_media_active() -> bool {
+    output_running_somewhere()
+}
+
 /// Polls the raw device state and emits `kuro-media-active` whenever it changes.
 ///
 /// Only transitions are emitted, so a quiet machine costs one property read every 1.5 s and no

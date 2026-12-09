@@ -5356,6 +5356,14 @@ async function bootstrap(): Promise<void> {
       invoke<boolean>('get_tablet_active').catch(() => false),
       invoke<boolean>('get_gamepad_active').catch(() => false),
     ]);
+    // LOCAL-FORK: the poller only emits transitions, so pull the current answer once: music
+    // already playing at launch would otherwise never reach the gate at all.
+    try {
+      const mediaNow = await invoke<boolean>('local_media_active').catch(() => false);
+      mediaGate.setRaw(Boolean(mediaNow));
+    } catch {
+      // older backend or non-Tauri
+    }
     let headphonesOrLayoutDirty = false;
     if (!sawGameActiveEvent) {
       gameActive = Boolean(activeGame);
