@@ -10,11 +10,8 @@ mod handover_stage;
 mod i18n;
 mod input_hook;
 mod linux_webview;
-// LOCAL-FORK: our own modules (bubble hit rect, Orca jump, OBS agentEvent gate, media activity).
-mod local_bubble_hit;
-mod local_media_activity;
-mod local_obs_gate;
-mod local_orca_jump;
+// LOCAL-FORK: every module this fork adds (bubble hit rect, Orca jump, OBS agentEvent gate, media activity) lives in `local/`.
+mod local;
 #[cfg(any(target_os = "macos", test))]
 mod mac_keycodes;
 #[cfg(any(target_os = "macos", test))]
@@ -9381,7 +9378,7 @@ fn start_hit_test_loop(
             let should_ignore = if is_drag
                 || win_drag_armed
                 // LOCAL-FORK: the pills above the cat take the mouse, and only their own box does.
-                || local_bubble_hit::cursor_over(rx, ry)
+                || local::bubble_hit::cursor_over(rx, ry)
                 || (!is_win7_ulw && (over_banner || over_headroom_banner))
                 || over_tail_picker
                 || is_treat
@@ -10967,9 +10964,9 @@ pub fn run() {
             );
             gamepad::start_gamepad_watcher(handle.clone(), paused_for_setup.clone());
             // LOCAL-FORK: asks CoreAudio whether audio is playing, so `auto` headphones follow
-            // music and video instead of only games (src/localMediaPolicy.ts debounces it).
+            // music and video instead of only games (src/local/media.ts debounces it).
             #[cfg(target_os = "macos")]
-            local_media_activity::spawn_poller(handle.clone());
+            local::media_activity::spawn_poller(handle.clone());
             start_hit_test_loop(
                 handle.clone(),
                 settings_for_setup,
@@ -11002,7 +10999,7 @@ pub fn run() {
                     let _ = agent_handle.emit("kuro-agent-event", &ev);
                     if let Ok(raw) = serde_json::to_string(&ev) {
                         // LOCAL-FORK: one OBS frame per 100 ms instead of one per event.
-                        local_obs_gate::emit_agent_event(&raw);
+                        local::obs_gate::emit_agent_event(&raw);
                     }
                 },
             );
@@ -11097,17 +11094,17 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            // LOCAL-FORK: bubble hover/click plumbing (see local_bubble_hit.rs / local_orca_jump.rs).
-            local_bubble_hit::set_bubble_hit_rect,
-            local_orca_jump::local_orca_jump,
+            // LOCAL-FORK: bubble hover/click plumbing, and further down the media-activity pull
+            // (see src-tauri/src/local/).
+            local::bubble_hit::set_bubble_hit_rect,
+            local::orca_jump::local_orca_jump,
             obs::load_local_whale_avatar,
             get_settings,
             trackpad_unavailable,
             get_resolved_locale,
             trim_idle_memory,
             get_cats,
-            // LOCAL-FORK: the pull side of the media-activity poller (kuro-media-active).
-            local_media_activity::local_media_active,
+            local::media_activity::local_media_active,
             get_game_active,
             get_gpu_eco_active,
             get_tablet_active,

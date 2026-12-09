@@ -225,7 +225,7 @@ pub fn broadcast_pet_interaction(payload: &serde_json::Value) {
 
 /// Is anyone actually watching the OBS source?
 ///
-/// LOCAL-FORK: read-only probe for `local_obs_gate`, so coalescing agent events costs nothing at
+/// LOCAL-FORK: read-only probe for `local/obs_gate.rs`, so coalescing agent events costs nothing at
 /// all while OBS is closed (the default) instead of arming a timer per event.
 pub fn has_clients() -> bool {
     OBS_CLIENT_COUNT.load(Ordering::Relaxed) > 0

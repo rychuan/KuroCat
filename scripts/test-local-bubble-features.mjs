@@ -218,15 +218,29 @@ test('the pill, not the stack, takes the mouse back from click-through', () => {
 
   // The native hit test may only stop being click-through over the reported box.
   const lib = read('src-tauri/src/lib.rs');
-  assert.match(lib, /^mod local_bubble_hit;$/m, lost('lib.rs 里没有 mod local_bubble_hit'));
+  const rustLocalMod = read('src-tauri/src/local/mod.rs');
+  assert.match(lib, /^mod local;$/m, lost('lib.rs 里没有 mod local'));
+  assert.match(
+    rustLocalMod,
+    /^pub mod bubble_hit;$/m,
+    lost('src-tauri/src/local/mod.rs 里没有 pub mod bubble_hit'),
+  );
   assert.match(
     lib,
-    /local_bubble_hit::cursor_over\(rx, ry\)/,
-    lost('lib.rs 的穿透判定不再问 local_bubble_hit'),
+    /local::bubble_hit::cursor_over\(rx, ry\)/,
+    lost('lib.rs 的穿透判定不再问 local::bubble_hit'),
   );
-  assert.match(lib, /local_bubble_hit::set_bubble_hit_rect/, lost('lib.rs 没注册 set_bubble_hit_rect'));
-  assert.match(lib, /^mod local_orca_jump;$/m, lost('lib.rs 里没有 mod local_orca_jump'));
-  assert.match(lib, /local_orca_jump::local_orca_jump/, lost('lib.rs 没注册 local_orca_jump'));
+  assert.match(
+    lib,
+    /local::bubble_hit::set_bubble_hit_rect/,
+    lost('lib.rs 没注册 set_bubble_hit_rect'),
+  );
+  assert.match(
+    rustLocalMod,
+    /^pub mod orca_jump;$/m,
+    lost('src-tauri/src/local/mod.rs 里没有 pub mod orca_jump'),
+  );
+  assert.match(lib, /local::orca_jump::local_orca_jump/, lost('lib.rs 没注册 local_orca_jump'));
 
   // Wiring: delegated once on the stack, never per pill.
   const main = read('src/main.ts');
@@ -546,10 +560,14 @@ test('five agents in one workspace show as three pills and a count', () => {
 
 test('the OBS source hears the last agent event of a burst, not all of them', () => {
   const lib = read('src-tauri/src/lib.rs');
-  assert.match(lib, /^mod local_obs_gate;$/m, lost('lib.rs 里没有 mod local_obs_gate'));
+  assert.match(
+    read('src-tauri/src/local/mod.rs'),
+    /^pub mod obs_gate;$/m,
+    lost('src-tauri/src/local/mod.rs 里没有 pub mod obs_gate'),
+  );
   assert.match(
     lib,
-    /local_obs_gate::emit_agent_event\(&raw\)/,
+    /local::obs_gate::emit_agent_event\(&raw\)/,
     lost('lib.rs 不再走合帧的 agentEvent 出口'),
   );
   // Nothing else may broadcast agentEvent straight to OBS any more: that is the frame storm.
@@ -562,7 +580,7 @@ test('the OBS source hears the last agent event of a burst, not all of them', ()
     lost('lib.rs 又直接向 OBS 广播 agentEvent（每事件一帧）'),
   );
 
-  const gate = read('src-tauri/src/local_obs_gate.rs');
+  const gate = read('src-tauri/src/local/obs_gate.rs');
   assert.match(gate, /AGENT_EVENT_WINDOW_MS: u64 = 100/, lost('合帧窗口不再是 100ms'));
   assert.match(gate, /if !crate::obs::has_clients\(\)/, lost('OBS 关着时不再是零开销的早退'));
   assert.match(gate, /broadcast_raw\("agentEvent"/, lost('合帧模块不再真正发送 agentEvent'));

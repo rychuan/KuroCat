@@ -195,7 +195,7 @@ test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
     'src/agentCompanion.ts': 4,
     // Narrowed on purpose: media listen + startup pull + debounce are one `attachMediaHeadphones`.
     'src/main.ts': 6,
-    'src-tauri/src/lib.rs': 6,
+    'src-tauri/src/lib.rs': 5,
     'src/menuMain.ts': 1,
     'src/obsMain.ts': 2,
     'src-tauri/src/mcp.rs': 1,
@@ -225,16 +225,33 @@ test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
     'src/catEngine.ts',
     'src/catEngine3d.ts',
   ].reduce((sum, rel) => sum + count(rel), 0);
-  assert.equal(total, 23, lost(`LOCAL-FORK: 标记总数从 23 变成了 ${total}`));
+  assert.equal(total, 22, lost(`LOCAL-FORK: 标记总数从 22 变成了 ${total}`));
+
+  // Markers belong in upstream's hot files; a marker inside our own directory means logic drifted
+  // back out of the module that was supposed to own it.
+  const drifted = [];
+  const walk = (rel) => {
+    for (const entry of readdirSync(path.join(ROOT, rel), { withFileTypes: true })) {
+      const child = path.posix.join(rel, entry.name);
+      if (entry.isDirectory()) {
+        walk(child);
+        continue;
+      }
+      if (count(child) > 0) drifted.push(child);
+    }
+  };
+  walk('src/local');
+  walk('src-tauri/src/local');
+  assert.deepEqual(drifted, [], lost(`我们自己的目录里出现了 LOCAL-FORK: 标记：${drifted.join(', ')}`));
 });
 
 test('the bubble features live in our own files, not in the upstream hot files', () => {
   for (const rel of [
     'src/local/bubblePolicy.ts',
     'src/local/bubbleUi.ts',
-    'src-tauri/src/local_bubble_hit.rs',
-    'src-tauri/src/local_orca_jump.rs',
-    'src-tauri/src/local_obs_gate.rs',
+    'src-tauri/src/local/bubble_hit.rs',
+    'src-tauri/src/local/orca_jump.rs',
+    'src-tauri/src/local/obs_gate.rs',
   ]) {
     assert.ok(exists(rel), lost(`${rel} 不见了（这一项定制没有家了）`));
   }
@@ -275,11 +292,49 @@ test('the bubble features live in our own files, not in the upstream hot files',
     );
   }
 
-  // The native half of the bubble work is our own module, not lines inside lib.rs.
+  // The native half of the bubble work is our own module, not lines inside lib.rs: lib.rs keeps
+  // one `mod local;`, and the directory explains itself.
   const lib = read('src-tauri/src/lib.rs');
-  assert.match(lib, /^mod local_bubble_hit;$/m, lost('lib.rs 里没有 mod local_bubble_hit'));
-  assert.match(lib, /^mod local_orca_jump;$/m, lost('lib.rs 里没有 mod local_orca_jump'));
-  assert.match(lib, /^mod local_obs_gate;$/m, lost('lib.rs 里没有 mod local_obs_gate'));
+  const rustMod = read('src-tauri/src/local/mod.rs');
+  assert.match(lib, /^mod local;$/m, lost('lib.rs 里没有 mod local'));
+  for (const module of ['bubble_hit', 'media_activity', 'obs_gate', 'orca_jump']) {
+    assert.match(
+      rustMod,
+      new RegExp(`^pub mod ${module};$`, 'm'),
+      lost(`src-tauri/src/local/mod.rs 里没有 pub mod ${module}`),
+    );
+  }
+});
+
+test('every local customization lives under src/local/ or src-tauri/src/local/', () => {
+  // One door per side, so a merge has one import line to re-insert instead of five, and so the
+  // module paths inside stay free to move. Losing either door means the code scattered back into
+  // the upstream hot directories, which is the failure this test exists to catch.
+  for (const rel of ['src/local/index.ts', 'src-tauri/src/local/mod.rs']) {
+    assert.ok(exists(rel), lost(`${rel} 不见了：本地代码的唯一入口必须还在`));
+  }
+
+  // Nothing of ours may sit loose in the upstream hot directories again.
+  const looseFrontend = readdirSync(path.join(ROOT, 'src')).filter(
+    (name) => name !== 'local' && /^local/i.test(name),
+  );
+  const looseRust = readdirSync(path.join(ROOT, 'src-tauri/src')).filter((name) =>
+    /^local[_;]/i.test(name),
+  );
+  assert.deepEqual(looseFrontend, [], lost(`src/ 根下又出现了本地文件：${looseFrontend.join(', ')}`));
+  assert.deepEqual(looseRust, [], lost(`src-tauri/src/ 根下又出现了本地模块：${looseRust.join(', ')}`));
+
+  // And the barrel is the only door: the hot files import `./local`, never a file inside it.
+  for (const rel of [
+    'src/main.ts',
+    'src/agentCompanion.ts',
+    'src/menuMain.ts',
+    'src/catEngine.ts',
+    'src/catEngine3d.ts',
+  ]) {
+    const deep = [...read(rel).matchAll(/from '\.\/local\/[^']+'/g)].map((m) => m[0]);
+    assert.deepEqual(deep, [], lost(`${rel} 绕过了 src/local/index.ts：${deep.join(', ')}`));
+  }
 });
 
 test('both engines read their anger numbers from our policy module', () => {
@@ -313,8 +368,8 @@ test('the headphones auto pill follows media, not just games', () => {
   assert.ok(wiring.includes('createMediaGate('), lost('去抖闸门不见了'));
   assert.ok(wiring.includes("'local_media_active'"), lost('启动时不再主动拉一次音频状态'));
   assert.ok(
-    read('src-tauri/src/local_media_activity.rs').includes('kAudioDevicePropertyDeviceIsRunningSomewhere')
-      || read('src-tauri/src/local_media_activity.rs').includes('PROP_DEVICE_IS_RUNNING_SOMEWHERE'),
+    read('src-tauri/src/local/media_activity.rs').includes('kAudioDevicePropertyDeviceIsRunningSomewhere')
+      || read('src-tauri/src/local/media_activity.rs').includes('PROP_DEVICE_IS_RUNNING_SOMEWHERE'),
     lost('CoreAudio 的「设备在跑」属性不见了'),
   );
   // The delays are the ones the plan promised.
