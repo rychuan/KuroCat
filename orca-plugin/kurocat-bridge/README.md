@@ -111,7 +111,7 @@ why a given agent stayed quiet:
 {
   "ok": true,
   "scope": "focused",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "focusedWorkspace": "KuroCat 改造人",
   "focusedWorkspaceId": "folder:efaafdbc-..."
 }

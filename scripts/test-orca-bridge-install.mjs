@@ -1,0 +1,307 @@
+/**
+ * Locks "the installed copy is the source" for the Orca bridge plugin — without needing an install.
+ *
+ *   node scripts/test-orca-bridge-install.mjs
+ *
+ * The plugin is a folder KuroCat materializes in its own app data directory from strings compiled
+ * into the binary (`include_str!` in `src-tauri/src/mcp.rs::ensure_orca_bridge_plugin`), and Orca
+ * dev-loads that folder. Two things could go wrong silently, and both are invisible to every other
+ * test here:
+ *
+ *   1. A new runtime file (a second module imported by the worker) exists in the repo but nobody
+ *      added it to `PAYLOADS`. The app then ships a plugin that cannot load, and nothing says so
+ *      until a person notices the cat stopped reacting.
+ *   2. `include_str!` names a file that was renamed or deleted — `cargo build` does fail on that,
+ *      but only after the fact, and nothing checks the *other* direction.
+ *
+ * It also pins the install stamp: the version it carries must come from the embedded manifest (not
+ * a literal someone forgets to bump), and `scripts/verify-installed-bridge.mjs` — the other half of
+ * this lock, written in a language that cannot share constants with Rust — must agree with Rust on
+ * the stamp's file name and its two fields.
+ *
+ * Everything here is text-level: no build, no network, no installed app. `scripts/
+ * test-orca-bridge-contract.mjs` owns the wire contract (field names, `BRIDGE_VERSION` parity,
+ * lifetimes); this file owns only "which files, written where, stamped how".
+ */
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PLUGIN = 'orca-plugin/kurocat-bridge';
+const MANIFEST = `${PLUGIN}/orca-plugin.json`;
+const RUST = 'src-tauri/src/mcp.rs';
+const VERIFIER = 'scripts/verify-installed-bridge.mjs';
+
+const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
+const lost = (what) => `安装副本锁定：${what}`;
+/** Absolute path of a repo-relative path, for the `include_str!` resolution check. */
+const abs = (rel) => path.resolve(ROOT, rel);
+
+/** The body of `pub fn name(...) { ... }`, brace-counted so nested blocks and closures hold. */
+function rustFnBody(source, name) {
+  const start = source.indexOf(`pub fn ${name}(`);
+  assert.ok(start >= 0, lost(`${RUST} 里找不到 pub fn ${name}`));
+  const open = source.indexOf('{', start);
+  let depth = 0;
+  for (let i = open; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    else if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(open, i + 1);
+    }
+  }
+  return assert.fail(lost(`${RUST} 里 ${name} 的花括号不平衡`));
+}
+
+/**
+ * The plugin's runtime file set, as the install folder must contain it: the manifest plus every
+ * `.ts` under `src` that is not a test. Manifest first, then `src/` by file name — the order the
+ * stamp's hash covers, so this list is also the expected `PAYLOADS` order.
+ */
+function runtimeFiles() {
+  const srcDir = path.join(ROOT, PLUGIN, 'src');
+  const sources = readdirSync(srcDir)
+    .filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'))
+    .sort()
+    .map((name) => `src/${name}`);
+  return ['orca-plugin.json', ...sources];
+}
+
+/** `("name", include_str!("…"))` pairs, in the order they appear in the function. */
+function payloads(body) {
+  const pairs = [...body.matchAll(/\(\s*"([^"]+)"\s*,\s*include_str!\(\s*"([^"]+)"\s*\)\s*,?\s*\)/g)];
+  return pairs.map(([, name, include]) => ({ name, include }));
+}
+
+const rust = read(RUST);
+const body = rustFnBody(rust, 'ensure_orca_bridge_plugin');
+const declared = payloads(body);
+const stampName = body.match(/const STAMP_NAME: &str = "([^"]+)"/)?.[1];
+
+test('every runtime file is embedded, and every embed is a runtime file', () => {
+  const onDisk = runtimeFiles();
+  const embedded = declared.map((p) => p.name);
+
+  // Both directions, with different messages: "forgot to ship a file" and "ship a file that is not
+  // there" are different mistakes, and the fix is different too.
+  const missing = onDisk.filter((name) => !embedded.includes(name));
+  assert.deepEqual(
+    missing,
+    [],
+    lost(
+      `${missing.join(', ')} 是运行期文件但 ensure_orca_bridge_plugin 没有 include_str! 它 — ` +
+        '红了说明：有人加了插件源码却忘了发货，装出来的插件会在 Orca 里加载失败（或被 import 成空模块），而仓库里所有测试都是绿的',
+    ),
+  );
+  const extra = embedded.filter((name) => !onDisk.includes(name));
+  assert.deepEqual(
+    extra,
+    [],
+    lost(
+      `ensure_orca_bridge_plugin 声明了不存在的 ${extra.join(', ')} — ` +
+        '红了说明：PAYLOADS 里留着一个已删除/改名文件的条目，安装目录会写出一个来源不明的文件',
+    ),
+  );
+
+  // Order is not cosmetic: it is the order the stamp hash covers (`README.md`, "Verified install"),
+  // so it must be the documented one on both sides of the lock.
+  assert.deepEqual(
+    embedded,
+    onDisk,
+    lost(
+      `PAYLOADS 的顺序是 ${embedded.join(' → ')}，按清单应为 ${onDisk.join(' → ')} — ` +
+        '红了说明：文件集合没错但顺序变了，戳里的 sha256 会与比对脚本算出的不同，每次安装后 verify 都会假红',
+    ),
+  );
+});
+
+test('each embed points at the file it claims to publish', () => {
+  for (const { name, include } of declared) {
+    assert.ok(
+      include.startsWith('../../'),
+      lost(`${name} 的 include_str! 路径是 ${include} — 红了说明：mcp.rs 在 src-tauri/src/ 下，` +
+        '路径不再从仓库根出发，解析结果指向别处'),
+    );
+    assert.equal(
+      abs(path.join('src-tauri/src', include)),
+      abs(`${PLUGIN}/${name}`),
+      lost(
+        `${name} 的 include_str!("${include}") 解析到 ${abs(path.join('src-tauri/src', include))}，` +
+          `不是 ${abs(`${PLUGIN}/${name}`)} — 红了说明：写出去的文件名与嵌入的来源文件不是同一个，` +
+          '安装目录里会出现「名字对、内容是别人的」文件',
+      ),
+    );
+    assert.ok(
+      existsSync(abs(`${PLUGIN}/${name}`)),
+      lost(`${PLUGIN}/${name} 不存在 — 红了说明：嵌入会直接编译失败（cargo 报 file not found）`),
+    );
+  }
+});
+
+test('every payload is written through write_if_changed', () => {
+  // The write loop is what makes "a payload that is embedded" mean "a payload that reaches disk".
+  // `write_if_changed` (not `fs::write`) is required: Orca watches this folder, and rewriting equal
+  // bytes is a spurious reload in its plugin log.
+  const loop = body.match(/for \(([A-Za-z_]\w*), ([A-Za-z_]\w*)\) in PAYLOADS/);
+  assert.ok(
+    loop,
+    lost(
+      'ensure_orca_bridge_plugin 里没有 `for (name, body) in PAYLOADS` — ' +
+        '红了说明：写盘不再是「遍历 PAYLOADS」，新增的文件可能被 include 进来却一个字节都没落盘',
+    ),
+  );
+  const [, nameVar, bodyVar] = loop;
+  const loopBody = body.slice(body.indexOf(loop[0]));
+  const write = loopBody.match(
+    new RegExp(`write_if_changed\\(\\s*&(\\w+)\\.join\\(${nameVar}\\)\\s*,\\s*${bodyVar}\\s*\\)`),
+  );
+  assert.ok(
+    write,
+    lost(
+      `PAYLOADS 的循环里没有 write_if_changed(&dir.join(${nameVar}), ${bodyVar}) — ` +
+        '红了说明：要么漏写了某个 payload，要么改回不受控的 fs::write（Orca 会当成一次编辑）',
+    ),
+  );
+  assert.ok(
+    !/std::fs::write\(\s*&?[a-z_]*plugin_dir/.test(body),
+    lost(
+      'ensure_orca_bridge_plugin 里出现了直接对插件目录 fs::write — ' +
+        '红了说明：字节相同也会写盘，Orca 每启动一次就 reload 一次插件',
+    ),
+  );
+});
+
+test('the install stamp carries the manifest version and one hash of the whole tree', () => {
+  assert.ok(
+    stampName,
+    lost('ensure_orca_bridge_plugin 里没有 `const STAMP_NAME` — 红了说明：戳文件不见了或改了名，比对脚本找不到它'),
+  );
+  assert.ok(
+    /write_if_changed\(\s*&[A-Za-z_]\w*\.join\(STAMP_NAME\)\s*,/.test(body),
+    lost(
+      '戳没有走 write_if_changed — 红了说明：内容未变也会写，Orca 每次启动都看到目录变动',
+    ),
+  );
+
+  // Same source as the manifest, never a literal: a stamp that says 0.2.2 next to a 0.2.3 manifest
+  // is worse than no stamp, because it reads like evidence.
+  assert.ok(
+    /PAYLOADS\[0\]/.test(body) && body.includes('.get("version")'),
+    lost(
+      '戳的 version 不是从嵌入的 manifest 里读的（应有两处：PAYLOADS[0] 与 .get("version")）— ' +
+        '红了说明：版本要么变成硬编码，要么从别的文件读，戳与 manifest 可以互相说谎',
+    ),
+  );
+  assert.ok(
+    !/"\d+\.\d+\.\d+"/.test(body),
+    lost(
+      'ensure_orca_bridge_plugin 里出现了字面量 semver — ' +
+        '红了说明：插件升版时必须记得改这里的常量，忘了就是「戳说旧版、文件是新版」',
+    ),
+  );
+
+  // The hash recipe: PAYLOADS order, NUL-joined, through the crate's NIST-checked sha256.
+  // `scripts/verify-installed-bridge.mjs` recomputes it without sharing any code with Rust.
+  assert.ok(
+    body.includes('hashed.push(0)'),
+    lost(
+      '戳的哈希没有用 NUL 分隔各文件 — 红了说明：两组边界不同的文件可以算出同一个摘要，' +
+        '「一个文件被拆成两个」这种漂移就抓不出来',
+    ),
+  );
+  assert.ok(
+    /for \(index, \(_, body\)\) in PAYLOADS\.iter\(\)\.enumerate\(\)/.test(body) &&
+      body.includes('crate::updater::sha256_hex(&hashed)'),
+    lost(
+      '戳的哈希没有遍历整个 PAYLOADS（或没走 crate::updater::sha256_hex）— ' +
+        '红了说明：新增的文件不进摘要，改了它 verify 仍然是绿的',
+    ),
+  );
+  assert.ok(
+    body.includes('version={version}') && body.includes('sha256={}'),
+    lost(
+      '戳的内容里没有 `version={version}` / `sha256={}` — ' +
+        '红了说明：格式变了，比对脚本按 `version=` / `sha256=` 逐行解析，会读不到值',
+    ),
+  );
+});
+
+test('the verifier agrees with Rust on the stamp file name and its fields', () => {
+  // Two languages, one format. A shared constant is impossible here, so the lock test is the
+  // contract: without it, renaming the stamp in Rust leaves a verifier that silently reports
+  // "missing stamp" forever (or worse, "matches" against a stale one).
+  assert.ok(existsSync(path.join(ROOT, VERIFIER)), lost(`${VERIFIER} 不见了 — 安装副本就没有第二个读者`));
+  const verifier = read(VERIFIER);
+  assert.ok(
+    verifier.includes(`'${stampName}'`),
+    lost(
+      `${VERIFIER} 里没有 '${stampName}' — 红了说明：两边对戳文件名的拼写不一致，verify 永远找不到戳`,
+    ),
+  );
+  for (const key of ['version=', 'sha256=']) {
+    assert.ok(
+      verifier.includes(key),
+      lost(`${VERIFIER} 不解析 \`${key}\` — 红了说明：戳里的这个字段没人读，写了等于没写`),
+    );
+  }
+  assert.ok(
+    verifier.includes("createHash('sha256')"),
+    lost(
+      `${VERIFIER} 没有用 node:crypto 的 sha256 — ` +
+        '红了说明：Rust 侧是 FIPS SHA-256，比对端换算法就是恒红或恒绿',
+    ),
+  );
+});
+
+test('no plugin file still calls an older version the current one', () => {
+  const current = JSON.parse(read(MANIFEST)).version;
+  assert.match(
+    current,
+    /^\d+\.\d+\.\d+$/,
+    lost(`orca-plugin.json 的 version 是 ${current} — 红了说明：不是合法三段 semver，Orca 与戳都按它读`),
+  );
+  const [major, minor, patch] = current.split('.').map(Number);
+
+  // Scan the plugin tree and the scripts that talk about it. A stale literal is not a build error;
+  // it surfaces as "the copy says 0.2.2 but the repo is 0.2.3", which is exactly the confusion the
+  // stamp exists to end.
+  const files = [];
+  const walk = (rel) => {
+    const abs = path.join(ROOT, rel);
+    for (const entry of readdirSync(abs, { withFileTypes: true })) {
+      const child = `${rel}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (['.orca', 'node_modules'].includes(entry.name)) continue;
+        walk(child);
+      } else if (/\.(ts|md|json)$/.test(entry.name)) files.push(child);
+    }
+  };
+  // Only the plugin tree: the scripts that police it have to talk about versions, and this file
+  // mentioning an old one in a failure message is not the same thing as a stale current version.
+  walk(PLUGIN);
+
+  for (const file of files) {
+    const text = readFileSync(path.join(ROOT, file), 'utf8');
+    for (const match of text.matchAll(/\b(\d+)\.(\d+)\.(\d+)\b/g)) {
+      const [literal, a, b, c] = match;
+      const older =
+        Number(a) < major ||
+        (Number(a) === major && Number(b) < minor) ||
+        (Number(a) === major && Number(b) === minor && Number(c) < patch);
+      // `4.6.8`-style values from elsewhere (a host version, a dependency) are not ours to police;
+      // only the plugin's own major.minor line is.
+      if (Number(a) !== major || Number(b) !== minor) continue;
+      assert.ok(
+        !older,
+        lost(
+          `${file} 里把 ${literal} 当作当前版本（清单是 ${current}）— ` +
+            '红了说明：升版只改了一处，文档/测试/常量里留下旧号，读日志的人无法判断装的是哪一版',
+        ),
+      );
+    }
+  }
+});

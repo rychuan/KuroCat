@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "kurocat-bridge",
   "name": "KuroCat Bridge",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Feeds Orca agent activity — chats and terminal agents alike — to the KuroCat desktop pet. Splits Orca's single `working` state into thinking (chin rest) and working (typing) via a `phase` field.",
   "engines": {
     "orca": ">=1.4.248"

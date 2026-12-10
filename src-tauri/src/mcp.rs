@@ -2221,18 +2221,51 @@ fn build_ustar_gzip_tgz(entries: &[(&str, &[u8])]) -> Vec<u8> {
 /// Materializes the Orca bridge plugin — a headless `trusted-worker` Orca plugin that claims no
 /// panel — inside KuroCat's app data directory, so an installed app can hand Orca a loadable
 /// folder without a source checkout. Orca transpiles the TypeScript when it loads the folder, so
-/// the tree is the manifest plus its two sources. Returns the plugin folder, or `None` when it
-/// cannot be written.
+/// the tree is the manifest plus every runtime `.ts` under `src` (tests excluded).
+///
+/// Next to those files it writes `.install-stamp`, the only machine-checkable answer to "is the
+/// copy Orca is loading the same bytes as this checkout, and which version is it":
+/// `scripts/verify-installed-bridge.mjs` reads that stamp after an install, and
+/// `scripts/test-orca-bridge-install.mjs` pins the shape of this function (the embedded set must
+/// equal the plugin's on-disk runtime set, so a new runtime file nobody added to `PAYLOADS` fails a
+/// test instead of silently never being shipped). Do not hand-edit a stamp: the next start
+/// overwrites it, and an edit is exactly the drift the verifier reports.
+///
+/// Returns the plugin folder, or `None` when it cannot be written.
 pub fn ensure_orca_bridge_plugin() -> Option<std::path::PathBuf> {
-    const MANIFEST: &str = include_str!("../../orca-plugin/kurocat-bridge/orca-plugin.json");
-    const WORKER: &str = include_str!("../../orca-plugin/kurocat-bridge/src/worker.ts");
-    const KUROCAT: &str = include_str!("../../orca-plugin/kurocat-bridge/src/kurocat.ts");
+    // Every file the plugin needs at runtime, relative to the install folder, and embedded so an
+    // installed app needs no source tree. The order is load-bearing: it is the order the stamp's
+    // hash covers (manifest first, then `src/` by file name).
+    const PAYLOADS: [(&str, &str); 3] = [
+        (
+            "orca-plugin.json",
+            include_str!("../../orca-plugin/kurocat-bridge/orca-plugin.json"),
+        ),
+        (
+            "src/kurocat.ts",
+            include_str!("../../orca-plugin/kurocat-bridge/src/kurocat.ts"),
+        ),
+        (
+            "src/worker.ts",
+            include_str!("../../orca-plugin/kurocat-bridge/src/worker.ts"),
+        ),
+    ];
+    // Read by `scripts/verify-installed-bridge.mjs`; explained in
+    // `orca-plugin/kurocat-bridge/README.md` under "Verified install".
+    const STAMP_NAME: &str = ".install-stamp";
+
+    // The version is whatever the embedded manifest says — one source, so a stamp can never claim a
+    // version the manifest does not carry.
+    let version = serde_json::from_str::<Value>(PAYLOADS[0].1)
+        .ok()?
+        .get("version")?
+        .as_str()?
+        .to_string();
 
     let plugin_dir = crate::config::app_data_dir()
         .join("orca-plugin")
         .join("kurocat-bridge");
-    let src_dir = plugin_dir.join("src");
-    std::fs::create_dir_all(&src_dir).ok()?;
+    std::fs::create_dir_all(&plugin_dir).ok()?;
 
     // Orca reloads a development folder whenever a file in it changes, so only rewrite a file whose
     // bytes actually differ: restarting the pet must not look like an edit in Orca's plugin log.
@@ -2241,12 +2274,39 @@ pub fn ensure_orca_bridge_plugin() -> Option<std::path::PathBuf> {
             .map(|current| current == content.as_bytes())
             .unwrap_or(false);
         if !same {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
             let _ = std::fs::write(path, content);
         }
     };
-    write_if_changed(&plugin_dir.join("orca-plugin.json"), MANIFEST);
-    write_if_changed(&src_dir.join("worker.ts"), WORKER);
-    write_if_changed(&src_dir.join("kurocat.ts"), KUROCAT);
+
+    for (name, body) in PAYLOADS {
+        write_if_changed(&plugin_dir.join(name), body);
+    }
+
+    // One identity for the whole tree: the payload bytes in `PAYLOADS` order, joined by a NUL byte
+    // (no source file contains one) so two different file sets cannot hash the same. The verifier
+    // recomputes this from the checkout with the same recipe.
+    let mut hashed = Vec::new();
+    for (index, (_, body)) in PAYLOADS.iter().enumerate() {
+        if index > 0 {
+            hashed.push(0);
+        }
+        hashed.extend_from_slice(body.as_bytes());
+    }
+    let stamp = format!(
+        "# KuroCat Orca bridge install stamp — written by ensure_orca_bridge_plugin() in src-tauri/src/mcp.rs.\n\
+         # Field order and hash recipe are mirrored in scripts/verify-installed-bridge.mjs.\n\
+         # sha256 covers, in this order and joined by one NUL byte: {}.\n\
+         # Do not edit by hand: the next app start rewrites it, and a hand edit is the drift the verifier reports.\n\
+         version={version}\n\
+         sha256={}\n",
+        PAYLOADS.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", "),
+        crate::updater::sha256_hex(&hashed)
+    );
+    write_if_changed(&plugin_dir.join(STAMP_NAME), &stamp);
+
     Some(plugin_dir)
 }
 
@@ -4243,7 +4303,8 @@ mod tests {
         // The menu's copy button hands Orca this folder, so the embedded copy must be a loadable
         // headless worker: a manifest Orca accepts plus the two sources it transpiles.
         let dir = ensure_orca_bridge_plugin().expect("orca bridge plugin should materialize");
-        let manifest = std::fs::read_to_string(dir.join("orca-plugin.json")).expect("manifest readable");
+        let manifest =
+            std::fs::read_to_string(dir.join("orca-plugin.json")).expect("manifest readable");
         let parsed: Value = serde_json::from_str(&manifest).expect("manifest is JSON");
         assert_eq!(parsed["manifestVersion"], json!(2));
         assert_eq!(parsed["execution"], json!("trusted-worker"));
@@ -4253,6 +4314,21 @@ mod tests {
         assert!(worker.contains("export default function activate"));
         let bridge = std::fs::read_to_string(dir.join("src").join("kurocat.ts")).expect("bridge readable");
         assert!(bridge.contains("adapter: 'orca'"));
+
+        // The install stamp is what `scripts/verify-installed-bridge.mjs` compares against: the
+        // manifest's own version, and a hash of the bytes just written. Recomputing the recipe from
+        // the files on disk must give that same digest, so the stamp describes the tree beside it.
+        let stamp = std::fs::read_to_string(dir.join(".install-stamp")).expect("stamp readable");
+        let version_line = format!("version={}", parsed["version"].as_str().unwrap());
+        assert!(stamp.contains(&version_line), "stamp has no {version_line}: {stamp}");
+        let sha = stamp
+            .lines()
+            .find_map(|line| line.strip_prefix("sha256="))
+            .expect("stamp has a sha256= line");
+        assert_eq!(sha.len(), 64, "{sha}");
+        assert!(sha.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        let joined = [manifest.clone(), bridge, worker].join("\0");
+        assert_eq!(crate::updater::sha256_hex(joined.as_bytes()), sha);
     }
 
     #[test]
