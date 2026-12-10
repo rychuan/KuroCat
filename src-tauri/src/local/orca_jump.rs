@@ -15,12 +15,18 @@
 
 #[cfg(target_os = "macos")]
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long the CLI gets before we give up and fall back to the clipboard.
+///
+/// Since 2026-12-10 (audit F3) this is a deadline for the **process**, not just for waiting on it:
+/// when it passes, the child is killed and reaped, so a hung `orca` cannot keep a thread alive.
 const JUMP_TIMEOUT_MS: u64 = 900;
+/// How often the deadline loop looks at the child. Small enough that a fast CLI still feels instant,
+/// large enough that a 900 ms budget is not 90 `try_wait` calls.
+const JUMP_POLL_STEP_MS: u64 = 10;
 /// Longest session key accepted; Orca's own pane keys are well under this.
 const SESSION_KEY_MAX_CHARS: usize = 200;
 /// Longest clipboard payload; a tooltip is a couple of lines at most.
@@ -90,30 +96,63 @@ pub(crate) fn clipboard_text(tip: &str, session_key: &str) -> Option<String> {
     Some(text.chars().take(CLIPBOARD_MAX_CHARS).collect())
 }
 
+/// Waits for `child` at most `timeout`, killing and reaping it once the deadline passes.
+///
+/// `Some(success)` means it exited by itself. `None` means we gave up **and the process is gone**.
+/// That distinction is the whole point: this used to be `Command::status()` inside a detached
+/// thread with a bare `recv_timeout` on the outside, which bounded only the *wait*. A hanging `orca`
+/// (first launch bringing the GUI up, a suspended process) kept its thread and its child alive for
+/// as long as it liked, and every click on a bubble added another one (2026-12-10 audit, F3).
+/// Polling `try_wait` is what lets "give up" also mean "stop it"; the `wait()` after `kill()` is what
+/// reaps it instead of leaving a zombie.
+fn wait_with_deadline(child: &mut Child, timeout: Duration) -> Option<bool> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status.success()),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(JUMP_POLL_STEP_MS));
+            }
+            // The handle is unusable (already reaped elsewhere); do not claim success.
+            Err(_) => return Some(false),
+        }
+    }
+}
+
 /// Runs the CLI with a deadline. `true` only when it exited successfully in time.
+///
+/// The thread is off the click handler's path, and now bounded by the same deadline as the caller:
+/// the child is killed at `JUMP_TIMEOUT_MS`, so the thread ends with it rather than outliving the
+/// bubble that spawned it.
 fn run_orca(args: &[&str]) -> bool {
     let (tx, rx) = mpsc::channel();
     let owned: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
     std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_millis(JUMP_TIMEOUT_MS);
         let mut candidates: Vec<String> = vec!["orca".to_string()];
         if cfg!(target_os = "macos") {
             candidates.push(BUNDLED_ORCA_CLI.to_string());
         }
         for program in candidates {
-            let result = Command::new(&program)
+            let spawned = Command::new(&program)
                 .args(&owned)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status();
-            match result {
-                Ok(status) => {
-                    let _ = tx.send(status.success());
-                    return;
-                }
+                .spawn();
+            let Ok(mut child) = spawned else {
                 // Not installed under that name: try the next path.
-                Err(_) => continue,
-            }
+                continue;
+            };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            // `None` (killed at the deadline) is a failure, exactly like a non-zero exit.
+            let _ = tx.send(wait_with_deadline(&mut child, remaining).unwrap_or(false));
+            return;
         }
         let _ = tx.send(false);
     });
@@ -185,6 +224,57 @@ mod tests {
         assert_eq!(jump_kind(""), None);
         assert_eq!(jump_kind("term_abc; rm -rf /"), None, "no shell-shaped keys");
         assert_eq!(jump_kind(&"t".repeat(SESSION_KEY_MAX_CHARS + 1)), None);
+    }
+
+    /// The deadline has to bound the **process**, not just the wait: a hung CLI used to keep its
+    /// thread (and child) alive for as long as it liked, one more per click (audit F3).
+    #[test]
+    fn a_child_that_outlives_the_deadline_is_killed_and_reaped() {
+        let mut child = Command::new("/bin/sleep")
+            .arg("5")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("/bin/sleep exists on every macOS and Linux test host");
+        let started = Instant::now();
+        let answer = wait_with_deadline(&mut child, Duration::from_millis(120));
+        let waited = started.elapsed();
+        assert_eq!(answer, None, "a child past its deadline is a give-up, not a success");
+        assert!(
+            waited < Duration::from_secs(2),
+            "the test itself must not wait out `sleep 5`: waited {waited:?}"
+        );
+        // Killed *and* reaped: the handle answers an exit status now instead of reporting "still
+        // running", which is what a plain `kill()` without `wait()` would leave behind.
+        assert!(
+            child.try_wait().expect("handle still usable").is_some(),
+            "the child must be gone by the time we give up"
+        );
+    }
+
+    /// The success half is unchanged: a CLI that exits inside the deadline reports its own status.
+    #[test]
+    fn a_child_that_finishes_in_time_reports_its_exit_status() {
+        let mut ok = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("exit 0")
+            .spawn()
+            .expect("/bin/sh exists");
+        assert_eq!(
+            wait_with_deadline(&mut ok, Duration::from_millis(900)),
+            Some(true)
+        );
+        let mut failed = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("exit 3")
+            .spawn()
+            .expect("/bin/sh exists");
+        assert_eq!(
+            wait_with_deadline(&mut failed, Duration::from_millis(900)),
+            Some(false),
+            "a non-zero exit is still a failed jump"
+        );
     }
 
     #[test]
