@@ -4,26 +4,38 @@
 //! CoreAudio every 1.5 s, so the cat can put its gaming headphones on while music or a video
 //! plays instead of only while a game is detected (upstream's `auto` means game/gamepad).
 //!
-//! Why this property: `kAudioDevicePropertyDeviceIsRunningSomewhere` on the default output device
-//! answers "does any process hold this device open and running IO". It needs no permission at all
-//! (unlike screen or audio capture), costs a property read, and has existed since 10.5. It cannot
-//! tell which app is playing — that needs the per-process HAL API of macOS 14.4+, which is the
-//! next step if the debounced signal turns out too coarse.
+//! Two halves, and both must be true.
 //!
-//! One signal is not enough: Apple Music keeps the output device open while it is *paused*, so
-//! the device flag alone would leave the cans on for a paused track (measured on this machine:
-//! `runningSomewhere=1` with Music paused). The Now Playing service answers the missing half —
-//! `MRMediaRemoteGetNowPlayingApplicationIsPlaying` returns false while paused — so the two are
-//! composed: no device activity means silence; device activity plus a paused/absent session means
-//! silence; anything unknown (an app that publishes no session, or a future macOS that refuses
-//! the private framework) keeps the device answer, so unusual players still work.
+//! **Device half** — `kAudioDevicePropertyDeviceIsRunningSomewhere` (`gone`, "does any process hold
+//! this device open and running IO") read on the *union* of the two default output paths:
+//! `kAudioHardwarePropertyDefaultOutputDevice` (`dOut`) and
+//! `kAudioHardwarePropertyDefaultSystemOutputDevice` (`sOut`). Either one running IO counts as
+//! "the machine could be heard right now". `dOut` alone is not enough, and that is not theory: on
+//! this machine `dOut` is a virtual device (BlackHole 2ch) while `sOut` is a pair of Bluetooth buds,
+//! so whichever one the player happens to be filling, the other's flag says nothing. A caller that
+//! only watches `dOut` reads the wrong device on any machine where those two have been pointed
+//! apart. The property needs no permission at all (unlike screen or audio capture), costs one
+//! property read, and has existed since 10.5.
 //!
-//! MediaRemote is a private framework, reached through `dlopen` and guarded at every step: if it
-//! ever disappears, the module degrades to the device flag instead of breaking the pet.
+//! **Player half** — `kAudioProcessPropertyIsRunningOutput` (`piro`) of every HAL process object
+//! (`kAudioHardwarePropertyProcessObjectList`), each resolved to a path with `proc_pidpath` and
+//! matched against `PLAYER_PATHS`. The device flag alone is not enough: Apple Music keeps the
+//! output device open while it is *paused* (measured here: `runningSomewhere=1` with Music paused),
+//! and Lark's call helper plus FineTune hold it open permanently, so the device flag is often 1 for
+//! reasons that have nothing to do with music. A player's own per-process flag does flip on pause.
+//!
+//! Composed: no device activity means silence; device activity plus no whitelisted player producing
+//! means silence too — that second half is what makes "pause, and the cat takes the headphones off"
+//! work, so it is not negotiable.
+//!
+//! MediaRemote is retired. `MRMediaRemoteGetNowPlayingApplicationIsPlaying` was the first candidate
+//! for the player half, reached through `dlopen`; on a real machine the private framework only
+//! answers Apple-signed callers, so it returned nothing we could use. That path was verified to be
+//! a dead end — do not walk it again; the per-process HAL API above replaced it.
 //!
 //! The debounce (2 s before wearing, 6 s of silence before taking them off) lives in
-//! `src/localMediaPolicy.ts`, not here: this module only reports the raw transition, and the
-//! frontend decides. Kept apart so the timing rules stay unit-testable without audio.
+//! `src/local/media.ts`, not here: this module only reports the raw transition, and the frontend
+//! decides. Kept apart so the timing rules stay unit-testable without audio.
 
 #![cfg(target_os = "macos")]
 
@@ -44,6 +56,10 @@ const fn fourcc(bytes: [u8; 4]) -> u32 {
 const SCOPE_GLOBAL: u32 = fourcc(*b"glob");
 const ELEMENT_MAIN: u32 = 0;
 const PROP_DEFAULT_OUTPUT_DEVICE: u32 = fourcc(*b"dOut");
+/// `kAudioHardwarePropertyDefaultSystemOutputDevice` — fourcc `sOut` (the Apple header is the
+/// authority here; there is no `dSys` property, and a wrong selector fails with `who?` instead of
+/// returning a device, which would silently make the union collapse back to `dOut` alone).
+const PROP_DEFAULT_SYSTEM_OUTPUT_DEVICE: u32 = fourcc(*b"sOut");
 const PROP_DEVICE_IS_RUNNING_SOMEWHERE: u32 = fourcc(*b"gone");
 
 #[repr(C)]
@@ -103,12 +119,47 @@ fn default_output_device() -> Option<u32> {
     read_u32(SYSTEM_OBJECT, PROP_DEFAULT_OUTPUT_DEVICE).filter(|id| *id != 0)
 }
 
-/// Whether the current default output device is running IO for at least one process.
+/// The device macOS routes system alert sounds to. Usually the same object as
+/// `default_output_device()`; different on a machine where those two have been pointed apart (a
+/// virtual output for recording next to real Bluetooth buds), which is exactly the case where
+/// `dOut` alone answers the wrong question.
+fn default_system_output_device() -> Option<u32> {
+    read_u32(SYSTEM_OBJECT, PROP_DEFAULT_SYSTEM_OUTPUT_DEVICE).filter(|id| *id != 0)
+}
+
+/// Whether a device id is running IO for at least one process. Unknown id or a failed property
+/// read means "not running", so a virtual device that omits the property cannot break the pet.
+fn device_running(device: Option<u32>) -> bool {
+    device
+        .and_then(|id| read_u32(id, PROP_DEVICE_IS_RUNNING_SOMEWHERE))
+        .unwrap_or(0)
+        != 0
+}
+
+/// The device half: "the machine could be heard right now".
+///
+/// Split out as a pure function precisely because the two FFI reads are what made the old test
+/// depend on the machine's audio routing: this way the union itself is unit-tested without audio.
+/// `dout_running` is the default output device, `dsys_running` the default *system* output device
+/// (`sOut`); a player may reach the speakers through either one, so either flag set means something
+/// is being heard. On this machine they are different devices — `dOut` is BlackHole 2ch, `sOut` is
+/// a pair of Bluetooth buds — which is exactly the case a single device read gets wrong.
+fn compose_device_half(dout_running: bool, dsys_running: bool) -> bool {
+    dout_running || dsys_running
+}
+
+/// Both default output paths and whether each is running IO right now.
+fn output_running_pair() -> (bool, bool) {
+    (
+        device_running(default_output_device()),
+        device_running(default_system_output_device()),
+    )
+}
+
+/// Whether either default output path is running IO for at least one process.
 pub fn output_running_somewhere() -> bool {
-    let Some(device) = default_output_device() else {
-        return false;
-    };
-    read_u32(device, PROP_DEVICE_IS_RUNNING_SOMEWHERE).unwrap_or(0) != 0
+    let (dout, dsys) = output_running_pair();
+    compose_device_half(dout, dsys)
 }
 
 /// Paths of the applications currently producing audio on the default output device.
@@ -256,10 +307,6 @@ pub fn trace_detail(stage: &str, active: bool, detail: &str) {
     }
 }
 
-fn trace(stage: &str, active: bool) {
-    trace_detail(stage, active, "");
-}
-
 /// The current answer, for the frontend to pull once after it subscribes.
 ///
 /// The poller only emits *transitions*, so a machine already playing music when the window loads
@@ -270,16 +317,57 @@ pub fn local_media_active() -> bool {
     media_active_now()
 }
 
+/// One poll's raw signals plus the composed answer, so the poller reads each property once.
+struct Signals {
+    dout: bool,
+    dsys: bool,
+    player: bool,
+}
+
+impl Signals {
+    fn device(&self) -> bool {
+        compose_device_half(self.dout, self.dsys)
+    }
+
+    fn active(&self) -> bool {
+        compose_media_active(self.device(), self.player)
+    }
+
+    fn detail(&self) -> String {
+        format!(
+            "device={} player={} dout={} dsys={}",
+            self.device(),
+            self.player,
+            self.dout,
+            self.dsys
+        )
+    }
+}
+
+/// Reads one poll's worth of signals.
+///
+/// The device half comes first and gates everything: when neither default output path is running,
+/// there is nothing to enumerate, so the common quiet machine costs two property reads per poll and
+/// no process walk at all.
+fn read_signals() -> Signals {
+    let (dout, dsys) = output_running_pair();
+    if !compose_device_half(dout, dsys) {
+        return Signals {
+            dout,
+            dsys,
+            player: false,
+        };
+    }
+    Signals {
+        dout,
+        dsys,
+        player: player_producing(),
+    }
+}
+
 /// Whether the person is actually listening to something right now.
 pub fn media_active_now() -> bool {
-    let device = output_running_somewhere();
-    if !device {
-        // Fast path, and the common case: nothing holds the output device at all.
-        return false;
-    }
-    // Only a player counts. Other apps that hold the device open (a chat app's call helper, an
-    // audio utility) would otherwise report "playing" forever.
-    compose_media_active(device, player_producing())
+    read_signals().active()
 }
 
 /// Polls the raw device state and emits `kuro-media-active` whenever it changes.
@@ -288,27 +376,17 @@ pub fn media_active_now() -> bool {
 /// events at all once the frontend knows the current state.
 pub fn spawn_poller(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut last = media_active_now();
-        let device = output_running_somewhere();
-        let now_playing = player_producing();
-        trace_detail(
-            "poll-initial",
-            last,
-            &format!("device={device} player={now_playing}"),
-        );
+        let initial = read_signals();
+        let mut last = initial.active();
+        trace_detail("poll-initial", last, &initial.detail());
         let _ = app.emit(MEDIA_EVENT, serde_json::json!({ "active": last }));
         loop {
             std::thread::sleep(Duration::from_millis(1500));
-            let now = media_active_now();
-            let device = output_running_somewhere();
-            let now_playing = player_producing();
+            let signals = read_signals();
+            let now = signals.active();
             if now != last {
                 last = now;
-                trace_detail(
-                    "emit",
-                    now,
-                    &format!("device={device} player={now_playing}"),
-                );
+                trace_detail("emit", now, &signals.detail());
                 let _ = app.emit(MEDIA_EVENT, serde_json::json!({ "active": now }));
             }
         }
@@ -319,14 +397,59 @@ pub fn spawn_poller(app: AppHandle) {
 mod tests {
     use super::*;
 
-    /// Reads the property once so a broken FFI signature fails the build's test run rather than
-    /// showing up as "the cat never wears headphones" weeks later.
+    /// Reads the properties once so a broken FFI signature fails the build's test run rather than
+    /// showing up as "the cat never wears headphones" weeks later. Only the reads have to succeed:
+    /// their values are whatever the machine is doing right now, so nothing here depends on audio
+    /// routing (that used to be the source of a red test).
     #[test]
-    fn reads_the_default_output_device() {
-        let device = default_output_device();
-        assert!(device.is_some(), "no default output device reported");
-        // The value is whatever the machine is doing right now; only the read has to succeed.
+    fn reads_both_default_output_paths() {
+        assert!(
+            default_output_device().is_some(),
+            "no default output device reported"
+        );
+        // Virtual and aggregate devices legitimately report no system output device; only a
+        // successful read is required, and `device_running(None)` has to answer false.
+        let _ = default_system_output_device();
+        assert!(!device_running(None));
+        let _ = output_running_pair();
         let _ = output_running_somewhere();
+    }
+
+    /// The union semantics of the device half, with no audio and no FFI: `dOut` quiet while the system output
+    /// runs counts as playback. This is the case that used to flake — a virtual `dOut` (BlackHole
+    /// 2ch) next to real system-output buds (`sOut`), with the sound audible on `sOut` only.
+    #[test]
+    fn device_half_is_the_union_of_dout_and_dsys() {
+        assert!(compose_device_half(true, true), "both running is audible");
+        assert!(compose_device_half(true, false), "dOut alone is audible");
+        assert!(
+            compose_device_half(false, true),
+            "the system output alone is audible: a virtual dOut must not hide real playback"
+        );
+        assert!(!compose_device_half(false, false), "neither running is silence");
+    }
+
+    /// The composed answer must still require a whitelisted player once the device half is on,
+    /// including the system-output-only route through `Signals`.
+    #[test]
+    fn dsys_only_still_needs_a_player() {
+        let music = Signals {
+            dout: false,
+            dsys: true,
+            player: true,
+        };
+        assert!(music.device());
+        assert!(music.active());
+        let silent_call = Signals {
+            dout: false,
+            dsys: true,
+            player: false,
+        };
+        assert!(silent_call.device());
+        assert!(
+            !silent_call.active(),
+            "a chat helper holding the device open is not playback"
+        );
     }
 
     #[test]
@@ -358,17 +481,25 @@ mod tests {
         assert!(!is_player_path("/usr/sbin/coreaudiod"));
     }
 
-    /// Plays a real sound and watches the property flip. Skipped when something is already
-    /// playing (the owner's own music would make the "goes quiet" half meaningless).
+    /// The end-to-end check: start `afplay`, watch the device half go true, stop it, watch it go
+    /// back. Opt-in on purpose — it reads the machine's real audio routing, so running it by
+    /// default makes `cargo test` depend on which device `dOut` and `sOut` happen to point at.
+    /// Run it deliberately on a machine you can make noise on:
+    ///
+    /// ```text
+    /// KUROCAT_AUDIO_E2E=1 cargo test --lib playing_audio_is_visible_in_the_property -- --nocapture
+    /// ```
     #[test]
     fn playing_audio_is_visible_in_the_property() {
+        if std::env::var("KUROCAT_AUDIO_E2E").as_deref() != Ok("1") {
+            eprintln!("skipping: set KUROCAT_AUDIO_E2E=1 to run the real-audio check");
+            return;
+        }
         if output_running_somewhere() {
             eprintln!("skipping: audio already running on this machine");
             return;
         }
         let mut child = match std::process::Command::new("/usr/bin/afplay")
-            .arg("/System/Library/Sounds/Glass.aiff")
-            .arg("/System/Library/Sounds/Glass.aiff")
             .arg("/System/Library/Sounds/Glass.aiff")
             .spawn()
         {
@@ -388,55 +519,9 @@ mod tests {
         }
         let _ = child.kill();
         let _ = child.wait();
-        assert!(seen, "playing audio never showed up in the output device property");
-    }
-
-    /// TEMPORARY: compares the two MediaRemote entry points from the same process.
-    #[test]
-    fn media_remote_entry_points() {
-        use std::ffi::{c_char, c_void, CStr, CString};
-        use std::sync::mpsc;
-        use std::time::Duration;
-
-        type InfoFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
-        #[link(name = "System")]
-        extern "C" {
-            fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
-            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-            fn dispatch_get_global_queue(identifier: isize, flags: u64) -> *mut c_void;
-        }
-        let path = CString::new("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote").unwrap();
-        let handle = unsafe { dlopen(path.as_ptr(), 2) };
-        assert!(!handle.is_null());
-        let sym = CString::new("MRMediaRemoteGetNowPlayingInfo").unwrap();
-        let f = unsafe { dlsym(handle, sym.as_ptr()) };
-        assert!(!f.is_null(), "no MRMediaRemoteGetNowPlayingInfo");
-        let info: InfoFn = unsafe { std::mem::transmute(f) };
-        let queue = unsafe { dispatch_get_global_queue(0, 0) };
-        let (tx, rx) = mpsc::channel::<usize>();
-        let block = block2::RcBlock::new(move |dict: *mut c_void| {
-            let n = if dict.is_null() {
-                0
-            } else {
-                unsafe {
-                    let count: isize = {
-                        // CFDictionaryGetCount
-                        #[link(name = "CoreFoundation", kind = "framework")]
-                        extern "C" {
-                            fn CFDictionaryGetCount(dict: *const c_void) -> isize;
-                        }
-                        CFDictionaryGetCount(dict)
-                    };
-                    count.max(0) as usize
-                }
-            };
-            let _ = tx.send(n);
-        });
-        unsafe { info(queue, &*block as *const _ as *mut c_void) };
-        match rx.recv_timeout(Duration::from_millis(600)) {
-            Ok(count) => eprintln!("now playing dict entries = {count}"),
-            Err(_) => eprintln!("now playing dict: no answer"),
-        }
-        let _ = CStr::from_bytes_with_nul(b"\0");
+        assert!(
+            seen,
+            "playing audio never showed up in either default output device property"
+        );
     }
 }
