@@ -34,6 +34,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PLUGIN = 'orca-plugin/kurocat-bridge';
 const MANIFEST = `${PLUGIN}/orca-plugin.json`;
 const RUST = 'src-tauri/src/mcp.rs';
+const LIB = 'src-tauri/src/lib.rs';
 const VERIFIER = 'scripts/verify-installed-bridge.mjs';
 
 const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
@@ -254,6 +255,48 @@ test('the verifier agrees with Rust on the stamp file name and its fields', () =
       `${VERIFIER} 没有用 node:crypto 的 sha256 — ` +
         '红了说明：Rust 侧是 FIPS SHA-256，比对端换算法就是恒红或恒绿',
     ),
+  );
+});
+
+test('the app refreshes the installed copy on every start, not only when a button is clicked', () => {
+  // The setup hook is the only place a pet restart can repair a stale copy. Until item 45 the only
+  // caller was `get_orca_bridge_setup()` — the Tauri command behind 'copy setup' — so an app
+  // upgrade that shipped a new bridge left the old folder in app data until someone happened to open
+  // that panel, and the install stamp could only ever report the drift, never fix it.
+  const lib = read(LIB);
+  const callers = [...lib.matchAll(/mcp::ensure_orca_bridge_plugin\(\)/g)];
+  assert.ok(
+    callers.length >= 2,
+    lost(
+      `${LIB} 里 mcp::ensure_orca_bridge_plugin() 只有 ${callers.length} 处 — ` +
+        '红了说明：启动路径又不刷新安装副本了（只剩「复制设置」那个按钮），升级 app 后 Orca 加载的还是旧插件',
+    ),
+  );
+
+  // Which one must never disappear: the start-of-app path, and it lives inside the fork's own
+  // marker block so it costs no extra marker (the `LOCAL-FORK:` budget in
+  // scripts/test-local-customizations.mjs stays 22).
+  const marker = lib.indexOf('// LOCAL-FORK: asks CoreAudio');
+  assert.ok(marker >= 0, lost(`${LIB} 里找不到媒体活动那个 LOCAL-FORK 标记块`));
+  const nextRoutine = lib.indexOf('start_hit_test_loop', marker);
+  assert.ok(nextRoutine > marker, lost(`${LIB} 里标记块后面没有 start_hit_test_loop，锚点失效`));
+  const block = lib.slice(marker, nextRoutine);
+  assert.match(
+    block,
+    /mcp::ensure_orca_bridge_plugin\(\)/,
+    lost(`启动路径（LOCAL-FORK 媒体块）里没有 ensure_orca_bridge_plugin() — 红了说明：真机重启不再自动刷新安装副本`),
+  );
+  // Best effort, always: the folder can be read-only, and a pet that cannot write its own app data
+  // still has to start. The result is checked, never unwrapped, and the failure is one log line.
+  assert.match(
+    block,
+    /if mcp::ensure_orca_bridge_plugin\(\)\.is_none\(\)/,
+    lost(`启动路径里的 ensure_orca_bridge_plugin() 不是在 if …is_none() 里判空 — 红了说明：写盘失败可能让 setup 提前返回，或者 panic`),
+  );
+  assert.match(
+    block,
+    /eprintln!\("\[kurocat\][^"\n]*"\)/,
+    lost(`启动路径里写盘失败没有只记一行日志 — 红了说明：失败要么静默，要么比日志更响`),
   );
 });
 

@@ -11325,9 +11325,17 @@ pub fn run() {
             );
             gamepad::start_gamepad_watcher(handle.clone(), paused_for_setup.clone());
             // LOCAL-FORK: asks CoreAudio whether audio is playing, so `auto` headphones follow
-            // music and video instead of only games (src/local/media.ts debounces it).
+            // music and video instead of only games (src/local/media.ts debounces it). Orca’s
+            // bridge plugin is refreshed from this binary here too: the copy Orca dev-loads lives in
+            // app data, so an upgrade that shipped a new binary used to leave the old plugin behind
+            // until someone pressed “copy setup” (P1-5). `write_if_changed` means an agreeing copy
+            // is not rewritten, so Orca does not see an edit and reload the plugin on every start.
             #[cfg(target_os = "macos")]
             local::media_activity::spawn_poller(handle.clone());
+            // Best effort: a read-only app-data directory must not keep the pet from starting.
+            if mcp::ensure_orca_bridge_plugin().is_none() {
+                eprintln!("[kurocat] orca bridge plugin refresh failed; copy unchanged");
+            }
             start_hit_test_loop(
                 handle.clone(),
                 settings_for_setup,

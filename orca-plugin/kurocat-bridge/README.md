@@ -54,6 +54,12 @@ different file sets cannot hash the same) — and moves when any byte of any shi
 stamp is written under the same "identical bytes are not rewritten" rule as the rest of the folder,
 because Orca watches it and a needless write is a needless reload.
 
+The folder is refreshed on **every app start** (`ensure_orca_bridge_plugin()` is called from `setup()`,
+not only from the `get_orca_bridge_setup` command behind "copy setup"), so upgrading KuroCat repairs
+a stale copy by restarting the pet — no button, and no chance of the app and the plugin it loads
+drifting apart. An agreeing copy is not touched at all; a folder that cannot be written logs one
+line and the pet starts anyway.
+
 
 Two scripts turn that into something a person (or CI) can run:
 
