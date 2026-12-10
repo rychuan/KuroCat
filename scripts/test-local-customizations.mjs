@@ -338,7 +338,7 @@ test('every local customization lives under src/local/ or src-tauri/src/local/',
 });
 
 test('both engines read their anger numbers from our policy module', () => {
-  for (const rel of ['src/catEngine.ts', 'src/catEngine3D.ts']) {
+  for (const rel of ['src/catEngine.ts', 'src/catEngine3d.ts']) {
     const body = read(rel);
     assert.match(body, /from '\.\/local'/, lost(`${rel} 不再从 ./local 取 grumpyParams`));
     assert.match(body, /grumpyParams\(\)/, lost(`${rel} 不再调用 grumpyParams()`));
@@ -351,6 +351,53 @@ test('both engines read their anger numbers from our policy module', () => {
     read('src/local/grumpy.ts').includes("ACTIVE_GRUMPY_PRESET: keyof typeof GRUMPY_PRESETS = 'sensitive'"),
     lost('默认档位不再是 owner 选的 sensitive'),
   );
+});
+
+/** Every path this file names has to be spelled exactly like the tracked file. */
+test('every repo path this file names is spelled exactly like the tracked file', () => {
+  // macOS ships case-insensitive APFS, so a `read()` naming the engine module with a capital D opens
+  // the lowercase file and says nothing; the same line on Linux throws ENOENT. This file did exactly
+  // that for a while, which made one of its assertions真绿 on macOS and fatal on any case-sensitive
+  // machine (2026-12-10 audit, F2). The comparison is against `git ls-files`, whose index keeps the
+  // real case whatever the filesystem thinks, so a wrong spelling turns red on the machine where it
+  // was typed.
+  const tracked = execSync('git ls-files', { cwd: ROOT, encoding: 'utf8' })
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const files = new Set(tracked);
+  /** Directories implied by tracked files, so a folder reference (`src/local`) is not a miss. */
+  const dirs = new Set();
+  for (const rel of tracked) {
+    const parts = rel.split('/');
+    for (let i = 1; i < parts.length; i += 1) dirs.add(parts.slice(0, i).join('/'));
+  }
+
+  const self = read('scripts/test-local-customizations.mjs');
+  // A mention of a path ends at whitespace, a quote or CJK punctuation — which is where the
+  // `'… 不见了'`-shaped messages in this file end it. A trailing sentence dot/comma is not part of
+  // the path.
+  const spelled = (self.match(/(?:src|src-tauri|scripts|orca-plugin)\/[^\s'"`，、；：）)]*/g) ?? []).map(
+    (rel) => rel.replace(/[.,;:]+$/, '').replace(/\/+$/, ''),
+  );
+  const named = [...new Set(spelled)];
+  assert.ok(named.length > 20, lost(`只从本文件里认出 ${named.length} 个路径，守卫本身失效了`));
+  const unknown = named.filter((rel) => !files.has(rel) && !dirs.has(rel));
+  assert.deepEqual(
+    unknown,
+    [],
+    lost(
+      `这些路径在 git 索引里对不上（macOS 会静默读对，Linux 直接 ENOENT）：${unknown.join(', ')}`,
+    ),
+  );
+
+  // The guard has to be able to fail. The spellings below are assembled with `join('/')` on purpose:
+  // written as literals they would be path mentions too, and this test would flag itself.
+  const wrongCase = ['src', 'catEngine3D.ts'].join('/');
+  const rightCase = ['src', 'catEngine3d.ts'].join('/');
+  assert.ok(!files.has(wrongCase), lost('git 索引不再区分大小写，这条守卫就抓不住 F2 那类拼写'));
+  assert.ok(!dirs.has(['src', 'Main.ts'].join('/')), lost('大小写错的路径被当成了已跟踪的目录'));
+  assert.ok(files.has(rightCase), lost('引擎文件名又变了：改名的同时也要改这条守卫'));
 });
 
 test('the headphones auto pill follows media, not just games', () => {
