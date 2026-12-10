@@ -15,7 +15,7 @@
  * logged at activate and returned by `setScope`, which is how a person confirms which copy Orca is
  * actually running: `orca plugin logs local.kurocat-bridge` / `orca plugin dev request . setScope`.
  */
-export const BRIDGE_VERSION = '0.2.1'
+export const BRIDGE_VERSION = '0.2.2'
 
 /** Where KuroCat listens unless something overrides it. */
 export const DEFAULT_PORT = 27420
@@ -649,6 +649,13 @@ export class KurocatBridge {
     return now - since < CHAT_TYPING_GRACE_MS ? 'thinking' : 'working'
   }
 
+  /**
+   * How many posts KuroCat accepted, renewals included.
+   *
+   * Test-only by design (the worker logs what it needs): it is not a metric anyone reads at runtime,
+   * and it is here because "sent twice" vs "sent once" is the kind of thing a test should be able to
+   * ask without reaching into the maps.
+   */
   public get sentCount(): number {
     return this.delivered
   }
@@ -726,6 +733,17 @@ export class KurocatBridge {
 
   private cancelAllRenewals(): void {
     for (const key of [...this.renewals.keys()]) this.cancelRenewal(key)
+  }
+
+  /**
+   * Ends every timer this bridge owns: the per-session deadlines and the `working` renewals.
+   *
+   * Called from the worker's `deactivate()`, so nothing keeps ticking (or keeps the process alive,
+   * however briefly) after Orca has decided this worker is going away.
+   */
+  public stop(): void {
+    this.cancelAllExpiries()
+    this.cancelAllRenewals()
   }
 
   /**
@@ -853,17 +871,23 @@ export class KurocatBridge {
       // accepted, which is the one a renewal repeats.
       this.armRenewal(key, event, signature)
       if (options.renewal) return 'renewed'
-      // Worth one line: it is how an owner sees which KuroCat build answered, and whether the
-      // pet actually accepted the event (a building without the Orca adapter says `false`).
+      // Worth one line: it is how an owner sees which KuroCat build answered, and whether the pet
+      // actually accepted the event (a building without the Orca adapter says `false`).
+      //
+      // `dispatched: true` means "KuroCat parsed this into a companion event", and **not** "a bubble
+      // is on screen": the pet drops it when privacy is paused, when the window is hidden, when the
+      // four slots are full (extra bubbles fold into `+N`), and when it is drawing nothing at all.
+      // The wording says accepted/queued for that reason — "took" read like "the cat did it"
+      // (2026-12-10 audit, P2-10).
       const body = typeof response.text === 'function' ? await response.text().catch(() => '') : ''
       const label = event.title || `${event.surface} ${key.slice(-12)}`
       // The phase is in the line because it is the half of `working` the pet acts out, and the only
       // part a reader can confirm from outside the app.
       const detail = event.phase ? `${event.state}/${event.phase}` : event.state
       if (/"dispatched"\s*:\s*false/.test(body)) {
-        this.log(`KuroCat ignored ${detail} for ${label}: ${body.slice(0, 160)}`)
+        this.log(`KuroCat did not accept ${detail} for ${label}: ${body.slice(0, 160)}`)
       } else {
-        this.log(`KuroCat took ${detail} for ${label}`)
+        this.log(`KuroCat accepted ${detail} for ${label} (queued for the pet)`)
       }
       return 'sent'
     } catch (error) {

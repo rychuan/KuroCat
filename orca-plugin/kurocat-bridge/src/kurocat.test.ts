@@ -773,3 +773,36 @@ test('a session the bridge never showed leaves no tool residue behind', async ()
     'with no hook history the wide rule applies and it types'
   )
 })
+
+// ---- P2-9: stop() ends the timers the bridge owns ---------------------------------------------
+
+test('stop() ends both kinds of timer the bridge owns', async () => {
+  const { bridge, timers, clock } = timerControlledBridge(300_000)
+  seedToolHook(bridge, terminalPayload.terminalId, 300_000)
+  const event = buildStatusEvent({ ...terminalPayload, state: 'working', receivedAt: 300_000 })
+  assert.ok(event)
+  await bridge.send(event)
+  bridge.scheduleExpiry(terminalPayload.terminalId, WORKING_TTL_MS)
+  clock.now = 300_001
+
+  const live = () => timers.filter((timer) => !timer.cancelled)
+  assert.equal(live().length, 2, `a deadline and a renewal are armed: ${JSON.stringify(timers)}`)
+
+  bridge.stop()
+  assert.equal(live().length, 0, 'nothing is left running after the worker is stopped')
+})
+
+test('the receipt says accepted rather than took', async () => {
+  const calls: string[] = []
+  const bridge = new KurocatBridge({
+    endpoint: ENDPOINT,
+    fetch: (async () => ({ ok: true, status: 200, text: async () => '{"dispatched":true}' }) as Response) as unknown as typeof fetch,
+    log: (message) => calls.push(message)
+  })
+  const event = buildStatusEvent({ ...terminalPayload, state: 'working' }, { workspace: 'sockeye' })
+  assert.ok(event)
+  assert.equal(await bridge.send(event), 'sent')
+  // `dispatched:true` only means KuroCat parsed the event: privacy mode, a hidden window or a full
+  // set of slots all leave it undrawn, so the log must not promise a bubble (P2-10).
+  assert.match(calls[0], /KuroCat accepted working\/thinking for claude · sockeye \(queued for the pet\)/)
+})

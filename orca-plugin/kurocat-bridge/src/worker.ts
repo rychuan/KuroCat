@@ -43,7 +43,21 @@ const SKIP_LOG_INTERVAL_MS = 30_000
 /** Distinct (state, workspace) pairs remembered for throttling; agent-supplied names, so bounded. */
 const SKIP_LOG_KEYS_MAX = 64
 
+/**
+ * How long `deactivate()` may spend taking bubbles down.
+ *
+ * Orca waits at most 2 s for a worker's `deactivate()`, so the clearing is best-effort with a
+ * budget well inside that: a stopped pet must not make Orca's reload feel hung.
+ */
+const SHUTDOWN_BUDGET_MS = 800
+
+/** What this module's `deactivate()` runs, for the activation that is live. */
+let shutdown: (() => Promise<void>) | null = null
+
 export default function activate(orca: OrcaWorkerApi): void {
+  // A new activation replaces the previous one's teardown (the host starts a fresh process for a
+  // reload, so the old one is already gone).
+  shutdown = null
   // A trusted-worker runs in Node, but Orca's plugin typings carry no Node globals, so read the
   // environment without depending on `@types/node`.
   const env =
@@ -231,6 +245,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (
       state === 'blocked' ||
       state === 'waiting' ||
+      // `error`/`failed` are not states `agent.status.changed` produces (the host type has four,
+      // see `OrcaAgentState`). They are here only so a hand-written `curl` payload — which
+      // KuroCat's `orca_state_to_status` still accepts — bubbles from any workspace like the failure
+      // it is. Same for `expiryTtlMs` and the adapter's `"error" | "failed"` arm.
       state === 'error' ||
       state === 'failed' ||
       state === 'done'
@@ -539,4 +557,49 @@ export default function activate(orca: OrcaWorkerApi): void {
     orca.log(`KuroCat Bridge now forwarding to ${normalized}`)
     return { ok: true, endpoint: normalized }
   })
+
+  /**
+   * The last word: every bubble this bridge put up belongs to a session Orca is about to stop
+   * reporting, and the pet would keep each one until its own TTL (or the 30 minute pin net).
+   *
+   * Ending the process is how Orca actually stops a worker, so this is not about leaks — it is
+   * about leaving the screen honest on a reload/disable. Two rules keep it cheap: the timers are
+   * cancelled first (nothing new can be armed), and the whole thing races a short budget so a
+   * stopped pet cannot hold the host for the 2 s it waits (2026-12-10 audit, P2-9).
+   */
+  shutdown = async (): Promise<void> => {
+    bridge.stop()
+    const sends: Promise<unknown>[] = []
+    for (const [key, info] of [...tracked]) {
+      tracked.delete(key)
+      const event = buildClearEvent({
+        paneKey: info.paneKey,
+        terminalId: info.terminalId,
+        workspace: info.workspace,
+        title: bridge.detailOf(key).title
+      })
+      if (event) sends.push(bridge.send(event))
+    }
+    if (sends.length === 0) return
+    await Promise.race([
+      Promise.allSettled(sends),
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, SHUTDOWN_BUDGET_MS)
+        ;(timer as unknown as { unref?: () => void }).unref?.()
+      })
+    ])
+  }
+}
+
+/**
+ * Called by Orca (it awaits up to 2 s) before the worker stops.
+ *
+ * Runs at most once: a second call finds nothing left to do, which is what makes "every bubble was
+ * taken down once" a property rather than a race.
+ */
+export async function deactivate(): Promise<void> {
+  const stop = shutdown
+  shutdown = null
+  if (!stop) return
+  await stop()
 }

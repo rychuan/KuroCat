@@ -69,7 +69,7 @@ test('a chat agent in an Orca tab reaches the pet', async () => {
   assert.equal(calls[0].body.state, 'working')
   assert.equal(calls[0].body.workspace, 'KuroCat › sockeye')
   // Fields KuroCat's adapter never reads stay inside the plugin (audit P2-7).
-  const wire = calls[0].body as Record<string, unknown>
+  const wire = calls[0].body as unknown as Record<string, unknown>
   for (const local of ['title', 'agent', 'surface']) {
     assert.equal(local in wire, false, `${local} is not sent to the pet`)
   }
@@ -930,6 +930,43 @@ test('a skipped session leaves no tool state behind', async () => {
   }) as never)
   assert.equal(calls.length, 1)
   assert.equal(calls[0].body.phase, 'thinking', 'no residue: the tool calls were forgotten')
+
+  await worker.deactivate()
+  restore(calls)
+})
+
+// --- P2-9 / P2-10: what the worker says on the way out, and what a receipt means ---------------
+
+test('deactivate takes every bubble down once, and says nothing the second time', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId: 'term_a' }) as never)
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId: 'term_b' }) as never)
+  assert.equal(calls.length, 2)
+
+  // Orca awaits `deactivate()` for at most 2 s, so this has to be short and complete.
+  await worker.deactivate()
+  const clears = calls.filter((call) => call.body.state === 'idle')
+  assert.equal(clears.length, 2, 'each live session is taken down once')
+  assert.deepEqual(clears.map((call) => call.body.terminalId).sort(), ['term_a', 'term_b'])
+  assert.ok(clears.every((call) => call.body.text === undefined), 'no text: the pet drops the bubble')
+
+  // Idempotent: a second teardown has nothing left to report.
+  const afterFirst = calls.length
+  await main.deactivate()
+  assert.equal(calls.length, afterFirst, 'the teardown only ever runs once')
+})
+
+test('the receipt line says accepted, not drawn', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId: 'term_receipt' }) as never)
+
+  const receipt = worker.logs.find((line) => line.includes('KuroCat accepted'))
+  assert.ok(receipt, `the receipt is logged: ${JSON.stringify(worker.logs)}`)
+  assert.match(receipt, /\(queued for the pet\)$/, 'accepted == parsed, not "the pet drew it"')
+  assert.ok(!worker.logs.some((line) => line.includes('KuroCat took')), 'the old wording is gone')
 
   await worker.deactivate()
   restore(calls)

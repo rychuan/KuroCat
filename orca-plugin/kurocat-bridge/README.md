@@ -111,7 +111,7 @@ why a given agent stayed quiet:
 {
   "ok": true,
   "scope": "focused",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "focusedWorkspace": "KuroCat 改造人",
   "focusedWorkspaceId": "folder:efaafdbc-..."
 }
@@ -196,6 +196,25 @@ testing a second KuroCat, e.g. one started with an isolated `HOME`):
 orca plugin dev request ./orca-plugin/kurocat-bridge setEndpoint --data '{"url":"http://127.0.0.1:27520"}'
 ```
 
+### Privacy: the events reach the app whatever the pet shows
+
+The bridge has **no privacy switch of its own**, and it must not invent one: it knows only whether
+KuroCat is reachable, not whether the person has the pet in password/privacy mode. So:
+
+- Events reach the local app even while the pet is privacy-paused. They travel over `127.0.0.1` to
+  KuroCat's own HTTP port, which is on this machine; nothing leaves the machine (see below).
+- The **bubbles** are hidden downstream, by the frontend's `privacyPaused` gate — the bridge is not
+  the thing that keeps the screen clear. A paused pet still parses the event (`dispatched: true`) and
+  draws nothing.
+- Whether the **OBS browser-source path** honours the same switch was **not verified** for this
+  round (`local::obs_gate::emit_agent_event` only does the 100 ms frame merge; it makes no privacy
+  decision of its own on the way in).
+
+What is *not* sent is worth knowing too: the payload has no prompt, no reply, no file content and no
+tool arguments — only ids, the workspace display name, a state, a tool name, a phase and a timestamp
+(`title`, `agent` and `surface` stay inside the plugin). `KUROCAT_URL` is the one setting that can
+point any of that off this machine, so it should only ever name `127.0.0.1`.
+
 ### Behaviour when KuroCat is not running
 
 The pet being closed is normal, so a refused connection costs nothing: the bridge backs off
@@ -203,6 +222,22 @@ exponentially (500 ms up to 30 s), logs the first failure and then at most one l
 per distinct message, and drops nothing else in Orca. Orca's `agent.tool.*` hooks are
 observe-only for this plugin — it never denies or rewrites a tool call, and it never waits on
 the network, so a stopped pet can never stall an agent.
+
+### What the log line means
+
+`KuroCat accepted working/working for chat … (queued for the pet)` — and nothing more. KuroCat's
+`dispatched: true` only says *it parsed the event into a companion event*; it does **not** say a
+bubble is on screen. Privacy mode, a hidden or occluded window, four slots already taken (extra
+bubbles fold into `+N`) and "nothing is being drawn right now" all leave it undrawn. The wording says
+accepted on purpose: the earlier `KuroCat took …` read like the cat had done something.
+
+### On the way out
+
+Orca stops a worker by ending its process, so nothing here is a leak. `deactivate()` exists for one
+thing only: a reload or a disable should not leave bubbles behind. It cancels every timer the bridge
+owns (deadlines and renewals), posts one `idle` per session still believed live, and races that
+against a **0.8 s** budget — Orca waits at most 2 s, and a pet that is not running must not make a
+reload feel hung. It runs once: a second call finds nothing to do.
 
 ## The payload
 
