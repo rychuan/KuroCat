@@ -46,13 +46,15 @@
 | 19 | OBS `agentEvent` 合帧：100ms 窗口只发最后一条，OBS 关着时零开销 | `src-tauri/src/local/obs_gate.rs`（新文件，整份归我们）+ `src-tauri/src/obs.rs` 里唯一的 `has_clients()` 探针；调用点：`lib.rs` 一行 `local::obs_gate::emit_agent_event(&raw)` | **手合** | `test-local-bubble-features.mjs` #5 | 上游每次改 `start_http_mcp_server` 的事件回调，把那行重新插回 |
 | 20 | `LOCAL-FORK:` 标记预算（合并时的重放清单）：总数 **22**（曾经 32），`agentCompanion.ts` ≤ 4、`main.ts` ≤ 6、`lib.rs` ≤ 5、`catEngine.ts` ≤ 2、`catEngine3d.ts` ≤ 2、`menuMain.ts` ≤ 1、`mcp.rs` ≤ 1、`obs.rs` ≤ 1、`obsMain.ts` ≤ 2（当前 0） | 上游热文件里的注释；我们自己的目录里一个都没有 | **手合**（超预算说明新逻辑该搬进我们自己的文件，不是继续往上堆；掉到 0 说明调用点被上游吃掉了） | `test-local-customizations.mjs` #7 | — |
 | 21 | 只用我们自己的样式：气泡的悬停/点击回执不新增上游选择器，全在 `src/local/overrides.css` | `src/local/overrides.css` | **ours** | #1、`test-local-bubble-features.mjs` #1 | — |
+| 22 | **locale 语义分歧**（MERGE_PLAYBOOK 指出的账本缺口）：`locale_base` / `is_locale_unset` / `LocaleProbe` 三个判定 + 重构后的 `resolve_locale_tag`——显式 env 优先、剥掉 `.UTF-8`/`@euro` 后缀、macOS 上回落 `AppleLocale`，只为修「`C.UTF-8` 被当成英文」（9ce1bf0） | `src-tauri/src/i18n.rs`（**上游也会改的共享文件**，不是我们的目录） | **手合**（保留 `locale_base` / `is_locale_unset` / `LocaleProbe` 语义；上游若重构 `resolve_locale_tag`，用 shim 把新接口映射到这三个判定，别丢它们） | `scripts/test-compat-surface.mjs`「i18n semantics」 | 上游每版整片重写 `locales/*.json`；`i18n.rs` 偶发改动（本轮 #275 未碰） |
 
 
 **当前仍然重叠的上游热文件**（`git diff --name-only <merge-base> HEAD -- .` ∩ 上游 v5.2.3 改过的文件）= 17 个：
 
 - 机械文件 4 个（合并不需要动脑子，取舍列写 theirs/重生成）：`package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`；另有 `README.md` 一个，但它是「两边都留」（第 14 项），不算机械文件
 - Orca 桥 / 本地气泡功能接入点 12 个（上游没有这些功能，冲突都是「我们加几行」）：`src-tauri/src/lib.rs`、`src-tauri/src/updater.rs`、`src/agentCompanion.ts`、`src/agentCompanionLabel.ts`、`src/main.ts`、`src/menuMain.ts`、`src/obsMain.ts`、`src/catEngine.ts`、`src/catEngine3d.ts`、`menu.html`、`scripts/test-agent-companion-label.mjs`、`scripts/test-v520-features.mjs`
-- 注：`src-tauri/src/mcp.rs`、`src-tauri/src/obs.rs`、`package-lock.json` 这一版没有被上游碰，已退出重叠名单（5.2.3 反而没有改 `mcp.rs`）
+- 注：`src-tauri/src/obs.rs`、`package-lock.json` 这一版没有被上游碰，已退出重叠名单
+- **2026-12-11 更正**：`src-tauri/src/mcp.rs` 重新回到重叠名单——上游 #275（OpenCode v2.x）重写了 `ensure_opencode_bridge_plugin`（约 254 行），并**把 `src-tauri/gen/schemas/macOS-schema.json` 从版本控制里删掉**（Tauri 构建产物，同轮已跟随 untrack 并进 `.gitignore`）。本轮实际零冲突（`git merge-tree` 先验 + 合并结果都验证过），但「mcp.rs 上游不碰」这句话不再成立
 
 `src-tauri/src/obs.rs` 只多了一个 `has_clients()` 探针（3 行），给第 19 项的合帧用：OBS 关着时合帧模块直接早退，不为此付一次定时器。
 
@@ -179,3 +181,47 @@ node scripts/test-local-bubble-features.mjs
 把 `AgentCompanionController` 真的渲染一遍（`document` 用最小 shim），所以「调用点被删掉」比
 「函数被删掉」更容易先被它发现。Rust 侧的两个新模块各有 `cargo test --lib` 的单测（命中框、
 会话 handle、合帧窗口）。
+
+---
+
+## 六、分区治理与依赖面（源自 `MERGE_PLAYBOOK.md`，2026-12-11 落地）
+
+### 6.1 四区铁律
+
+| 区 | 文件 | 铁律 |
+| --- | --- | --- |
+| **A 独占区** | `src/local/*`、`src-tauri/src/local/*`、`src-tauri/src/orca.rs`、`orca-plugin/*`、`scripts/test-*` | 上游永不碰；新逻辑只准落这里；永不 rebase / cherry-pick 上游 |
+| **B 机械区** | `package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`、`src-tauri/gen/schemas/*.json` | 绝不手合：`.gitattributes` 已标 `merge=ours` 免冲突，合并后再 `git checkout upstream/main -- <file>` 并重打版本号 |
+| **C 调用点区** | 12 个上游热文件（见上表第 20 项标记预算） | 每个文件只留「`LOCAL-FORK:` 标记 + 一行调用」，逻辑本体在 A 区 |
+| **D 分歧区** | `i18n.rs`、`mcp.rs`、`obs.rs`、`README.md` | 必须逐条在取舍表登记 ours / theirs / 手合（`mcp.rs` = 第 4/5/6 项，`i18n.rs` = 第 22 项，`obs.rs` = 第 19 项，`README` = 第 14 项） |
+
+`merge=ours` **需要一个一次性本地配置**（`ours` 不是 git 内置 driver）：
+
+```sh
+git config --local merge.ours.driver true
+```
+
+`scripts/sync-upstream.sh` 每次都会替你设好；没设时首次合并会报 `merge driver "ours" is not defined`。
+
+### 6.2 依赖面清单（我们借用了上游哪些契约）
+
+实测（2026-12-11，`git merge-base upstream/main HEAD` = `090dc0a`）：
+
+| 类别 | 依赖契约 | 断裂症状 | 谁在锁 |
+| --- | --- | --- | --- |
+| TS 符号 | `agentCompanion.ts` → `./local` barrel 的 7 个驱动符号（`bubbleText` / `phaseHintText` / `selectVisiblePills` / `createPhaseTicker` / `localGuardEvent` / `localAfterBubbleShown` / `MAX_PILLS_PER_WORKSPACE`）；`src/local/strings.ts` → `src/i18n.ts` 的 `getActiveLocale` | 编译错（tsc 抓得到），或气泡逻辑整段失效 | `test-compat-surface.mjs` #1–#2 |
+| DOM / CSS | `.agent-bubble` 类、`dataset.jumpKey` / `dataset.jumpFeedback`、`#pet-stage` 坐标系 | **静默失效**：气泡不可点、样式丢、命中框错位 | `test-compat-surface.mjs` #3 |
+| 事件 JSON 字段 | `orca.rs` 读 `state` / `paneKey` / `terminalId` / `outcome` / `mainAgentState` / `ts`；桥的 `KurocatEvent` 必须同名同拼写 | **静默失效**：气泡不更新 | `test-compat-surface.mjs` #4 + `test-orca-bridge-contract.mjs` |
+| Rust 接口 | 本地区只用 `obs::has_clients` / `obs::broadcast_raw`；Orca 桥用 `config::app_data_dir` / `updater::sha256_hex`；菜单文案用 `i18n::resolve_locale_tag` | 编译错（cargo 抓得到） | `test-compat-surface.mjs` #5 |
+| locale 语义 | `i18n.rs` 的 `locale_base` / `is_locale_unset` / `LocaleProbe` / `resolve_locale_tag` | **静默错语言**：`C.UTF-8` 又被当英文 | `test-compat-surface.mjs` #6 |
+
+### 6.3 语义护栏与同步脚本
+
+```sh
+node scripts/test-local-customizations.mjs   # 存在性锁定（标记预算 / barrel / semver / CRLF）
+node scripts/test-compat-surface.mjs         # 语义锁定（上面 6 条，上游改名就红）
+scripts/sync-upstream.sh --check             # 只看漂移与预演结果，不改工作树
+scripts/sync-upstream.sh                     # 按 SOP 走完整合并
+```
+
+`.github/workflows/tests.yml` 用 `node --test scripts/test-*.mjs` 全量跑，新增脚本自动接进 CI，无需改 workflow。

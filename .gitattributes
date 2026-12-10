@@ -1,0 +1,24 @@
+# Merge playbook — mechanical zone (MERGE_PLAYBOOK.md §2 B / §3.3).
+#
+# These files are never hand-merged. `merge=ours` makes git stop raising a conflict on
+# them and keep our side of the tree intact; the merge SOP then re-derives them explicitly
+# (`git checkout upstream/main -- <file>`, then re-stamp the local version number), so a
+# resolution is never remembered by rerere and never reapplied to the wrong version.
+#
+# REQUIRES a one-time local config, because `ours` is not a built-in merge driver:
+#     git config --local merge.ours.driver true
+# `scripts/sync-upstream.sh` sets it for you; without it git errors out on the first merge.
+#
+# NOTE: src-tauri/gen/schemas/macOS-schema.json is no longer tracked at all (upstream #275
+# untracked it; it is a Tauri build artifact, now in .gitignore). It is listed here anyway so
+# that an accidental re-add does not turn into a merge conflict later.
+
+package.json merge=ours
+src-tauri/Cargo.toml merge=ours
+src-tauri/Cargo.lock merge=ours
+src-tauri/tauri.conf.json merge=ours
+src-tauri/gen/schemas/*.json merge=ours
+
+# Deliberately NO `* text=auto`: this repo preserves the CRLF that upstream ships for a few
+# files (guarded by test-local-customizations.mjs "files upstream ships with CRLF"), and a
+# blanket normalization would turn the next merge into a whole-file conflict.
