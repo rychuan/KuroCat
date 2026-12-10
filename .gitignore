@@ -21,3 +21,5 @@ android/app/src/main/assets/web/
 *.keystore
 *.apk
 *.aab
+# Tauri regenerates this on every macOS build; upstream does not track it (upstream #275)
+src-tauri/gen/schemas/macOS-schema.json
