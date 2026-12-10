@@ -328,9 +328,13 @@ test('a two-minute turn shows its age on the pill', () => {
       visible(host)[0].includes('· 2m'),
       `the finished tool line carries the age: ${JSON.stringify(visible(host))}`,
     );
-    // A finished turn is a snapshot, so its age goes away.
+    // A finished turn is a snapshot, so its age goes away. (Upstream 5.2.3 localizes the
+    // built-in status lines at display time, so assert on the age suffix, not the wording.)
     send(controller, 'term_long', 'done', { text: '任务完成！' });
-    assert.match(visible(host)[0], /任务完成！$/, `no age on done: ${visible(host)[0]}`);
+    assert.ok(
+      !/·\s*\d+[smh]$/.test(visible(host)[0]),
+      `no age on done: ${visible(host)[0]}`,
+    );
     controller.dispose();
   } finally {
     Date.now = realNow;

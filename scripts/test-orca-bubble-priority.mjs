@@ -170,7 +170,10 @@ test('one agent owns exactly one bubble across its whole lifecycle', () => {
   send(controller, key, 'working', { text: '写代码中…' });
   send(controller, key, 'done', { text: '任务完成！' });
   assert.equal(visible(host).length, 1, `one bubble per session, got ${JSON.stringify(visible(host))}`);
-  assert.ok(visible(host)[0].includes('任务完成'));
+  // Upstream 5.2.3 localizes the built-in status lines at display time, so pin the finished
+  // state through the pill's tone instead of its wording.
+  const settled = host.children.filter((el) => !el.classList.contains('leaving'));
+  assert.equal(settled[0].dataset.tone, 'done', `the single bubble is the finished turn: ${JSON.stringify(visible(host))}`);
 
   // Two different chats in the same workspace stay separate (distinct labels would merge
   // them into a ×2 group, which is the intended grouping behaviour for identical pills).
@@ -197,10 +200,16 @@ test('a failed turn is red and outranks running work, so it is never invisible',
   send(controller, 'boom', 'error', { text: '任务出错了' });
   const texts = visible(host);
   assert.equal(texts.length, 4, 'MAX_BUBBLES still caps the stack');
-  const red = host.children.find((el) =>
-    el.querySelector('.agent-bubble-text')?.textContent?.includes('任务出错了'),
-  );
+  // The built-in error line is localized at display time (upstream 5.2.3), so find the pill by
+  // its tone and check it is the failed session's, not by matching the wording.
+  const red = host.children
+    .filter((el) => !el.classList.contains('leaving'))
+    .find((el) => el.dataset.tone === 'error');
   assert.ok(red, `the failure is on screen: ${JSON.stringify(texts)}`);
+  assert.ok(
+    red.querySelector('.agent-bubble-text')?.textContent?.includes('boom'),
+    `and it is the failed session's pill: ${JSON.stringify(texts)}`,
+  );
   assert.equal(red.dataset.tone, 'error', 'and it is tinted red, not working-green');
   controller.dispose();
 });
