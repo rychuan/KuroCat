@@ -69,6 +69,9 @@ test('a chat agent in an Orca tab reaches the pet', async () => {
   assert.equal(calls[0].body.paneKey, PANE_KEY)
   assert.equal(calls[0].body.state, 'working')
   assert.equal(calls[0].body.workspace, 'KuroCat › sockeye')
+  // The main agent's own state rides along on the real event, not just on the builder's output:
+  // this is the flat field KuroCat's Rust adapter has to read (see the contract script).
+  assert.equal(calls[0].body.mainAgentState, 'working')
 
   // Orca re-reports the same state about once a second; the pet must not see a flood.
   await worker.emit('agent.status.changed', statusPayload('working', { receivedAt: 1_796_575_659_974 }) as never)

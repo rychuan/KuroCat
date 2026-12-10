@@ -78,10 +78,23 @@ fn orca_state_to_status(state: &str, outcome: Option<&str>) -> Option<&'static s
 /// disagreeing `mainAgent.state` is the only signal Orca sends for "the main agent is waiting on
 /// them". It travels verbatim (not pre-mapped to a KuroCat status) so the frontend's `phaseHint`
 /// stays the single place that decides what the copy says.
+///
+/// Two shapes, nested first, flat as the fallback — exactly how `outcome` is read above. The bridge
+/// plugin forwards this field **flat** (`"mainAgentState": "waiting"`, see `buildStatusEvent` in
+/// `orca-plugin/kurocat-bridge/src/kurocat.ts`), while Orca's own host event and a hand-rolled
+/// `curl` use the nested `mainAgent.state`.
+///
+/// The field name has to stay identical on both sides, and the two sides used to be tested
+/// separately (the plugin asserted the flat name it writes, this adapter asserted the nested shape
+/// it reads), so a rename on one side was invisible: the flat field was dropped here for a whole
+/// release (2026-12-10 audit, P1-1). `tests::the_bridges_own_flat_payload_keeps_the_main_agents_state`
+/// feeds the plugin's real bytes in, and `scripts/test-orca-bridge-contract.mjs` fails if either
+/// side renames it.
 fn orca_main_agent_state(payload: &Value) -> Option<String> {
     payload
         .get("mainAgent")
         .and_then(|m| m.get("state"))
+        .or_else(|| payload.get("mainAgentState"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -300,7 +313,7 @@ pub(crate) mod test_fixtures {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     use super::test_fixtures::chat_payload as orca_chat_payload;
     use super::*;
@@ -353,6 +366,41 @@ mod tests {
         ))
         .expect("payload should dispatch");
         assert_eq!(empty.main_agent_state, None);
+
+        // Nested stays the authority when a payload carries both shapes (Orca's host event plus an
+        // older bridge field), so the fallback can never override the richer one.
+        let both = parse_orca_agent_event(&orca_chat_payload(
+            "working",
+            json!({ "mainAgent": { "state": "blocked" }, "mainAgentState": "waiting" }),
+        ))
+        .expect("payload should dispatch");
+        assert_eq!(both.main_agent_state.as_deref(), Some("blocked"));
+    }
+
+    /// The bytes `buildStatusEvent` in `orca-plugin/kurocat-bridge/src/kurocat.ts` actually puts on
+    /// the wire — captured by running that function (`JSON.stringify`), not written by hand here.
+    ///
+    /// The flat `mainAgentState` at the end is the point: it is the only shape the bridge sends, and
+    /// for a while this adapter only read the nested one (2026-12-10 audit, P1-1).
+    const BRIDGE_STATUS_BYTES: &str = r#"{"adapter":"orca","paneKey":"structured-agent-session-d01966c0-fec6-4b9f-9656-dd08d4724f24:d47a2499-54a3-4027-abb5-5f2e0b1cbf73","surface":"chat","state":"working","ts":1796575658974,"workspace":"sockeye","mainAgentState":"waiting"}"#;
+
+    #[test]
+    fn the_bridges_own_flat_payload_keeps_the_main_agents_state() {
+        let raw: Value =
+            serde_json::from_str(BRIDGE_STATUS_BYTES).expect("the bridge's own bytes should parse");
+        let event = parse_orca_agent_event(&raw).expect("the bridge's own bytes must dispatch");
+        // The whole point: a sub-agent has the floor and the pet must be able to say so.
+        assert_eq!(event.main_agent_state.as_deref(), Some("waiting"));
+        // The rest is the same payload, so the adapter still reads it as the bridge meant it: one
+        // bubble keyed by the pane key, labelled by the workspace, no tool in flight -> chin rest.
+        assert_eq!(event.status.as_deref(), Some("thinking"));
+        assert_eq!(
+            event.session.as_deref(),
+            Some(
+                "structured-agent-session-d01966c0-fec6-4b9f-9656-dd08d4724f24:d47a2499-54a3-4027-abb5-5f2e0b1cbf73"
+            )
+        );
+        assert_eq!(event.source.as_deref(), Some("sockeye"));
     }
 
     #[test]

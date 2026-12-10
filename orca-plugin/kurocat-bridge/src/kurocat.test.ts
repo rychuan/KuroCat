@@ -92,6 +92,11 @@ test('the main agent\'s own state travels beside the pane\'s', () => {
   assert.ok(split)
   assert.equal(split.state, 'working')
   assert.equal(split.mainAgentState, 'waiting')
+  // The name matters as much as the value: this is the flat field KuroCat's adapter reads. Assert
+  // it on the serialized form, which is what actually crosses the loopback, rather than on the
+  // object property the type checker already knows.
+  const wire = JSON.parse(JSON.stringify(split)) as Record<string, unknown>
+  assert.equal(wire.mainAgentState, 'waiting', 'the wire name is exactly mainAgentState')
 
   const busy = buildStatusEvent({ ...chatPayload, mainAgent: { state: 'working', stateStartedAt: 1 } })
   assert.ok(busy)

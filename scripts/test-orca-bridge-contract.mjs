@@ -1,0 +1,124 @@
+/**
+ * Locks the wire contract between the Orca bridge plugin and KuroCat's adapter.
+ *
+ *   node scripts/test-orca-bridge-contract.mjs
+ *
+ * The two ends live in different languages and are tested by different runners: the plugin by
+ * `orca plugin test` inside `orca-plugin/kurocat-bridge`, the adapter by `cargo test` inside
+ * `src-tauri`. Each end's tests asserted only its own half, so a rename on one side was invisible:
+ * the plugin sent a flat `mainAgentState` for a whole release while `orca.rs` only read the nested
+ * `mainAgent` object, and "the main agent is waiting on its sub-agents" silently never arrived
+ * (2026-12-10 audit, P1-1). The Rust test `the_bridges_own_flat_payload_keeps_the_main_agents_state`
+ * feeds the plugin's real bytes in; this file is the text-level guard that turns a rename on either
+ * side red, including the side that does not run in the same test command.
+ *
+ * Every assertion reads a file as text — no build, no network, no Orca. See also
+ * `scripts/test-local-customizations.mjs`, which locks the merge-facing side of this fork.
+ */
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PLUGIN = 'orca-plugin/kurocat-bridge';
+const SENDER = `${PLUGIN}/src/kurocat.ts`;
+const SENDER_TEST = `${PLUGIN}/src/kurocat.test.ts`;
+const WORKER_TEST = `${PLUGIN}/src/worker.test.ts`;
+const ADAPTER = 'src-tauri/src/orca.rs';
+const MANIFEST = `${PLUGIN}/orca-plugin.json`;
+
+const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
+const lost = (what) => `Orca 桥契约漂移：${what}`;
+
+/** The body of one Rust `fn name(...) { ... }` (first match, brace-counted so nested blocks hold). */
+function rustFnBody(source, name) {
+  const start = source.indexOf(`fn ${name}(`);
+  assert.ok(start >= 0, lost(`${ADAPTER} 里找不到 ${name}`));
+  const open = source.indexOf('{', start);
+  let depth = 0;
+  for (let i = open; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    else if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(open, i + 1);
+    }
+  }
+  assert.fail(lost(`${ADAPTER} 里 ${name} 的花括号不平衡`));
+}
+
+/** The field name the plugin writes for the main agent's own state, read off the assignment. */
+function sentFieldName() {
+  const source = read(SENDER);
+  const match = source.match(/event\.([A-Za-z][A-Za-z0-9_]*)\s*=\s*payload\.mainAgent\.state/);
+  assert.ok(
+    match,
+    lost(`${SENDER} 里没有把 payload.mainAgent.state 写到 event 上的那一行（两端字段名的来源）`),
+  );
+  return match[1];
+}
+
+test('the plugin sends the main agent state under one flat name, on the wire', () => {
+  const name = sentFieldName();
+  // Flat, not nested: `buildStatusEvent` assigns a top-level key, and KuroCat reads that key.
+  assert.equal(name, 'mainAgentState', lost(`插件写出的字段名变成了 ${name}`));
+
+  // The name lives in the shared type too, or a `delete`/rename there would be silent.
+  const types = read(SENDER);
+  assert.match(
+    types,
+    /^\s*mainAgentState\??:/m,
+    lost(`${SENDER} 的 KurocatEvent 类型里没有 mainAgentState 字段`),
+  );
+
+  const test = read(SENDER_TEST);
+  assert.ok(
+    test.includes(`wire.${name}`),
+    lost(`${SENDER_TEST} 没有断言序列化后的 ${name}（值对了但线上名字可能已经变了）`),
+  );
+
+  const workerTest = read(WORKER_TEST);
+  assert.ok(
+    workerTest.includes(`body.${name}`),
+    lost(`${WORKER_TEST} 没有断言实际 POST 出去的 ${name}`),
+  );
+});
+
+test('the adapter reads that exact flat name, and still reads the nested object', () => {
+  const name = sentFieldName();
+  const body = rustFnBody(read(ADAPTER), 'orca_main_agent_state');
+
+  assert.ok(
+    body.includes(`payload.get("${name}")`),
+    lost(`${ADAPTER}::orca_main_agent_state 不再读 payload.get("${name}")，插件那一半就白发了`),
+  );
+  assert.ok(
+    body.includes('get("mainAgent")'),
+    lost(`${ADAPTER}::orca_main_agent_state 不再读嵌套的 mainAgent.state（Orca 原生事件的形状）`),
+  );
+
+  // Nested first, flat as the fallback — the same order `outcome` uses, so the richer shape wins.
+  const nested = body.indexOf('get("mainAgent")');
+  const flat = body.indexOf(`get("${name}")`);
+  assert.ok(
+    nested >= 0 && flat > nested,
+    lost(`${ADAPTER}::orca_main_agent_state 的兜底顺序变了：嵌套写法必须优先于扁平写法`),
+  );
+});
+
+test('a Rust test feeds the plugin\'s own flat bytes through the adapter', () => {
+  const name = sentFieldName();
+  const source = read(ADAPTER);
+  assert.match(
+    source,
+    new RegExp(`r#"\\{[^\\n]*"${name}":"[a-z]+"`),
+    lost(`${ADAPTER} 里没有一条喂进扁平 ${name} 的原始字节常量（跨端用例被删了？）`),
+  );
+  assert.match(
+    source,
+    /parse_orca_agent_event\(&raw\)/,
+    lost(`${ADAPTER} 里那条跨端用例不再把字节送进 parse_orca_agent_event`),
+  );
+});

@@ -246,6 +246,13 @@ export function buildStatusEvent(
   if (outcome) event.outcome = outcome
   // A main agent waiting on its sub-agents must be distinguishable from a busy pane, and it is
   // part of the event's identity: the copy changes while the top-level state does not.
+  //
+  // The name `mainAgentState` is a cross-end contract: it goes on the wire flat (this line), and
+  // KuroCat's `orca_main_agent_state` reads that exact top-level name beside the nested
+  // `mainAgent.state` shape Orca's own host event uses. Do not rename it on one side alone — the
+  // two ends were once tested only against themselves (this file's tests asserted the flat name,
+  // the Rust tests asserted the nested shape), so the field was silently dropped for a whole
+  // release. `scripts/test-orca-bridge-contract.mjs` now fails when either end renames it.
   if (payload.mainAgent?.state) event.mainAgentState = payload.mainAgent.state
   return event
 }
