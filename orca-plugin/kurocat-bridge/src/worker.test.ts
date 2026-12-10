@@ -470,3 +470,102 @@ test('before Orca names a focused workspace nothing is dropped', async () => {
   await worker.deactivate()
   restore(calls)
 })
+
+// --- P1-2: the scope filter compares workspace ids, and a missing criterion is not a "no" -------
+
+const FOCUSED_LIST_ID = 'identity:wt2:local:66917128'
+
+/** Orca names which workspace the person is looking at; `workspaceId` may be withheld. */
+const focusedOn = (displayName: string, extra: Record<string, unknown> = {}) => ({
+  context: { workspaceId: FOCUSED_LIST_ID, branch: 'main', displayName, terminals: [], ...extra }
+})
+
+test('a refused workspace.list no longer hides the focused workspace', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, {
+    host: mockHost({
+      capabilities: ['agent:read'],
+      results: { 'workspace.list': hostError('capability_denied', 'workspace:read is not granted') }
+    })
+  })
+  await worker.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+
+  // The label is gone, but the id says this is the focused workspace: the pet must still hear it.
+  // (It used to be dropped, which is the "cat plays dead" failure the audit found.)
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId: 'term_focused' }) as never)
+  assert.equal(calls.length, 1, 'the focused workspace still bubbles without a name')
+  assert.equal(calls[0].body.workspace, undefined, 'the label is what is missing, not the event')
+
+  // Degrading the filter is worth saying, once — not once per event.
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId: 'term_focused_2',
+    receivedAt: 1_796_575_660_000
+  }) as never)
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId: 'term_focused_3',
+    receivedAt: 1_796_575_661_000
+  }) as never)
+  const degraded = worker.logs.filter((line) => line.includes('scope filtering degraded'))
+  assert.equal(degraded.length, 1, `degradation is logged once: ${JSON.stringify(worker.logs)}`)
+
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('an empty workspace.list does not hide the focused workspace either', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, {
+    host: mockHost({ results: { 'workspace.list': { workspaces: [], truncated: false } } })
+  })
+  await worker.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId: 'term_focused' }) as never)
+  assert.equal(calls.length, 1, 'an unnamed list must not silence the pet')
+  assert.ok(
+    worker.logs.some((line) => line.includes('scope filtering falls back to workspace ids')),
+    `the empty list is explained: ${JSON.stringify(worker.logs)}`
+  )
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('a workspace whose display name differs is matched by id', async () => {
+  const calls = fakeKurocat()
+  // Orca's two naming paths disagree here: the list says `KuroCat › sockeye`, the focused context
+  // says `KuroCat 改造人`. Ids still agree, so this is the focused workspace.
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+  await worker.emit('workspace.changed', focusedOn('KuroCat 改造人') as never)
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId: 'term_focused' }) as never)
+  assert.equal(calls.length, 1, 'the id decides, not the spelling of the name')
+  assert.equal(calls[0].body.workspace, 'KuroCat › sockeye', 'the bubble keeps the resolved label')
+
+  // A different workspace with ids on both sides is still background work, name or no name.
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId: 'term_background',
+    workspaceListId: 'identity:wt2:local:elsewhere'
+  }) as never)
+  assert.equal(calls.length, 1, 'another workspace stays quiet')
+
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('an event that neither names nor identifies its workspace bubbles instead of vanishing', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+  await worker.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+  // An older host: no `workspaceListId`, and `workspaceId` null because Orca cannot tie the pane to
+  // a workspace. There is no way to tell which workspace this is, so hiding it would be a guess.
+  await worker.emit('agent.status.changed', {
+    workspaceId: null,
+    paneKey: 'structured-agent-session-abc:def',
+    state: 'working',
+    receivedAt: 1
+  } as never)
+  assert.equal(calls.length, 1, 'an unattributable event is forwarded, not dropped')
+  assert.ok(
+    worker.logs.some((line) => line.includes('scope filter cannot attribute an event')),
+    `the guess is explained: ${JSON.stringify(worker.logs)}`
+  )
+  await worker.deactivate()
+  restore(calls)
+})

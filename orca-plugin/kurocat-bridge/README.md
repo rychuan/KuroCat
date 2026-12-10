@@ -46,6 +46,13 @@ not doing. The bridge therefore scopes bubbles to the workspace Orca reports as 
 | `error` in any workspace | yes |
 | `done` in any workspace (a turn ending where you are not looking is news you would otherwise miss, and it is transient) | yes |
 | focused workspace not reported yet | yes (never hide real work on a guess) |
+| focused workspace named but its name could not be resolved, id still agrees | yes |
+| neither side names the workspace (no id, no label) | yes, with one log line (a missing criterion is not a "no") |
+
+The comparison is by workspace **id** first (`workspaceListId` or `workspaceId`): display names are
+composed for people and drift, and the two ends do not have to spell them the same way. The name is
+only the fallback for a host that reports no id. If `workspace.list` is refused or comes back empty,
+the filter says so once in the plugin log instead of quietly dropping every normal bubble.
 
 Widen it to every workspace — the way a wall display would want — with a runtime request, no
 restart:

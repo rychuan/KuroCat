@@ -48,6 +48,14 @@ export default function activate(orca: OrcaWorkerApi): void {
   let workspaceFetchedAt = 0
   let workspaceRequest: Promise<void> | null = null
 
+  /** Causes already explained once, so a degraded filter costs one log line, not one per event. */
+  const loggedCauses = new Set<string>()
+  const logOnce = (cause: string, message: string): void => {
+    if (loggedCauses.has(cause)) return
+    loggedCauses.add(cause)
+    orca.log(message)
+  }
+
   /** `workspaceListId` -> display name, so a bubble reads "Orca › 小马哥" instead of a UUID. */
   const refreshWorkspaces = (): Promise<void> => {
     if (workspaceRequest) return workspaceRequest
@@ -60,10 +68,25 @@ export default function activate(orca: OrcaWorkerApi): void {
           if (workspace.id && workspace.name) workspaceNames.set(workspace.id, workspace.name)
         }
         workspaceFetchedAt = Date.now()
+        // An empty list is not a reason to go quiet either: without names the scope filter can only
+        // work by id, and an event naming neither has to bubble.
+        if (workspaceNames.size === 0) {
+          logOnce(
+            'workspace.list-empty',
+            'workspace.list named no workspace: scope filtering falls back to workspace ids, and an event naming neither an id nor a workspace always bubbles'
+          )
+        }
       } catch (error) {
         // No workspace:read yet, or Orca is busy: the pet still works, labels fall back to the
         // worktree path.
         orca.log(`workspace.list unavailable: ${error instanceof Error ? error.message : String(error)}`)
+        // The scope filter used to depend on that name, so losing it used to drop every event that
+        // was not `blocked`/`waiting`/`done`. Say once that the filter degraded, and how it behaves
+        // now, instead of failing silently.
+        logOnce(
+          'workspace.list-unavailable',
+          'workspace name/id unavailable: scope filtering degraded — a workspace is matched by id, and an event naming neither an id nor a workspace always bubbles'
+        )
         workspaceFetchedAt = Date.now()
       } finally {
         workspaceRequest = null
@@ -94,10 +117,30 @@ export default function activate(orca: OrcaWorkerApi): void {
     terminalId?: string
     sessionId?: string
     surface: 'chat' | 'terminal'
+    /** `<repoId>::<path>`, what `workspace.readContext` and the agent events call the workspace. */
+    workspaceId?: string
+    /** `identity:wt2:<host>:<ulid>`, what `workspace.list` calls the same workspace. */
     workspaceListId?: string
     workspace?: string
   }
   const tracked = new Map<string, Tracked>()
+
+  /**
+   * The ids one workspace answers to, in either of Orca's two namespaces.
+   *
+   * Orca names a workspace twice: `workspaceId` (`<repoId>::<path>`, carried by
+   * `workspace.changed` and `agent.status.changed`) and `workspaceListId`
+   * (`identity:wt2:<host>:<ulid>`, what `workspace.list` gives it and the only id a status event
+   * carries on host API >= 1.7). They are stable, they are just different namespaces, so every
+   * comparison here accepts either rather than betting on one.
+   */
+  const workspaceIdsOf = (source: {
+    workspaceId?: string | null
+    workspaceListId?: string
+  }): string[] =>
+    [source.workspaceListId?.trim(), source.workspaceId?.trim()].filter(
+      (id): id is string => Boolean(id)
+    )
 
   /**
    * The workspace the person is looking at, and how strictly that narrows the pet.
@@ -106,11 +149,20 @@ export default function activate(orca: OrcaWorkerApi): void {
    * `all`: every workspace bubbles, the way a wall display would want.
    */
   let focusedWorkspace: string | undefined
+  /**
+   * The same workspace by id, which is what the comparison uses first.
+   *
+   * A display name is composed for people — `workspace.list` calls a worktree `KuroCat › sockeye`
+   * while `context.displayName` is free to say something else, and it drifts when a worktree is
+   * renamed — so a name mismatch used to hide the focused workspace's own bubbles with no way to
+   * tell why. Ids do not drift; the name stays only as the fallback for a host that sends none.
+   */
+  let focusedWorkspaceId: string | undefined
   let scope: 'focused' | 'all' = 'focused'
 
   /** Whether one status event deserves a bubble under the current scope. */
   const shouldForward = (
-    payload: { state?: string },
+    payload: { state?: string; workspaceId?: string | null; workspaceListId?: string },
     workspace: string | undefined
   ): boolean => {
     const state = String(payload.state ?? '').toLowerCase()
@@ -128,8 +180,27 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     if (scope === 'all') return true
     // Before Orca has told us what is focused, staying silent would hide real work.
-    if (!focusedWorkspace) return true
-    return Boolean(workspace) && workspace === focusedWorkspace
+    if (!focusedWorkspace && !focusedWorkspaceId) return true
+
+    const eventIds = workspaceIdsOf(payload)
+    // Ids first: a match is the same workspace however its two names are spelled today.
+    if (focusedWorkspaceId && eventIds.includes(focusedWorkspaceId)) return true
+    // Then the display name, which is all an older host (no `workspaceListId`) or a renamed
+    // worktree leaves to compare.
+    if (focusedWorkspace && workspace && workspace === focusedWorkspace) return true
+    // Both sides reported an id and none matched: a definite "elsewhere" (a name match would have
+    // been caught above).
+    if (focusedWorkspaceId && eventIds.length > 0) return false
+    // No id to compare, but both sides did name themselves, differently: the old name comparison,
+    // kept for a host that reports no id at all.
+    if (focusedWorkspace && workspace) return false
+    // 判据缺失 is not 判据为假: one side cannot say which workspace this is (no name resolved, no id
+    // reported), so hiding it would be a guess. Bubble, and say why once.
+    logOnce(
+      'scope-undecidable',
+      'scope filter cannot attribute an event to a workspace (no id and no name on one side): forwarding it rather than hiding real work'
+    )
+    return true
   }
 
   orca.events.on('agent.status.changed', async (payload) => {
@@ -155,6 +226,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       terminalId: payload.terminalId?.trim() || undefined,
       sessionId: payload.sessionId?.trim() || undefined,
       surface: payload.terminalId?.trim() ? 'terminal' : 'chat',
+      // Both of Orca's names for the workspace, so every later comparison has one to work with.
+      workspaceId: payload.workspaceId?.trim() || undefined,
       workspaceListId: payload.workspaceListId?.trim() || undefined,
       workspace
     })
@@ -223,6 +296,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     const context = payload?.context
     if (!context?.workspaceId) return
     focusedWorkspace = context.displayName?.trim() || focusedWorkspace
+    // The scope filter compares ids first, so the focused workspace's id is recorded next to its
+    // name here; without it the filter had nothing but the display string to go on.
+    const focusedIds = workspaceIdsOf(context)
+    if (focusedIds.length > 0) focusedWorkspaceId = focusedIds[0]
     await reconcileWorkspace(context.workspaceId, context.terminals ?? [], context.displayName)
   })
 
