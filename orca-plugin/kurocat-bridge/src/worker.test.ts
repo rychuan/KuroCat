@@ -65,10 +65,14 @@ test('a chat agent in an Orca tab reaches the pet', async () => {
   assert.equal(calls.length, 1)
   assert.equal(calls[0].url, 'http://127.0.0.1:27420/agent/event')
   assert.equal(calls[0].body.adapter, 'orca')
-  assert.equal(calls[0].body.surface, 'chat')
   assert.equal(calls[0].body.paneKey, PANE_KEY)
   assert.equal(calls[0].body.state, 'working')
   assert.equal(calls[0].body.workspace, 'KuroCat › sockeye')
+  // Fields KuroCat's adapter never reads stay inside the plugin (audit P2-7).
+  const wire = calls[0].body as Record<string, unknown>
+  for (const local of ['title', 'agent', 'surface']) {
+    assert.equal(local in wire, false, `${local} is not sent to the pet`)
+  }
   // The main agent's own state rides along on the real event, not just on the builder's output:
   // this is the flat field KuroCat's Rust adapter has to read (see the contract script).
   assert.equal(calls[0].body.mainAgentState, 'working')
@@ -96,9 +100,13 @@ test('a terminal agent and its tool calls reach the pet as one session', async (
     title: 'claude · sockeye'
   }) as never)
   assert.equal(calls.length, 1)
-  assert.equal(calls[0].body.surface, 'terminal')
   assert.equal(calls[0].body.terminalId, terminalId)
-  assert.equal(calls[0].body.title, 'claude · sockeye')
+  // The pane title is still here — for the log line and the dedupe signature — but not on the wire.
+  assert.equal('title' in calls[0].body, false, 'the pane title is not sent to the pet')
+  assert.ok(
+    worker.logs.some((line) => line.includes('claude · sockeye')),
+    `the title still names the pane in the log: ${JSON.stringify(worker.logs)}`
+  )
 
   const decision = await worker.hooks.fire('agent.tool.before', {
     agent: 'claude',
@@ -113,7 +121,8 @@ test('a terminal agent and its tool calls reach the pet as one session', async (
   const toolCall = calls.find((c) => c.body.tool === 'Edit')
   assert.ok(toolCall, 'the tool call was forwarded')
   assert.equal(toolCall.body.state, 'working')
-  assert.equal(toolCall.body.title, 'claude · sockeye', 'tool detail reuses the pane title')
+  assert.equal(toolCall.body.text, 'Edit 中…', 'the tool name is what the pet shows')
+  assert.equal('title' in toolCall.body, false, 'tool detail keeps the title local too')
 
   // After the turn ends, a straggling tool hook must not resurrect the bubble.
   await worker.emit('agent.status.changed', statusPayload('done', {

@@ -266,10 +266,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const key = sessionKeyOf(payload)
     if (!key) return
     const workspace = await workspaceNameFor(payload)
-    const event = buildStatusEvent(payload as OrcaStatusPayload, {
-      workspace,
-      agent: bridge.detailOf(key).agent
-    })
+    const event = buildStatusEvent(payload as OrcaStatusPayload, { workspace })
     if (!event) return
     // One bubble per agent is only half the job: Orca keeps every tab the person ever opened
     // alive, and a coordinator wakes agents in workspaces nobody is looking at, so a stack of

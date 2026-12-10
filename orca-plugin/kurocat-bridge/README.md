@@ -228,18 +228,24 @@ Example body (trimmed):
 ```json
 {
   "adapter": "orca",
+  "state": "working",
   "paneKey": "structured-agent-session-d01966c0-…:d47a2499-…",
   "terminalId": "term_0b040c89-…",
-  "title": "claude · sockeye",
   "workspace": "KuroCat › sockeye",
-  "surface": "terminal",
-  "state": "working",
-  "phase": "working",
   "outcome": "success",
+  "mainAgentState": "waiting",
   "tool": "Edit",
+  "phase": "working",
   "ts": 1796575658974
 }
 ```
+
+That is the whole payload, minus the fields a given event does not carry. `wirePayloadOf` is an
+allow-list of exactly what `src-tauri/src/orca.rs` reads, because a field the pet does not read has
+no business leaving the process: `title` (the pane title), `agent` (which CLI runs in the pane) and
+`surface` (`chat`/`terminal`) are used **inside** the plugin — the log lines and the dedupe
+signature, and `phaseOf` respectively — and are never sent. `scripts/test-orca-bridge-contract.mjs`
+fails if one of them comes back, and the Rust cross-end test asserts the same on the real bytes.
 
 One bubble per agent: a terminal agent is keyed by its `terminalId`, a chat tab by its
 `paneKey`. Orca re-reports an unchanged state roughly once a second, so the bridge only posts

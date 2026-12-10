@@ -231,6 +231,7 @@ export interface OrcaStatusPayload {
 }
 
 export interface OrcaToolPayload {
+  /** Which agent runs in the pane (`claude`, `codex`, …). Read for nothing but logs: not forwarded. */
   agent: string
   terminalId?: string
   workspaceId?: string | null
@@ -239,20 +240,29 @@ export interface OrcaToolPayload {
 }
 
 /**
- * The body POSTed to KuroCat's `/agent/event`.
+ * One event about one agent, as the bridge handles it internally.
  *
  * KuroCat owns the semantics: it turns `state` + `outcome` into the pet's own statuses and
  * decides which key identifies the bubble, so this payload carries Orca's vocabulary
  * (`blocked`, `outcome: "failure"`) rather than a pre-chewed status.
+ *
+ * Not all of it goes on the wire: `title` and `surface` are bookkeeping the bridge needs (the log
+ * lines and the dedupe signature, and `phaseOf` respectively), and `wirePayloadOf` is the one place
+ * that decides what KuroCat actually sees. A field the pet's adapter does not read has no business
+ * leaving the process (2026-12-10 audit, P2-7).
  */
 export interface KurocatEvent {
   adapter: 'orca'
   paneKey?: string
   terminalId?: string
+  /**
+   * Local only. Orca renames a terminal pane to the prompt it is on, so this is the one thing that
+   * changes while the state does not — hence its place in `signatureOf` and in the log line. Not
+   * forwarded: KuroCat's adapter reads no title (its bubble text is composed from `text`/`tool`).
+   */
   title?: string
   workspace?: string
-  agent?: string
-  /** `chat` for an Orca chat tab (pi / hermes), `terminal` for an agent in a terminal pane. */
+  /** `chat` for an Orca chat tab (pi / hermes), `terminal` for an agent in a terminal pane. Local only. */
   surface: 'chat' | 'terminal'
   /**
    * Orca's own states, plus `idle` for a session the bridge watched disappear: Orca dispatches
@@ -275,6 +285,34 @@ export interface KurocatEvent {
   phase?: AgentPhase
   text?: string
   ts: number
+}
+
+/** What one event looks like as bytes on the loopback: only what KuroCat's adapter reads. */
+export type KurocatWireEvent = Omit<KurocatEvent, 'title' | 'surface'>
+
+/**
+ * The event as it goes on the wire.
+ *
+ * An allow-list, not `{...event, title: undefined}`: a new internal field must be added here on
+ * purpose before it can leave the process. `src-tauri/src/orca.rs` reads exactly these: `state`,
+ * `mainAgentState`, `outcome`, `tool`, `text`, `phase`, `paneKey`/`terminalId`, `workspace`, `ts`
+ * (plus `adapter` as the marker). `title`, `agent` and `surface` used to be sent and read by nobody.
+ */
+export function wirePayloadOf(event: KurocatEvent): KurocatWireEvent {
+  // Field order is fixed here so the bytes are stable: a test on either side can pin them.
+  return {
+    adapter: event.adapter,
+    state: event.state,
+    ...(event.paneKey ? { paneKey: event.paneKey } : {}),
+    ...(event.terminalId ? { terminalId: event.terminalId } : {}),
+    ...(event.workspace ? { workspace: event.workspace } : {}),
+    ...(event.outcome ? { outcome: event.outcome } : {}),
+    ...(event.mainAgentState ? { mainAgentState: event.mainAgentState } : {}),
+    ...(event.tool ? { tool: event.tool } : {}),
+    ...(event.phase ? { phase: event.phase } : {}),
+    ...(event.text ? { text: event.text } : {}),
+    ts: event.ts
+  }
 }
 
 /**
@@ -394,7 +432,7 @@ export function expiryTtlMs(payload: { state?: string; ttlMs?: number }): number
 
 export function buildStatusEvent(
   payload: OrcaStatusPayload,
-  extra: { workspace?: string; agent?: string } = {},
+  extra: { workspace?: string } = {},
 ): KurocatEvent | null {
   if (!payload.state) return null
   const key = sessionKeyOf(payload)
@@ -409,8 +447,6 @@ export function buildStatusEvent(
   }
   if (payload.title?.trim()) event.title = payload.title.trim()
   if (extra.workspace?.trim()) event.workspace = extra.workspace.trim()
-  const agent = extra.agent?.trim()
-  if (agent) event.agent = agent
   const outcome = payload.mainAgent?.outcome?.trim()
   if (outcome) event.outcome = outcome
   // A main agent waiting on its sub-agents must be distinguishable from a busy pane, and it is
@@ -449,7 +485,6 @@ export function buildToolEvent(
   }
   if (extra.title?.trim()) event.title = extra.title.trim()
   if (extra.workspace?.trim()) event.workspace = extra.workspace.trim()
-  if (payload.agent?.trim()) event.agent = payload.agent.trim()
   if (kind === 'before') event.text = payload.tool?.trim() ? `${payload.tool.trim()} 中…` : undefined
   return event
 }
@@ -471,8 +506,8 @@ export class KurocatBridge {
   private readonly lastSent = new Map<string, string>()
   /** sessionKey -> last accepted Orca state, so tool hooks know whether work is in flight. */
   private readonly lastState = new Map<string, OrcaAgentState | 'idle'>()
-  /** sessionKey -> title / workspace / agent, so tool events can reuse the status event's. */
-  private readonly remembered = new Map<string, { title?: string; workspace?: string; agent?: string }>()
+  /** sessionKey -> title / workspace, so tool events and log lines can reuse the status event's. */
+  private readonly remembered = new Map<string, { title?: string; workspace?: string }>()
   private readonly lastToolAt = new Map<string, number>()
   /** sessionKey -> callId -> start time of a tool call that is still running (no `after` yet). */
   private readonly inflightTools = new Map<string, Map<string, number>>()
@@ -517,7 +552,7 @@ export class KurocatBridge {
     return state === 'idle' ? undefined : state
   }
 
-  public detailOf(key: string): { title?: string; workspace?: string; agent?: string } {
+  public detailOf(key: string): { title?: string; workspace?: string } {
     return this.remembered.get(key) ?? {}
   }
 
@@ -738,7 +773,6 @@ export class KurocatBridge {
     this.remembered.set(key, {
       title: event.title ?? previous.title,
       workspace: event.workspace ?? previous.workspace,
-      agent: event.agent ?? previous.agent,
     })
     while (this.remembered.size > MAX_TRACKED_SESSIONS) {
       const oldest = this.remembered.keys().next().value as string | undefined
@@ -802,7 +836,7 @@ export class KurocatBridge {
       const response = await this.fetchImpl(this.endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(event),
+        body: JSON.stringify(wirePayloadOf(event)),
         signal: requestSignal(REQUEST_TIMEOUT_MS)
       })
       if (!response.ok) {

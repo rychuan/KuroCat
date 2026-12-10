@@ -21,6 +21,7 @@ import {
   sessionKeyOf,
   surfaceOf,
   toolCallIdOf,
+  wirePayloadOf,
   type KurocatEvent
 } from './kurocat'
 
@@ -138,7 +139,7 @@ test('an identical repeat is not posted twice, and the payload is what KuroCat e
   assert.equal(await bridge.send(event), 'duplicate')
   assert.equal(calls.length, 1)
   assert.equal(calls[0].url, 'http://127.0.0.1:27420/agent/event')
-  assert.deepEqual(calls[0].body, event)
+  assert.deepEqual(calls[0].body, wirePayloadOf(event), 'the wire body is the allow-list, not the object')
 })
 
 test('a status transition is always forwarded', async () => {

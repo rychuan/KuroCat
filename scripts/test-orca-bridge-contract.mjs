@@ -149,3 +149,61 @@ test('the plugin manifest and the plugin source agree on one version', () => {
     lost(`${PLUGIN}/src/worker.ts 没有把 BRIDGE_VERSION 暴露出去（插件日志 / setScope）`),
   );
 });
+
+/** The body of one TS `export function name(...) { ... }`, brace-counted like the Rust helper. */
+function tsFnBody(source, name) {
+  const start = source.indexOf(`export function ${name}(`);
+  assert.ok(start >= 0, lost(`${SENDER} 里找不到 ${name}`));
+  const open = source.indexOf('{', start);
+  let depth = 0;
+  for (let i = open; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    else if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(open, i + 1);
+    }
+  }
+  assert.fail(lost(`${SENDER} 里 ${name} 的花括号不平衡`));
+}
+
+test('only the fields the pet reads go on the wire', () => {
+  const source = read(SENDER);
+  const body = tsFnBody(source, 'wirePayloadOf');
+
+  // The allow-list is the contract: a field the adapter does not read must not be named here, and a
+  // new one must be added deliberately rather than riding along (2026-12-10 audit, P2-7).
+  for (const leaked of ['title', 'agent', 'surface']) {
+    assert.ok(
+      !new RegExp(`\\b${leaked}\\b`).test(body),
+      lost(`${SENDER} 的 wirePayloadOf 又把 ${leaked} 发出去了（orca.rs 不读它）`),
+    );
+  }
+  for (const sent of ['adapter', 'state', 'paneKey', 'terminalId', 'workspace', 'outcome', 'mainAgentState', 'tool', 'phase', 'text', 'ts']) {
+    assert.ok(body.includes(sent), lost(`${SENDER} 的 wirePayloadOf 漏了 ${sent}`));
+  }
+
+  // `send` must serialize that builder, not the event object: otherwise a local field leaks the
+  // moment someone adds one.
+  assert.match(
+    source,
+    /JSON\.stringify\(wirePayloadOf\(event\)\)/,
+    lost(`${SENDER} 的 send 没有用 wirePayloadOf 序列化（本地字段会跟着上线）`),
+  );
+
+  // And both runners assert the absence, so the guard has evidence on both sides.
+  const pluginTest = read(SENDER_TEST);
+  assert.ok(
+    pluginTest.includes('wirePayloadOf(event)'),
+    lost(`${SENDER_TEST} 不再比对线上字节与 allow-list`),
+  );
+  const workerTest = read(WORKER_TEST);
+  assert.ok(
+    workerTest.includes("'title', 'agent', 'surface'"),
+    lost(`${WORKER_TEST} 不再断言 title/agent/surface 不上线`),
+  );
+  const adapter = read(ADAPTER);
+  assert.ok(
+    adapter.includes('raw.get(absent).is_none()'),
+    lost(`${ADAPTER} 的跨端用例不再断言桥上没有 title/agent/surface`),
+  );
+});

@@ -169,12 +169,14 @@ fn orca_source_label(payload: &Value) -> String {
     name.unwrap_or_else(|| "Orca".to_string())
 }
 
-/// Bubble text: the pane title (or the tool being run), then what the agent is doing.
+/// Bubble text: the tool being run, then what the agent is doing.
 fn orca_text(payload: &Value, status: &str) -> String {
-    // One line, and short: an Orca pane title already repeats the workspace name the bubble
-    // shows as its label (`claude · sockeye` under label `sockeye`), so composing
-    // `{title} · {detail}` put the same word on screen twice and pushed the pill past the
-    // window width. The pill now carries only what the agent is doing.
+    // One line, and short: an Orca pane title repeats the workspace name the bubble already shows
+    // as its label (`claude · sockeye` under label `sockeye`), so composing `{title} · {detail}`
+    // put the same word on screen twice and pushed the pill past the window width. The pill now
+    // carries only what the agent is doing — and since 2026-12-10 (audit P2-7) the bridge does not
+    // send `title` at all, so a payload that still carries one is a hand-written `curl` and is
+    // ignored just the same.
     let explicit = payload
         .get("text")
         .and_then(Value::as_str)
@@ -298,7 +300,9 @@ pub(crate) mod test_fixtures {
             "adapter": "orca",
             "paneKey": "structured-agent-session-d01966c0-fec6-4b9f-9656-dd08d4724f24:d47a2499-54a3-4027-abb5-5f2e0b1cbf73",
             "workspace": "sockeye",
-            "agent": "pi",
+            // No `title`, `agent` or `surface`: the bridge stopped sending them (2026-12-10 audit,
+            // P2-7 - this adapter reads none of them) and a fixture that still carried them would
+            // keep the e2e test exercising a shape the plugin no longer produces.
             "state": state,
             "receivedAt": 1796575658974u64
         });
@@ -378,16 +382,28 @@ mod tests {
     }
 
     /// The bytes `buildStatusEvent` in `orca-plugin/kurocat-bridge/src/kurocat.ts` actually puts on
-    /// the wire — captured by running that function (`JSON.stringify`), not written by hand here.
+    /// the wire — captured by running that function (`JSON.stringify(wirePayloadOf(...))`), not
+    /// written by hand here.
     ///
-    /// The flat `mainAgentState` at the end is the point: it is the only shape the bridge sends, and
-    /// for a while this adapter only read the nested one (2026-12-10 audit, P1-1).
-    const BRIDGE_STATUS_BYTES: &str = r#"{"adapter":"orca","paneKey":"structured-agent-session-d01966c0-fec6-4b9f-9656-dd08d4724f24:d47a2499-54a3-4027-abb5-5f2e0b1cbf73","surface":"chat","state":"working","ts":1796575658974,"workspace":"sockeye","mainAgentState":"waiting"}"#;
+    /// Two things are the point. The flat `mainAgentState` near the end is the only shape the bridge
+    /// sends, and for a while this adapter only read the nested one (2026-12-10 audit, P1-1). And
+    /// nothing else is here: no `title`, no `agent`, no `surface` — the plugin now sends only what
+    /// this adapter reads (P2-7), so a field appearing here again means the allow-list in
+    /// `wirePayloadOf` was widened on purpose.
+    const BRIDGE_STATUS_BYTES: &str = r#"{"adapter":"orca","state":"working","paneKey":"structured-agent-session-d01966c0-fec6-4b9f-9656-dd08d4724f24:d47a2499-54a3-4027-abb5-5f2e0b1cbf73","workspace":"sockeye","mainAgentState":"waiting","ts":1796575658974}"#;
 
     #[test]
     fn the_bridges_own_flat_payload_keeps_the_main_agents_state() {
         let raw: Value =
             serde_json::from_str(BRIDGE_STATUS_BYTES).expect("the bridge's own bytes should parse");
+        // The bridge sends only what this adapter reads: if a `title`/`agent`/`surface` ever comes
+        // back, it left the process for no reason (P2-7).
+        for absent in ["title", "agent", "surface"] {
+            assert!(
+                raw.get(absent).is_none(),
+                "the bridge no longer sends `{absent}`: the allow-list in wirePayloadOf is the contract"
+            );
+        }
         let event = parse_orca_agent_event(&raw).expect("the bridge's own bytes must dispatch");
         // The whole point: a sub-agent has the floor and the pet must be able to say so.
         assert_eq!(event.main_agent_state.as_deref(), Some("waiting"));
