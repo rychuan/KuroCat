@@ -1,0 +1,94 @@
+name: Local Fork Tests
+
+# `scripts/test-*.mjs` is this fork's only alarm when an upstream merge eats a local
+# customization ("LOCAL-FORK:" replay checklist, CRLF convention, the Orca bridge contract and its
+# install stamp), and until now it only ran on a developer's machine (2026-12-10 audit, F5).
+#
+# Scope is deliberately narrow: pull requests and pushes to **our** branch, plus manual runs.
+# Upstream `main` is not ours to judge — a red run here must never read as "upstream broke".
+
+on:
+  push:
+    branches:
+      - rychuan/sockeye
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: 锁定测试 / 类型检查 / 安装戳自检
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # The CRLF lock compares line endings against the upstream merge base, which needs the
+          # history of `main` — a depth-1 checkout has neither the commit nor the ref.
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          # Same major as `release.yml`: the lock tests run on the same Node the app ships against.
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check the frontend
+        run: npx tsc --noEmit
+
+      - name: Run every lock test
+        # `--test` matters: without it Node runs the first file and passes the rest to it as `argv`,
+        # so CI would quietly check 1 of 18 lock files — the exact "green because it did not run"
+        # this job exists to end. With `--test` the shell expands the glob and Node runs them all
+        # (136 assertions today) in one aggregate summary.
+        run: node --test scripts/test-*.mjs
+
+      - name: Prove the installed-copy checker catches drift
+        # No app installed on a runner, so this only runs the checker's own three fixtures
+        # (0 = identical, 2 = one character changed, 3 = --strict with no copy).
+        run: node scripts/verify-installed-bridge.mjs --self-test
+
+      - name: Frontend build (the command the release uses)
+        run: npm run build
+
+  rust:
+    name: Rust 单元测试（cargo test --lib）
+    # macOS, because the local modules under test are macOS-only (`media_activity.rs` talks to
+    # CoreAudio; `orca_jump.rs` to `pbcopy`/the bundled CLI).
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        # `tauri.conf.json` points at `../dist`, so the frontend is built before the crate is.
+        run: npm ci
+
+      - name: Build frontend dist/
+        run: npm run build
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: cargo test --lib
+        working-directory: src-tauri
+        run: cargo test --lib

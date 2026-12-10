@@ -436,7 +436,23 @@ test('files upstream ships with CRLF keep them (LF-only rewrites make merges who
   // +6720/-6639 of noise. The assertion compares line endings against the merge base, so it also
   // stops being relevant the day upstream itself moves to LF.
   const git = (args) => execSync(`git ${args}`, { cwd: ROOT, encoding: 'utf8' });
-  const base = git('merge-base HEAD main').trim();
+  // `main` in a working clone, `origin/main` on CI: a fresh checkout has no local branch for it,
+  // and the merge base is the same commit either way. Without one of the two the check would be
+  // silently downgraded to "no upstream to compare", so a missing ref is a failure that names the
+  // fix (the workflow uses `fetch-depth: 0` for exactly this).
+  const base = ['main', 'origin/main']
+    .map((ref) => {
+      try {
+        return git(`merge-base HEAD ${ref}`).trim();
+      } catch {
+        return '';
+      }
+    })
+    .find(Boolean);
+  assert.ok(
+    base,
+    lost('既没有 main 也没有 origin/main，无法确定上游基线（CI 里 checkout 需要 fetch-depth: 0）'),
+  );
   const changed = git(`diff --name-only ${base} HEAD`)
     .split('\n')
     .map((line) => line.trim())
