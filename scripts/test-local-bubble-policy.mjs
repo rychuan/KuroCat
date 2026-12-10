@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   MAX_TIMER_MS,
   OUT_OF_ORDER_TOLERANCE_MS,
+  PINNED_TTL_MS,
   advanceGuardTs,
   bubbleTtlMs,
   createCoalescer,
@@ -39,12 +40,20 @@ test('the guard timestamp never moves backwards', () => {
   assert.equal(advanceGuardTs(1234, 5678), 5678);
 });
 
-test('a state that needs a person is pinned instead of expiring', () => {
+test('a state that needs a person is pinned, and the pin has a real deadline', () => {
   assert.equal(isPinnedStatus('waiting'), true);
   assert.equal(isPinnedStatus('BLOCKED'), true);
   assert.equal(isPinnedStatus('working'), false);
-  assert.equal(bubbleTtlMs('waiting', 180_000), MAX_TIMER_MS);
-  assert.equal(bubbleTtlMs('blocked', 60_000), MAX_TIMER_MS);
+  // Pinned means "silence does not retire it like a status ping", not "nothing ever retires it":
+  // a pill armed for MAX_TIMER_MS sat on screen for ~24.8 days (item 44), so the pin now has a
+  // finite backstop that every re-report refreshes.
+  assert.equal(bubbleTtlMs('waiting', 180_000), PINNED_TTL_MS);
+  assert.equal(bubbleTtlMs('blocked', 60_000), PINNED_TTL_MS);
+  assert.equal(PINNED_TTL_MS, 1_800_000, '30 minutes, the bridge\'s PINNED_SAFETY_TTL_MS');
+  assert.ok(
+    bubbleTtlMs('waiting', 1) < MAX_TIMER_MS,
+    'no lifetime may be the timer ceiling: that is a bubble that never comes down',
+  );
   assert.equal(bubbleTtlMs('working', 60_000), 60_000);
   assert.equal(bubbleTtlMs('done', 6_500), 6_500);
   // The clamp still guards a nonsensical request.

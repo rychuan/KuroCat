@@ -21,6 +21,7 @@ import { createServer } from 'vite';
 
 import {
   MAX_PILLS_PER_WORKSPACE,
+  PINNED_TTL_MS,
   PHASE_CLOCK_MAX_GAP_MS,
   PHASE_CLOCK_MAX_SESSIONS,
   PhaseClock,
@@ -361,6 +362,120 @@ test('the age refresh lives in the policy module, not in the render loop', () =>
     companion,
     /hasRunningStatus\(this\.bubbles\.values\(\)\)/,
     lost('ticker 不再只在有长任务时才刷新'),
+  );
+});
+
+// ---------------------------------------------------------------- 2b. how long a pin stays
+
+/**
+ * A clock the test owns: `window.setTimeout` fires only when the test advances it, and `Date.now`
+ * moves with it. The pin has a deadline measured in tens of minutes, so the only honest way to
+ * test it is to take the clock away from the real one (no test waits 30 minutes).
+ */
+function fakeClock(start = 1_700_000_000_000) {
+  const realNow = Date.now;
+  const realSetTimeout = globalThis.window.setTimeout;
+  const realClearTimeout = globalThis.window.clearTimeout;
+  const timers = new Map();
+  let now = start;
+  let seq = 0;
+  globalThis.window.setTimeout = (fn, ms) => {
+    const id = ++seq;
+    timers.set(id, { at: now + Math.max(0, Number(ms) || 0), fn });
+    return { id, unref() {} };
+  };
+  globalThis.window.clearTimeout = (handle) => {
+    timers.delete(handle?.id ?? handle);
+  };
+  Date.now = () => now;
+  return {
+    advance(ms) {
+      const target = now + ms;
+      for (;;) {
+        let due = null;
+        for (const [id, timer] of timers) {
+          if (timer.at <= target && (!due || timer.at < due.timer.at)) due = { id, timer };
+        }
+        if (!due) break;
+        timers.delete(due.id);
+        now = Math.max(now, due.timer.at);
+        due.timer.fn();
+      }
+      now = target;
+    },
+    pending: () => timers.size,
+    restore() {
+      Date.now = realNow;
+      globalThis.window.setTimeout = realSetTimeout;
+      globalThis.window.clearTimeout = realClearTimeout;
+    },
+  };
+}
+
+test('a pin nobody refreshes comes down on its own', () => {
+  const clock = fakeClock();
+  try {
+    const { host, controller } = makeController();
+    send(controller, 'term_pin', 'waiting', { text: '等你确认操作' });
+    assert.equal(visible(host).length, 1, `the question is on screen: ${JSON.stringify(visible(host))}`);
+
+    // A pill armed for the timer ceiling sat here for ~24.8 days (item 44): the deadline is real
+    // now, and one millisecond before it the pill is still exactly where the person left it.
+    clock.advance(PINNED_TTL_MS - 1);
+    controller.flushBubbleRender();
+    assert.equal(visible(host).length, 1, 'still pinned just before the cap');
+
+    clock.advance(1);
+    controller.flushBubbleRender();
+    assert.deepEqual(visible(host), [], 'at the cap the pin retires itself');
+    assert.equal(controller.getStatus(), 'idle', 'and the pet is idle again');
+    controller.dispose();
+  } finally {
+    clock.restore();
+  }
+});
+
+test('a waiting that is still true keeps the pin past the cap', () => {
+  const clock = fakeClock();
+  try {
+    const { host, controller } = makeController();
+    send(controller, 'term_pin', 'waiting', { text: '等你确认操作' });
+
+    // Orca re-reports the same state while the agent is still parked on the question; every report
+    // is a new deadline, which is what makes a finite cap safe rather than a race against a person.
+    clock.advance(20 * 60_000);
+    send(controller, 'term_pin', 'waiting', { text: '等你确认操作' });
+    clock.advance(20 * 60_000);
+    controller.flushBubbleRender();
+    assert.equal(
+      visible(host).length,
+      1,
+      `a re-reported waiting is still pinned 40 minutes in: ${JSON.stringify(visible(host))}`,
+    );
+
+    // From the *last* report: 30 silent minutes is the cap, not 30 from the first pill.
+    clock.advance(10 * 60_000 - 1);
+    controller.flushBubbleRender();
+    assert.equal(visible(host).length, 1, 'refreshed deadline, still pinned');
+    clock.advance(1);
+    controller.flushBubbleRender();
+    assert.deepEqual(visible(host), [], 'the last report is what the cap is measured from');
+    controller.dispose();
+  } finally {
+    clock.restore();
+  }
+});
+
+test('the cap is the bridge\'s own safety net, not a number of our own', () => {
+  // Two ends, two languages: the pet must not outlive the promise the bridge already made
+  // (`PINNED_SAFETY_TTL_MS`), or a reload that wipes the bridge's memory leaves a pin nobody owns.
+  const bridge = read('orca-plugin/kurocat-bridge/src/kurocat.ts');
+  const declared = bridge.match(/export const PINNED_SAFETY_TTL_MS = ([0-9_]+)/);
+  assert.ok(declared, lost('桥端不再声明 PINNED_SAFETY_TTL_MS'));
+  assert.equal(
+    Number(declared[1].replace(/_/g, '')),
+    PINNED_TTL_MS,
+    lost(`pet 的钉住上限和桥端兜底不一致（pet ${PINNED_TTL_MS}）`),
   );
 });
 

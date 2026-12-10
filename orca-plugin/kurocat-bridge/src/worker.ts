@@ -44,6 +44,17 @@ const SKIP_LOG_INTERVAL_MS = 30_000
 const SKIP_LOG_KEYS_MAX = 64
 
 /**
+ * How often a skipped session may have its pill taken down, per session.
+ *
+ * A skipped event normally costs nothing, but after a worker reload nothing is tracked any more,
+ * and a pin an earlier process made has no other way down: the pet cannot tell a stale pin from a
+ * real one, and its own backstop is `PINNED_TTL_MS` (30 minutes). One clear per session per window
+ * keeps that repair going without turning a background agent's per-second re-report into a
+ * request per second.
+ */
+const SKIP_CLEAR_INTERVAL_MS = 30_000
+
+/**
  * How long `deactivate()` may spend taking bubbles down.
  *
  * Orca waits at most 2 s for a worker's `deactivate()`, so the clearing is best-effort with a
@@ -118,6 +129,26 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     skippedAt.set(cause, now)
     orca.log(`KuroCat skipped ${state} for ${label}`)
+  }
+
+  /**
+   * When each session last had a skipped event take its pill down.
+   *
+   * The map exists so the orphan clear below stays bounded: a background agent re-reports about
+   * once a second, and one request per report would be the storm the scope filter exists to avoid
+   * (`deactivate()` is not the only thing this worker owes the host). Keys are agent-supplied
+   * session keys, so the map needs the same cap `skippedAt` has.
+   */
+  const skippedClearedAt = new Map<string, number>()
+  const claimSkippedClear = (key: string): boolean => {
+    const now = Date.now()
+    if (now - (skippedClearedAt.get(key) ?? 0) < SKIP_CLEAR_INTERVAL_MS) return false
+    if (skippedClearedAt.size >= SKIP_LOG_KEYS_MAX) {
+      const oldest = skippedClearedAt.keys().next().value
+      if (oldest !== undefined) skippedClearedAt.delete(oldest)
+    }
+    skippedClearedAt.set(key, now)
+    return true
   }
 
   /** `workspaceListId` -> display name, so a bubble reads "Orca › 小马哥" instead of a UUID. */
@@ -197,6 +228,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     workspace?: string
   }
   const tracked = new Map<string, Tracked>()
+
+  /**
+   * A tracked-shaped description of a session that came from the event, not from `tracked`.
+   *
+   * Taking a pill down only needs the same identity the pet already has on screen — pane key,
+   * terminal id, workspace label — and after a reload the event is the only place those are left.
+   */
+  const clearedFromEvent = (
+    payload: { paneKey: string; terminalId?: string },
+    workspace: string | undefined
+  ): Tracked => ({
+    paneKey: payload.paneKey,
+    terminalId: payload.terminalId?.trim() || undefined,
+    surface: payload.terminalId?.trim() ? 'terminal' : 'chat',
+    workspace
+  })
 
   /**
    * The ids one workspace answers to, in either of Orca's two namespaces.
@@ -298,10 +345,20 @@ export default function activate(orca: OrcaWorkerApi): void {
       // bridge's 30 minute safety net (2026-12-10 audit, P2-3). This is the same `idle` clear a
       // closed pane gets — the pill is simply not news any more, and a later `blocked`/`done` from
       // that workspace re-tracks and re-bubbles it.
+      //
+      // The clear cannot be gated on `tracked`, though: that map only knows what *this* process
+      // put up, and a reload wipes it, so the P2-3 downgrade was unreachable in exactly the case
+      // that produces a day-long pill — a pin made by a worker that is gone, with every later
+      // `working` for it landing here with nothing tracked (2026-12-10, item 44). A skipped event
+      // is still a statement that the pill is not news, and an `idle` clear for a session the pet
+      // is not showing removes nothing, so the clear goes out either way. What stays bounded is
+      // the cost: one per session per `SKIP_CLEAR_INTERVAL_MS`, not one per re-report.
       const info = tracked.get(key)
-      if (info && isPinnedState(bridge.stateOf(key))) {
-        await clearSession(key, info)
-      } else if (!info) {
+      const pinned = Boolean(info) && isPinnedState(bridge.stateOf(key))
+      if (pinned || claimSkippedClear(key)) {
+        await clearSession(key, info ?? clearedFromEvent(payload, workspace))
+      }
+      if (!info) {
         // Nothing on screen for this key, so Orca's tool hooks for it (which are booked before the
         // scope decision) must not accumulate (P2-5).
         bridge.forgetSession(key)
@@ -309,6 +366,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       logSkip(String(payload.state ?? ''), workspace)
       return
     }
+    // Back on screen, so the next skip for this session may clear straight away again.
+    skippedClearedAt.delete(key)
     tracked.set(key, {
       paneKey: payload.paneKey,
       terminalId: payload.terminalId?.trim() || undefined,

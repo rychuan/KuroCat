@@ -38,7 +38,8 @@ export function advanceGuardTs(lastTs: number, evTs: number): number {
 /**
  * States a person has to act on. They stay on screen until something replaces them instead of
  * expiring like a status ping, because a permission prompt nobody saw is the one bubble that
- * actually mattered.
+ * actually mattered — and the backstop that eventually retires one nobody refreshed is
+ * `PINNED_TTL_MS` below.
  */
 export const PINNED_STATUSES = ['waiting', 'blocked'] as const
 
@@ -48,13 +49,33 @@ export function isPinnedStatus(status: string | undefined | null): boolean {
 }
 
 /**
- * Lifetime for a bubble. A pinned state gets `Number.POSITIVE_INFINITY` (rounded to the largest
- * delay a timer accepts) so the caller can arm one timer and forget about it.
+ * How long a pinned bubble survives one silent stretch. Every re-report of the same state re-arms
+ * it, so a question that is still on screen in Orca keeps the pill; what this bounds is the case
+ * where the events simply stop.
+ *
+ * It is deliberately the same number as the bridge's `PINNED_SAFETY_TTL_MS`
+ * (`orca-plugin/kurocat-bridge/src/kurocat.ts`): that is the promise already written down on the
+ * producer's side, and the pet must not outlive it. Two independent facts make this the right
+ * value rather than something shorter. First, every un-pin path we have depends on memory that a
+ * worker reload wipes — the bridge's `tracked`/`lastState`, its armed `scheduleExpiry` timer, and
+ * `deactivate()`'s targeted clears — so a pin one process made and another process inherited has
+ * no owner at all; only this timer can retire it. Second, the pet cannot tell a stale pin from a
+ * permission prompt still waiting for a person: expiring too eagerly throws away "等你确认操作",
+ * which is the one bubble that actually mattered. 30 minutes is a lost signal nobody relies on and
+ * a stale pill nobody has to live with (`item 44`, 2026-12-10).
+ */
+export const PINNED_TTL_MS = 1_800_000
+
+/**
+ * Largest delay `setTimeout` accepts. No bubble lifetime may ever be this: a timer armed for it is
+ * a bubble that never comes down (a pinned pill used to sit here for ~24.8 days), which is exactly
+ * the bug `PINNED_TTL_MS` fixes — the value stays as the ceiling a lifetime must stay strictly
+ * under, and `scripts/test-local-bubble-policy.mjs` locks that.
  */
 export const MAX_TIMER_MS = 2_147_483_647
 
 export function bubbleTtlMs(status: string | undefined | null, requested: number): number {
-  if (isPinnedStatus(status)) return MAX_TIMER_MS
+  if (isPinnedStatus(status)) return PINNED_TTL_MS
   return Math.max(600, Math.min(300_000, requested))
 }
 

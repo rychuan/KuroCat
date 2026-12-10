@@ -54,6 +54,7 @@ different file sets cannot hash the same) — and moves when any byte of any shi
 stamp is written under the same "identical bytes are not rewritten" rule as the rest of the folder,
 because Orca watches it and a needless write is a needless reload.
 
+
 Two scripts turn that into something a person (or CI) can run:
 
 ```sh
@@ -136,11 +137,12 @@ the filter says so once in the plugin log instead of quietly dropping every norm
 A skipped event is logged at most once per 30 s per (state, workspace): background agents re-report
 about once a second, and one line per event was 40+ lines in two minutes on a single agent.
 
-Skipping an event does not leave a stale question on screen. If the session already has a **pinned**
-bubble (`blocked`/`waiting`, which the pet never expires) and it now reports `working` from a
-workspace that would not bubble, the bridge posts the same `idle` clear a closed pane gets, so
-"等你确认操作" goes away when the question is answered rather than when the 30 min safety net runs
-out. Nothing is posted for a session that was never on screen.
+Skipping an event does not leave a stale question on screen. A skipped event still says the pill
+is not news any more, so the bridge posts the same `idle` clear a closed pane gets: "等你确认操作"
+goes away when the question is answered instead of when the safety net runs out. That clear cannot be
+gated on the bridge tracking the session — a reload wipes what this process knows — so it also goes
+out for a session this worker never saw, at most once per session per 30 s (background agents
+re-report about once a second). A clear for a pill the pet is not showing is a no-op.
 
 Widen it to every workspace — the way a wall display would want — with a runtime request, no
 restart:
@@ -183,13 +185,16 @@ The bubble's lifetime is decided in three places, and which one you are looking 
 
 | Where | Rule | Effective lifetime |
 | --- | --- | --- |
-| the pet (`bubblePolicy.isPinnedStatus`) | `waiting`/`blocked` are **pinned** (`MAX_TIMER_MS`) | **no timeout** — a permission prompt nobody saw is the one bubble that mattered |
+| the pet (`bubblePolicy.isPinnedStatus`) | `waiting`/`blocked` are **pinned** (`PINNED_TTL_MS`, 30 min, refreshed by every re-report) | 30 min of silence — a permission prompt nobody saw is the one bubble that mattered, but a pill nobody refreshes must not sit there for days |
 | KuroCat's `orca_ttl_ms` (`src-tauri/src/orca.rs`) | what the pet arms for everything else: `working`/`thinking` 60s, `waiting` 180s (dead code, the pin wins), `done` 6.5s, `error` 8.5s | 60s for `working` |
 | the bridge (`src/kurocat.ts`) | its own deadline, so a throttled `WKWebView` cannot leave an orphan: `working` 60s (matches the pet), `blocked`/`waiting` **30 min** (`PINNED_SAFETY_TTL_MS`), `done` 6.5s, `error` 8.5s, `idle` 1s | a safety net only |
 
-The 30 minutes is not a copy of any pet value: the pet never expires a pinned state, so this exists
-for the one case the pet cannot see — an agent that died without Orca ever reporting it. It must stay
-much longer than the pet's 180s so that walking away for a coffee still finds the question on screen.
+The 30 minutes is the same number the pet uses (`PINNED_TTL_MS`), on purpose: the two ends make
+one promise, and `scripts/test-local-bubble-features.mjs` fails if either side moves. The pet's
+value is the one that has to exist, because every path the bridge has to take an old pin down
+depends on memory a reload wipes; the bridge's is the one that fires while it is alive. Both have
+to stay far longer than a `working` pill so that walking away for a coffee still finds the question
+on screen.
 
 ### A long tool keeps its bubble
 
@@ -372,7 +377,7 @@ Constants (`src/kurocat.ts`):
 | `CHAT_TYPING_GRACE_MS` | `3000` | Time for the prompt to be accepted and the first tokens to arrive; a chat that is still silent after it is producing output. |
 | `WORKING_TTL_MS` | `60000` | The bridge's own `working` deadline; matches the pet's `orca_ttl_ms`. |
 | `RENEW_INTERVAL_MS` | `30000` | Half of it: how often an unchanged `working` state is repeated so the pet's TTL never lapses mid-tool. |
-| `PINNED_SAFETY_TTL_MS` | `1800000` | 30 min safety net for a pinned (`waiting`/`blocked`) bubble whose agent died silently. Not the pet's 180s: the pet never expires a pinned bubble. |
+| `PINNED_SAFETY_TTL_MS` | `1800000` | 30 min safety net for a pinned (`waiting`/`blocked`) bubble whose agent died silently. Deliberately equal to the pet's `PINNED_TTL_MS`: the two ends make one promise (see "Three lifetimes, three jobs"). |
 | `DONE_TTL_MS` / `ERROR_TTL_MS` / `IDLE_TTL_MS` | `6500` / `8500` / `1000` | The remaining `orca_ttl_ms` values, so the two ends do not disagree. |
 | `TOOL_INFLIGHT_MAX_MS` | `600000` | A lost `agent.tool.after` (crashed pane, Orca restart) must not pin a bubble to `working` forever. 10 min is far beyond any sane tool call. |
 | `MAX_INFLIGHT_TOOLS` | `8` | Parallel tool calls are normal; more unanswered calls than this means `after` is not coming. |

@@ -28,6 +28,18 @@ function restore(calls: Call[]): void {
   ;(calls as Call[] & { restore?: () => void }).restore?.()
 }
 
+/**
+ * Only the calls that put something on the pet.
+ *
+ * A skipped event also clears — an `idle` with no text is the pet dropping that session's pill, not
+ * news — so a test about "what the person sees" counts bubbles, and a test about traffic counts
+ * every call. Keeping the two vocabularies apart is what stops either kind of assertion from having
+ * to lie.
+ */
+function bubbles(calls: Call[]): Call[] {
+  return calls.filter((call) => call.body.state !== 'idle')
+}
+
 const statusPayload = (
   state: 'working' | 'blocked' | 'waiting' | 'done',
   extra: Record<string, unknown> = {}
@@ -387,25 +399,30 @@ test('only the focused workspace earns an ordinary bubble', async () => {
     }
   } as never)
 
-  // A coordinator waking an agent in another workspace must not put a pill on the pet.
+  // A coordinator waking an agent in another workspace must not put a pill on the pet. It may cost
+  // one `idle` clear: a reload wipes what the bridge tracked, so a pin an earlier worker left has no
+  // other way down (item 44), and a clear for a session the pet is not showing removes nothing.
   await worker.emit('agent.status.changed', statusPayload('working', {
     terminalId: 'term_background',
     workspaceListId: 'identity:wt2:local:elsewhere'
   }) as never)
-  assert.equal(calls.length, 0, 'background work stays off the pet')
+  assert.equal(bubbles(calls).length, 0, 'background work stays off the pet')
+  assert.equal(calls.length, 1, 'one idempotent clear, and nothing per re-report')
+  assert.equal(calls[0].body.state, 'idle')
+  assert.equal(calls[0].body.terminalId, 'term_background', 'the clear names the session')
 
   // The focused workspace's own work does bubble.
   await worker.emit('agent.status.changed', statusPayload('working', { terminalId: 'term_focused' }) as never)
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].body.terminalId, 'term_focused')
+  assert.equal(bubbles(calls).length, 1)
+  assert.equal(bubbles(calls)[0].body.terminalId, 'term_focused')
 
   // A blocked agent needs a person, so it bubbles from any workspace.
   await worker.emit('agent.status.changed', statusPayload('blocked', {
     terminalId: 'term_background',
     workspaceListId: 'identity:wt2:local:elsewhere'
   }) as never)
-  assert.equal(calls.length, 2)
-  assert.equal(calls[1].body.state, 'blocked')
+  assert.equal(bubbles(calls).length, 2)
+  assert.equal(bubbles(calls)[1].body.state, 'blocked')
 
   // `setScope all` widens it back to every workspace.
   const widened = (await worker.request('setScope' as never, { mode: 'all' } as never)) as { ok: boolean }
@@ -414,7 +431,7 @@ test('only the focused workspace earns an ordinary bubble', async () => {
     terminalId: 'term_background',
     workspaceListId: 'identity:wt2:local:elsewhere'
   }) as never)
-  assert.equal(calls.length, 3, 'scope all forwards background work')
+  assert.equal(bubbles(calls).length, 3, 'scope all forwards background work')
 
   await worker.deactivate()
   restore(calls)
@@ -454,15 +471,15 @@ test('a turn that ends in another workspace still reports', async () => {
     terminalId: 'term_bg_done',
     workspaceListId: 'identity:wt2:local:elsewhere'
   }) as never)
-  assert.equal(calls.length, 0, 'background work stays quiet')
+  assert.equal(bubbles(calls).length, 0, 'background work stays quiet')
 
   // The turn ending there is news the person would otherwise miss, and it is transient.
   await worker.emit('agent.status.changed', statusPayload('done', {
     terminalId: 'term_bg_done',
     workspaceListId: 'identity:wt2:local:elsewhere'
   }) as never)
-  assert.equal(calls.length, 1, 'a finish elsewhere still reports')
-  assert.equal(calls[0].body.state, 'done')
+  assert.equal(bubbles(calls).length, 1, 'a finish elsewhere still reports')
+  assert.equal(bubbles(calls)[0].body.state, 'done')
 
   await worker.deactivate()
   restore(calls)
@@ -544,15 +561,16 @@ test('a workspace whose display name differs is matched by id', async () => {
   const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
   await worker.emit('workspace.changed', focusedOn('KuroCat 改造人') as never)
   await worker.emit('agent.status.changed', statusPayload('working', { terminalId: 'term_focused' }) as never)
-  assert.equal(calls.length, 1, 'the id decides, not the spelling of the name')
-  assert.equal(calls[0].body.workspace, 'KuroCat › sockeye', 'the bubble keeps the resolved label')
+  assert.equal(bubbles(calls).length, 1, 'the id decides, not the spelling of the name')
+  assert.equal(bubbles(calls)[0].body.workspace, 'KuroCat › sockeye', 'the bubble keeps the resolved label')
 
   // A different workspace with ids on both sides is still background work, name or no name.
   await worker.emit('agent.status.changed', statusPayload('working', {
     terminalId: 'term_background',
     workspaceListId: 'identity:wt2:local:elsewhere'
   }) as never)
-  assert.equal(calls.length, 1, 'another workspace stays quiet')
+  assert.equal(bubbles(calls).length, 1, 'another workspace stays quiet')
+  assert.equal(calls.length, 2, 'and costs at most one clear')
 
   await worker.deactivate()
   restore(calls)
@@ -834,15 +852,67 @@ test('a background agent that resumes working takes its pinned question down', a
   assert.equal(calls[1].body.terminalId, 'term_background', 'the same session, so the same pill')
   assert.equal(calls[1].body.text, undefined, 'no text: the pet drops that bubble')
 
-  // A background agent that was never pinned keeps costing nothing.
+  // A background agent that was never pinned costs one idempotent clear and then nothing: the
+  // clear is what takes a pin down when the worker that made it is gone, so it is spent once per
+  // session, not once per re-report.
   await worker.emit('agent.status.changed', statusPayload('working', {
     terminalId: 'term_quiet_background',
     workspaceListId: 'identity:wt2:local:elsewhere'
   }) as never)
-  assert.equal(calls.length, 2, 'ordinary background work still stays off the pet')
+  assert.equal(bubbles(calls).length, 1, 'ordinary background work still stays off the pet')
+  assert.equal(calls.length, 3, 'its pin, if any, comes down and then it is quiet')
+  assert.equal(calls[2].body.state, 'idle')
+  assert.equal(calls[2].body.terminalId, 'term_quiet_background')
 
   await worker.deactivate()
   restore(calls)
+})
+
+test('a pin left by a worker that is gone is taken down by the next skip', async () => {
+  // The incident (item 44): the pill said "sockeye 等你确认操作" for hours while Orca had nothing to
+  // confirm, and the log for that stretch held only `KuroCat skipped working for sockeye`. A reload
+  // a pin had no owner at all. A reload wipes `tracked`/`lastState`, so the downgrade could only
+  // ever fire inside the one process that raised the pin — and that process was gone before the
+  // agent resumed.
+  const calls = fakeKurocat()
+  const before = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+  await before.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+  // `blocked`/`waiting` bubble from any workspace, so the pin goes up while the person is elsewhere.
+  await before.emit('agent.status.changed', statusPayload('blocked', {
+    terminalId: 'term_left_behind',
+    workspaceListId: 'identity:wt2:local:elsewhere'
+  }) as never)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].body.state, 'blocked')
+  // The worker is replaced without a teardown (a crash, a kill, a dev reload), which is the case
+  // `deactivate()` cannot cover: no clear was ever sent for that pill.
+  restore(calls)
+
+  const after = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+  await worker.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+
+  // The agent resumed, still in the other workspace: by scope this is not news, but the pinned
+  // question the previous worker left on screen has to come down, tracked or not.
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId: 'term_left_behind',
+    workspaceListId: 'identity:wt2:local:elsewhere'
+  }) as never)
+  assert.equal(after.length, 1, 'one clear for a session this process never tracked')
+  assert.equal(after[0].body.state, 'idle', 'the orphaned pin is taken down')
+  assert.equal(after[0].body.terminalId, 'term_left_behind', 'it names the same session, so the same pill')
+  assert.equal(after[0].body.text, undefined, 'no text: the pet drops that bubble')
+
+  // And it does not repeat once per re-report.
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId: 'term_left_behind',
+    workspaceListId: 'identity:wt2:local:elsewhere',
+    receivedAt: 1_796_575_659_974
+  }) as never)
+  assert.equal(after.length, 1, 'the repair is spent once, not once a second')
+
+  await worker.deactivate()
+  restore(after)
 })
 
 /** Two named workspaces, so a skipped message can name the one it is about. */
@@ -881,7 +951,10 @@ test('skipped events do not flood the log', async () => {
   }
   const skipped = worker.logs.filter((line) => line.includes('KuroCat skipped'))
   assert.equal(skipped.length, 1, `ten identical skips, one line: ${JSON.stringify(worker.logs)}`)
-  assert.equal(calls.length, 0)
+  // Ten reports in the same instant cost one clear, not ten: the throttle is per session, and it is
+  // the same reason the log line is throttled — a background agent re-reports about once a second.
+  assert.equal(calls.length, 1, 'ten skips, one clear')
+  assert.equal(calls[0].body.state, 'idle')
 
   // A different workspace is its own message, so the log still explains a mixed picture.
   await worker.emit('agent.status.changed', statusPayload('working', {
@@ -890,6 +963,7 @@ test('skipped events do not flood the log', async () => {
   }) as never)
   const distinct = worker.logs.filter((line) => line.includes('KuroCat skipped'))
   assert.equal(distinct.length, 2, `another workspace is named too: ${JSON.stringify(worker.logs)}`)
+  assert.equal(calls.length, 2, 'a second session is its own clear, and still nothing more')
 
   await worker.deactivate()
   restore(calls)
@@ -918,7 +992,8 @@ test('a skipped session leaves no tool state behind', async () => {
     terminalId,
     workspaceListId: 'identity:wt2:local:elsewhere'
   }) as never)
-  assert.equal(calls.length, 0, 'nothing was shown')
+  assert.equal(bubbles(calls).length, 0, 'nothing was shown')
+  assert.equal(calls.length, 1, 'only the idempotent clear went out')
 
   // Proof the residue is gone: widen the scope so the session bubbles, and its phase must be the
   // wide one (no tool in flight) rather than "still executing" from a hook nobody cleaned up.
@@ -928,8 +1003,8 @@ test('a skipped session leaves no tool state behind', async () => {
     workspaceListId: 'identity:wt2:local:elsewhere',
     receivedAt: 1_796_575_700_000
   }) as never)
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].body.phase, 'thinking', 'no residue: the tool calls were forgotten')
+  assert.equal(bubbles(calls).length, 1)
+  assert.equal(bubbles(calls)[0].body.phase, 'thinking', 'no residue: the tool calls were forgotten')
 
   await worker.deactivate()
   restore(calls)
