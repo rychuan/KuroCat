@@ -29,6 +29,9 @@ import test from 'node:test';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+// The payload set and the tree hash are defined once, for every script that needs them. The lock
+// below is checked with the same function the verifier hashes an installed folder with.
+import { LOCK_NAME, currentIdentity, lockPath, parseFields } from './orca-bridge-payload.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PLUGIN = 'orca-plugin/kurocat-bridge';
@@ -297,6 +300,84 @@ test('the app refreshes the installed copy on every start, not only when a butto
     block,
     /eprintln!\("\[kurocat\][^"\n]*"\)/,
     lost(`启动路径里写盘失败没有只记一行日志 — 红了说明：失败要么静默，要么比日志更响`),
+  );
+});
+
+test('the version lock binds the plugin version to the plugin bytes (item 46)', () => {
+  // What went wrong: the bridge's content changed twice under the same "0.2.3", so the version —
+  // the one thing `orca plugin logs` and the install stamp use to say *which copy is running* —
+  // stopped distinguishing anything. The stamp can only report that after an install; this file is
+  // the repo-side lock, so the mistake is red in CI with no app installed.
+  const lockFile = lockPath();
+  assert.ok(
+    existsSync(lockFile),
+    lost(
+      `${PLUGIN}/${LOCK_NAME} 不存在 — 用 \`node scripts/orca-bridge-stamp.mjs --write-lock\` 生成；` +
+        '没有它，插件内容改了而版本号没改这件事在仓库里没有任何人看得见',
+    ),
+  );
+  const lock = parseFields(readFileSync(lockFile, 'utf8'));
+  assert.ok(
+    !lock.error,
+    lost(`${PLUGIN}/${LOCK_NAME}: ${lock.error} — 锁必须同时写明 version 与 sha256，缺一个就锁不住任何东西`),
+  );
+
+  const identity = currentIdentity();
+  assert.equal(
+    lock.version,
+    identity.version,
+    lost(
+      `${PLUGIN}/${LOCK_NAME} 说 version=${lock.version}，清单是 ${identity.version} — ` +
+        '红了说明：升了版没更新锁（或者改了清单没改成同一版），装出来的是哪一版又变成猜的',
+    ),
+  );
+  assert.equal(
+    lock.sha256,
+    identity.sha256,
+    lost(
+      `${PLUGIN}/${LOCK_NAME} 的 sha256=${lock.sha256}，当前 payload 是 ${identity.sha256} — ` +
+        '红了说明：插件内容变了但版本号没动（改内容必须升版），或者升了版还没 --write-lock。' +
+        '锁的哈希与安装戳是同一套（清单在前、随后 src/*.ts 按文件名、文件间一个 NUL 字节），' +
+        '所以这里与 verify-installed-bridge.mjs 不可能各说一套',
+    ),
+  );
+
+  // The lock is repo bookkeeping, never a runtime file: shipping it would put an install-time
+  // artefact in the folder Orca loads, and the stamp's file set would stop matching the docs.
+  assert.ok(
+    !runtimeFiles().includes(LOCK_NAME),
+    lost(`${LOCK_NAME} 出现在运行期文件集合里 — 红了说明：它被当成插件源码发货了，Orca 会把它当模块`),
+  );
+  assert.ok(
+    !body.includes(LOCK_NAME),
+    lost(
+      `ensure_orca_bridge_plugin 里出现了 ${LOCK_NAME} — 红了说明：锁被嵌进二进制/写进安装目录，` +
+        '它的 sha256 下次改内容就变，会把「安装戳与仓库一致」变成恒假',
+    ),
+  );
+
+  // One recipe, three readers. A second inline copy of the NUL-joined tree hash would drift silently:
+  // it would report "everything is red" (or worse, agree on two different trees) and nobody would
+  // know which of the copies is the truth.
+  const recipe = read('scripts/orca-bridge-payload.mjs');
+  assert.ok(
+    recipe.includes('Buffer.from([0])'),
+    lost('scripts/orca-bridge-payload.mjs 里没有 NUL 分隔 — 红了说明：唯一的哈希配方被改了，安装戳与锁会一起假红'),
+  );
+  for (const script of [VERIFIER, 'scripts/orca-bridge-stamp.mjs']) {
+    const text = read(script);
+    assert.ok(
+      text.includes("from './orca-bridge-payload.mjs'"),
+      lost(`${script} 没有 import ./orca-bridge-payload.mjs — 红了说明：它自己又写了一份文件集/哈希配方`),
+    );
+    assert.ok(
+      !text.includes('Buffer.from([0])'),
+      lost(`${script} 里出现了自己的 NUL 拼接 — 红了说明：哈希配方有了第二份实现，两份漂移时没人能判断谁对`),
+    );
+  }
+  assert.ok(
+    existsSync(path.join(ROOT, 'scripts/orca-bridge-stamp.mjs')),
+    lost('scripts/orca-bridge-stamp.mjs 不见了 — 红了说明：锁只能手写，而手写正是它要防的事'),
   );
 });
 

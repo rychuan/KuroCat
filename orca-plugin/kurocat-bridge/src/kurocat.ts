@@ -15,7 +15,7 @@
  * logged at activate and returned by `setScope`, which is how a person confirms which copy Orca is
  * actually running: `orca plugin logs local.kurocat-bridge` / `orca plugin dev request . setScope`.
  */
-export const BRIDGE_VERSION = '0.2.3'
+export const BRIDGE_VERSION = '0.2.4'
 
 /** Where KuroCat listens unless something overrides it. */
 export const DEFAULT_PORT = 27420

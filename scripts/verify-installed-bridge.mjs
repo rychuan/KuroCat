@@ -37,10 +37,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+// The payload set and the tree hash come from one place, so this checker and the repo-side lock
+// (`test-orca-bridge-install.mjs`, `orca-bridge-stamp.mjs`) can never be two recipes that drift.
+import {
+  LOCK_NAME,
+  PLUGIN,
+  ROOT,
+  parseFields,
+  payloadsOf,
+  runtimeNames,
+  treeHash,
+} from './orca-bridge-payload.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
-const ROOT = path.resolve(path.dirname(SELF), '..');
-const PLUGIN = 'orca-plugin/kurocat-bridge';
 const STAMP_NAME = '.install-stamp';
 const VERSION_PREFIX = 'version=';
 const SHA_PREFIX = 'sha256=';
@@ -62,45 +71,13 @@ const EXIT_MATCH = 0;
 const EXIT_DRIFT = 2;
 const EXIT_ABSENT_STRICT = 3;
 
-/** The runtime file set of one plugin folder: manifest first, then `src/*.ts` (tests excluded). */
-function runtimeNames(dir) {
-  const names = ['orca-plugin.json'];
-  const srcDir = path.join(dir, 'src');
-  if (!fs.existsSync(srcDir)) return names;
-  for (const entry of fs.readdirSync(srcDir).filter((n) => n.endsWith('.ts') && !n.endsWith('.test.ts')).sort()) {
-    names.push(`src/${entry}`);
-  }
-  return names;
-}
-
-/** `[{ rel, bytes }]` in hash order — this doubles as the file list the compare walks. */
-function payloadsOf(dir) {
-  return runtimeNames(dir).map((rel) => ({ rel, bytes: fs.readFileSync(path.join(dir, rel)) }));
-}
-
-/** The stamp's `sha256=`: NUL-joined payload bytes, in `payloadsOf` order. */
-function treeHash(payloads) {
-  const hash = createHash('sha256');
-  payloads.forEach((payload, index) => {
-    if (index > 0) hash.update(Buffer.from([0]));
-    hash.update(payload.bytes);
-  });
-  return hash.digest('hex');
-}
-
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 /** `{ version, sha256 }` from a stamp, or `{ error }` when a field is unreadable. */
 function parseStamp(text) {
-  const fields = {};
-  for (const line of text.split(/\r?\n/)) {
-    if (line.startsWith('#') || !line.includes('=')) continue;
-    const at = line.indexOf('=');
-    fields[line.slice(0, at)] = line.slice(at + 1).trim();
-  }
-  if (!fields.version) return { error: `stamp has no \`${VERSION_PREFIX}\` line` };
-  if (!fields.sha256) return { error: `stamp has no \`${SHA_PREFIX}\` line` };
-  return { version: fields.version, sha256: fields.sha256 };
+  const parsed = parseFields(text);
+  if (parsed.error) return { error: `stamp ${parsed.error}` };
+  return parsed;
 }
 
 /** First differing byte, plus the line it falls on in both copies, for a readable report. */
@@ -119,6 +96,20 @@ function firstDifference(expected, actual) {
     expectedText: lineAt(expected, expectedLine),
     actualText: lineAt(actual, actualLine),
   };
+}
+
+/**
+ * The repo-side baseline, `VERSION.lock`: the version **and** bytes the checkout claims, which is
+ * also what a stamp written from this checkout would contain. Read only to make a drift report say
+ * *which* of the two the installed copy disagrees with — an install check must not fail because the
+ * repo's own lock is stale (`test-orca-bridge-install.mjs` owns that), but a reader with both red
+ * needs to know whether the app wrote old bytes or the checkout moved.
+ */
+function readLock() {
+  const file = path.join(ROOT, PLUGIN, LOCK_NAME);
+  if (!fs.existsSync(file)) return undefined;
+  const parsed = parseFields(fs.readFileSync(file, 'utf8'));
+  return parsed.error ? { error: parsed.error } : parsed;
 }
 
 const clip = (text) => {
@@ -195,9 +186,18 @@ function compare(installedDir) {
     }
   }
 
-  return problems.length === 0
-    ? { state: 'match', version: expectedVersion }
-    : { state: 'drift', version: expectedVersion, problems };
+  if (problems.length === 0) return { state: 'match', version: expectedVersion };
+
+  // A third baseline, for the drift report only: the repo's own lock, plus whether the installed
+  // stamp agrees with it. "Stamp == lock, but neither == the checkout" is a different story from
+  // "the app wrote bytes the repo never had", and the reader should not have to diff by hand.
+  const lock = readLock();
+  const stampText = fs.existsSync(stampPath) ? parseStamp(fs.readFileSync(stampPath, 'utf8')) : undefined;
+  const stampAgreesWithLock =
+    Boolean(lock && !lock.error && stampText && !stampText.error) &&
+    stampText.version === lock.version &&
+    stampText.sha256 === lock.sha256;
+  return { state: 'drift', version: expectedVersion, problems, lock, stampAgreesWithLock };
 }
 
 function report(result, installedDir) {
@@ -217,6 +217,21 @@ function report(result, installedDir) {
   console.error(`installed copy drifted from repo (repo version ${result.version})`);
   console.error(`installed dir: ${installedDir}`);
   for (const problem of result.problems) console.error(`  - ${problem}`);
+  if (result.lock) {
+    if (result.lock.error) {
+      console.error(`  ${PLUGIN}/${LOCK_NAME}: ${result.lock.error} — 仓库锁本身读不出来（测试会红）`);
+    } else {
+      console.error(
+        `repo lock (${PLUGIN}/${LOCK_NAME}): version=${result.lock.version} sha256=${result.lock.sha256}`,
+      );
+      if (result.stampAgreesWithLock) {
+        console.error(
+          '  note: 安装戳与仓库锁一致，但都不是这个 checkout 的 payload — 仓库的锁/文件集动过，' +
+            '跑 `node scripts/test-orca-bridge-install.mjs` 把仓库自己的漂移修好，再重装一次',
+        );
+      }
+    }
+  }
   return EXIT_DRIFT;
 }
 

@@ -43,8 +43,8 @@ should not have to be answered by eye. Next to the sources the app therefore wri
 .install-stamp
 # sha256 covers, in this order and joined by one NUL byte: orca-plugin.json, src/kurocat.ts, src/worker.ts.
 # Do not edit by hand: the next app start rewrites it, and a hand edit is the drift the verifier reports.
-version=0.2.3
-sha256=1998812360cfa5b1f9d4f3e79835d5f030575edd1ae51fb0ff8613cfce68cab7
+version=0.2.4
+sha256=c1a539c3b9d232fd61595d402448d4b5502f0a6f9d2f5352694555fe68830f08
 ```
 
 `version` is read out of the manifest that was just written, so a stamp cannot claim a version the
@@ -76,6 +76,48 @@ pet stays green; right after an install `--strict` is the honest switch, because
 then means the app never materialized the plugin. `--self-test` builds a matching copy in a
 temporary directory and expects 0, then changes a single character and expects 2 — a verifier that
 could only ever pass fails its own test.
+
+### `VERSION.lock`: the version and the bytes move together
+
+The stamp only exists on a machine that installed the pet, and the app rewrites it from whatever the
+binary embedded — so nothing in the repo compares *this content* with *this version*. That is how the
+content changed twice under a version number that stayed put, and the version stopped answering the
+question it exists for (`item 46`). `orca-plugin/kurocat-bridge/VERSION.lock` is that comparison, and it needs no
+app:
+
+```
+VERSION.lock
+version=0.2.4
+sha256=c1a539c3b9d232fd61595d402448d4b5502f0a6f9d2f5352694555fe68830f08
+```
+
+Both fields are the install stamp's, in the stamp's own order and with the stamp's own hash — read
+from one module (`scripts/orca-bridge-payload.mjs`), which the verifier, the stamp tool and
+`scripts/test-orca-bridge-install.mjs` all import, so the two locks cannot be two recipes. Because
+the hash covers `orca-plugin.json`, which carries the version, a bump moves the hash by itself.
+
+**Changing plugin content is a four-step move**, and the test says so when it is skipped:
+
+```sh
+# 1. change orca-plugin/kurocat-bridge/** (and bump orca-plugin.json + BRIDGE_VERSION — step 2)
+# 2. bump the version in both places it is written: orca-plugin.json and kurocat.ts BRIDGE_VERSION
+node scripts/orca-bridge-stamp.mjs                 # 3. see the new version/sha256; 2 = lock disagrees
+node scripts/orca-bridge-stamp.mjs --write-lock    # 4. record them
+node scripts/test-orca-bridge-install.mjs          # 5. the repo-side lock, no install needed
+```
+
+`--write-lock` **refuses** to write when the content moved and the version did not (exit 1, with the
+old and new hashes printed): the lock is the one file that cannot notice that mistake afterwards, so
+the tool refuses to launder it. A version that moves backwards is refused the same way.
+
+What the test catches, in both directions:
+
+| Change | Result |
+| --- | --- |
+| content changed, version left alone, lock not regenerated | red: lock `sha256` ≠ checkout |
+| version bumped, lock not regenerated | red: lock `version` ≠ manifest |
+| content changed **and** `--write-lock` run without a bump | the tool refuses (exit 1), so it cannot be recorded |
+| content + version + lock together | green |
 
 So a hand edit in the install folder is visible on purpose: change one character in
 `src/kurocat.ts` and the verifier exits 2, naming the file, the line and both hashes. Start the pet
@@ -165,7 +207,7 @@ why a given agent stayed quiet:
 {
   "ok": true,
   "scope": "focused",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "focusedWorkspace": "KuroCat 改造人",
   "focusedWorkspaceId": "folder:efaafdbc-..."
 }
@@ -202,16 +244,37 @@ depends on memory a reload wipes; the bridge's is the one that fires while it is
 to stay far longer than a `working` pill so that walking away for a coffee still finds the question
 on screen.
 
-### A long tool keeps its bubble
+### A live state keeps its bubble: repeated, never invented
 
-De-duplication (below) means the pet is told about a `working` state **once**. Its `working` TTL is
-60s, so a tool that runs longer than that — `cargo build`, `sleep 120` — used to make the bubble
-disappear and stay gone until the state changed. For a session that is still `working` with an
-unchanged signature, the bridge therefore repeats the accepted event once every **30s**
-(`RENEW_INTERVAL_MS`, half the pet's TTL). The repeat is the same session and the same state, so the
-pet refreshes that pill's timer instead of adding a second one; it is not logged (one line per 30s
-per active agent would be noise), and it never touches the bridge's own deadline — a session that
-really goes quiet is still retired by the bridge.
+De-duplication (below) means the pet is told about a state **once**. Its `working` TTL is 60s, so a
+tool that runs longer than that — `cargo build`, `sleep 120` — used to make the bubble disappear and
+stay gone until the state changed. For a session that is still `working` with an unchanged
+signature, the bridge therefore repeats the accepted event once every **30s** (`RENEW_INTERVAL_MS`,
+half the pet's TTL). The repeat is the same session and the same state, so the pet refreshes that
+pill's timer instead of adding a second one, and it is not logged (one line per 30s per active agent
+would be noise).
+
+`waiting`/`blocked` needs the same repeat for the same reason, one order of magnitude later: the pet
+pins those states for `PINNED_TTL_MS` (30 min) and re-arms that timer only on an event it actually
+receives, so a question that was genuinely still waiting came down after half an hour of nobody
+touching it (`item 46`). The owner's rule is the plain one: **if the producer keeps saying
+`waiting`, the pill stays**.
+
+The two halves are deliberately not symmetrical, because their deadlines do different jobs:
+
+| State | Repeated every 30s | The bridge's own deadline |
+| --- | --- | --- |
+| `working` | yes | **never touched** — 60s of silence means the agent is gone, so a renewal that pushed it out would keep a dead agent's pill alive forever (P2-2) |
+| `waiting` / `blocked` | yes | **re-armed, but anchored**: always to *last real report* + `PINNED_SAFETY_TTL_MS`, never to *now* + 30 min |
+
+The anchor is the whole safety property. A renewal may only continue while the producer is still
+speaking: a real report (`send` without the `renewal` flag, including one dropped as a duplicate —
+that is still proof of life) resets the silence clock, and once it is older than the safety TTL the
+renewal stops instead of re-arming. So an agent that died, a bridge that was killed and a plugin
+that was unloaded all end the same way, inside 30 minutes, with no traffic the bridge invented for
+itself. Anchoring to *last report* rather than to *now* is what makes that true: repeating an already
+armed deadline is a no-op on the deadline (`lastReportAt + ttl`), while `now + ttl` would walk it out
+forever.
 
 ## When a pane goes away
 
@@ -227,9 +290,10 @@ things keep that honest:
   `terminalId`/`sessionId` for that list to recognise it by, the session is left alone — its own
   deadline retires it if it really is gone. `workspace.changed` without a `workspaceId` still moves
   the focus (by display name); only the reconciliation step is skipped, with one log line.
-- A `working` bubble is re-armed by the bridge every 30s for as long as the session is still
-  working (see above), so a long tool does not lose it. `waiting`/`blocked` is pinned by the pet
-  itself, so nothing needs re-arming there.
+- A `working`, `waiting` or `blocked` bubble is re-armed by the bridge every 30s for as long as the
+  producer keeps reporting it (see above), so a long tool and a long wait both keep their pill. The
+  pin is the interesting one: the pet would otherwise drop it after its own 30 minutes, having heard
+  the state exactly once.
 
 ## Where events go
 
@@ -382,14 +446,16 @@ Constants (`src/kurocat.ts`):
 | --- | --- | --- |
 | `CHAT_TYPING_GRACE_MS` | `3000` | Time for the prompt to be accepted and the first tokens to arrive; a chat that is still silent after it is producing output. |
 | `WORKING_TTL_MS` | `60000` | The bridge's own `working` deadline; matches the pet's `orca_ttl_ms`. |
-| `RENEW_INTERVAL_MS` | `30000` | Half of it: how often an unchanged `working` state is repeated so the pet's TTL never lapses mid-tool. |
-| `PINNED_SAFETY_TTL_MS` | `1800000` | 30 min safety net for a pinned (`waiting`/`blocked`) bubble whose agent died silently. Deliberately equal to the pet's `PINNED_TTL_MS`: the two ends make one promise (see "Three lifetimes, three jobs"). |
+| `RENEW_INTERVAL_MS` | `30000` | Half of `WORKING_TTL_MS`: how often an unchanged renewable state (`working`, `waiting`, `blocked`) is repeated so the pet's own timer never lapses underneath a live agent. |
+| `PINNED_SAFETY_TTL_MS` | `1800000` | 30 min silence budget for a pinned (`waiting`/`blocked`) bubble: measured from the **last real report**, so it is both the safety net for an agent that died silently and the bound on how long the renewal chain may run. Deliberately equal to the pet's `PINNED_TTL_MS`: the two ends make one promise (see "Three lifetimes, three jobs"). |
 | `DONE_TTL_MS` / `ERROR_TTL_MS` / `IDLE_TTL_MS` | `6500` / `8500` / `1000` | The remaining `orca_ttl_ms` values, so the two ends do not disagree. |
 | `TOOL_INFLIGHT_MAX_MS` | `600000` | A lost `agent.tool.after` (crashed pane, Orca restart) must not pin a bubble to `working` forever. 10 min is far beyond any sane tool call. |
 | `MAX_INFLIGHT_TOOLS` | `8` | Parallel tool calls are normal; more unanswered calls than this means `after` is not coming. |
 
 A `thinking` bubble shares `working`'s 60 s lifetime on the KuroCat side, and the 30 s renewal
-covers it as well: 60 s of silence means the agent is gone, not thinking.
+covers it as well: 60 s of silence means the agent is gone, not thinking. `isRenewableState` is the
+single list of what gets repeated (`working` plus the two pinned states) — a state added there
+without thinking about the deadline table above is how a pill starts hanging.
 
 KuroCat treats `phase` as the source of truth when it is present and valid, and otherwise falls
 back to its own heuristic (a `working` step that names a tool is executing, a bare one is
