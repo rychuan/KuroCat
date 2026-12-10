@@ -681,3 +681,120 @@ test('a removed workspace clears a session tracked without a workspaceListId', a
   await worker.deactivate()
   restore(calls)
 })
+
+// --- P1-3: the host's own capabilities decide what the bridge is allowed to do -----------------
+
+/**
+ * The same worker, run against an older host than this Orca is.
+ *
+ * `mountWorker` builds the `orca` object itself and hands it to the default export, so wrapping the
+ * module is the honest way to test a version gate: identical worker code and identical mock host,
+ * one downgraded `api`. Without this the mock host always looks like host API 1.10 and the "old
+ * host" branch could never run (2026-12-10 audit, P1-3).
+ */
+const onHostApi = (major: number, minor: number) => ({
+  default: (orca: Parameters<typeof main.default>[0]) =>
+    main.default({ ...orca, api: { major, minor } })
+})
+
+test('a host too old to scope agents.list never reconciles across workspaces', async () => {
+  const calls = fakeKurocat()
+  // Host API 1.9: `workspaceListId` and `sessionId` are there, `agents.list` still answers for the
+  // focused workspace whatever it is asked for. A list like the one configured below (another
+  // workspace's agents) is exactly what such a host would hand back, and judging this workspace by
+  // it would clear a live bubble — the one outcome the bridge promises never happens.
+  const worker = await mountWorker(onHostApi(1, 9), {
+    host: mockHost({
+      results: {
+        'workspace.list': workspaces,
+        'agents.list': {
+          agents: [
+            { terminalId: 'term_somewhere_else', title: null, agent: null, state: 'working', stateStartedAt: 1 }
+          ]
+        }
+      }
+    })
+  })
+
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId: 'term_here' }) as never)
+  assert.equal(calls.length, 1, 'the bubble is up to begin with')
+
+  await worker.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+  await worker.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+
+  assert.equal(calls.length, 1, 'nothing is cleared when the host cannot scope the list')
+  assert.equal(
+    worker.host.callsOf('agents.list').length,
+    0,
+    'the call is not even made: an answer about the focused workspace is not an answer about this one'
+  )
+  const degraded = worker.logs.filter((line) => line.includes('reconciliation degraded'))
+  assert.equal(degraded.length, 1, `the degradation is logged once: ${JSON.stringify(worker.logs)}`)
+  assert.match(degraded[0], /cannot list agents for one workspace/)
+
+  // The capability summary says up front which of the four gates are off.
+  const summary = worker.logs.filter((line) => line.includes('KuroCat host capabilities'))
+  assert.equal(summary.length, 1)
+  assert.ok(summary[0].includes('host API 1.9'), summary[0])
+  assert.ok(summary[0].includes('agents.list(workspaceId) UNAVAILABLE'), summary[0])
+  assert.ok(summary[0].includes('workspace.list available'), summary[0])
+
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('a refused agents.list degrades once and clears nothing', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, {
+    host: mockHost({
+      results: {
+        'workspace.list': workspaces,
+        'agents.list': hostError('capability_denied', 'agent:read is not granted')
+      }
+    })
+  })
+
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId: 'term_here' }) as never)
+  assert.equal(calls.length, 1)
+
+  await worker.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+  await worker.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+  assert.equal(calls.length, 1, 'a refusal is not a verdict: the agent stays')
+  assert.equal(worker.host.callsOf('agents.list').length, 2, 'the call is retried on the next focus change')
+
+  const degraded = worker.logs.filter((line) => line.includes('reconciliation degraded'))
+  assert.equal(degraded.length, 1, `one line for two refusals: ${JSON.stringify(worker.logs)}`)
+  assert.match(degraded[0], /agents\.list is unavailable/)
+
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('an empty agents.list clears only the workspace it was asked about', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, {
+    host: mockHost({ results: { 'workspace.list': workspaces, 'agents.list': { agents: [] } } })
+  })
+
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId: 'term_here' }) as never)
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId: 'term_elsewhere',
+    workspaceListId: 'identity:wt2:local:elsewhere'
+  }) as never)
+  assert.equal(calls.length, 2)
+
+  await worker.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+
+  // An empty list for the focused workspace is real news about the agents in it …
+  const clears = calls.filter((call) => call.body.state === 'idle')
+  assert.equal(clears.length, 1, 'exactly one session is cleared')
+  assert.equal(clears[0].body.terminalId, 'term_here', 'the focused workspace\'s agent, not the other one')
+  // … and says nothing at all about another workspace's agent.
+  assert.ok(
+    !calls.some((call) => call.body.terminalId === 'term_elsewhere' && call.body.state === 'idle'),
+    'another workspace\'s list can never clear a session it was not asked about'
+  )
+
+  await worker.deactivate()
+  restore(calls)
+})

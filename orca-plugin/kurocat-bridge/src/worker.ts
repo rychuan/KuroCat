@@ -14,6 +14,8 @@ import {
   BRIDGE_VERSION,
   KurocatBridge,
   buildClearEvent,
+  describeHostCapabilities,
+  detectHostCapabilities,
   expiryTtlMs,
   buildStatusEvent,
   buildToolEvent,
@@ -59,8 +61,29 @@ export default function activate(orca: OrcaWorkerApi): void {
     orca.log(message)
   }
 
+  /**
+   * What this Orca can do, read once here rather than assumed per call.
+   *
+   * `engines.orca` in the manifest is an app version, not the host API the plugin talks to, and the
+   * four features the bridge uses arrived in four different host API minors (see `HOST_API`).
+   * Reading them once means an old host degrades in one place with one log line instead of failing
+   * quietly on each event — and, for `agents.list(workspaceId)`, means the dangerous case (a list
+   * for another workspace judging this one's sessions) is refused before it is called at all.
+   */
+  const capabilities = detectHostCapabilities(orca)
+  orca.log(`KuroCat host capabilities — ${describeHostCapabilities(capabilities)}`)
+
   /** `workspaceListId` -> display name, so a bubble reads "Orca › 小马哥" instead of a UUID. */
   const refreshWorkspaces = (): Promise<void> => {
+    if (!capabilities.workspaceList) {
+      // Not offered at all: calling it would only produce a refusal per attempt. Labels and the
+      // name half of the scope filter are gone, the id half still works.
+      logOnce(
+        'workspace.list-missing',
+        'this host offers no workspace.list (host API 1.3): bubbles carry no workspace label, and an event naming no id has to bubble'
+      )
+      return Promise.resolve()
+    }
     if (workspaceRequest) return workspaceRequest
     if (Date.now() - workspaceFetchedAt < WORKSPACE_CACHE_MS) return Promise.resolve()
     workspaceRequest = (async () => {
@@ -227,11 +250,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     tracked.set(key, {
       paneKey: payload.paneKey,
       terminalId: payload.terminalId?.trim() || undefined,
-      sessionId: payload.sessionId?.trim() || undefined,
+      // Only recorded when the host is new enough to send it: a field the host cannot send must not
+      // be invented from a stray value, and `undefined` here already means "do not judge on it".
+      sessionId: capabilities.sessionId ? payload.sessionId?.trim() || undefined : undefined,
       surface: payload.terminalId?.trim() ? 'terminal' : 'chat',
       // Both of Orca's names for the workspace, so every later comparison has one to work with.
       workspaceId: payload.workspaceId?.trim() || undefined,
-      workspaceListId: payload.workspaceListId?.trim() || undefined,
+      workspaceListId: capabilities.workspaceListId
+        ? payload.workspaceListId?.trim() || undefined
+        : undefined,
       workspace
     })
     // Armed before the send resolves: a slow or refused send must not leave a pill with no
@@ -258,24 +285,43 @@ export default function activate(orca: OrcaWorkerApi): void {
   /**
    * Reconciles the sessions believed live in one workspace against Orca's own list for it, and
    * clears the ones Orca no longer knows. `agents.list` answers for one workspace only, so a
-   * session is only ever judged by a list for the workspace it was attributed to.
+   * session is only ever judged by a list for the workspace it was attributed to — and only when
+   * this host can scope that call to a workspace at all (`liveKeysOf`).
    *
    * The rule throughout is "a missing criterion is not a false one": when Orca's list cannot be
    * read, or cannot vouch for a session either way, the session is left alone. A bubble that
    * lingers is a small annoyance that the bridge's own deadline retires; clearing a session that
    * is still running takes a live agent's pill off the screen.
    */
-  const reconcileWorkspace = async (context: {
-    workspaceId: string
-    terminals: readonly { id: string }[]
-    displayName?: string
-  }): Promise<void> => {
-    const { workspaceId, terminals, displayName } = context
-    const workspaceIds = workspaceIdsOf(context)
-    let liveKeys: Set<string> | null = null
+  /**
+   * Orca's own list of the agents one workspace has, or `null` when it cannot be trusted.
+   *
+   * `null` is the answer in both failure modes, and both mean the same thing downstream: no session
+   * is cleared, because a verdict without a list is a guess.
+   *
+   * 1. **The host cannot scope the call.** Below host API 1.10 `agents.list` has no `workspaceId`
+   *    parameter and answers for the *focused* workspace. Called from a `workspace.changed` for
+   *    another workspace, that answer describes someone else's agents, and comparing it with this
+   *    workspace's sessions would clear live bubbles — the one thing the bridge promises never
+   *    happens. So the call is not made at all, rather than made and then distrusted.
+   * 2. **The call was refused.** Capability withdrawn, Orca busy, consent missing: nothing to
+   *    judge against.
+   */
+  const liveKeysOf = async (workspaceId: string): Promise<Set<string> | null> => {
+    if (!capabilities.agentsListWorkspaceScope) {
+      logOnce(
+        'reconcile-degraded',
+        `reconciliation degraded: this host API ${
+          capabilities.versionKnown
+            ? `${capabilities.major}.${capabilities.minor}`
+            : '(version unreported)'
+        } cannot list agents for one workspace (needs 1.10), so cross-workspace cleanup is off — a bubble is only retired by its own deadline or by a workspace removal`
+      )
+      return null
+    }
     try {
       const result = await orca.host.call('agents.list', { workspaceId })
-      liveKeys = new Set<string>()
+      const liveKeys = new Set<string>()
       for (const agent of result.agents) {
         if (agent.terminalId) liveKeys.add(agent.terminalId)
         if (agent.sessionId) liveKeys.add(agent.sessionId)
@@ -285,10 +331,28 @@ export default function activate(orca: OrcaWorkerApi): void {
         const paneKey = (agent as { paneKey?: string | null }).paneKey
         if (paneKey) liveKeys.add(paneKey)
       }
+      return liveKeys
     } catch (error) {
-      liveKeys = null
-      orca.log(`agents.list unavailable: ${error instanceof Error ? error.message : String(error)}`)
+      // Once, not once per focus change: a withdrawn capability would otherwise write a line on
+      // every `workspace.changed` for the life of the session.
+      logOnce(
+        'reconcile-degraded',
+        `reconciliation degraded: agents.list is unavailable (${
+          error instanceof Error ? error.message : String(error)
+        }), so no session is cleared on this workspace's events`
+      )
+      return null
     }
+  }
+
+  const reconcileWorkspace = async (context: {
+    workspaceId: string
+    terminals: readonly { id: string }[]
+    displayName?: string
+  }): Promise<void> => {
+    const { workspaceId, terminals, displayName } = context
+    const workspaceIds = workspaceIdsOf(context)
+    const liveKeys = await liveKeysOf(workspaceId)
     const liveTerminals = new Set(terminals.map((terminal) => terminal.id))
     for (const [key, info] of [...tracked]) {
       const trackedIds = workspaceIdsOf(info)

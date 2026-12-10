@@ -8,6 +8,8 @@ import {
   TOOL_INFLIGHT_MAX_MS,
   buildStatusEvent,
   buildToolEvent,
+  describeHostCapabilities,
+  detectHostCapabilities,
   expiryTtlMs,
   resolveEndpoint,
   sessionKeyOf,
@@ -485,4 +487,79 @@ test('a quiet session retires its bubble on the bridge clock', async () => {
   assert.ok(pending !== null, 'still waiting')
   bridge.cancelExpiry('term_b')
   assert.equal(fired.length, 0, 'a cancelled deadline never fires')
+})
+
+// ---- P1-3: which of the four host features this host actually has ----------------------------
+
+test('each host API gate is decided by the host it is read from', () => {
+  // The full set: `orca.api` 1.10 and a host that offers both methods.
+  const current = detectHostCapabilities({ api: { major: 1, minor: 10 }, host: { has: () => true } })
+  assert.deepEqual(current, {
+    major: 1,
+    minor: 10,
+    versionKnown: true,
+    workspaceList: true,
+    workspaceListId: true,
+    sessionId: true,
+    agentsListWorkspaceScope: true
+  })
+
+  // 1.9 has the two optional payload fields but cannot scope `agents.list` to one workspace.
+  const old = detectHostCapabilities({ api: { major: 1, minor: 9 }, host: { has: () => true } })
+  assert.equal(old.workspaceList, true)
+  assert.equal(old.workspaceListId, true)
+  assert.equal(old.sessionId, true)
+  assert.equal(old.agentsListWorkspaceScope, false, 'the destructive one needs 1.10, not 1.9')
+
+  // 1.6 predates `workspaceListId`; 1.7 predates `sessionId`.
+  const older = detectHostCapabilities({ api: { major: 1, minor: 6 }, host: { has: () => true } })
+  assert.equal(older.workspaceListId, false)
+  assert.equal(older.sessionId, false)
+  assert.equal(older.workspaceList, true, 'workspace.list itself is host API 1.3')
+
+  // A method the host does not offer is off however new the API is.
+  const noMethods = detectHostCapabilities({
+    api: { major: 1, minor: 10 },
+    host: { has: (method) => method !== 'agents.list' }
+  })
+  assert.equal(noMethods.agentsListWorkspaceScope, false)
+  assert.equal(noMethods.workspaceList, true)
+
+  // A host that does not say which API it is: detail stays on (an absent field is handled as
+  // "unknown"), the destructive verdict stays off.
+  const unknown = detectHostCapabilities({ host: { has: () => true } })
+  assert.equal(unknown.versionKnown, false)
+  assert.equal(unknown.workspaceList, true)
+  assert.equal(unknown.agentsListWorkspaceScope, false, 'never assumed: it clears bubbles')
+
+  // A host whose `has` throws is not one to trust either.
+  const hostile = detectHostCapabilities({
+    api: { major: 1, minor: 10 },
+    host: {
+      has: () => {
+        throw new Error('no')
+      }
+    }
+  })
+  assert.equal(hostile.workspaceList, false)
+  assert.equal(hostile.agentsListWorkspaceScope, false)
+})
+
+test('the capability summary names every gate, on or off', () => {
+  const summary = describeHostCapabilities(
+    detectHostCapabilities({ api: { major: 1, minor: 10 }, host: { has: () => true } })
+  )
+  assert.match(summary, /host API 1\.10/)
+  for (const gate of ['workspace.list', 'payload.workspaceListId', 'payload.sessionId', 'agents.list(workspaceId)']) {
+    assert.ok(summary.includes(gate), `${gate} is in the line: ${summary}`)
+  }
+  assert.ok(!summary.includes('UNAVAILABLE'), summary)
+
+  const degraded = describeHostCapabilities(
+    detectHostCapabilities({ api: { major: 1, minor: 9 }, host: { has: () => true } })
+  )
+  assert.ok(degraded.includes('agents.list(workspaceId) UNAVAILABLE'), degraded)
+
+  const unknown = describeHostCapabilities(detectHostCapabilities({}))
+  assert.match(unknown, /host API unknown/)
 })

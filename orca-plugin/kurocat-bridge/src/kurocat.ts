@@ -19,6 +19,108 @@ export const BRIDGE_VERSION = '0.2.1'
 
 /** Where KuroCat listens unless something overrides it. */
 export const DEFAULT_PORT = 27420
+
+/**
+ * The host API minor each Orca feature the bridge uses arrived in.
+ *
+ * `orca-plugin.json` can only say `engines.orca` (an Orca app version), which is not the host API
+ * the plugin actually talks to, so the thresholds are named here and checked against `orca.api` at
+ * activate instead of being assumed. Values are from the doc comments in
+ * `.orca/types/orca-host/index.d.ts`.
+ */
+export const HOST_API = {
+  /** `workspace.list`: the display names a bubble is labelled with. */
+  workspaceList: 3,
+  /** `payload.workspaceListId` on status and workspace events: `workspace.list`'s own id. */
+  workspaceListId: 7,
+  /** `payload.sessionId`: what `agent.resume` takes, and the only identity a chat tab has. */
+  sessionId: 8,
+  /**
+   * `agents.list` **with** `workspaceId`. Before this the method only answers for the focused
+   * workspace, which is why a host below it must not be used to reconcile other workspaces.
+   */
+  agentsListWorkspaceId: 10
+} as const
+
+/** What this host offers of the four features above. Decided once, at activate. */
+export interface HostCapabilities {
+  /** `orca.api`. `minor` is 0 when the host named no version at all. */
+  major: number
+  minor: number
+  versionKnown: boolean
+  /** `workspace.list` can be called (labels; a missing one only costs the label). */
+  workspaceList: boolean
+  /** A status event carries `workspaceListId`, the id `workspace.list` gave the workspace. */
+  workspaceListId: boolean
+  /** A status event carries `sessionId`. */
+  sessionId: boolean
+  /**
+   * `agents.list` accepts `workspaceId`, so its answer is about one named workspace.
+   *
+   * This is the only destructive permission in the list (a session missing from that list gets
+   * cleared), so it is the only one that is never assumed: a host that names no version, or one
+   * whose `has()` refuses the method, leaves it off.
+   */
+  agentsListWorkspaceScope: boolean
+}
+
+/**
+ * What the host in front of this plugin can actually do.
+ *
+ * Two rules, deliberately opposite in direction:
+ *
+ * - A missing detail is not a reason to go silent. `workspace.list` and the two optional payload
+ *   fields only add information, so a host that names no version is assumed to have them and the
+ *   payload decides: an absent field is already handled as "unknown, do not judge on it".
+ * - A destructive verdict is never assumed. Cross-workspace reconciliation clears bubbles, so it
+ *   needs `agents.list(workspaceId)` to be positively known to exist (2026-12-10 audit, P1-3).
+ */
+export function detectHostCapabilities(
+  probe: {
+    api?: { major?: number; minor?: number } | null
+    host?: { has?: (method: string) => boolean } | null
+  } = {}
+): HostCapabilities {
+  const major = Number(probe.api?.major)
+  const minor = Number(probe.api?.minor)
+  const versionKnown = Number.isFinite(major) && Number.isFinite(minor)
+  const known = versionKnown ? minor : 0
+  const named = (since: number): boolean => versionKnown && known >= since
+  const offers = (method: string): boolean => {
+    try {
+      return probe.host?.has?.(method) === true
+    } catch {
+      // A host that throws from `has` is not one to trust with a destructive call either.
+      return false
+    }
+  }
+  return {
+    major: versionKnown ? major : 0,
+    minor: known,
+    versionKnown,
+    // Detail only: a host that names no version can still offer the method.
+    workspaceList: offers('workspace.list') && (versionKnown ? named(HOST_API.workspaceList) : true),
+    workspaceListId: versionKnown ? named(HOST_API.workspaceListId) : true,
+    sessionId: versionKnown ? named(HOST_API.sessionId) : true,
+    // Destructive: positively known, or off.
+    agentsListWorkspaceScope: offers('agents.list') && named(HOST_API.agentsListWorkspaceId)
+  }
+}
+
+/** The one-line capability summary logged at activate, so a degraded bridge says so up front. */
+export function describeHostCapabilities(capabilities: HostCapabilities): string {
+  const mark = (available: boolean, label: string): string => `${label} ${available ? 'available' : 'UNAVAILABLE'}`
+  const version = capabilities.versionKnown
+    ? `${capabilities.major}.${capabilities.minor}`
+    : 'unknown (every version-gated feature is treated as absent)'
+  return `host API ${version}: ${mark(capabilities.workspaceList, 'workspace.list')}, ${mark(
+    capabilities.workspaceListId,
+    'payload.workspaceListId'
+  )}, ${mark(capabilities.sessionId, 'payload.sessionId')}, ${mark(
+    capabilities.agentsListWorkspaceScope,
+    'agents.list(workspaceId)'
+  )}`
+}
 /** Covers the slowest path (`requestSignal`) so a hung pet cannot pile up requests. */
 const REQUEST_TIMEOUT_MS = 1_500
 /** A KuroCat that is not running must not be retried on every single event. */

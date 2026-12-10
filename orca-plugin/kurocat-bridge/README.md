@@ -32,6 +32,39 @@ Tests run on the machine, without Orca:
 orca plugin test ./orca-plugin/kurocat-bridge
 ```
 
+## Host API versions
+
+`engines.orca` in the manifest is an **Orca app** version; it says nothing about the host API the
+worker talks to, and the four features the bridge uses arrived in four different host API minors.
+So the bridge reads `orca.api` once at activate and checks each gate against it (and against
+`orca.host.has(...)`), instead of assuming the manifest's floor implies all of them:
+
+| Feature | Host API | Used for | Without it |
+| --- | --- | --- | --- |
+| `workspace.list` | 1.3 | the bubble's workspace label, and the name half of the scope filter | no label (`Orca` / the path's folder name), scope filter by id only; the call is not attempted, one log line |
+| `payload.workspaceListId` | 1.7 | the id `workspace.list` gives a workspace, used to attribute a session to it | attribution falls back to `workspaceId` (and to the display name) |
+| `payload.sessionId` | 1.8 | the only identity a chat tab has for `agents.list` to recognise it by | a chat tab is never judged gone by a list; it is only retired by its own deadline |
+| `agents.list` **with** `workspaceId` | **1.10** | reconciliation: retiring a bubble whose pane Orca closed | **cross-workspace reconciliation is off entirely**, one log line (see below) |
+
+The first three only ever add detail, so a host that reports no version at all is assumed to have
+them and the payload decides. The last one is destructive — a session missing from that list is
+cleared — so it is never assumed:
+
+> **Below host API 1.10 `agents.list` has no `workspaceId` parameter and answers for the *focused*
+> workspace.** Asking it about another workspace would hand back someone else's agents, and
+> comparing that with this workspace's sessions would take live bubbles off the screen. So the
+> bridge does not make the call at all: it logs *"reconciliation degraded: this host API … cannot
+> list agents for one workspace (needs 1.10), so cross-workspace cleanup is off"* once, and a bubble
+> is then only retired by its own deadline or by a `workspace.removed`. A refused `agents.list`
+> (`capability_denied`, `timeout`, …) degrades the same way, also with one line.
+
+The summary is the second line in `orca plugin logs local.kurocat-bridge`, so which gates are off
+is answerable without a debugger:
+
+```
+KuroCat host capabilities — host API 1.10: workspace.list available, payload.workspaceListId available, payload.sessionId available, agents.list(workspaceId) available
+```
+
 ## Which agents earn a bubble
 
 Orca keeps every tab the person ever opened, and a coordinator can wake an agent in a workspace
