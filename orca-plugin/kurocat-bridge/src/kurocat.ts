@@ -169,6 +169,12 @@ const MAX_INFLIGHT_TOOLS = 8
  *    gets 30 min, which is purely a safety net for an agent that died without Orca noticing — it is
  *    **not** the mirror of any pet value, and it must stay much longer than 180 s so a person who
  *    walks away for a coffee still finds the question on screen.
+ *
+ * The pinned deadline is also what bounds the pinned renewal (item 46): a `waiting`/`blocked`
+ * bubble is repeated every `RENEW_INTERVAL_MS` while the producer keeps re-reporting, and the
+ * renewal re-arms **this** deadline rather than extending it — always to
+ * `last real report + PINNED_SAFETY_TTL_MS` — so "a genuinely long wait stays on screen" and
+ * "an agent that went away is gone within half an hour" are the same rule, not two.
  */
 export const WORKING_TTL_MS = 60_000
 export const PINNED_SAFETY_TTL_MS = 1_800_000
@@ -177,7 +183,7 @@ export const ERROR_TTL_MS = 8_500
 export const IDLE_TTL_MS = 1_000
 
 /**
- * How often a session that is still `working` re-posts its own unchanged event.
+ * How often a session that is still in the same state re-posts its own unchanged event.
  *
  * The de-duplication below exists because Orca re-reports the same state about once a second, but
  * it also means the pet is never told "still working" — and the pet's `working` TTL is 60 s, so a
@@ -209,6 +215,20 @@ export type OrcaAgentState = 'working' | 'blocked' | 'waiting' | 'done'
 export function isPinnedState(state?: string | null): boolean {
   const s = String(state ?? '').toLowerCase()
   return s === 'blocked' || s === 'waiting'
+}
+
+/**
+ * States whose bubble the bridge itself repeats so it cannot fall out from under a live agent.
+ *
+ * `working` is here because the pet's own `working` TTL is 60 s and a long tool would lose the
+ * bubble (P2-2). The two pinned states are here for a slower version of the same reason: the pet
+ * pins them for `PINNED_TTL_MS` (30 min) and — because de-duplication means the pet hears a state
+ * **once** — a genuinely waiting agent's question came down after 30 minutes of nobody touching
+ * it. The owner's rule is the obvious one: if the producer keeps saying `waiting`, the pill stays.
+ * See `KurocatBridge.armRenewal` for how the repeat stays bounded by the producer's own reports.
+ */
+export function isRenewableState(state?: string | null): boolean {
+  return String(state ?? '').toLowerCase() === 'working' || isPinnedState(state)
 }
 
 export interface OrcaMainAgent {
@@ -494,8 +514,9 @@ export function buildToolEvent(
  *
  * Repeated identical events for a session are dropped (Orca re-reports `working` about once a
  * second), and a refused connection backs off exponentially instead of logging on every event. A
- * `working` state that outlives the pet's own TTL is repeated once per `RENEW_INTERVAL_MS` so the
- * bubble does not vanish mid-tool (see `armRenewal`).
+ * state that outlives the pet's own TTL — a long `working` tool, or a `waiting`/`blocked` question
+ * nobody answers — is repeated once per `RENEW_INTERVAL_MS` so the bubble does not vanish
+ * underneath a live agent (see `armRenewal`).
  */
 export class KurocatBridge {
   private endpoint: string
@@ -527,8 +548,15 @@ export class KurocatBridge {
   private readonly onExpire: ((key: string) => void) | undefined
   /** sessionKey -> pending deadline, so a new report retires the old one. */
   private readonly expiries = new Map<string, unknown>()
-  /** sessionKey -> pending same-signature renewal, for a state that is still `working`. */
+  /** sessionKey -> pending same-signature renewal, for a state that is still standing. */
   private readonly renewals = new Map<string, unknown>()
+  /**
+   * sessionKey -> when the producer last reported this session *for real* (a non-renewal send).
+   *
+   * A pinned renewal needs to know whether the agent is still saying `waiting`, or whether the
+   * bridge is only hearing its own echo: this map is that answer, and nothing else writes to it.
+   */
+  private readonly lastReportAt = new Map<string, number>()
   private nextAttemptAt = 0
   private failures = 0
   private lastFailureLogAt = 0
@@ -695,29 +723,58 @@ export class KurocatBridge {
   }
 
   /**
-   * Keeps a long `working` state alive on the pet side.
+   * Keeps a live state alive on the pet side by repeating the exact event it already accepted.
    *
-   * De-duplication means the pet is never told "still working": it hears the state once and then
-   * only Orca's own repeats, which the bridge drops. The pet's `working` TTL is 60 s, so any tool
-   * that runs longer than that made the bubble vanish and stay gone until the state changed — the
-   * 2026-12-10 audit called this out as P2-2. One repeat per half TTL re-arms the pet's timer, and
-   * because the pet keys bubbles by session the repeat refreshes the pill on screen instead of
-   * adding one (`bubblePolicy` has no "new" concept: same session, same pill).
+   * De-duplication means the pet is never told "still working" or "still waiting": it hears the
+   * state once and then only Orca's own repeats, which the bridge drops. That was invisible for a
+   * long `working` state until the pet's 60 s TTL took the bubble down mid-tool (2026-12-10 audit,
+   * P2-2), and it was the same trap one order of magnitude later for a pinned state: the pet pins
+   * `waiting`/`blocked` for `PINNED_TTL_MS` (30 min), nobody re-armed it, and a permission prompt
+   * that was genuinely still waiting came down after half an hour (item 46). One repeat per
+   * `RENEW_INTERVAL_MS` re-arms the pet's timer, and because the pet keys bubbles by session the
+   * repeat refreshes the pill on screen instead of adding one (`bubblePolicy` has no "new" concept:
+   * same session, same pill).
+   *
+   * The two halves of the state machine are deliberately *not* the same:
+   *
+   * - `working` renews and **never touches `expiries`**: its deadline (60 s) is the one thing that
+   *   retires a session that went silent, and a renewal that pushed it out would keep a dead
+   *   agent's bubble alive forever (P2-2's standing rule, kept here).
+   * - A pinned state renews **and re-arms the deadline**, because otherwise the bridge would clear
+   *   its own pin 30 minutes in while the producer was still saying `waiting` — the exact complaint
+   *   being fixed. The re-arm is not "now + 30 min", though: it is anchored to the **last real
+   *   report** (`lastReportAt`), so the deadline is always `lastReportAt + PINNED_SAFETY_TTL_MS`.
+   *   Re-arming it to "now + 30 minutes" would let the bridge's own repeats walk the deadline out
+   *   forever, which is the one thing that must not happen.
+   *
+   * Which is also the safety rule: a renewal may only continue while the producer is still speaking.
+   * A pinned state whose last real report is older than its safety TTL stops renewing and is retired
+   * by its own deadline — so an agent that died, a bridge that was killed and a plugin that was
+   * unloaded all end the same way, inside 30 minutes, with no invented traffic.
    *
    * The repeat is deliberately not logged: it happens every 30 s per active agent and carries no
-   * new information. It also never touches `expiries` — the bridge's own deadline must keep running
-   * out on silence, or a dead agent's bubble would be renewed forever by the bridge itself.
+   * new information.
    */
   private armRenewal(key: string, event: KurocatEvent, signature: string): void {
     this.cancelRenewal(key)
-    if (event.state !== 'working') return
+    if (!isRenewableState(event.state)) return
+    const pinned = isPinnedState(event.state)
+    const ttlMs = pinned ? expiryTtlMs({ state: event.state }) : 0
     const handle = this.setTimeoutImpl(() => {
       this.renewals.delete(key)
       // Only the exact event that is still standing may be repeated: if the state moved on (a
       // `done` that could not be sent, a cleared session, a phase flip), the next real report owns
       // the bubble and this renewal is stale.
-      if (this.lastState.get(key) !== 'working') return
+      if (this.lastState.get(key) !== event.state) return
       if (this.lastSent.get(key) !== signature) return
+      if (pinned) {
+        // The producer's silence is measured from its last real report, never from the last renewal:
+        // an unchained renewal cannot keep a state alive that nobody is still announcing.
+        const silence = this.now() - (this.lastReportAt.get(key) ?? 0)
+        if (silence >= ttlMs) return
+        // Same absolute deadline a real report would have set: `lastReportAt + ttlMs`.
+        this.scheduleExpiry(key, ttlMs - silence)
+      }
       void this.send({ ...event, ts: this.now() }, { renewal: true })
     }, Math.max(20, RENEW_INTERVAL_MS))
     ;(handle as { unref?: () => void } | undefined)?.unref?.()
@@ -736,7 +793,7 @@ export class KurocatBridge {
   }
 
   /**
-   * Ends every timer this bridge owns: the per-session deadlines and the `working` renewals.
+   * Ends every timer this bridge owns: the per-session deadlines and the state renewals.
    *
    * Called from the worker's `deactivate()`, so nothing keeps ticking (or keeps the process alive,
    * however briefly) after Orca has decided this worker is going away.
@@ -756,6 +813,7 @@ export class KurocatBridge {
     this.cancelAllExpiries()
     this.cancelAllRenewals()
     this.lastSent.clear()
+    this.lastReportAt.clear()
     this.nextAttemptAt = 0
     this.failures = 0
     this.lastFailureMessage = ''
@@ -802,6 +860,7 @@ export class KurocatBridge {
       this.inflightTools.delete(oldest)
       this.toolHooksSeen.delete(oldest)
       this.workingSince.delete(oldest)
+      this.lastReportAt.delete(oldest)
       this.cancelRenewal(oldest)
     }
   }
@@ -829,6 +888,12 @@ export class KurocatBridge {
   public async send(event: KurocatEvent, options: { renewal?: boolean } = {}): Promise<SendOutcome> {
     const key = sessionKeyOf(event)
     if (!key) return 'failed'
+    // The producer said something about this session. Recorded *before* the de-duplication below on
+    // purpose: a repeat that is dropped as a duplicate is still proof of life, and that is the only
+    // thing a pinned renewal is allowed to depend on (`armRenewal`). A renewal writes nothing here —
+    // it repeats an old report, so it must not refresh the silence the safety net is measured
+    // against, or the bridge would renew forever off its own echoes.
+    if (!options.renewal) this.lastReportAt.set(key, this.now())
     // Decide the phase here, synchronously, before the state is remembered: the answer depends on
     // the state this event is leaving, and on tool hooks that may land between two status events.
     const phase = this.phaseOf(key, event)

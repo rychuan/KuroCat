@@ -12,6 +12,7 @@ import {
   RENEW_INTERVAL_MS,
   TOOL_INFLIGHT_MAX_MS,
   WORKING_TTL_MS,
+  buildClearEvent,
   buildStatusEvent,
   buildToolEvent,
   describeHostCapabilities,
@@ -707,6 +708,183 @@ test('a renewal never extends the bridge\'s own deadline, and stops with the sta
   assert.equal(await bridge.send(done), 'sent')
   assert.equal(chained[0].cancelled, true, 'a finished state is not renewed')
   assert.equal(armed(timers, fired, RENEW_INTERVAL_MS).length, 0, 'nothing is left armed')
+})
+
+// ---- item 46: a pinned state is renewed for as long as the producer keeps saying it ----------
+
+/**
+ * A bridge on a hand-driven clock: every timer carries a due time, and `advance(ms)` fires the ones
+ * that come due inside the window, in order. These rules are all about *which* deadline survives
+ * *which* repeat, so a test has to be able to move ninety minutes of them without waiting for them.
+ */
+function schedulerBridge(start: number) {
+  const calls: { body: KurocatEvent }[] = []
+  const clock = { now: start }
+  let seq = 0
+  type FakeTimer = { id: number; due: number; ms: number; handler: () => void; done: boolean }
+  const timers: FakeTimer[] = []
+  const expired: { key: string; at: number }[] = []
+  const bridge = new KurocatBridge({
+    endpoint: ENDPOINT,
+    fetch: (async (_url: string, init?: RequestInit) => {
+      calls.push({ body: JSON.parse(String(init?.body)) as KurocatEvent })
+      return { ok: true, status: 200, text: async () => '{"dispatched":true}' } as Response
+    }) as unknown as typeof fetch,
+    timers: {
+      now: () => clock.now,
+      setTimeout: (handler, ms) => {
+        seq += 1
+        const timer: FakeTimer = { id: seq, due: clock.now + ms, ms, handler, done: false }
+        timers.push(timer)
+        return timer
+      },
+      clearTimeout: (handle) => {
+        ;(handle as FakeTimer).done = true
+      }
+    },
+    onExpire: (key) => expired.push({ key, at: clock.now })
+  })
+  /** Fires everything due inside the next `ms`, then leaves the clock at the end of the window. */
+  const advance = async (ms: number): Promise<void> => {
+    const target = clock.now + ms
+    for (;;) {
+      const next = timers
+        .filter((timer) => !timer.done && timer.due <= target)
+        .sort((a, b) => a.due - b.due || a.id - b.id)[0]
+      if (!next) break
+      next.done = true
+      clock.now = next.due
+      next.handler()
+      await flush()
+    }
+    clock.now = target
+  }
+  return { bridge, calls, timers, clock, advance, expired }
+}
+
+const PIN_KEY = terminalPayload.terminalId
+const PIN_TTL = PINNED_SAFETY_TTL_MS
+
+/** One forwarded status event, armed and posted in the order `worker.ts` uses: deadline, then post. */
+async function reportStatus(
+  bridge: KurocatBridge,
+  state: 'waiting' | 'blocked' | 'done' | 'working',
+  at: number,
+): Promise<string> {
+  bridge.scheduleExpiry(PIN_KEY, expiryTtlMs({ state }))
+  const event = buildStatusEvent({ ...terminalPayload, state, receivedAt: at })
+  assert.ok(event)
+  return bridge.send(event)
+}
+
+test('a waiting the producer keeps reporting stays on screen past both caps (item 46)', async () => {
+  const { bridge, calls, clock, advance, expired } = schedulerBridge(0)
+  assert.equal(expiryTtlMs({ state: 'waiting' }), PIN_TTL, 'the pin and its safety net are one number')
+  clock.now = 0
+  assert.equal(await reportStatus(bridge, 'waiting', 0), 'sent')
+  assert.equal(calls.length, 1)
+
+  // Ninety minutes of a producer that re-reports the same `waiting` once per renewal interval.
+  // Both caps in play — the bridge's 30 minute safety net (which used to clear the pin) and the
+  // pet's 30 minute pin lifetime (which used to fall because the pet only ever heard it once) —
+  // are crossed here, and the pill has to keep being re-armed through both.
+  const horizon = 90 * 60_000
+  for (let at = RENEW_INTERVAL_MS; at <= horizon; at += RENEW_INTERVAL_MS) {
+    await advance(RENEW_INTERVAL_MS)
+    assert.equal(clock.now, at)
+    const outcome = await reportStatus(bridge, 'waiting', at)
+    assert.equal(outcome, 'duplicate', 'the repeat adds no traffic; the renewal is the traffic')
+    assert.deepEqual(expired, [], `no deadline may fire while the producer is still reporting (t=${at})`)
+  }
+
+  const renewals = calls.filter((call) => call.body.state === 'waiting')
+  assert.equal(renewals.length, 1 + horizon / RENEW_INTERVAL_MS, 'one post per renewal interval')
+  assert.equal(new Set(renewals.map((call) => sessionKeyOf(call.body))).size, 1, 'always the same pill')
+  assert.ok(
+    renewals.every((call) => call.body.ts === clock.now || call.body.ts > 0),
+    'every repeat still carries a timestamp'
+  )
+})
+
+test('a pinned state nobody re-reports comes down on the bridge deadline, and never later', async () => {
+  const { bridge, calls, clock, advance, expired } = schedulerBridge(0)
+  clock.now = 0
+  assert.equal(await reportStatus(bridge, 'waiting', 0), 'sent')
+
+  // The first repeat is inside the silence budget, so it goes out like any other renewal…
+  await advance(RENEW_INTERVAL_MS)
+  assert.equal(calls.length, 2, 'the first repeat is a real post')
+
+  // …and then the producer says nothing at all for the rest of the half hour. The renewals keep
+  // firing (they are already armed) but each one re-arms the *same* absolute deadline, and the last
+  // one to fire refuses to extend it: an agent that is gone cannot be renewed by the bridge itself.
+  await advance(PIN_TTL - RENEW_INTERVAL_MS)
+  assert.deepEqual(
+    expired,
+    [{ key: PIN_KEY, at: PIN_TTL }],
+    'the safety net fires exactly 30 minutes after the last real report, not later'
+  )
+  const postsAtExpiry = calls.length
+  assert.ok(postsAtExpiry < 1 + PIN_TTL / RENEW_INTERVAL_MS, `silence stopped the chain (${postsAtExpiry} posts)`)
+
+  await advance(60 * 60_000)
+  assert.equal(calls.length, postsAtExpiry, 'nothing is renewed after the pin has been retired')
+  assert.equal(expired.length, 1, 'and the deadline does not fire twice')
+})
+
+test('a pinned renewal stops the moment the state moves on, and the pill goes with it', async () => {
+  const { bridge, calls, timers, clock, advance, expired } = schedulerBridge(0)
+  clock.now = 0
+  assert.equal(await reportStatus(bridge, 'waiting', 0), 'sent')
+  await advance(RENEW_INTERVAL_MS)
+  assert.equal(calls.length, 2, 'the pin is being renewed while it waits')
+
+  // The question is answered: `done` arrives, and the worker's `clearSession` takes the pill down.
+  clock.now = 60_000
+  assert.equal(await reportStatus(bridge, 'done', 60_000), 'sent')
+  const clear = buildClearEvent({ ...terminalPayload })
+  assert.ok(clear)
+  bridge.cancelExpiry(PIN_KEY)
+  await bridge.send(clear)
+
+  const pinnedRenewals = timers.filter((timer) => timer.ms === RENEW_INTERVAL_MS && !timer.done)
+  assert.equal(pinnedRenewals.length, 0, 'a finished state renews nothing')
+
+  const posts = calls.length
+  await advance(2 * 60 * 60_000)
+  assert.equal(calls.length, posts, 'and no repeat arrives two hours later')
+  assert.deepEqual(expired, [], 'the deadline the clear cancelled never fires')
+  assert.equal(bridge.stateOf(PIN_KEY), undefined, 'the session is no longer reported as live')
+  assert.equal(calls[calls.length - 1].body.state, 'idle', 'the last thing posted is the clear')
+})
+
+test('only a pinned renewal re-arms the bridge deadline; a working one still does not (P2-2)', async () => {
+  // The two halves of the renewal rule are deliberately different, so one test holds both: a
+  // `working` bubble (60 s deadline) must be retired by silence, while a pinned one (30 min
+  // deadline) is only retired when the producer itself has been quiet for that long.
+  const workingRun = schedulerBridge(0)
+  workingRun.clock.now = 0
+  assert.equal(await reportStatus(workingRun.bridge, 'working', 0), 'sent')
+  await workingRun.advance(RENEW_INTERVAL_MS)
+  const workingDeadlines = workingRun.timers.filter((timer) => timer.ms === WORKING_TTL_MS)
+  assert.equal(workingDeadlines.length, 1, 'the working deadline is armed once and left alone')
+  assert.equal(workingDeadlines[0].due, WORKING_TTL_MS, 'a working renewal never pushes its deadline out')
+
+  const pinnedRun = schedulerBridge(0)
+  pinnedRun.clock.now = 0
+  assert.equal(await reportStatus(pinnedRun.bridge, 'waiting', 0), 'sent')
+  await pinnedRun.advance(RENEW_INTERVAL_MS)
+  await pinnedRun.advance(RENEW_INTERVAL_MS)
+  // Two renewals later: exactly one pin deadline is alive (the ones before it were cancelled), and
+  // it still comes due at the *last real report* + 30 minutes — a renewal that moved it to "now +
+  // 30 minutes" would walk the pin out forever and no agent's death would ever clear it.
+  const liveDeadlines = pinnedRun.timers.filter((timer) => !timer.done && timer.ms !== RENEW_INTERVAL_MS)
+  assert.equal(liveDeadlines.length, 1, 'the pin keeps exactly one deadline, re-armed in place')
+  assert.equal(liveDeadlines[0].due, PIN_TTL, 'and it stays anchored to the last real report')
+  assert.ok(
+    pinnedRun.timers.some((timer) => timer.done && timer.ms !== RENEW_INTERVAL_MS),
+    'the earlier deadline really was replaced rather than left ticking beside the new one'
+  )
 })
 
 // ---- P2-5 / P2-6: tool-hook evidence, and what to do without it -------------------------------
