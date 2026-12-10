@@ -11,6 +11,7 @@
  */
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
+  BRIDGE_VERSION,
   KurocatBridge,
   buildClearEvent,
   expiryTtlMs,
@@ -42,7 +43,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (info) void clearSession(key, info)
     }
   })
-  orca.log(`KuroCat Bridge forwarding to ${bridge.endpointUrl}`)
+  // The version is in the first line so `orca plugin logs local.kurocat-bridge` answers "which copy
+  // is Orca running": a dev folder can be reloaded from a stale app-data copy after an upgrade.
+  orca.log(`KuroCat Bridge ${BRIDGE_VERSION} forwarding to ${bridge.endpointUrl}`)
 
   const workspaceNames = new Map<string, string>()
   let workspaceFetchedAt = 0
@@ -255,14 +258,20 @@ export default function activate(orca: OrcaWorkerApi): void {
   /**
    * Reconciles the sessions believed live in one workspace against Orca's own list for it, and
    * clears the ones Orca no longer knows. `agents.list` answers for one workspace only, so a
-   * session is only ever cleared when it is attributed to that same workspace; when the call is
-   * refused (an older host), only terminal panes are reconciled, from the terminal list.
+   * session is only ever judged by a list for the workspace it was attributed to.
+   *
+   * The rule throughout is "a missing criterion is not a false one": when Orca's list cannot be
+   * read, or cannot vouch for a session either way, the session is left alone. A bubble that
+   * lingers is a small annoyance that the bridge's own deadline retires; clearing a session that
+   * is still running takes a live agent's pill off the screen.
    */
-  const reconcileWorkspace = async (
-    workspaceId: string,
-    terminals: readonly { id: string }[],
+  const reconcileWorkspace = async (context: {
+    workspaceId: string
+    terminals: readonly { id: string }[]
     displayName?: string
-  ): Promise<void> => {
+  }): Promise<void> => {
+    const { workspaceId, terminals, displayName } = context
+    const workspaceIds = workspaceIdsOf(context)
     let liveKeys: Set<string> | null = null
     try {
       const result = await orca.host.call('agents.list', { workspaceId })
@@ -270,6 +279,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       for (const agent of result.agents) {
         if (agent.terminalId) liveKeys.add(agent.terminalId)
         if (agent.sessionId) liveKeys.add(agent.sessionId)
+        // `agents.list` has no `paneKey` field on host API 1.10, but a chat tab's only key in the
+        // bridge is its pane key, so read one if a host ever reports it: then a chat can be matched
+        // instead of being judged only by a `sessionId` it may not have.
+        const paneKey = (agent as { paneKey?: string | null }).paneKey
+        if (paneKey) liveKeys.add(paneKey)
       }
     } catch (error) {
       liveKeys = null
@@ -277,37 +291,74 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     const liveTerminals = new Set(terminals.map((terminal) => terminal.id))
     for (const [key, info] of [...tracked]) {
-      const mine = info.workspaceListId
-        ? info.workspaceListId === workspaceId
-        : Boolean(displayName && info.workspace && info.workspace === displayName)
-      if (!mine) continue
-      const identity = info.terminalId ?? key
-      const stillThere = liveKeys
-        ? liveKeys.has(identity) || (info.sessionId ? liveKeys.has(info.sessionId) : false)
-        : info.terminalId
-          ? liveTerminals.has(info.terminalId)
-          : true
-      if (stillThere) continue
+      const trackedIds = workspaceIdsOf(info)
+      const attributed =
+        trackedIds.some((id) => workspaceIds.includes(id)) ||
+        // A terminal the focused workspace lists is in it, whatever ids the event carried.
+        Boolean(info.terminalId && liveTerminals.has(info.terminalId)) ||
+        // The old name comparison, for a session tracked before the ids were recorded.
+        Boolean(
+          displayName &&
+            info.workspace &&
+            trackedIds.length === 0 &&
+            info.workspace === displayName
+        )
+      if (!attributed) continue
+      // No list: nothing to judge against. Never guess a session away.
+      const live = liveKeys
+      if (!live) continue
+      // A session with no `terminalId` and no `sessionId` has no identity `agents.list` reports, so
+      // the list cannot say it is gone; its pane key only ever rescues it.
+      if (!info.terminalId && !info.sessionId) continue
+      const identities = [info.terminalId, info.sessionId, info.paneKey, key].filter(
+        (identity): identity is string => Boolean(identity)
+      )
+      if (identities.some((identity) => live.has(identity))) continue
       await clearSession(key, info)
     }
   }
 
   orca.events.on('workspace.changed', async (payload) => {
     const context = payload?.context
-    if (!context?.workspaceId) return
-    focusedWorkspace = context.displayName?.trim() || focusedWorkspace
-    // The scope filter compares ids first, so the focused workspace's id is recorded next to its
-    // name here; without it the filter had nothing but the display string to go on.
-    const focusedIds = workspaceIdsOf(context)
+    const displayName = context?.displayName?.trim()
+    const focusedIds = workspaceIdsOf(context ?? {})
+    const movedToAnotherName = Boolean(
+      displayName && focusedWorkspace && displayName !== focusedWorkspace
+    )
+    // The focus is updated even when Orca sends no `workspaceId` (the host type makes it optional,
+    // and it says nothing about the focused workspace's terminals either). Returning early here
+    // used to lose the name as well, so a host without that field stopped tracking focus and
+    // stopped reconciling in one go.
+    focusedWorkspace = displayName || focusedWorkspace
     if (focusedIds.length > 0) focusedWorkspaceId = focusedIds[0]
-    await reconcileWorkspace(context.workspaceId, context.terminals ?? [], context.displayName)
+    // A new focus with no id must not inherit the previous workspace's: a stale id would keep
+    // claiming the workspace the person just left is the focused one.
+    else if (movedToAnotherName) focusedWorkspaceId = undefined
+    // Reconciliation still needs a workspace id: `agents.list` answers for one workspace only, and
+    // judging sessions against a workspace guessed from a display name could clear another one's.
+    if (!context?.workspaceId) {
+      logOnce(
+        'workspace.changed-without-id',
+        'workspace.changed carried no workspaceId: focus is tracked by name, session reconciliation is skipped'
+      )
+      return
+    }
+    await reconcileWorkspace({
+      workspaceId: context.workspaceId,
+      terminals: context.terminals ?? [],
+      displayName
+    })
   })
 
   orca.events.on('workspace.removed', async (payload) => {
-    const id = payload?.workspaceListId ?? payload?.workspaceId
-    if (!id) return
+    const removedIds = workspaceIdsOf(payload ?? {})
+    if (removedIds.length === 0) return
     for (const [key, info] of [...tracked]) {
-      if (info.workspaceListId !== id) continue
+      // Tolerant on purpose: a session tracked before host API 1.7 has no `workspaceListId` at all,
+      // and `undefined !== id` then left every one of its bubbles on screen until its deadline.
+      // Any id either side reports is enough to attribute the session to the removed workspace.
+      const trackedIds = workspaceIdsOf(info)
+      if (!trackedIds.some((id) => removedIds.includes(id))) continue
       await clearSession(key, info)
     }
   })
@@ -354,8 +405,18 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, error: 'expected {"mode": "focused" | "all"}', scope }
     }
     scope = mode
-    orca.log(`KuroCat Bridge scope is now ${scope} (focused workspace: ${focusedWorkspace ?? 'not reported yet'})`)
-    return { ok: true, scope, focusedWorkspace: focusedWorkspace ?? null }
+    orca.log(
+      `KuroCat Bridge scope is now ${scope} (focused workspace: ${focusedWorkspace ?? 'not reported yet'}${focusedWorkspaceId ? ` ${focusedWorkspaceId}` : ''})`
+    )
+    // The id and the version are here so a person can check, from outside the app, that Orca
+    // loaded the copy this repository builds: `orca plugin dev request . setScope --data ...`.
+    return {
+      ok: true,
+      scope,
+      version: BRIDGE_VERSION,
+      focusedWorkspace: focusedWorkspace ?? null,
+      focusedWorkspaceId: focusedWorkspaceId ?? null
+    }
   })
 
   orca.panels.handle('setEndpoint', (input) => {

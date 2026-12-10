@@ -6,6 +6,17 @@
  * stopped KuroCat is tolerated.
  */
 
+/**
+ * The plugin's own version, in one place.
+ *
+ * `orca-plugin.json` must say the same thing ("the installed copy vs the source" check in
+ * `scripts/test-orca-bridge-contract.mjs` compares them), and KuroCat's `ensure_orca_bridge_plugin`
+ * compares bytes, so bumping this is what makes an installed app overwrite an older copy. It is
+ * logged at activate and returned by `setScope`, which is how a person confirms which copy Orca is
+ * actually running: `orca plugin logs local.kurocat-bridge` / `orca plugin dev request . setScope`.
+ */
+export const BRIDGE_VERSION = '0.2.1'
+
 /** Where KuroCat listens unless something overrides it. */
 export const DEFAULT_PORT = 27420
 /** Covers the slowest path (`requestSignal`) so a hung pet cannot pile up requests. */

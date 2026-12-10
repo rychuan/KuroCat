@@ -122,3 +122,30 @@ test('a Rust test feeds the plugin\'s own flat bytes through the adapter', () =>
     lost(`${ADAPTER} 里那条跨端用例不再把字节送进 parse_orca_agent_event`),
   );
 });
+
+test('the plugin manifest and the plugin source agree on one version', () => {
+  assert.ok(existsSync(path.join(ROOT, MANIFEST)), lost(`${MANIFEST} 不见了`));
+
+  const manifest = JSON.parse(read(MANIFEST));
+  const source = read(SENDER);
+  const match = source.match(/export const BRIDGE_VERSION = '([^']+)'/);
+  assert.ok(match, lost(`${SENDER} 里没有 BRIDGE_VERSION（安装副本对不上源码时就无从判断）`));
+
+  assert.equal(
+    manifest.version,
+    match[1],
+    lost(`orca-plugin.json 的 version 是 ${manifest.version}，源码里是 ${match[1]}`),
+  );
+  assert.match(
+    manifest.version,
+    /^\d+\.\d+\.\d+$/,
+    lost(`插件 version 不是三段式：${manifest.version}（Orca 与安装逻辑都按它比大小）`),
+  );
+
+  // The version is what a person reads back out of the running copy, so it has to be reachable.
+  const worker = read(`${PLUGIN}/src/worker.ts`);
+  assert.ok(
+    worker.includes('BRIDGE_VERSION'),
+    lost(`${PLUGIN}/src/worker.ts 没有把 BRIDGE_VERSION 暴露出去（插件日志 / setScope）`),
+  );
+});

@@ -569,3 +569,115 @@ test('an event that neither names nor identifies its workspace bubbles instead o
   await worker.deactivate()
   restore(calls)
 })
+
+// --- P1-4: a missing criterion is not a false one ----------------------------------------------
+
+/** One chat tab, tracked, ready to be judged by a `workspace.changed`. */
+async function trackedChat(agentsList: unknown) {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, {
+    host: mockHost({ results: { 'workspace.list': workspaces, 'agents.list': agentsList } })
+  })
+  await worker.emit('agent.status.changed', statusPayload('working') as never)
+  assert.equal(calls.length, 1, 'the chat bubble is up to begin with')
+  await worker.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+  return { calls, worker }
+}
+
+test('a refused agents.list never clears a chat', async () => {
+  const { calls, worker } = await trackedChat(hostError('capability_denied', 'agent:read is not granted'))
+  assert.equal(calls.length, 1, 'no list, no verdict: the chat stays')
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('an empty agents.list never clears a chat', async () => {
+  const { calls, worker } = await trackedChat({ agents: [] })
+  assert.equal(calls.length, 1, 'a chat has no terminal or session id to be found by, so leave it')
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('a chat agent listed without a session id keeps its bubble', async () => {
+  const { calls, worker } = await trackedChat({
+    agents: [{ terminalId: null, title: 'pi', agent: 'pi', state: 'working', stateStartedAt: 1 }]
+  })
+  assert.equal(calls.length, 1, 'an unverifiable chat is not cleared on a guess')
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('a chat with a session id is still cleared when Orca no longer lists it', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, {
+    host: mockHost({ results: { 'workspace.list': workspaces, 'agents.list': { agents: [] } } })
+  })
+  await worker.emit('agent.status.changed', statusPayload('working', { sessionId: 'session_gone' }) as never)
+  assert.equal(calls.length, 1)
+  await worker.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+  // The other half of the rule: with an identity Orca can confirm, a missing entry is real news.
+  assert.equal(calls.length, 2, 'a chat Orca can name is cleared when it is gone')
+  assert.equal(calls[1].body.state, 'idle')
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('workspace.changed without a workspaceId still moves the focus and clears nothing', async () => {
+  const calls = fakeKurocat()
+  const terminalId = 'term_live-0000'
+  const worker = await mountWorker(main, {
+    host: mockHost({
+      results: {
+        'workspace.list': workspaces,
+        'agents.list': { agents: [{ terminalId: null, title: null, agent: null, state: 'working', stateStartedAt: 1 }] }
+      }
+    })
+  })
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId }) as never)
+  assert.equal(calls.length, 1)
+
+  // The host type makes `workspaceId` optional; without it the focus must still move (the old
+  // early return dropped the name too) and no session may be reconciled.
+  await worker.emit('workspace.changed', {
+    context: { branch: 'main', displayName: 'KuroCat 改造人', terminals: [] }
+  } as never)
+
+  const scope = (await worker.request('setScope' as never, { mode: 'focused' } as never)) as {
+    ok: boolean
+    focusedWorkspace: string | null
+  }
+  assert.equal(scope.focusedWorkspace, 'KuroCat 改造人', 'the focus follows the name alone')
+  assert.equal(calls.length, 1, 'nothing is cleared without an id to reconcile against')
+  assert.ok(
+    worker.logs.some((line) => line.includes('carried no workspaceId')),
+    `the skipped reconciliation is explained: ${JSON.stringify(worker.logs)}`
+  )
+
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('a removed workspace clears a session tracked without a workspaceListId', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+
+  // An older host, or a pane Orca could not tie to a list entry: only the raw `workspaceId` is known.
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    workspaceListId: undefined,
+    terminalId: 'term_legacy'
+  }) as never)
+  assert.equal(calls.length, 1)
+
+  await worker.emit('workspace.removed', {
+    workspaceId: WORKSPACE_ID,
+    kind: 'worktree',
+    path: '/Users/me/orca/workspaces/KuroCat/sockeye'
+  } as never)
+
+  assert.equal(calls.length, 2, 'a session with only a raw id is still attributed to the removal')
+  assert.equal(calls[1].body.state, 'idle')
+  assert.equal(calls[1].body.terminalId, 'term_legacy')
+
+  await worker.deactivate()
+  restore(calls)
+})

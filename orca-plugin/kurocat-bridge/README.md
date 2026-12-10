@@ -66,8 +66,18 @@ The answer names the workspace the bridge believes is focused, which is the quic
 why a given agent stayed quiet:
 
 ```json
-{ "ok": true, "scope": "focused", "focusedWorkspace": "sockeye" }
+{
+  "ok": true,
+  "scope": "focused",
+  "version": "0.2.1",
+  "focusedWorkspace": "KuroCat 改造人",
+  "focusedWorkspaceId": "folder:efaafdbc-..."
+}
 ```
+
+`version` is what the loaded copy says about itself: the manifest in `orca-plugin.json` must match
+it, and KuroCat's app-data copy is refreshed byte-for-byte from the same files, so this is the
+quickest way to tell a stale copy from a fresh one.
 
 ## When a session goes quiet
 
@@ -91,6 +101,10 @@ things keep that honest:
   KuroCat reads as "drop this bubble") for anything Orca no longer lists. A session is only
   judged by the workspace it was attributed to, so one workspace's list can never clear another
   workspace's agent.
+- A missing criterion never clears anything: if `agents.list` is refused, or a session has no
+  `terminalId`/`sessionId` for that list to recognise it by, the session is left alone — its own
+  deadline retires it if it really is gone. `workspace.changed` without a `workspaceId` still moves
+  the focus (by display name); only the reconciliation step is skipped, with one log line.
 - A `working` bubble expires after 60s of silence, and Orca re-reports every step, so a live
   agent keeps renewing it (`thinking` bubbles share that lifetime; a pet that is really thinking
   still hears from Orca once a second). `waiting`/`blocked` keeps the longer 180s: a person has
