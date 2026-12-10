@@ -608,6 +608,18 @@ function timerControlledBridge(start: number) {
 /** Lets a `void`-ed async send finish: every await inside it is a microtask. */
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
+/**
+ * Gives a terminal a tool-hook history without leaving a call in flight.
+ *
+ * `phaseOf` only treats a terminal's silence as "between tool calls" once it has produced a hook
+ * (the SSH/WSL rule, P2-6). These renewal tests are about the renewal, so the phase has to be a
+ * settled answer rather than the SSH grace flipping it mid-test.
+ */
+const seedToolHook = (bridge: KurocatBridge, key: string, at: number): void => {
+  bridge.noteToolStart(key, 'seed', at)
+  bridge.noteToolEnd(key, 'seed')
+}
+
 /** The renewal deadlines still armed: not cancelled, and not one the test already fired. */
 const armed = (
   timers: { handler: () => void; ms: number; cancelled: boolean }[],
@@ -618,6 +630,7 @@ const armed = (
 test('a working session renews its own TTL instead of vanishing during a long tool', async () => {
   const { bridge, calls, timers, clock } = timerControlledBridge(100_000)
   const fired = new Set<unknown>()
+  seedToolHook(bridge, terminalPayload.terminalId, 100_000)
   const event = buildStatusEvent({ ...terminalPayload, state: 'working', receivedAt: 100_000 })
   assert.ok(event)
   assert.equal(await bridge.send(event), 'sent')
@@ -662,6 +675,7 @@ test('a working session renews its own TTL instead of vanishing during a long to
 test('a renewal never extends the bridge\'s own deadline, and stops with the state', async () => {
   const { bridge, calls, timers, clock } = timerControlledBridge(200_000)
   const fired = new Set<unknown>()
+  seedToolHook(bridge, terminalPayload.terminalId, 200_000)
   const event = buildStatusEvent({ ...terminalPayload, state: 'working', receivedAt: 200_000 })
   assert.ok(event)
   await bridge.send(event)
@@ -692,4 +706,69 @@ test('a renewal never extends the bridge\'s own deadline, and stops with the sta
   assert.equal(await bridge.send(done), 'sent')
   assert.equal(chained[0].cancelled, true, 'a finished state is not renewed')
   assert.equal(armed(timers, fired, RENEW_INTERVAL_MS).length, 0, 'nothing is left armed')
+})
+
+// ---- P2-5 / P2-6: tool-hook evidence, and what to do without it -------------------------------
+
+test('a terminal Orca cannot hook types instead of resting its chin for the whole turn', async () => {
+  // SSH or WSL: Orca does not hook those agents, so `agent.tool.*` never arrives. Reading that
+  // silence as "between tool calls" kept the cat chin-resting for a whole turn (P2-6).
+  const remote = clockedBridge(70_000)
+  const remoteWorking = async (at: number) => {
+    remote.clock.now = at
+    const event = buildStatusEvent({ ...terminalPayload, state: 'working', receivedAt: at })
+    assert.ok(event)
+    return remote.bridge.send(event)
+  }
+  assert.equal(await remoteWorking(70_000), 'sent')
+  assert.equal(remote.calls[0].body.phase, 'thinking', 'the first seconds still read as thinking')
+  assert.equal(await remoteWorking(70_000 + CHAT_TYPING_GRACE_MS), 'sent')
+  assert.equal(
+    remote.calls[1].body.phase,
+    'working',
+    'then it types: a terminal that never reported a tool is not evidence of one'
+  )
+
+  // One hook is enough evidence to trust the strict rule from then on.
+  const hooked = clockedBridge(80_000)
+  seedToolHook(hooked.bridge, terminalPayload.terminalId, 80_000)
+  const at = 80_000 + CHAT_TYPING_GRACE_MS * 10
+  hooked.clock.now = at
+  const event = buildStatusEvent({ ...terminalPayload, state: 'working', receivedAt: at })
+  assert.ok(event)
+  assert.equal(
+    hooked.bridge.phaseOf(terminalPayload.terminalId, event, at),
+    'thinking',
+    'a hooked terminal between tools really is thinking'
+  )
+})
+
+test('a session the bridge never showed leaves no tool residue behind', async () => {
+  const { bridge, clock } = clockedBridge(90_000)
+  const key = 'term_background_only'
+  bridge.noteToolStart(key, 'call-1', 90_000)
+  bridge.noteToolStart(key, 'call-2', 90_000)
+  assert.equal(bridge.inflightToolCount(key), 2, 'Orca fired hooks for a session nobody asked about')
+
+  bridge.forgetSession(key)
+  assert.equal(bridge.inflightToolCount(key), 0, 'the skip path takes them back off the books')
+
+  // And the evidence goes with it: the session is not treated as "between tool calls" on the
+  // strength of a hook it no longer remembers.
+  const first = buildStatusEvent({ ...terminalPayload, terminalId: key, state: 'working', receivedAt: 90_000 })
+  assert.ok(first)
+  await bridge.send(first)
+  clock.now = 90_000 + CHAT_TYPING_GRACE_MS * 10
+  const later = buildStatusEvent({
+    ...terminalPayload,
+    terminalId: key,
+    state: 'working',
+    receivedAt: clock.now
+  })
+  assert.ok(later)
+  assert.equal(
+    bridge.phaseOf(key, later, clock.now),
+    'working',
+    'with no hook history the wide rule applies and it types'
+  )
 })

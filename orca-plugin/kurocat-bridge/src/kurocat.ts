@@ -198,6 +198,19 @@ function requestSignal(ms: number): AbortSignal {
 
 export type OrcaAgentState = 'working' | 'blocked' | 'waiting' | 'done'
 
+/**
+ * Is this a state a person has to act on?
+ *
+ * The same two states KuroCat pins on screen (`bubblePolicy.isPinnedStatus`), so the pet will not
+ * expire that pill by itself: it stays until something replaces it. The bridge uses this to know
+ * whether a pill currently on screen is one it must actively take down (see the skip path in
+ * `worker.ts`), and it is where the longer `PINNED_SAFETY_TTL_MS` comes from.
+ */
+export function isPinnedState(state?: string | null): boolean {
+  const s = String(state ?? '').toLowerCase()
+  return s === 'blocked' || s === 'waiting'
+}
+
 export interface OrcaMainAgent {
   state?: OrcaAgentState
   outcome?: string
@@ -369,7 +382,7 @@ export function expiryTtlMs(payload: { state?: string; ttlMs?: number }): number
   const state = String(payload.state ?? '').toLowerCase()
   // A state that needs a person must not quietly disappear: the pet pins it (no TTL), so this is
   // only a safety net for an agent that dies without Orca ever saying so.
-  if (state === 'blocked' || state === 'waiting') return PINNED_SAFETY_TTL_MS
+  if (isPinnedState(state)) return PINNED_SAFETY_TTL_MS
   if (state === 'done') return DONE_TTL_MS
   // `error`/`failed` never come from `agent.status.changed` (the host type has four states, see
   // `OrcaAgentState`); they are kept only for a hand-written `curl` payload, which KuroCat's
@@ -463,6 +476,15 @@ export class KurocatBridge {
   private readonly lastToolAt = new Map<string, number>()
   /** sessionKey -> callId -> start time of a tool call that is still running (no `after` yet). */
   private readonly inflightTools = new Map<string, Map<string, number>>()
+  /**
+   * Sessions this host has ever fired a tool hook for.
+   *
+   * That is not the same as "a terminal": Orca hooks terminal agents only where it can see the
+   * agent's process, and an agent on an SSH or WSL host is not hooked yet (`orca-host` typings:
+   * "Agents on SSH or WSL hosts are not hooked yet"). So the absence of a tool hook is only
+   * evidence for a session that has produced one before (see `phaseOf`).
+   */
+  private readonly toolHooksSeen = new Set<string>()
   /** sessionKey -> when it rose into `working` from some other state, for the chat typing grace. */
   private readonly workingSince = new Map<string, number>()
   private readonly setTimeoutImpl: BridgeTimers['setTimeout']
@@ -508,6 +530,7 @@ export class KurocatBridge {
    */
   public noteToolStart(key: string, callId: string, now: number = this.now()): void {
     if (!key) return
+    this.toolHooksSeen.add(key)
     const calls = this.inflightTools.get(key) ?? new Map<string, number>()
     calls.set(callId, now)
     // Parallel tool calls are normal; more than a handful unanswered means `after` is not coming.
@@ -524,6 +547,29 @@ export class KurocatBridge {
     if (!calls) return
     calls.delete(callId)
     if (calls.size === 0) this.inflightTools.delete(key)
+  }
+
+  /**
+   * Forgets everything about a session the bridge is not showing.
+   *
+   * The worker calls this for a session whose status events are filtered out by scope: Orca keeps
+   * firing tool hooks for a background agent, `noteToolStart` runs before the scope decision (it has
+   * to — the phase of the event being built depends on it), and without this the per-session tool
+   * map would grow for sessions that never produce a bubble (2026-12-10 audit, P2-5). Only the
+   * tool bookkeeping goes; `lastState`/`remembered` are what a tracked session's own deadline and
+   * clear event still need.
+   */
+  public forgetSession(key: string): void {
+    if (!key) return
+    this.inflightTools.delete(key)
+    this.toolHooksSeen.delete(key)
+    this.workingSince.delete(key)
+    this.lastToolAt.delete(key)
+  }
+
+  /** How many tool calls are on record for a session. Diagnostics; the residue test reads it. */
+  public inflightToolCount(key: string): number {
+    return this.inflightTools.get(key)?.size ?? 0
   }
 
   /** Is a tool call still running for this session? Expired calls are forgotten, not trusted. */
@@ -544,15 +590,25 @@ export class KurocatBridge {
    * `thinking` or `working` for a `working` event, or `undefined` for a state that is neither.
    *
    * 1. A tool call is in flight -> `working`, whatever the surface: something is really executing.
-   * 2. A terminal agent with no tool in flight -> `thinking`: it is between tool calls, and Orca
-   *    only fires tool hooks for terminal panes, so the absence of a tool is real information.
-   * 3. A chat tab has no tool hooks at all, so it types once it has been working long enough that
-   *    the prompt is followed by output; before that it is still thinking.
+   * 2. A terminal agent that **has produced a tool hook before** and has none in flight ->
+   *    `thinking`: it is between tool calls, and Orca really does fire hooks for that agent, so the
+   *    absence of a tool is information.
+   * 3. Any other session — a chat tab, or a terminal Orca never hooked — types once it has been
+   *    working long enough for output to appear, and is still thinking before that.
+   *
+   * Rule 3 for a terminal is the SSH/WSL case: Orca hooks terminal agents only where it can see the
+   * agent's process ("Agents on SSH or WSL hosts are not hooked yet", `orca-host` typings), so a
+   * remote agent produces no `agent.tool.*` at all. Treating that silence as "between tool calls"
+   * kept the cat chin-resting for the whole turn — it never typed (2026-12-10 audit, P2-6). The
+   * bridge cannot ask a host whether an agent is hookable, so it uses the evidence it has: a session
+   * that never produced a hook, whatever the reason, gets the lenient rule (typing), and one hook is
+   * enough to trust the strict one from then on. A remote agent may therefore look like it is typing
+   * while it thinks for the first three seconds, which is the failure the pet can live with.
    */
   public phaseOf(key: string, event: KurocatEvent, now: number = this.now()): AgentPhase | undefined {
     if (event.state !== 'working' || !key) return undefined
     if (this.runningTool(key, now)) return 'working'
-    if (event.surface === 'terminal') return 'thinking'
+    if (event.surface === 'terminal' && this.toolHooksSeen.has(key)) return 'thinking'
     const since = this.workingSince.get(key)
     if (since === undefined) return 'thinking'
     return now - since < CHAT_TYPING_GRACE_MS ? 'thinking' : 'working'
@@ -692,6 +748,7 @@ export class KurocatBridge {
       this.lastSent.delete(oldest)
       this.lastToolAt.delete(oldest)
       this.inflightTools.delete(oldest)
+      this.toolHooksSeen.delete(oldest)
       this.workingSince.delete(oldest)
       this.cancelRenewal(oldest)
     }

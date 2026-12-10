@@ -798,3 +798,130 @@ test('an empty agents.list clears only the workspace it was asked about', async 
   await worker.deactivate()
   restore(calls)
 })
+
+// --- P2-3 / P2-4 / P2-5: what a skipped event still has to do ---------------------------------
+
+test('a background agent that resumes working takes its pinned question down', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+
+  // The person is looking at this workspace; the agent that needs them is in another one.
+  await worker.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+  await worker.emit('agent.status.changed', statusPayload('blocked', {
+    terminalId: 'term_background',
+    workspaceListId: 'identity:wt2:local:elsewhere'
+  }) as never)
+  assert.equal(calls.length, 1, 'a question bubbles from any workspace')
+  assert.equal(calls[0].body.state, 'blocked')
+
+  // They answered it. The agent is working again — still in the other workspace, so by scope this
+  // produces no pill of its own, but the pinned "等你确认操作" must not stay on screen.
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId: 'term_background',
+    workspaceListId: 'identity:wt2:local:elsewhere'
+  }) as never)
+  assert.equal(calls.length, 2, 'one downgrade event, not silence')
+  assert.equal(calls[1].body.state, 'idle', 'the stale question is taken down')
+  assert.equal(calls[1].body.terminalId, 'term_background', 'the same session, so the same pill')
+  assert.equal(calls[1].body.text, undefined, 'no text: the pet drops that bubble')
+
+  // A background agent that was never pinned keeps costing nothing.
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId: 'term_quiet_background',
+    workspaceListId: 'identity:wt2:local:elsewhere'
+  }) as never)
+  assert.equal(calls.length, 2, 'ordinary background work still stays off the pet')
+
+  await worker.deactivate()
+  restore(calls)
+})
+
+/** Two named workspaces, so a skipped message can name the one it is about. */
+const twoNamedWorkspaces = {
+  workspaces: [
+    { ...workspaces.workspaces[0] },
+    {
+      id: 'identity:wt2:local:elsewhere_named',
+      kind: 'worktree' as const,
+      name: 'KuroCat \u203a elsewhere',
+      path: '/Users/me/orca/workspaces/KuroCat/elsewhere',
+      branch: 'main',
+      project: 'KuroCat',
+      projectId: null,
+      hostId: 'local'
+    }
+  ],
+  truncated: false
+}
+
+test('skipped events do not flood the log', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, {
+    host: mockHost({ results: { 'workspace.list': twoNamedWorkspaces } })
+  })
+  await worker.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+
+  // Orca re-reports a background agent about once a second; ten of them used to be ten log lines a
+  // second (the audit measured 40+ lines in two minutes with one agent).
+  for (let i = 0; i < 10; i += 1) {
+    await worker.emit('agent.status.changed', statusPayload('working', {
+      terminalId: 'term_background',
+      workspaceListId: 'identity:wt2:local:elsewhere',
+      receivedAt: 1_796_575_658_974 + i * 1_000
+    }) as never)
+  }
+  const skipped = worker.logs.filter((line) => line.includes('KuroCat skipped'))
+  assert.equal(skipped.length, 1, `ten identical skips, one line: ${JSON.stringify(worker.logs)}`)
+  assert.equal(calls.length, 0)
+
+  // A different workspace is its own message, so the log still explains a mixed picture.
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId: 'term_background_2',
+    workspaceListId: 'identity:wt2:local:elsewhere_named'
+  }) as never)
+  const distinct = worker.logs.filter((line) => line.includes('KuroCat skipped'))
+  assert.equal(distinct.length, 2, `another workspace is named too: ${JSON.stringify(worker.logs)}`)
+
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('a skipped session leaves no tool state behind', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+  await worker.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+
+  const terminalId = 'term_background_tools'
+  // Orca fires tool hooks for the background agent; nothing is on screen for it, so none of it may
+  // be kept (audit P2-5: `inflightTools` was only ever added to for untracked sessions).
+  for (const callId of ['call-1', 'call-2', 'call-3']) {
+    await worker.hooks.fire('agent.tool.before', {
+      agent: 'claude',
+      workspaceId: WORKSPACE_ID,
+      terminalId,
+      tool: 'Bash',
+      input: {},
+      callId
+    } as never)
+  }
+  // The next status event for it is skipped, which is where the residue is dropped.
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId,
+    workspaceListId: 'identity:wt2:local:elsewhere'
+  }) as never)
+  assert.equal(calls.length, 0, 'nothing was shown')
+
+  // Proof the residue is gone: widen the scope so the session bubbles, and its phase must be the
+  // wide one (no tool in flight) rather than "still executing" from a hook nobody cleaned up.
+  await worker.request('setScope' as never, { mode: 'all' } as never)
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    terminalId,
+    workspaceListId: 'identity:wt2:local:elsewhere',
+    receivedAt: 1_796_575_700_000
+  }) as never)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].body.phase, 'thinking', 'no residue: the tool calls were forgotten')
+
+  await worker.deactivate()
+  restore(calls)
+})

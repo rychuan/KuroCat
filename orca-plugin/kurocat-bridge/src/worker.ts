@@ -19,6 +19,7 @@ import {
   expiryTtlMs,
   buildStatusEvent,
   buildToolEvent,
+  isPinnedState,
   resolveEndpoint,
   sessionKeyOf,
   toolCallIdOf,
@@ -29,6 +30,18 @@ import {
 
 /** Orca's workspace list changes rarely; a minute keeps labels fresh without polling hard. */
 const WORKSPACE_CACHE_MS = 60_000
+
+/**
+ * How often one skip message may be written, per (state, workspace).
+ *
+ * Background agents re-report their state about once a second, so an unlimited line per skipped
+ * event was 40+ lines in two minutes on this machine, and ~10 lines a second with ten background
+ * agents (2026-12-10 audit, P2-4). The message is still useful when a person wonders why the cat
+ * is quiet, so it is throttled rather than removed.
+ */
+const SKIP_LOG_INTERVAL_MS = 30_000
+/** Distinct (state, workspace) pairs remembered for throttling; agent-supplied names, so bounded. */
+const SKIP_LOG_KEYS_MAX = 64
 
 export default function activate(orca: OrcaWorkerApi): void {
   // A trusted-worker runs in Node, but Orca's plugin typings carry no Node globals, so read the
@@ -72,6 +85,26 @@ export default function activate(orca: OrcaWorkerApi): void {
    */
   const capabilities = detectHostCapabilities(orca)
   orca.log(`KuroCat host capabilities — ${describeHostCapabilities(capabilities)}`)
+
+  /**
+   * One line per (state, workspace) per `SKIP_LOG_INTERVAL_MS`.
+   *
+   * Skipping is a decision, not an error, and it happens once a second per background agent; a line
+   * per event drowns everything else in `orca plugin logs`.
+   */
+  const skippedAt = new Map<string, number>()
+  const logSkip = (state: string, workspace: string | undefined): void => {
+    const label = workspace ?? 'an unfocused workspace'
+    const cause = `${state}\u0000${label}`
+    const now = Date.now()
+    if (now - (skippedAt.get(cause) ?? 0) < SKIP_LOG_INTERVAL_MS) return
+    if (skippedAt.size >= SKIP_LOG_KEYS_MAX) {
+      const oldest = skippedAt.keys().next().value
+      if (oldest !== undefined) skippedAt.delete(oldest)
+    }
+    skippedAt.set(cause, now)
+    orca.log(`KuroCat skipped ${state} for ${label}`)
+  }
 
   /** `workspaceListId` -> display name, so a bubble reads "Orca › 小马哥" instead of a UUID. */
   const refreshWorkspaces = (): Promise<void> => {
@@ -244,7 +277,21 @@ export default function activate(orca: OrcaWorkerApi): void {
     // activity earns a bubble; anything that needs a person (`blocked`, `waiting`) or reports a
     // failure always does, whichever workspace it came from. `setScope` widens this at runtime.
     if (!shouldForward(payload, workspace)) {
-      orca.log(`KuroCat skipped ${payload.state} for ${workspace ?? 'an unfocused workspace'}`)
+      // A pinned bubble (`waiting`/`blocked`) stays on screen until something replaces it, so a
+      // session that resolved its question and went back to `working` in a workspace we do not
+      // bubble must be taken down explicitly: otherwise "等你确认操作" hangs there until the
+      // bridge's 30 minute safety net (2026-12-10 audit, P2-3). This is the same `idle` clear a
+      // closed pane gets — the pill is simply not news any more, and a later `blocked`/`done` from
+      // that workspace re-tracks and re-bubbles it.
+      const info = tracked.get(key)
+      if (info && isPinnedState(bridge.stateOf(key))) {
+        await clearSession(key, info)
+      } else if (!info) {
+        // Nothing on screen for this key, so Orca's tool hooks for it (which are booked before the
+        // scope decision) must not accumulate (P2-5).
+        bridge.forgetSession(key)
+      }
+      logSkip(String(payload.state ?? ''), workspace)
       return
     }
     tracked.set(key, {

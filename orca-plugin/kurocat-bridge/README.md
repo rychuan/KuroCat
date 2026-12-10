@@ -87,6 +87,15 @@ composed for people and drift, and the two ends do not have to spell them the sa
 only the fallback for a host that reports no id. If `workspace.list` is refused or comes back empty,
 the filter says so once in the plugin log instead of quietly dropping every normal bubble.
 
+A skipped event is logged at most once per 30 s per (state, workspace): background agents re-report
+about once a second, and one line per event was 40+ lines in two minutes on a single agent.
+
+Skipping an event does not leave a stale question on screen. If the session already has a **pinned**
+bubble (`blocked`/`waiting`, which the pet never expires) and it now reports `working` from a
+workspace that would not bubble, the bridge posts the same `idle` clear a closed pane gets, so
+"等你确认操作" goes away when the question is answered rather than when the 30 min safety net runs
+out. Nothing is posted for a session that was never on screen.
+
 Widen it to every workspace — the way a wall display would want — with a runtime request, no
 restart:
 
@@ -251,12 +260,23 @@ no `phase`. The rules, in order:
 1. **A tool call is in flight** (`agent.tool.before` seen, no matching `agent.tool.after`) →
    `working`. A `sleep 20` keeps the typing pose instead of flickering back to chin-resting on
    the next bare status event.
-2. **No tool in flight and the pane is a terminal** (`terminalId` present) → `thinking`: Orca
-   fires tool hooks for terminal panes, so the absence of a tool really means the model is
-   between steps.
-3. **No tool in flight and it is a chat tab** (pi / hermes, no `terminalId`) → `thinking` for
-   the first **3 s** of a `working` stretch, `working` after that. Chat tabs get no tool hooks at
-   all, so without this rule a chat turn would look like endless thinking and never type.
+2. **No tool in flight, the pane is a terminal, and that session has produced a tool hook
+   before** → `thinking`: Orca really does hook that agent, so the absence of a tool means the
+   model is between steps.
+3. **Anything else** — a chat tab (pi / hermes, no `terminalId`), or a terminal Orca has never
+   fired a hook for — → `thinking` for the first **3 s** of a `working` stretch, `working` after
+   that. A chat tab gets no hooks at all, so without this rule a chat turn would look like endless
+   thinking and never type.
+
+Rule 2 needs that "has produced a hook before" evidence because of **SSH/WSL hosts**: Orca hooks
+terminal agents only where it can see the agent's process (*"Agents on SSH or WSL hosts are not
+hooked yet"*, `.orca/types/orca-host/index.d.ts`). An agent on a remote host therefore never emits
+`agent.tool.*`, and reading that silence as "between tool calls" kept the cat chin-resting for the
+whole turn — it never typed (2026-12-10 audit, P2-6). **Known limitation:** the bridge cannot ask
+whether an agent is hookable, so it uses the evidence it has. A remote agent now looks like it is
+typing while it is thinking, for the first three seconds of each `working` stretch, and a local
+agent whose first tool call has not happened yet does the same once. One hook is enough to switch
+to the strict rule for that session from then on.
 
 Constants (`src/kurocat.ts`):
 
