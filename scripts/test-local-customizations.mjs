@@ -183,6 +183,45 @@ test('the Orca bridge plugin manifest points at a real entry file', () => {
   assert.ok(exists(entry), lost(`orca-plugin.json 的 main 指向不存在的文件：${entry}`));
 });
 
+test('the Alice / split keyboard layout lives in our own file and still resolves', () => {
+  assert.ok(exists('src/local/keyboards.ts'), lost('src/local/keyboards.ts 不见了：Alice 配列没有家了'));
+  const keyboards = read('src/local/keyboards.ts');
+  // The layout is derived from upstream's 65 key table instead of being hand-copied, so an
+  // upstream edit to a key (label, accent, vk aliases) keeps working here.
+  assert.match(keyboards, /KEYBOARD_KEYS_65/, lost('src/local/keyboards.ts 不再从 KEYBOARD_KEYS_65 派生'));
+  assert.match(keyboards, /LOCAL_KEYBOARD_IDS = \['alice'\]/, lost('LOCAL_KEYBOARD_IDS 里没有 alice'));
+  assert.match(keyboards, /LOCAL_FORK\.md/, lost('src/local/keyboards.ts 没有指向 LOCAL_FORK.md'));
+
+  // Rust normalizes `keyboardLayout` on every settings load; without the whitelist the id we write
+  // comes back as "65" and the layout silently disappears.
+  assert.match(
+    read('src-tauri/src/config.rs'),
+    /LOCAL_KEYBOARD_LAYOUT_IDS/,
+    lost('src-tauri/src/config.rs 不再放行本地配列 id（settings 读回会被打回 65）'),
+  );
+
+  // Four hookups in the upstream keyboard module, no more: the data stays in our file.
+  const layout = read('src/keyboardLayout.ts');
+  for (const hook of [
+    /isLocalKeyboardId\(raw\)/,
+    /localKeyboardLayout\(layoutId\)/,
+    /localKeyByVk\(vk, layoutId\)/,
+    /isLocalKeyboardId\(layoutId\)/,
+  ]) {
+    assert.match(layout, hook, lost(`src/keyboardLayout.ts 少了本地配列的挂接点 ${hook}`));
+  }
+
+  // The label must not sneak into the catalogs, which upstream overwrites wholesale.
+  assert.match(
+    read('src/local/strings.ts'),
+    /export function localKeyboardLabel/,
+    lost('src/local/strings.ts 里没有 localKeyboardLabel'),
+  );
+  for (const rel of ['menu.html', 'index.html']) {
+    assert.match(read(rel), /data-kblayout="alice"/, lost(`${rel} 里没有 alice 配列的按钮`));
+  }
+});
+
 test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
   const count = (rel) => (read(rel).match(/LOCAL-FORK:/g) ?? []).length;
 
@@ -193,16 +232,28 @@ test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
     // Narrowed on purpose: the wiring lives in src/local/companionWiring.ts, so this file keeps
     // one hook per region (imports, the event guard, the bubble lifetime, the render rules).
     'src/agentCompanion.ts': 4,
-    // Narrowed on purpose: media listen + startup pull + debounce are one `attachMediaHeadphones`.
-    'src/main.ts': 6,
+    // Narrowed on purpose: media listen + startup pull + debounce are one `attachMediaHeadphones`;
+    // the one extra is the alice pill's label (its text comes from src/local/strings.ts).
+    'src/main.ts': 7,
     'src-tauri/src/lib.rs': 5,
-    'src/menuMain.ts': 1,
+    // One for the media `auto` label, one for the alice pill's label.
+    'src/menuMain.ts': 2,
     'src/obsMain.ts': 2,
     'src-tauri/src/mcp.rs': 1,
     'src-tauri/src/obs.rs': 1,
     // Anger tuning: one marker per engine block, all numbers in src/local/grumpy.ts.
     'src/catEngine.ts': 2,
     'src/catEngine3d.ts': 2,
+    // Alice / split layout: the four hookups in the upstream keyboard module (id whitelist,
+    // getKeyboardLayout, resolveKeyByVk, the 65 bubble rules), all geometry in src/local/keyboards.ts.
+    'src/keyboardLayout.ts': 4,
+    // The layout id is a Rust-side enum too: the whitelist keeps settings.json from snapping to 65.
+    'src-tauri/src/config.rs': 2,
+    // `DaFeiYuLayout.keyboardLayout` is a four-id union upstream; it has to accept our id as well.
+    'src/dafeiyuRenderer.ts': 1,
+    // The fifth pill in each menu (pet context menu + the menu window).
+    'menu.html': 1,
+    'index.html': 1,
   };
   for (const [rel, budget] of Object.entries(budgets)) {
     const n = count(rel);
@@ -224,8 +275,13 @@ test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
     'src/menuMain.ts',
     'src/catEngine.ts',
     'src/catEngine3d.ts',
+    'src/keyboardLayout.ts',
+    'src-tauri/src/config.rs',
+    'src/dafeiyuRenderer.ts',
+    'menu.html',
+    'index.html',
   ].reduce((sum, rel) => sum + count(rel), 0);
-  assert.equal(total, 22, lost(`LOCAL-FORK: 标记总数从 22 变成了 ${total}`));
+  assert.equal(total, 33, lost(`LOCAL-FORK: 标记总数从 33 变成了 ${total}`));
 
   // Markers belong in upstream's hot files; a marker inside our own directory means logic drifted
   // back out of the module that was supposed to own it.
@@ -249,6 +305,7 @@ test('the bubble features live in our own files, not in the upstream hot files',
   for (const rel of [
     'src/local/bubblePolicy.ts',
     'src/local/bubbleUi.ts',
+    'src/local/keyboards.ts',
     'src-tauri/src/local/bubble_hit.rs',
     'src-tauri/src/local/orca_jump.rs',
     'src-tauri/src/local/obs_gate.rs',

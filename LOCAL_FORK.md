@@ -42,8 +42,9 @@
 | 17 | 气泡悬停全文 + 点击跳转：8.5px 单行必被截断，`title` 承载全文；点击用 `orca terminal switch` 拉起终端会话，聊天气泡（CLI 还不能切）退化为复制标签。只为气泡本身恢复 `pointer-events: auto`，猫身上仍是穿透 | `src/local/bubbleUi.ts`（新文件，整份归我们）+ `src-tauri/src/local/bubble_hit.rs`（新文件：气泡堆的命中框）+ `src-tauri/src/local/orca_jump.rs`（新文件：跳转命令）+ `src/local/overrides.css`（`pointer-events: auto` / `cursor` / 点击回执环）；调用点：`main.ts` 两处标记（`attachBubbleStack`、`reportBubbleHitRect`）+ import 行、`lib.rs` 两处标记（穿透判定里的 `cursor_over`、`invoke_handler`）+ `mod local;`、`agentCompanion.ts` 渲染循环里写 `title` + `dataset.jumpKey` | **手合**（上游重写 `renderGroupedBubbles` 后把这两行重新插回） | `test-local-bubble-features.mjs` #1 | 无对应（新功能） |
 | 18 | 长任务耗时 `Bash 中… · 2m`、主/子 agent 文案 `主 agent 等待子 agent…`、同 workspace 折叠成 `+N`（每个 workspace 3 个） | `src/local/bubblePolicy.ts`（`PhaseClock`、`bubbleText`、`phaseHint`、`selectVisiblePills`、`BUBBLE_TONE_PRIORITY`）；调用点：`agentCompanion.ts`（`bubbleText`、`phaseHintText`、`selectVisiblePills`、`createPhaseTicker` 与两个聚合钩子 `localGuardEvent` / `localAfterBubbleShown`，见下面第 20 项的标记预算；`phaseClock.enter` 等规则本体在 `src/local/companionWiring.ts`）、`mcp.rs` 的 `main_agent_state` 字段、`orca.rs` 的 `orca_main_agent_state`、桥插件 `kurocat.ts` 转发 `mainAgentState` | **手合**（`main_agent_state` 是 `AgentCompanionEvent` 尾部的一个字段，上游改了结构就把它补回） | `test-local-bubble-features.mjs` #2–#4 | 无对应（新功能） |
 | 19 | OBS `agentEvent` 合帧：100ms 窗口只发最后一条，OBS 关着时零开销 | `src-tauri/src/local/obs_gate.rs`（新文件，整份归我们）+ `src-tauri/src/obs.rs` 里唯一的 `has_clients()` 探针；调用点：`lib.rs` 一行 `local::obs_gate::emit_agent_event(&raw)` | **手合** | `test-local-bubble-features.mjs` #5 | 上游每次改 `start_http_mcp_server` 的事件回调，把那行重新插回 |
-| 20 | `LOCAL-FORK:` 标记预算（合并时的重放清单）：总数 **22**（曾经 32），`agentCompanion.ts` ≤ 4、`main.ts` ≤ 6、`lib.rs` ≤ 5、`catEngine.ts` ≤ 2、`catEngine3d.ts` ≤ 2、`menuMain.ts` ≤ 1、`mcp.rs` ≤ 1、`obs.rs` ≤ 1、`obsMain.ts` ≤ 2（当前 0） | 上游热文件里的注释；我们自己的目录里一个都没有 | **手合**（超预算说明新逻辑该搬进我们自己的文件，不是继续往上堆；掉到 0 说明调用点被上游吃掉了） | `test-local-customizations.mjs` #7 | — |
+| 20 | `LOCAL-FORK:` 标记预算（合并时的重放清单）：总数 **33**（曾经 32 → 22 → 现在），`agentCompanion.ts` ≤ 4、`main.ts` ≤ 7、`lib.rs` ≤ 5、`catEngine.ts` ≤ 2、`catEngine3d.ts` ≤ 2、`menuMain.ts` ≤ 2、`keyboardLayout.ts` ≤ 4、`config.rs` ≤ 2、`dafeiyuRenderer.ts` ≤ 1、`mcp.rs` ≤ 1、`obs.rs` ≤ 1、`obsMain.ts` ≤ 2（当前 0）、`menu.html` ≤ 1、`index.html` ≤ 1 | 上游热文件里的注释；我们自己的目录里一个都没有 | **手合**（超预算说明新逻辑该搬进我们自己的文件，不是继续往上堆；掉到 0 说明调用点被上游吃掉了） | `test-local-customizations.mjs` #7 | — |
 | 21 | 只用我们自己的样式：气泡的悬停/点击回执不新增上游选择器，全在 `src/local/overrides.css` | `src/local/overrides.css` | **ours** | #1、`test-local-bubble-features.mjs` #1 | — |
+| 22 | 第五种键盘配列 **Alice / 分体式**（`alice`）：左右两半拉开 0.5U 中缝、每列不同的 `rowY` 近似弧度、按行做不重叠修正。数据从上游 `KEYBOARD_KEYS_65` 派生（id/label/bubble/accent/vkCodes 原样），只改几何 | `src/local/keyboards.ts`（新文件，整份归我们）；挂接点：`keyboardLayout.ts` 四处标记（id 白名单、`getKeyboardLayout`、`resolveKeyByVk`、65 的气泡规则）、`src-tauri/src/config.rs` 的 id 白名单、`src/dafeiyuRenderer.ts` 一处类型放宽、`main.ts`/`menuMain.ts` 各一行标签、`menu.html`/`index.html` 各一颗按钮；文案走 `src/local/strings.ts` 的 `localKeyboardLabel`，不进 `locales/*.json` | **ours**（几何整份保留；四处挂接点按标记重放） | `scripts/test-local-keyboards.mjs`、`test-local-customizations.mjs` #11 | 上游只有 65/98/108/macbook，没有分体配列 |
 
 
 **当前仍然重叠的上游热文件**（`git diff --name-only <merge-base> HEAD -- .` ∩ 上游 v5.2.3 改过的文件）= 17 个：
@@ -53,6 +54,11 @@
 - 注：`src-tauri/src/mcp.rs`、`src-tauri/src/obs.rs`、`package-lock.json` 这一版没有被上游碰，已退出重叠名单（5.2.3 反而没有改 `mcp.rs`）
 
 `src-tauri/src/obs.rs` 只多了一个 `has_clients()` 探针（3 行），给第 19 项的合帧用：OBS 关着时合帧模块直接早退，不为此付一次定时器。
+
+**`keyboardLayout.ts` 直接 import `./local/keyboards`（不经过 `./local` 桶）**：桶会拉进 `strings.ts` →
+`i18n.ts` → 9 份语言包和 `@tauri-apps/*`，而 `scripts/test-*.mjs` 要在 Node 里加载这个文件。
+`test-local-customizations.mjs` 的「桶是唯一的门」只盯着 `main.ts`、`agentCompanion.ts`、`menuMain.ts`、
+`catEngine.ts`、`catEngine3d.ts` 五个文件，`keyboardLayout.ts` 不在其中；合上游时照样只重放那四行。
 
 **5.2.3 起的内置状态文案本地化**：上游新增 `agentCompanionLabel.localizeAgentStatusText`，把内置中文状态串
 （`任务完成！`、`任务出错了`、`写代码中…` 等）在渲染那一刻按当前语言翻掉。所以我们的气泡测试不能再断言

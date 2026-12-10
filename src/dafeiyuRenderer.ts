@@ -2,6 +2,7 @@ import idleUrl from './assets/dafeiyu/notail_idle.webp';
 import blinkUrl from './assets/dafeiyu/notail_blink.webp';
 import shyUrl from './assets/dafeiyu/notail_shy.webp';
 import happyUrl from './assets/dafeiyu/notail_happy2.webp';
+import type { KeyboardLayoutId } from './keyboardLayout';
 
 export interface DaFeiYuLayout {
   logicalW: number;
@@ -22,7 +23,8 @@ export interface DaFeiYuLayout {
   privacyMode: boolean;
   privacyTypingAt: number;
   is108: boolean;
-  keyboardLayout?: '65' | '98' | '108' | 'macbook';
+  // LOCAL-FORK: 加上本地配列 id（alice），否则 catEngine 把它塞进这里时会类型报错。
+  keyboardLayout?: KeyboardLayoutId;
   keyboardOrientation?: 'cat' | 'viewer';
   peekAmount?: number;
   thinkingAmt?: number;
