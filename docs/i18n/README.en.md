@@ -20,8 +20,8 @@
 
   <p>
     <a href="https://kurocat.org/en/"><img src="https://img.shields.io/badge/Website-kurocat.org-d4f044?style=flat-square&logo=googlechrome&logoColor=111" alt="Official Website" /></a>
-    <a href="https://kurocat.org/skins/?lang=en"><img src="https://img.shields.io/badge/Skin%20Plaza-kurocat.org%2Fskins-d4f044?style=flat-square&amp;labelColor=18181b" alt="KuroCat Skin Plaza" /></a>
     <a href="https://kurocat.org/skills/?lang=en"><img src="https://img.shields.io/badge/Skills%20Plaza-kurocat.org%2Fskills-d4f044?style=flat-square&amp;labelColor=18181b" alt="KuroCat Skills Plaza" /></a>
+    <a href="https://kurocat.org/skins/?lang=en"><img src="https://img.shields.io/badge/Skin%20Plaza-kurocat.org%2Fskins-d4f044?style=flat-square&amp;labelColor=18181b" alt="KuroCat Skin Plaza" /></a>
     <a href="https://github.com/qianyiai/KuroCat/stargazers"><img src="https://img.shields.io/github/stars/qianyiai/KuroCat?style=flat-square&color=eab308" alt="GitHub Stars" /></a>
     <a href="https://github.com/qianyiai/KuroCat/releases/latest"><img src="https://img.shields.io/github/v/release/qianyiai/KuroCat?style=flat-square&color=38bdf8" alt="Latest Release" /></a>
     <a href="https://github.com/qianyiai/KuroCat/blob/main/LICENSE"><img src="https://img.shields.io/github/license/qianyiai/KuroCat?style=flat-square&color=22c55e" alt="MIT License" /></a>
@@ -30,8 +30,8 @@
 
   <p>
     <a href="https://kurocat.org/en/"><strong>🌐 3D Playground</strong></a> &nbsp;·&nbsp;
-    <a href="https://kurocat.org/skins/?lang=en"><strong>🎨 Skin Plaza</strong></a> &nbsp;·&nbsp;
     <a href="https://kurocat.org/skills/?lang=en"><strong>🧩 Skills Plaza</strong></a> &nbsp;·&nbsp;
+    <a href="https://kurocat.org/skins/?lang=en"><strong>🎨 Skin Plaza</strong></a> &nbsp;·&nbsp;
     <a href="#download"><strong>📥 Download</strong></a> &nbsp;·&nbsp;
     <a href="https://kurocat.org/en/vs/bongo-cat/"><strong>⚡ vs Bongo Cat</strong></a> &nbsp;·&nbsp;
     <a href="https://kurocat.org/en/obs/"><strong>🎥 OBS</strong></a> &nbsp;·&nbsp;
@@ -50,9 +50,34 @@
 
 <p align="center">
   <strong>🌐 <a href="https://kurocat.org/en/">Try Interactive 3D Playground →</a></strong> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/media/skills-v523-18s-en.mp4">☕ Open Skills 1080P 60fps</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/wake-pet-9s-en.mp4">🐈‍⬛ 9s MP4 with Audio</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/whale-douyin-14s-en.mp4">🐳 BigFish 1080P 60fps</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/fishing-v519-18s-en.mp4">⛵ Sailboat Fishing 1080P 60fps</a>
+</p>
+
+---
+
+<a id="skills"></a>
+
+## 🧩 Open Skills Plaza (1-Click Skill Codes · Zero-Network Sandbox · AI Co-Creation)
+
+<a href="https://kurocat.org/skills/?lang=en" target="_blank" rel="noopener">
+  <img src="../skills-demo-en.webp" alt="KuroCat Open Skills Live Demo: ☕ Cat Café Barista transparent 3D pour-over counter & interactive latte art + 📊 Daily Typing Report 24h rhythm chart & shareable pet card" width="100%" />
+</a>
+
+- **1-Click Skill Code Install · Adapts to Your Active Cat**: Right-click your pet → **Interact → Skills**, paste any `KCS-` skill code to install on demand (zero pre-installed bloat), and every skill renders live with your current cat—including community skins and accessories.
+- **2 Flagship Official Skills at Launch**: ☕ **Cat Café Barista (`KCS-CAT-CAFE`)** (transparent 3D café counter with idle pour-over, 5 interactive hand-drawn latte arts &amp; 3 clickable cups to sip) and 📊 **Daily Typing Report (`KCS-DAILY-STATS`)** (24h productivity curve, clock-out reminders &amp; 1080×1440 shareable pet summary cards).
+- **100% Open Source · Strict Offline Sandbox**: Every skill is open-source, verified by SHA-256 on install, and locked to `connect-src 'none'` with zero network requests at runtime; automatically pauses during password entry and never logs keystrokes.
+- **Craft New Skills with Any AI · Open PR Submissions**: Copy the built-in AI skill prompt straight from Skills Plaza to build new skills in minutes, and submit a PR via [GitHub (`qianyiai/KuroCat-Skills`)](https://github.com/qianyiai/KuroCat-Skills) or [Tencent Cloud CNB](https://cnb.cool/kurocat/KuroCat/-/tree/skills-mirror) to share with everyone!
+
+<p align="center">
+  <strong>🎬 <a href="https://kurocat.org/media/skills-v523-18s-en.mp4">Watch 18s Cat Café &amp; Typing Report 1080P 60fps Video →</a></strong> &nbsp;·&nbsp;
+  <strong>🧩 <a href="https://kurocat.org/skills/?lang=en">Open Skills Plaza (kurocat.org/skills) →</a></strong><br />
+  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/cat-cafe">☕ Cat Café Barista</a> &nbsp;·&nbsp;
+  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/daily-typing-report">📊 Daily Typing Report</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skills/?lang=en">✦ Submit Your Skill</a> &nbsp;·&nbsp;
+  <a href="https://github.com/qianyiai/KuroCat-Skills">📦 Skills Repo</a>
 </p>
 
 ---
@@ -74,29 +99,6 @@
   <a href="https://kurocat.org/skins/?tab=accessories&amp;lang=en">🎩 Accessories</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/skins/?tab=studio&amp;lang=en">🖌️ Cat Studio</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/skins/?tab=api&amp;lang=en">✦ Submit with AI</a>
-</p>
-
----
-
-<a id="skills"></a>
-
-## 🧩 Open Skills Plaza (1-Click Skill Codes · Zero-Network Sandbox · AI Co-Creation)
-
-<a href="https://kurocat.org/skills/?lang=en" target="_blank" rel="noopener">
-  <img src="../skills-plaza-demo-en.webp" alt="KuroCat Open Skills Plaza: 1-click skill code install for ☕ Cat Café Barista & 📊 Daily Typing Report, strict zero-network sandbox & AI co-creation" width="100%" />
-</a>
-
-- **1-Click Skill Code Install · Adapts to Your Active Cat**: Right-click your pet → **Interact → Skills**, paste any `KCS-` skill code to install on demand (zero pre-installed bloat), and every skill renders live with your current cat—including community skins and accessories.
-- **2 Flagship Official Skills at Launch**: ☕ **Cat Café Barista (`KCS-CAT-CAFE`)** (transparent 3D café counter with idle pour-over, 5 interactive hand-drawn latte arts &amp; 3 clickable cups to sip) and 📊 **Daily Typing Report (`KCS-DAILY-STATS`)** (24h productivity curve, clock-out reminders &amp; 1080×1440 shareable pet summary cards).
-- **100% Open Source · Strict Offline Sandbox**: Every skill is open-source, verified by SHA-256 on install, and locked to `connect-src 'none'` with zero network requests at runtime; automatically pauses during password entry and never logs keystrokes.
-- **Craft New Skills with Any AI · Open PR Submissions**: Copy the built-in AI skill prompt straight from Skills Plaza to build new skills in minutes, and submit a PR via [GitHub (`qianyiai/KuroCat-Skills`)](https://github.com/qianyiai/KuroCat-Skills) or [Tencent Cloud CNB](https://cnb.cool/kurocat/KuroCat/-/tree/skills-mirror) to share with everyone!
-
-<p align="center">
-  <strong>🧩 <a href="https://kurocat.org/skills/?lang=en">Explore KuroCat Open Skills Plaza (kurocat.org/skills) →</a></strong> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/cat-cafe">☕ Cat Café Barista</a> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/daily-typing-report">📊 Daily Typing Report</a> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skills/?lang=en">✦ Submit Your Skill</a> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills">📦 Skills Repo</a>
 </p>
 
 ---
@@ -307,7 +309,7 @@ irm https://kurocat.org/install.ps1 | iex
 
 ## ☕ Buy Me a Coffee
 
-KuroCat is free and open-source. The cat already knows how to go sailing and fishing on your desktop, while the author still hasn't caught dinner yet — if it brought a smile to your day, feel free to buy me a coffee ☕ Thank you!
+KuroCat is free and open-source. Your cat can already go fishing, dress up, pour latte art, track typing stats… and the author still hasn't caught dinner yet — if it brought a smile to your day, feel free to buy me a coffee ☕ Thank you!
 
 <p>
   <a href="https://buymeacoffee.com/qianyiaikurocat" target="_blank" rel="noopener"><img src="../support-kurocat.webp" width="168" height="168" alt="KuroCat holding a tiny cat bowl with sparkling eyes" align="absmiddle" /></a>
@@ -365,7 +367,7 @@ Released under the [MIT License](../../LICENSE). Completely free and open source
 - **🐳 BigFish (Whale-Girl)** runtime assets are adapted from the MIT-licensed project [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) (derived from [QCYTSN/dsh-dafeiyu](https://github.com/QCYTSN/dsh-dafeiyu)); see `src/assets/dafeiyu/LICENSE-MIT.txt`.
 - **🔐 Windows Code Signing**: Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See [CODE_SIGNING_POLICY.md](../../CODE_SIGNING_POLICY.md).
 - **🎨 Skins Plaza Code Contributions**: Special thanks to [@XunYeVicky](https://github.com/XunYeVicky) for code contributions to the [KuroCat Skins Plaza](https://kurocat.org/skins/) and wardrobe system (including #242).
-- **Contributors**: Special thanks to [@XYZliang](https://github.com/XYZliang), [@CandySunPlus](https://github.com/CandySunPlus) (#51), [@Jack-GPT](https://github.com/Jack-GPT) (#47, #64), [@Mangome](https://github.com/Mangome) (#67, #68), [@Zyred9](https://github.com/Zyred9) (#42, #48), [@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao) (#65, #93), [@hacksmo](https://github.com/hacksmo) (#45), [@LiMuhua](https://github.com/LiMuhua) (#75), [@wte-81](https://github.com/wte-81) (#56, #83, #111), [@Perfect9s](https://github.com/Perfect9s) (#86, #180), [@oitsukiii](https://github.com/oitsukiii) (#123), [@hsm-lv](https://github.com/hsm-lv) (#141), [@Fav](https://github.com/Fav) (#237), [@XunYeVicky](https://github.com/XunYeVicky) (#242, Skins Plaza), [@leebro7](https://github.com/leebro7) (#258), and [@Wenliang-CHEN](https://github.com/Wenliang-CHEN) (#267).
+- **Contributors**: Special thanks to [@XYZliang](https://github.com/XYZliang), [@CandySunPlus](https://github.com/CandySunPlus) (#51), [@Jack-GPT](https://github.com/Jack-GPT) (#47, #64), [@Mangome](https://github.com/Mangome) (#67, #68), [@Zyred9](https://github.com/Zyred9) (#42, #48), [@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao) (#65, #93), [@hacksmo](https://github.com/hacksmo) (#45), [@LiMuhua](https://github.com/LiMuhua) (#75), [@wte-81](https://github.com/wte-81) (#56, #83, #111), [@Perfect9s](https://github.com/Perfect9s) (#86, #180), [@oitsukiii](https://github.com/oitsukiii) (#123), [@hsm-lv](https://github.com/hsm-lv) (#141), [@Fav](https://github.com/Fav) (#237), [@XunYeVicky](https://github.com/XunYeVicky) (#242, Skins Plaza), [@leebro7](https://github.com/leebro7) (#258), [@Wenliang-CHEN](https://github.com/Wenliang-CHEN) (#267), [@mizyukuatu](https://github.com/mizyukuatu) ([KuroCat-Skills#1](https://github.com/qianyiai/KuroCat-Skills/issues/1), `KCS-SALARY` Salary Meter), [@yushuaige](https://github.com/yushuaige) ([KuroCat-Skills#2](https://github.com/qianyiai/KuroCat-Skills/pull/2), `KCS-WATER-REMIND` Water Reminder), [@Hxc0815](https://github.com/Hxc0815) ([KuroCat-Skills#3](https://github.com/qianyiai/KuroCat-Skills/pull/3), `KCS-WORK-COUNTDOWN` Off-Work Countdown), [半夏](https://cnb.cool/banxia.abc) (`KCS-KEY-BADGES`, `KCS-TOMATO-CLOCK`, `KCS-SLACK-COUNTDOWN`), and **YuS.** (`KCS-HYDRATE` Hydrate & Sit-Stand).
 
 ---
 

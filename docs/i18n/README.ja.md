@@ -20,8 +20,8 @@
 
   <p>
     <a href="https://kurocat.org/ja/"><img src="https://img.shields.io/badge/Website-kurocat.org-d4f044?style=flat-square&logo=googlechrome&logoColor=111" alt="Official Website" /></a>
-    <a href="https://kurocat.org/skins/?lang=ja"><img src="https://img.shields.io/badge/Skin%20Plaza-kurocat.org%2Fskins-d4f044?style=flat-square&amp;labelColor=18181b" alt="KuroCat スキン広場" /></a>
     <a href="https://kurocat.org/skills/?lang=en"><img src="https://img.shields.io/badge/Skills%20Plaza-kurocat.org%2Fskills-d4f044?style=flat-square&amp;labelColor=18181b" alt="KuroCat スキル広場" /></a>
+    <a href="https://kurocat.org/skins/?lang=ja"><img src="https://img.shields.io/badge/Skin%20Plaza-kurocat.org%2Fskins-d4f044?style=flat-square&amp;labelColor=18181b" alt="KuroCat スキン広場" /></a>
     <a href="https://github.com/qianyiai/KuroCat/stargazers"><img src="https://img.shields.io/github/stars/qianyiai/KuroCat?style=flat-square&color=eab308" alt="GitHub Stars" /></a>
     <a href="https://github.com/qianyiai/KuroCat/releases/latest"><img src="https://img.shields.io/github/v/release/qianyiai/KuroCat?style=flat-square&color=38bdf8" alt="Latest Release" /></a>
     <a href="https://github.com/qianyiai/KuroCat/blob/main/LICENSE"><img src="https://img.shields.io/github/license/qianyiai/KuroCat?style=flat-square&color=22c55e" alt="MIT License" /></a>
@@ -30,8 +30,8 @@
 
   <p>
     <a href="https://kurocat.org/ja/"><strong>🌐 3D体験</strong></a> &nbsp;·&nbsp;
-    <a href="https://kurocat.org/skins/?lang=ja"><strong>🎨 スキン広場</strong></a> &nbsp;·&nbsp;
     <a href="https://kurocat.org/skills/?lang=en"><strong>🧩 スキル広場</strong></a> &nbsp;·&nbsp;
+    <a href="https://kurocat.org/skins/?lang=ja"><strong>🎨 スキン広場</strong></a> &nbsp;·&nbsp;
     <a href="#download"><strong>📥 ダウンロード</strong></a> &nbsp;·&nbsp;
     <a href="https://kurocat.org/ja/vs/bongo-cat/"><strong>⚡ vs Bongo Cat</strong></a> &nbsp;·&nbsp;
     <a href="https://kurocat.org/ja/obs/"><strong>🎥 OBS</strong></a> &nbsp;·&nbsp;
@@ -50,9 +50,34 @@
 
 <p align="center">
   <strong>🌐 <a href="https://kurocat.org/ja/">公式サイトで 3D 体験 →</a></strong> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/media/skills-v523-18s-en.mp4">☕ オープンスキル 1080P 動画</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/wake-pet-9s-ja.mp4">🐈‍⬛ 9秒音声付き MP4</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/whale-douyin-14s-ja.mp4">🐳 クジラ娘 1080P 動画</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/fishing-v519-18s-en.mp4">⛵ 帆船釣り 1080P 動画</a>
+</p>
+
+---
+
+<a id="skills"></a>
+
+## 🧩 オープン スキル広場（スキルコード導入 · 完全オフラインサンドボックス · AI 共創）
+
+<a href="https://kurocat.org/skills/?lang=en" target="_blank" rel="noopener">
+  <img src="../skills-demo-en.webp" alt="KuroCat オープンスキル実機デモ：☕ 猫カフェバリスタ 3D 透過カウンター手淹れ＆ラテアート + 📊 今日のタイピング戦績 24時間グラフ＆シェアカード" width="100%" />
+</a>
+
+- **スキルコードで即導入 · 愛猫に自動適応**：右クリック → **「操作 → スキル」** に `KCS-` スキルコードを貼り付けるだけでオンデマンド導入（初期プリインストールゼロ）。すべてのスキルが現在育成中の猫（コミュニティスキン・アクセサリー含む）でリアルタイム動作します。
+- **初回 2 大公式スキル**：☕ **猫カフェバリスタ（`KCS-CAT-CAFE`）**（3D 透過カウンターでの放置ハンドドリップ・手描きラテアート 5 種・クリックして飲める 3 杯トレイ）＆ 📊 **今日のタイピング戦績（`KCS-DAILY-STATS`）**（24 時間推移グラフ・退勤リマインダー・1080×1440 専用シェアカード生成）。
+- **100% オープンソース · 外部通信ゼロの安全設計**：全スキルのソースコードを公開し、導入時に SHA-256 を検証。実行時は `connect-src 'none'` で外部通信を完全遮断し、パスワード入力中は自動一時停止・打鍵内容は一切記録しません。
+- **AI で簡単スキル制作 · ダブルチャネル投稿**：スキル広場内蔵の AI 開発プロンプトをコピーして好きな AI に渡すだけで新スキルを制作可能。[GitHub（`qianyiai/KuroCat-Skills`）](https://github.com/qianyiai/KuroCat-Skills) または [Tencent Cloud CNB](https://cnb.cool/kurocat/KuroCat/-/tree/skills-mirror) への PR 投稿で世界中のユーザーに共有できます！
+
+<p align="center">
+  <strong>🎬 <a href="https://kurocat.org/media/skills-v523-18s-en.mp4">18秒 猫カフェ＆打鍵戦績 1080P 60fps 音声付き動画を見る →</a></strong> &nbsp;·&nbsp;
+  <strong>🧩 <a href="https://kurocat.org/skills/?lang=en">オープン スキル広場を開く（kurocat.org/skills）→</a></strong><br />
+  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/cat-cafe">☕ 猫カフェバリスタ</a> &nbsp;·&nbsp;
+  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/daily-typing-report">📊 今日のタイピング戦績</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skills/?lang=en">✦ スキルを投稿</a> &nbsp;·&nbsp;
+  <a href="https://github.com/qianyiai/KuroCat-Skills">📦 スキル公式リポ</a>
 </p>
 
 ---
@@ -74,29 +99,6 @@
   <a href="https://kurocat.org/skins/?tab=accessories&amp;lang=ja">🎩 アクセサリー庫</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/skins/?tab=studio&amp;lang=ja">🖌️ ブラウザ猫工房</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/skins/?tab=api&amp;lang=ja">✦ AI ペット投稿</a>
-</p>
-
----
-
-<a id="skills"></a>
-
-## 🧩 オープン スキル広場（スキルコード導入 · 完全オフラインサンドボックス · AI 共創）
-
-<a href="https://kurocat.org/skills/?lang=en" target="_blank" rel="noopener">
-  <img src="../skills-plaza-demo-en.webp" alt="KuroCat オープン スキル広場：スキルコード導入・☕ 猫カフェバリスタ＆📊 今日のタイピング戦績・完全オフラインサンドボックス・AI 共創" width="100%" />
-</a>
-
-- **スキルコードで即導入 · 愛猫に自動適応**：右クリック → **「操作 → スキル」** に `KCS-` スキルコードを貼り付けるだけでオンデマンド導入（初期プリインストールゼロ）。すべてのスキルが現在育成中の猫（コミュニティスキン・アクセサリー含む）でリアルタイム動作します。
-- **初回 2 大公式スキル**：☕ **猫カフェバリスタ（`KCS-CAT-CAFE`）**（3D 透過カウンターでの放置ハンドドリップ・手描きラテアート 5 種・クリックして飲める 3 杯トレイ）＆ 📊 **今日のタイピング戦績（`KCS-DAILY-STATS`）**（24 時間推移グラフ・退勤リマインダー・1080×1440 専用シェアカード生成）。
-- **100% オープンソース · 外部通信ゼロの安全設計**：全スキルのソースコードを公開し、導入時に SHA-256 を検証。実行時は `connect-src 'none'` で外部通信を完全遮断し、パスワード入力中は自動一時停止・打鍵内容は一切記録しません。
-- **AI で簡単スキル制作 · ダブルチャネル投稿**：スキル広場内蔵の AI 開発プロンプトをコピーして好きな AI に渡すだけで新スキルを制作可能。[GitHub（`qianyiai/KuroCat-Skills`）](https://github.com/qianyiai/KuroCat-Skills) または [Tencent Cloud CNB](https://cnb.cool/kurocat/KuroCat/-/tree/skills-mirror) への PR 投稿で世界中のユーザーに共有できます！
-
-<p align="center">
-  <strong>🧩 <a href="https://kurocat.org/skills/?lang=en">KuroCat オープン スキル広場を開く（kurocat.org/skills）→</a></strong> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/cat-cafe">☕ 猫カフェバリスタ</a> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/daily-typing-report">📊 今日のタイピング戦績</a> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skills/?lang=en">✦ スキルを投稿</a> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills">📦 スキル公式リポ</a>
 </p>
 
 ---
@@ -281,7 +283,7 @@ brew install --cask qianyiai/tap/kurocat
 
 ## ☕ 作者にコーヒーをおごる
 
-KuroCat は完全無料のオープンソースです。子猫はもうデスクトップでヨット釣りまで覚えたのに、作者はまだ晩ごはんを釣れていません——もし楽しいひとときを届けられたら、コーヒーを一杯おごってもらえると嬉しいです ☕ ありがとうございます！
+KuroCat は完全無料のオープンソースです。子猫はもう釣り・着せ替え・ラテアート・打鍵統計…まで覚えたのに、作者はまだ晩ごはんを釣れていません——もし楽しいひとときを届けられたら、コーヒーを一杯おごってもらえると嬉しいです ☕ ありがとうございます！
 
 <p>
   <a href="https://buymeacoffee.com/qianyiaikurocat" target="_blank" rel="noopener"><img src="../support-kurocat.webp" width="168" height="168" alt="小さなボウルを抱えてキラキラの瞳で見つめる KuroCat" align="absmiddle" /></a>
@@ -328,7 +330,7 @@ npm run tauri:build
 
 - **🐳 大肥魚（クジラ娘）** 素材は MIT ライセンスの [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（派生元 [QCYTSN/dsh-dafeiyu](https://github.com/QCYTSN/dsh-dafeiyu)）に基づいています（`src/assets/dafeiyu/LICENSE-MIT.txt`）。
 - **🎨 スキン広場コード貢献**：[KuroCat スキン広場](https://kurocat.org/skins/)およびワードローブ機能へのコード貢献をいただいた [@XunYeVicky](https://github.com/XunYeVicky) さんに心より感謝いたします（#242 含む）。
-- **コントリビューター**：[@XYZliang](https://github.com/XYZliang), [@CandySunPlus](https://github.com/CandySunPlus) (#51), [@Jack-GPT](https://github.com/Jack-GPT) (#47, #64), [@Mangome](https://github.com/Mangome) (#67, #68), [@Zyred9](https://github.com/Zyred9) (#42, #48), [@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao) (#65, #93), [@hacksmo](https://github.com/hacksmo) (#45), [@LiMuhua](https://github.com/LiMuhua) (#75), [@wte-81](https://github.com/wte-81) (#56, #83, #111), [@Perfect9s](https://github.com/Perfect9s) (#86, #180), [@oitsukiii](https://github.com/oitsukiii) (#123), [@hsm-lv](https://github.com/hsm-lv) (#141), [@Fav](https://github.com/Fav) (#237), [@XunYeVicky](https://github.com/XunYeVicky) (#242, スキン広場), [@leebro7](https://github.com/leebro7) (#258), [@Wenliang-CHEN](https://github.com/Wenliang-CHEN) (#267) の皆様に感謝いたします。
+- **コントリビューター**：[@XYZliang](https://github.com/XYZliang), [@CandySunPlus](https://github.com/CandySunPlus) (#51), [@Jack-GPT](https://github.com/Jack-GPT) (#47, #64), [@Mangome](https://github.com/Mangome) (#67, #68), [@Zyred9](https://github.com/Zyred9) (#42, #48), [@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao) (#65, #93), [@hacksmo](https://github.com/hacksmo) (#45), [@LiMuhua](https://github.com/LiMuhua) (#75), [@wte-81](https://github.com/wte-81) (#56, #83, #111), [@Perfect9s](https://github.com/Perfect9s) (#86, #180), [@oitsukiii](https://github.com/oitsukiii) (#123), [@hsm-lv](https://github.com/hsm-lv) (#141), [@Fav](https://github.com/Fav) (#237), [@XunYeVicky](https://github.com/XunYeVicky) (#242, スキン広場), [@leebro7](https://github.com/leebro7) (#258), [@Wenliang-CHEN](https://github.com/Wenliang-CHEN) (#267), [@mizyukuatu](https://github.com/mizyukuatu) ([KuroCat-Skills#1](https://github.com/qianyiai/KuroCat-Skills/issues/1), `KCS-SALARY`), [@yushuaige](https://github.com/yushuaige) ([KuroCat-Skills#2](https://github.com/qianyiai/KuroCat-Skills/pull/2), `KCS-WATER-REMIND`), [@Hxc0815](https://github.com/Hxc0815) ([KuroCat-Skills#3](https://github.com/qianyiai/KuroCat-Skills/pull/3), `KCS-WORK-COUNTDOWN`), [半夏](https://cnb.cool/banxia.abc) (`KCS-KEY-BADGES`, `KCS-TOMATO-CLOCK`, `KCS-SLACK-COUNTDOWN`), **YuS.** (`KCS-HYDRATE`) の皆様に感謝いたします。
 
 ---
 

@@ -20,8 +20,8 @@
 
   <p>
     <a href="https://kurocat.org/"><img src="https://img.shields.io/badge/Website-kurocat.org-d4f044?style=flat-square&logo=googlechrome&logoColor=111" alt="Official Website" /></a>
-    <a href="https://kurocat.org/skins/"><img src="https://img.shields.io/badge/%E7%9A%AE%E8%82%A4%E5%B9%BF%E5%9C%BA-kurocat.org%2Fskins-d4f044?style=flat-square&amp;labelColor=18181b" alt="KuroCat 皮肤广场" /></a>
     <a href="https://kurocat.org/skills/"><img src="https://img.shields.io/badge/%E6%8A%80%E8%83%BD%E5%B9%BF%E5%9C%BA-kurocat.org%2Fskills-d4f044?style=flat-square&amp;labelColor=18181b" alt="KuroCat 技能广场" /></a>
+    <a href="https://kurocat.org/skins/"><img src="https://img.shields.io/badge/%E7%9A%AE%E8%82%A4%E5%B9%BF%E5%9C%BA-kurocat.org%2Fskins-d4f044?style=flat-square&amp;labelColor=18181b" alt="KuroCat 皮肤广场" /></a>
     <a href="https://github.com/qianyiai/KuroCat/stargazers"><img src="https://img.shields.io/github/stars/qianyiai/KuroCat?style=flat-square&color=eab308" alt="GitHub Stars" /></a>
     <a href="https://github.com/qianyiai/KuroCat/releases/latest"><img src="https://img.shields.io/github/v/release/qianyiai/KuroCat?style=flat-square&color=38bdf8" alt="Latest Release" /></a>
     <a href="https://github.com/qianyiai/KuroCat/blob/main/LICENSE"><img src="https://img.shields.io/github/license/qianyiai/KuroCat?style=flat-square&color=22c55e" alt="MIT License" /></a>
@@ -31,8 +31,8 @@
   <p>
     <a href="https://pan.quark.cn/s/673684ea4103"><strong>☁️&nbsp;夸克网盘</strong></a> ·
     <a href="https://kurocat.org/"><strong>🌐&nbsp;官网试玩</strong></a> ·
-    <a href="https://kurocat.org/skins/"><strong>🎨&nbsp;皮肤广场</strong></a> ·
     <a href="https://kurocat.org/skills/"><strong>🧩&nbsp;技能广场</strong></a> ·
+    <a href="https://kurocat.org/skins/"><strong>🎨&nbsp;皮肤广场</strong></a> ·
     <a href="#download"><strong>📥&nbsp;快速下载</strong></a> ·
     <a href="https://kurocat.org/vs/bongo-cat/"><strong>⚡&nbsp;vs&nbsp;Bongo&nbsp;Cat</strong></a> ·
     <a href="https://kurocat.org/obs/"><strong>🎥&nbsp;OBS&nbsp;源</strong></a> ·
@@ -58,9 +58,34 @@
 
 <p align="center">
   <strong>🌐 <a href="https://kurocat.org/">打开官网在线试玩（直接敲键盘 &amp; 摸猫头）→</a></strong> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/media/skills-v523-18s.mp4">☕ 技能生态 1080P 原片</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/wake-pet-9s.mp4">🐈‍⬛ 9s 含音效 MP4</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/whale-douyin-14s.mp4">🐳 大肥鱼 1080P 原片</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/fishing-v519-18s.mp4">⛵ 帆船钓鱼 1080P 原片</a>
+</p>
+
+---
+
+<a id="skills"></a>
+
+## 🧩 开源技能广场（一键技能码 · 零外网沙箱 · AI 共创）
+
+<a href="https://kurocat.org/skills/" target="_blank" rel="noopener">
+  <img src="docs/skills-demo.webp" alt="KuroCat 开源技能生态实机演示：☕ 猫猫咖啡厅 3D 透明吧台手冲与交互拉花 · 📊 今日打字战绩 24h 效率曲线与专属猫咪战绩图" width="100%" />
+</a>
+
+- **一键技能码安装 · 自动适配你的猫**：客户端右键 **「互动 → 技能」** 粘贴 `KCS-` 技能码即装即用（默认零预装不臃肿），所有技能都会自动用你当前正在养的猫咪（含社区皮肤与饰品）实时展示。
+- **首发两大官方技能**：☕ **猫猫咖啡厅（`KCS-CAT-CAFE`）**（3D 透明吧台挂机手冲、5 款交互手画拉花、3 杯现点现喝）与 📊 **今日打字战绩（`KCS-DAILY-STATS`）**（24h 效率曲线、下班打卡提醒与 1080×1440 专属猫咪战绩图）。
+- **100% 开源 · 纯本地零外网沙箱**：全部技能源码公开、安装强制 SHA-256 校验、运行期锁定 `connect-src 'none'` 零网络请求；输密码自动暂停计数，绝不记录或上传任何按键内容。
+- **AI 一键造技能 · 双渠道共建**：技能广场内置 AI 技能开发提示词，复制给任意 AI 即可快速创作新技能，欢迎通过 [GitHub（`qianyiai/KuroCat-Skills`）](https://github.com/qianyiai/KuroCat-Skills) 或 [腾讯云 CNB](https://cnb.cool/kurocat/KuroCat/-/tree/skills-mirror) 提交 PR 分享给全网用户！
+
+<p align="center">
+  <strong>🎬 <a href="https://kurocat.org/media/skills-v523-18s.mp4">观看 18s 猫猫咖啡厅 &amp; 打字战绩 1080P 原片 →</a></strong> &nbsp;·&nbsp;
+  <strong>🧩 <a href="https://kurocat.org/skills/">打开开源技能广场（kurocat.org/skills）→</a></strong><br />
+  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/cat-cafe">☕ 猫猫咖啡厅</a> &nbsp;·&nbsp;
+  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/daily-typing-report">📊 今日打字战绩</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skills/">✦ 投稿我的技能</a> &nbsp;·&nbsp;
+  <a href="https://github.com/qianyiai/KuroCat-Skills">📦 技能源码仓</a>
 </p>
 
 ---
@@ -82,29 +107,6 @@
   <a href="https://kurocat.org/skins/?tab=accessories">🎩 饰品库</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/skins/?tab=studio">🖌️ 网页捏猫工坊</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/skins/?tab=api">✦ AI 捏宠投稿</a>
-</p>
-
----
-
-<a id="skills"></a>
-
-## 🧩 开源技能广场（一键技能码 · 零外网沙箱 · AI 共创）
-
-<a href="https://kurocat.org/skills/" target="_blank" rel="noopener">
-  <img src="docs/skills-plaza-demo.webp" alt="KuroCat 开源技能广场：一键技能码安装 ☕ 猫猫咖啡厅与 📊 今日打字战绩、纯本地零外网沙箱与 AI 共建" width="100%" />
-</a>
-
-- **一键技能码安装 · 自动适配你的猫**：客户端右键 **「互动 → 技能」** 粘贴 `KCS-` 技能码即装即用（默认零预装不臃肿），所有技能都会自动用你当前正在养的猫咪（含社区皮肤与饰品）实时展示。
-- **首发两大官方技能**：☕ **猫猫咖啡厅（`KCS-CAT-CAFE`）**（3D 透明吧台挂机手冲、5 款交互手画拉花、3 杯现点现喝）与 📊 **今日打字战绩（`KCS-DAILY-STATS`）**（24h 效率曲线、下班打卡提醒与 1080×1440 专属猫咪战绩图）。
-- **100% 开源 · 纯本地零外网沙箱**：全部技能源码公开、安装强制 SHA-256 校验、运行期锁定 `connect-src 'none'` 零网络请求；输密码自动暂停计数，绝不记录或上传任何按键内容。
-- **AI 一键造技能 · 双渠道共建**：技能广场内置 AI 技能开发提示词，复制给任意 AI 即可快速创作新技能，欢迎通过 [GitHub（`qianyiai/KuroCat-Skills`）](https://github.com/qianyiai/KuroCat-Skills) 或 [腾讯云 CNB](https://cnb.cool/kurocat/KuroCat/-/tree/skills-mirror) 提交 PR 分享给全网用户！
-
-<p align="center">
-  <strong>🧩 <a href="https://kurocat.org/skills/">打开 KuroCat 开源技能广场（kurocat.org/skills）→</a></strong> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/cat-cafe">☕ 猫猫咖啡厅</a> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/daily-typing-report">📊 今日打字战绩</a> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skills/">✦ 投稿我的技能</a> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills">📦 技能源码仓</a>
 </p>
 
 ---
@@ -342,7 +344,7 @@ irm https://kurocat.org/install.ps1 | iex
 
 ## ☕ 请作者喝杯奶茶
 
-KuroCat 完全免费开源。小猫都会钓鱼了，作者还没钓到晚饭——如果它陪你度过了愉快的时光，可以用微信扫一扫，请作者喝杯奶茶 ☕ 谢谢支持！
+KuroCat 完全免费开源。小猫都会钓鱼、换装、咖啡拉花、打字统计…了，作者还没钓到晚饭——如果它陪你度过了愉快的时光，可以用微信扫一扫，请作者喝杯奶茶 ☕ 谢谢支持！
 
 <p>
   <img src="docs/support-kurocat.webp" width="200" height="200" alt="KuroCat 端着小猫碗水汪汪大眼睛求投喂" />
@@ -426,7 +428,7 @@ gh secret set MACOS_SIGNING_CERT_PASSWORD < /path/outside/repo/kurocat-signing/k
 - **🐳 大肥鱼（鲸鱼娘）** 运行时素材基于 MIT 开源项目 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（衍生自 [QCYTSN/dsh-dafeiyu](https://github.com/QCYTSN/dsh-dafeiyu)），详见 `src/assets/dafeiyu/LICENSE-MIT.txt`。
 - **🔐 Windows 代码签名**：免费代码签名由 [SignPath.io](https://signpath.io/) 提供，证书由 [SignPath Foundation](https://signpath.org/) 签发（Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)），详见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)。
 - **🎨 皮肤广场代码贡献**：特别鸣谢 [@XunYeVicky](https://github.com/XunYeVicky) 对 [KuroCat 皮肤广场](https://kurocat.org/skins/) 及衣橱换装系统的代码贡献（含 #242）。
-- **社区贡献者**：特别感谢 [@XYZliang](https://github.com/XYZliang)、[@CandySunPlus](https://github.com/CandySunPlus)（#51）、[@Jack-GPT](https://github.com/Jack-GPT)（#47, #64）、[@Mangome](https://github.com/Mangome)（#67, #68）、[@Zyred9](https://github.com/Zyred9)（#42, #48）、[@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao)（#65, #93）、[@hacksmo](https://github.com/hacksmo)（#45）、[@LiMuhua](https://github.com/LiMuhua)（#75）、[@wte-81](https://github.com/wte-81)（#56, #83, #111）、[@Perfect9s](https://github.com/Perfect9s)（#86, #180）、[@oitsukiii](https://github.com/oitsukiii)（#123）、[@hsm-lv](https://github.com/hsm-lv)（#141）、[@Fav](https://github.com/Fav)（#237）、[@XunYeVicky](https://github.com/XunYeVicky)（#242、皮肤广场）、[@leebro7](https://github.com/leebro7)（#258）、[@Wenliang-CHEN](https://github.com/Wenliang-CHEN)（#267）。
+- **社区贡献者**：特别感谢 [@XYZliang](https://github.com/XYZliang)、[@CandySunPlus](https://github.com/CandySunPlus)（#51）、[@Jack-GPT](https://github.com/Jack-GPT)（#47, #64）、[@Mangome](https://github.com/Mangome)（#67, #68）、[@Zyred9](https://github.com/Zyred9)（#42, #48）、[@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao)（#65, #93）、[@hacksmo](https://github.com/hacksmo)（#45）、[@LiMuhua](https://github.com/LiMuhua)（#75）、[@wte-81](https://github.com/wte-81)（#56, #83, #111）、[@Perfect9s](https://github.com/Perfect9s)（#86, #180）、[@oitsukiii](https://github.com/oitsukiii)（#123）、[@hsm-lv](https://github.com/hsm-lv)（#141）、[@Fav](https://github.com/Fav)（#237）、[@XunYeVicky](https://github.com/XunYeVicky)（#242、皮肤广场）、[@leebro7](https://github.com/leebro7)（#258）、[@Wenliang-CHEN](https://github.com/Wenliang-CHEN)（#267）、[@mizyukuatu](https://github.com/mizyukuatu)（[KuroCat-Skills#1](https://github.com/qianyiai/KuroCat-Skills/issues/1)、`KCS-SALARY` 今日工资技能）、[@yushuaige](https://github.com/yushuaige)（[KuroCat-Skills#2](https://github.com/qianyiai/KuroCat-Skills/pull/2)、`KCS-WATER-REMIND` 喝水提醒技能）、[@Hxc0815](https://github.com/Hxc0815)（[KuroCat-Skills#3](https://github.com/qianyiai/KuroCat-Skills/pull/3)、`KCS-WORK-COUNTDOWN` 下班倒计时技能）、[半夏](https://cnb.cool/banxia.abc)（`KCS-KEY-BADGES` / `KCS-TOMATO-CLOCK` / `KCS-SLACK-COUNTDOWN`）、**YuS.**（`KCS-HYDRATE` 喝水久坐提醒技能）。
 
 ---
 
