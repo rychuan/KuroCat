@@ -6,7 +6,7 @@
 每一条定制都写明它住在哪个文件、撞车时取谁的、哪条测试会替我们盯着。
 
 上游：`https://github.com/qianyiai/KuroCat`（remote 名 `upstream`）
-基线：`98aec89`（上游 v5.2.2 的 README/locales 收尾提交，即本分支的 merge base）
+基线：`090dc0a`（上游 v5.2.3 发布 + 9 份 README 的收尾提交，即本分支上一次 merge 的来源）
 
 ---
 
@@ -31,7 +31,7 @@
 | 8 | `locales/*.json` 一律与上游一致，一个我们自己的 key 都不放 | `locales/*.json`（9 个） | **theirs**（9 个文件全部 `git checkout <upstream> -- locales/`） | #4 | 上游每版全量改语言包 |
 | 9 | 多气泡栈布局：`computeAgentBubbleStackLayout`、可见性与优先级、OBS 浏览器源里的对账与 clamp | `src/agentCompanion.ts`、`src/obsMain.ts`、`src/main.ts` | **手合** | `test-orca-bubble-priority.mjs`、`test-tall-accessory-bubble-stack.mjs` | 上游 Issue #150 改的是同一批选择器与锚点 |
 | 10 | 气泡标签：Orca 的机器 handle（`term_<uuid>`、`structured-agent-session-…`、`structworker_…`）当作不透明 id，绝不直接显示 | `src/agentCompanionLabel.ts` | **手合**（上游 5.2.2 才引入这个文件，是我们的 5 行插进去） | `test-agent-companion-label.mjs` | 上游 5.2.2 新增 `agentCompanionLabel.ts` |
-| 11 | 版本号：本地比官方多一个补丁号（当前 5.2.3 = 上游 5.2.2 + 1），三段 semver，三个文件一致，且绝不写成 `x.y.z.w` | `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` | **手合**（合上游后按「上游版本 +1 补丁」重写这三个） | #5 | 上游每版改这三个 |
+| 11 | 版本号：本地比官方多一个补丁号（当前 5.2.4 = 上游 5.2.3 + 1），三段 semver，三个文件一致，且绝不写成 `x.y.z.w` | `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` | **手合**（合上游后按「上游版本 +1 补丁」重写这三个） | #5 | 上游每版改这三个 |
 | 12 | 锁定文件 | `package-lock.json`、`src-tauri/Cargo.lock` | **theirs 后重生成**（`npm install` / `cargo build`），永远不要手合 | #5（版本一致性间接覆盖） | 上游每版改 |
 | 13 | 本地签名身份：`macOS.signingIdentity` = `Apple Development: 283957594@qq.com (CZW2ZSC4ZM)`，让辅助功能/输入监控授权在每次重装后仍然有效 | `src-tauri/tauri.conf.json` | **ours**（上游删了这行就补回） | — （`codesign -d -r-` 人工核对） | 上游可能重写 `bundle.macOS` 这一节 |
 | 14 | Fork 说明文档 | `README.md`（Orca 一节）、本文件、`orca-plugin/kurocat-bridge/README.md` | **ours**（README 冲突时两边都留） | — | 上游天天改 README |
@@ -46,12 +46,18 @@
 | 21 | 只用我们自己的样式：气泡的悬停/点击回执不新增上游选择器，全在 `src/local/overrides.css` | `src/local/overrides.css` | **ours** | #1、`test-local-bubble-features.mjs` #1 | — |
 
 
-**当前仍然重叠的上游热文件**（`git diff --stat 98aec89 -- .` ∩ 上游 v5.2.2 改过的文件）= 17 个：
+**当前仍然重叠的上游热文件**（`git diff --name-only <merge-base> HEAD -- .` ∩ 上游 v5.2.3 改过的文件）= 17 个：
 
-- 机械文件 6 个（合并不需要动脑子）：`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`、`README.md`
-- Orca 桥 / 本地气泡功能接入点 11 个（上游没有这些功能，冲突都是「我们加几行」）：`src-tauri/src/lib.rs`、`src-tauri/src/mcp.rs`、`src-tauri/src/obs.rs`、`src-tauri/src/updater.rs`、`src/agentCompanion.ts`、`src/agentCompanionLabel.ts`、`src/main.ts`、`src/menuMain.ts`、`src/obsMain.ts`、`menu.html`、`scripts/test-agent-companion-label.mjs`
+- 机械文件 5 个（合并不需要动脑子）：`package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`、`README.md`
+- Orca 桥 / 本地气泡功能接入点 12 个（上游没有这些功能，冲突都是「我们加几行」）：`src-tauri/src/lib.rs`、`src-tauri/src/updater.rs`、`src/agentCompanion.ts`、`src/agentCompanionLabel.ts`、`src/main.ts`、`src/menuMain.ts`、`src/obsMain.ts`、`src/catEngine.ts`、`src/catEngine3d.ts`、`menu.html`、`scripts/test-agent-companion-label.mjs`、`scripts/test-v520-features.mjs`
+- 注：`src-tauri/src/mcp.rs`、`src-tauri/src/obs.rs`、`package-lock.json` 这一版没有被上游碰，已退出重叠名单（5.2.3 反而没有改 `mcp.rs`）
 
 `src-tauri/src/obs.rs` 只多了一个 `has_clients()` 探针（3 行），给第 19 项的合帧用：OBS 关着时合帧模块直接早退，不为此付一次定时器。
+
+**5.2.3 起的内置状态文案本地化**：上游新增 `agentCompanionLabel.localizeAgentStatusText`，把内置中文状态串
+（`任务完成！`、`任务出错了`、`写代码中…` 等）在渲染那一刻按当前语言翻掉。所以我们的气泡测试不能再断言
+这几句中文原文，要断言 `dataset.tone` / 后缀（`· 2m`）或自己传入的自定义文案；`LOCAL-FORK` 的 `phaseHintText`
+包在外层仍然有效（它按 ` · ` 切段本地化，我们加的那一段不在映射表里，原样保留）。
 
 ### 气泡五项功能（第 17–19 项）为什么不会挡猫
 
@@ -89,7 +95,7 @@ git status                # 冲突文件逐个对照表格的「取舍」列
 git rerere diff           # 看 rerere 记住的解法
 
 # 4. 回归（全部必须绿）
-cd src-tauri && cargo test --lib && cd ..          # 基线 220 passed / 1 ignored
+cd src-tauri && cargo test --lib && cd ..          # 基线 252 passed / 2 ignored
 npm run build
 for f in scripts/test-*.mjs; do node "$f" || break; done
 orca plugin test ./orca-plugin/kurocat-bridge
