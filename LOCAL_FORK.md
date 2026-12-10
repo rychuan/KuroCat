@@ -19,6 +19,8 @@
 `src-tauri/src/local/mod.rs`）是唯一的路，上游热文件里只留标记过的调用点。新东西往这两个目录里放，
 不要再往 `src/` 或 `src-tauri/src/` 根下加文件——`scripts/test-local-customizations.mjs` 会盯着这件事。
 
+本地定制层的完整现状快照与遗留风险见 `AUDIT-local-fork.md`（审计基于 `93fb732`，F1–F6 的处理结果在它文末第 6 节）。
+
 | # | 本地定制点 | 文件 | 上游撞车时 | 锁定测试 | 上游对应改动 |
 | --- | --- | --- | --- | --- | --- |
 | 1 | 气泡更小更矮：`.agent-bubble` 9.5px / `padding: 2px 7px` / `line-height: 1.2`，`.agent-bubble-stack` `gap: 3px`，三个断点（基础、≤340px、≤220px）都单行不换行、不走 `line-clamp` | `src/local/overrides.css`（新文件，整份归我们）+ `src/main.ts` 里唯一一行 `import './local/overrides.css';`（必须在 `import './pet.css';` 之后） | **ours** | `test-local-customizations.mjs` #1 | 上游 Issue #150「Plan A」：`pet.css` 里 11.5px + 2~3 行 `-webkit-line-clamp`，并为窄窗口扩出透明气泡围裙。方向相反，保留我们的 |
