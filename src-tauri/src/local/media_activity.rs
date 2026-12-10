@@ -40,6 +40,7 @@
 #![cfg(target_os = "macos")]
 
 use std::ffi::c_void;
+use std::path::Path;
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
@@ -284,12 +285,59 @@ pub(crate) fn compose_media_active(device_running: bool, player_producing: bool)
     device_running && player_producing
 }
 
-/// TEMPORARY DIAGNOSTIC: appends one line per step to /tmp/kurocat-media.log so the chain from
-/// CoreAudio to `setHeadphones` can be followed on a real machine. Remove once the headphones
-/// behave; kept tiny and self-truncating in the meantime.
+/// Where the media trace goes when somebody asks for it: `/tmp`, so a person can `tail -f` it while
+/// reproducing a headphone bug, and self-truncating (below) so it cannot grow without bound.
+const MEDIA_TRACE_PATH: &str = "/tmp/kurocat-media.log";
+
+/// **Silent unless asked for.** With `KUROCAT_MEDIA_TRACE=1` set, one JSON line per step is appended
+/// to `/tmp/kurocat-media.log`, so the chain from CoreAudio to `setHeadphones` can be followed on a
+/// real machine while chasing a headphone bug (`KUROCAT_MEDIA_TRACE=1 open -a KuroCat`).
+///
+/// Off by default, and that is the point: `detail` carries `proc_pidpath` process paths, the file
+/// sits world-readable in `/tmp`, and the pet runs all day — a diagnostic nobody asked for is a
+/// leak with a timer on it. This used to be an unconditional "TEMPORARY DIAGNOSTIC" on a live path
+/// (2026-12-10 audit, F1). With the variable unset, the call returns before it touches the
+/// filesystem: no `metadata`, no `open`, no bytes, so the 1500 ms poll keeps its early exit.
 pub fn trace_detail(stage: &str, active: bool, detail: &str) {
+    trace_detail_gated(
+        trace_enabled_with(|name| std::env::var(name).ok()),
+        Path::new(MEDIA_TRACE_PATH),
+        stage,
+        active,
+        detail,
+    );
+}
+
+/// Whether the operator asked for the media trace, given an environment lookup.
+///
+/// Split from the `std::env` call the way `has_orca_agent_marker` is (`mcp.rs`), so a test asserts
+/// the rule instead of the process environment. Only a real, positive value counts: an empty
+/// assignment (`KUROCAT_MEDIA_TRACE=` left in a shell profile) must not switch a log on.
+fn trace_enabled_with(lookup: impl Fn(&str) -> Option<String>) -> bool {
+    match lookup("KUROCAT_MEDIA_TRACE") {
+        Some(value) => {
+            let value = value.trim().to_ascii_lowercase();
+            !value.is_empty() && value != "0" && value != "false"
+        }
+        None => false,
+    }
+}
+
+/// One line into `path`, starting the file over once it passes 64 KiB. Returns whether it wrote.
+///
+/// `enabled` is a parameter rather than a second environment read so a test can prove the "off"
+/// half too: off has to mean no file is even created.
+fn trace_detail_gated(
+    enabled: bool,
+    path: &Path,
+    stage: &str,
+    active: bool,
+    detail: &str,
+) -> bool {
+    if !enabled {
+        return false;
+    }
     use std::io::Write;
-    let path = std::path::Path::new("/tmp/kurocat-media.log");
     if let Ok(meta) = std::fs::metadata(path) {
         if meta.len() > 64 * 1024 {
             let _ = std::fs::remove_file(path);
@@ -299,11 +347,13 @@ pub fn trace_detail(stage: &str, active: bool, detail: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(
+    match std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        Ok(mut file) => writeln!(
             file,
             "{{\"stage\":\"{stage}\",\"active\":{active},\"detail\":\"{detail}\",\"at\":{stamp}}}"
-        );
+        )
+        .is_ok(),
+        Err(_) => false,
     }
 }
 
@@ -460,6 +510,64 @@ mod tests {
         assert_eq!(compose_media_active(true, false), false);
         assert_eq!(compose_media_active(false, true), false, "no device, no sound");
         assert_eq!(compose_media_active(false, false), false);
+    }
+
+    /// The media trace is a diagnostic, not a feature: absent, empty, `0` or `false` all mean off,
+    /// and only a real positive value switches it on. `KUROCAT_MEDIA_TRACE=` left in a shell
+    /// profile must not start writing process paths into `/tmp` (2026-12-10 audit, F1).
+    #[test]
+    fn media_trace_is_off_unless_the_environment_asks_for_it() {
+        assert!(!trace_enabled_with(|_| None), "unset is off");
+        assert!(!trace_enabled_with(|_| Some(String::new())), "empty is off");
+        assert!(!trace_enabled_with(|_| Some("   ".into())), "blank is off");
+        assert!(!trace_enabled_with(|_| Some("0".into())), "0 is off");
+        assert!(!trace_enabled_with(|_| Some("FALSE".into())), "false is off");
+        assert!(trace_enabled_with(|_| Some("1".into())), "1 is on");
+        assert!(trace_enabled_with(|_| Some("yes".into())), "any other value is on");
+        // Only that one name counts: another variable must not switch the log on.
+        assert!(!trace_enabled_with(|name| {
+            if name == "KUROCAT_MEDIA_TRACE" {
+                None
+            } else {
+                Some("1".into())
+            }
+        }));
+    }
+
+    /// Off writes nothing at all (not even the file), on writes one line per call, and the file
+    /// starts over past 64 KiB instead of growing for as long as the pet runs.
+    #[test]
+    fn media_trace_writes_only_when_enabled_and_stays_small() {
+        let dir = std::env::temp_dir().join(format!("kurocat-media-trace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kurocat-media.log");
+
+        assert!(
+            !trace_detail_gated(false, &path, "emit", true, "BlackHole"),
+            "the gate is closed"
+        );
+        assert!(!path.exists(), "a closed gate must not even create the file");
+
+        assert!(trace_detail_gated(
+            true,
+            &path,
+            "emit",
+            true,
+            "device=true player=false"
+        ));
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert!(body.contains("\"stage\":\"emit\""), "{body}");
+        assert!(body.contains("\"active\":true"), "{body}");
+        assert!(body.contains("device=true player=false"), "{body}");
+
+        // Self-truncation: the 64 KiB ceiling is what keeps a left-on trace from filling /tmp.
+        std::fs::write(&path, vec![b'x'; 64 * 1024 + 1]).unwrap();
+        assert!(trace_detail_gated(true, &path, "emit", false, "y"));
+        let len = std::fs::metadata(&path).unwrap().len();
+        assert!(len < 1024, "truncated, not appended to 64 KiB: {len} bytes");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
