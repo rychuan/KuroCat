@@ -2,7 +2,7 @@ import './pet.css';
 // LOCAL-FORK: our stylesheet (after pet.css, so our bubble sizing wins) plus every other
 // local customization — all of it lives in src/local/ (see LOCAL_FORK.md).
 import './local/overrides.css';
-import { attachBubbleStack, attachMediaHeadphones, headphoneAutoLabel, localKeyboardLabel, orcaBridgeLabel, reportBubbleHitRect } from './local';
+import { attachBubbleStack, attachMediaHeadphones, headphoneAutoLabel, orcaBridgeLabel, reportBubbleHitRect } from './local';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
@@ -3557,10 +3557,6 @@ function syncMenuUI(): void {
     syncDeskOptions(settings, isMacPlatform(), padUnavailable);
     menuEl.querySelectorAll<HTMLButtonElement>('[data-kblayout]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.kblayout === kbLayout);
-    });
-    // LOCAL-FORK: 本地配列（alice）那颗按钮的文案来自 src/local/strings.ts，不进 locales/。
-    menuEl.querySelectorAll<HTMLButtonElement>('[data-kblayout="alice"]').forEach((btn) => {
-      btn.textContent = localKeyboardLabel();
     });
     menuEl.querySelectorAll<HTMLButtonElement>('[data-kborient]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.kborient === kbOrient);

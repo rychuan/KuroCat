@@ -1,5 +1,5 @@
 import './style.css';
-import { headphoneAutoLabel, localKeyboardLabel, orcaBridgeLabel } from './local';
+import { headphoneAutoLabel, orcaBridgeLabel } from './local';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -1634,10 +1634,6 @@ function syncUI(): void {
   syncDeskOptions(settings, isMacPlatform(), padUnavailable);
   document.querySelectorAll<HTMLButtonElement>('[data-kblayout]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.kblayout === kbLayout);
-  });
-  // LOCAL-FORK: 本地配列（alice）那颗按钮的文案来自 src/local/strings.ts，不进 locales/。
-  document.querySelectorAll<HTMLButtonElement>('[data-kblayout="alice"]').forEach((btn) => {
-    btn.textContent = localKeyboardLabel();
   });
   document.querySelectorAll<HTMLButtonElement>('[data-kborient]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.kborient === kbOrient);

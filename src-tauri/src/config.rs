@@ -534,9 +534,6 @@ pub fn normalize_language(raw: &str) -> String {
     crate::i18n::normalize_language_setting(raw)
 }
 
-/// id 与 `src/local/keyboards.ts` 的 `LOCAL_KEYBOARD_IDS` 一一对应（本地配列，上游没有）。
-const LOCAL_KEYBOARD_LAYOUT_IDS: &[&str] = &["alice"];
-
 pub fn default_keyboard_layout() -> String {
     if cfg!(feature = "layout-108") {
         "108".to_string()
@@ -552,9 +549,6 @@ pub fn normalize_keyboard_layout(raw: &str) -> String {
         "108" => "108".to_string(),
         "98" => "98".to_string(),
         "macbook" => "macbook".to_string(),
-        // LOCAL-FORK: 本地配列白名单（Alice / 分体式，见 LOCAL_FORK.md 与 src/local/keyboards.ts）。
-        // 上游只有上面四个 id；不收这几个的话，写进 settings.json 的值会在读回时被打回 65。
-        other if LOCAL_KEYBOARD_LAYOUT_IDS.contains(&other) => other.to_string(),
         _ => "65".to_string(),
     }
 }
@@ -1279,9 +1273,6 @@ mod tests {
         assert_eq!(normalize_keyboard_layout(" 98 "), "98");
         assert_eq!(normalize_keyboard_layout("108"), "108");
         assert_eq!(normalize_keyboard_layout("unknown"), "65");
-        // LOCAL-FORK: 本地配列 id 必须原样通过，否则设置读回时会被打回 65。
-        assert_eq!(normalize_keyboard_layout("alice"), "alice");
-        assert_eq!(normalize_keyboard_layout(" alice "), "alice");
 
         let mut s = AppSettings::default();
         assert!(!s.yield_on_fullscreen);

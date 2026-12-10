@@ -261,14 +261,11 @@
       <div class="menu-sep"></div>
       <div class="menu-scale-row">
         <span class="menu-scale-label" data-i18n="menu.kb_label">键盘配列与方向</span>
-        <!-- LOCAL-FORK: 第 5 颗是本地配列 alice（Alice / 分体式），见 src/local/keyboards.ts；
-             overrides 里没有 5 列的工具类，所以就地给这一行 5 列，改上游时只碰这一处。 -->
-        <div class="kb-pills kb-pills-4" style="grid-template-columns: repeat(5, minmax(0, 1fr))">
+        <div class="kb-pills kb-pills-4">
           <button class="kb-pill active" data-kblayout="65" data-i18n="menu.kb_65_short">65%</button>
           <button class="kb-pill" data-kblayout="98" data-i18n="menu.kb_98_short">98 键</button>
           <button class="kb-pill" data-kblayout="108" data-i18n="menu.kb_108_short">108 键</button>
           <button class="kb-pill" data-kblayout="macbook" data-i18n="menu.kb_macbook">MacBook</button>
-          <button class="kb-pill" data-kblayout="alice">Alice 分体</button>
         </div>
         <div class="kb-pills hidden" data-mac-finish>
           <button class="kb-pill active" data-finish="black" data-i18n="menu.kb_black">黑色</button>

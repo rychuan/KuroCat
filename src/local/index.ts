@@ -47,17 +47,7 @@ export { createMediaGate, MEDIA_OFF_DELAY_MS, MEDIA_ON_DELAY_MS } from './media'
 export type { MediaGate } from './media';
 
 // Strings this fork adds on top of `locales/*.json`.
-export { headphoneAutoLabel, localKeyboardLabel, orcaBridgeLabel } from './strings';
-
-// Alice / 分体式配列：id 白名单、几何与 vk 解析。上游只有 65/98/108/macbook。
-export {
-  isLocalKeyboardId,
-  LOCAL_KEYBOARD_IDS,
-  LOCAL_KEYBOARD_LAYOUTS,
-  localKeyByVk,
-  localKeyboardLayout,
-} from './keyboards';
-export type { LocalKeyboardId } from './keyboards';
+export { headphoneAutoLabel, orcaBridgeLabel } from './strings';
 
 // Anger tuning for both cat engines.
 export { angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './grumpy';

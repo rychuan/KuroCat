@@ -56,31 +56,9 @@ const HEADPHONE_AUTO_LABEL: Record<string, string> = {
   'ru-RU': 'Авто',
 };
 
-/**
- * `Alice 分体` / `Alice split` — the fifth keyboard layout, which only this fork ships
- * (see `src/local/keyboards.ts`). Upstream's four layouts have locale keys; ours must not, so the
- * pill's text is set from here.
- */
-const LOCAL_KEYBOARD_LABEL: Record<string, string> = {
-  'zh-CN': 'Alice 分体',
-  'zh-TW': 'Alice 分體',
-  'en-US': 'Alice split',
-  'ja-JP': 'Alice 分割',
-  'ko-KR': 'Alice 분리',
-  'de-DE': 'Alice geteilt',
-  'es-ES': 'Alice dividido',
-  'pt-BR': 'Alice dividido',
-  'ru-RU': 'Alice раздельная',
-};
-
 /** Label for the headphones `auto` pill, which this fork redefines as media playback. */
 export function headphoneAutoLabel(locale: string = getActiveLocale()): string {
   return pick(HEADPHONE_AUTO_LABEL, locale);
-}
-
-/** Menu label for the local `alice` keyboard layout (拼写固定为 Alice，其余部分翻译). */
-export function localKeyboardLabel(locale: string = getActiveLocale()): string {
-  return pick(LOCAL_KEYBOARD_LABEL, locale);
 }
 
 /** Hint text for the menu's Orca bridge button. */

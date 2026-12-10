@@ -1,23 +1,9 @@
 import { MACBOOK_LAYOUT } from './macbookLayout';
-// LOCAL-FORK: 第五种配列 alice（Alice / 分体式）。id 表、几何与 vk 解析都在
-// src/local/keyboards.ts；这里只把四个内置 id 的判定放宽到「内置 + 本地白名单」。
-// 直接 import 我们的模块而不是 './local' 桶：桶会拉进 i18n 语言包与 @tauri-apps，
-// 让 scripts/test-*.mjs 在 Node 里加载这个文件变重。
-import {
-  isLocalKeyboardId,
-  localKeyByVk,
-  localKeyboardLayout,
-  type LocalKeyboardId,
-} from './local/keyboards';
 
-type BuiltinKeyboardLayoutId = '65' | '98' | '108' | 'macbook';
-
-export type KeyboardLayoutId = BuiltinKeyboardLayoutId | LocalKeyboardId;
+export type KeyboardLayoutId = '65' | '98' | '108' | 'macbook';
 
 export function isKeyboardLayoutId(raw: unknown): raw is KeyboardLayoutId {
-  return (
-    raw === '65' || raw === '98' || raw === '108' || raw === 'macbook' || isLocalKeyboardId(raw)
-  );
+  return raw === '65' || raw === '98' || raw === '108' || raw === 'macbook';
 }
 
 export function normalizeKeyboardLayout(raw: unknown): KeyboardLayoutId {
@@ -417,7 +403,7 @@ export const KEYBOARD_KEYS_98: KeySpec[] = [
 
 export const KEYBOARD_KEYS = KEYBOARD_KEYS_65;
 
-export const KEYBOARD_LAYOUTS: Record<BuiltinKeyboardLayoutId, KeyboardLayoutDef> = {
+export const KEYBOARD_LAYOUTS: Record<KeyboardLayoutId, KeyboardLayoutDef> = {
   '65': {
     id: '65',
     totalUnits: 15,
@@ -439,7 +425,7 @@ export const KEYBOARD_LAYOUTS: Record<BuiltinKeyboardLayoutId, KeyboardLayoutDef
   macbook: MACBOOK_LAYOUT,
 };
 
-const vkLookups: Record<BuiltinKeyboardLayoutId, Map<number, KeySpec>> = {
+const vkLookups: Record<KeyboardLayoutId, Map<number, KeySpec>> = {
   '65': new Map<number, KeySpec>(),
   '98': new Map<number, KeySpec>(),
   '108': new Map<number, KeySpec>(),
@@ -455,17 +441,11 @@ for (const layoutId of ['65', '98', '108', 'macbook'] as const) {
 }
 
 export function getKeyboardLayout(layoutId: KeyboardLayoutId): KeyboardLayoutDef {
-  // LOCAL-FORK: 本地配列（alice）的定义从 src/local/keyboards.ts 取，找不到才回落内置表。
-  const local = localKeyboardLayout(layoutId);
-  if (local) return local;
-  return KEYBOARD_LAYOUTS[layoutId as BuiltinKeyboardLayoutId] ?? KEYBOARD_LAYOUTS['65'];
+  return KEYBOARD_LAYOUTS[layoutId] ?? KEYBOARD_LAYOUTS['65'];
 }
 
 export function resolveKeyByVk(vk: number, layoutId: KeyboardLayoutId = '65'): KeySpec | null {
-  // LOCAL-FORK: 本地配列走 src/local/keyboards.ts 的 vk 表（规则与 65 一致，含 F 键复用数字排）。
-  const localHit = localKeyByVk(vk, layoutId);
-  if (localHit) return localHit;
-  const direct = vkLookups[layoutId as BuiltinKeyboardLayoutId]?.get(vk);
+  const direct = vkLookups[layoutId].get(vk);
   if (direct) return direct;
   if (layoutId === '65' && vk >= 0x70 && vk <= 0x87) {
     const idx = Math.min(12, Math.max(1, vk - 0x6f));
@@ -489,8 +469,7 @@ function compactAliasBubble(vk: number): string | undefined {
 
 export function formatBubbleForVk(vk: number, spec: KeySpec | null, layoutId: KeyboardLayoutId): string {
   const aliasBubble = compactAliasBubble(vk);
-  // LOCAL-FORK: 本地配列（alice）从 65 派生，气泡按 65 的规则走，文案与上游 65 完全一致。
-  if (layoutId === '65' || isLocalKeyboardId(layoutId)) {
+  if (layoutId === '65') {
     if (vk === 0x2d) return 'Ins';
     if (vk === 0x6b) return '+';
     if (vk === 0xa3 && spec?.id === 'ralt') return 'Ctrl';
