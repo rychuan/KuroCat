@@ -34,7 +34,7 @@
 | 11 | 版本号：本地比官方多一个补丁号（当前 5.2.4 = 上游 5.2.3 + 1），三段 semver，三个文件一致，且绝不写成 `x.y.z.w` | `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` | **手合**（合上游后按「上游版本 +1 补丁」重写这三个） | #5 | 上游每版改这三个 |
 | 12 | 锁定文件 | `package-lock.json`、`src-tauri/Cargo.lock` | **theirs 后重生成**（`npm install` / `cargo build`），永远不要手合 | #5（版本一致性间接覆盖） | 上游每版改 |
 | 13 | 本地签名身份：`macOS.signingIdentity` = `Apple Development: 283957594@qq.com (CZW2ZSC4ZM)`，让辅助功能/输入监控授权在每次重装后仍然有效 | `src-tauri/tauri.conf.json` | **ours**（上游删了这行就补回） | — （`codesign -d -r-` 人工核对） | 上游可能重写 `bundle.macOS` 这一节 |
-| 14 | Fork 说明文档 | `README.md`（Orca 一节）、本文件、`orca-plugin/kurocat-bridge/README.md` | **ours**（README 冲突时两边都留） | — | 上游天天改 README |
+| 14 | Fork 说明文档 | `README.md`（Orca 一节）、本文件、`orca-plugin/kurocat-bridge/README.md` | **两边都留**：`git checkout --merge -- README.md` 后保留双方章节；仅当上游把我们的 Orca 一节重排到无法共存时，才取 `theirs` 再把该节按新结构补回 | — | 上游天天改 README |
 | 15 | 猫的脾气体感：打字变快多少才翻脸、生气多久、多久后能再气 —— 三档预设（mellow / standard / sensitive），当前跑 **sensitive**（门槛 5 键/秒、阈值 0.45、连击 3 键、冷却 5 秒） | `src/local/grumpy.ts`（新文件，整份归我们）+ `src/catEngine.ts`、`src/catEngine3D.ts` 各两处 `LOCAL-FORK:` 取值调用 | **ours**（两个引擎里那两块怒气逻辑整体保留我们的；上游若重写这块，按标记位置重放） | `scripts/test-local-grumpy-policy.mjs`、`test-local-customizations.mjs` #8 | 上游把 8.5 CPS / 0.62 阈值 / 8 秒冷却写死在两个引擎里 |
 | 16 | 耳机 `auto` 改语义：不是「打游戏才戴」，而是**有音频在播就戴**。按「播放器进程是否在出声」判定：CoreAudio 进程列表 + `kAudioProcessPropertyIsRunningOutput`，配合 `PLAYER_PATHS` 白名单（Music/Spotify/网易云/QQ音乐/VLC/IINA/主流浏览器），1.5s 轮询、只在变化时发 `kuro-media-active`；前端 2 秒去抖才戴、6 秒静默才摘；游戏/手柄仍然算。**不要用设备级 `DeviceIsRunningSomewhere`**（本机 Lark Helper 与 FineTune 常驻占着设备，该值恒为 1）；也不要指望私有 MediaRemote（只答 Apple 签名调用方）。新增播放器只需在白名单加一行路径 | `src-tauri/src/local/media_activity.rs`（新文件）+ `src/local/media.ts`（新文件，去抖规则）+ `src/local/mediaWiring.ts`（新文件：订阅 `kuro-media-active` + 启动拉一次 + 去抖闸门合成一个 `attachMediaHeadphones`）+ `src/local/strings.ts` 的 `媒体自动` 标签；调用点：`lib.rs`、`main.ts`、`menuMain.ts` 各一处标记 | **ours** | `scripts/test-local-media-policy.mjs`、`test-local-customizations.mjs` #10 | 上游 `auto` 只判断 `gameActive \|\| gamepadActive`；标签写死「🎮 游戏自动」 |
 | 17 | 更新检查：本地比官方多一个补丁号不能被判成「有新版」 | `src-tauri/src/updater.rs`（断言） | **手合** | `cargo test --lib` | 上游每版改 `updater.rs` |
@@ -48,7 +48,7 @@
 
 **当前仍然重叠的上游热文件**（`git diff --name-only <merge-base> HEAD -- .` ∩ 上游 v5.2.3 改过的文件）= 17 个：
 
-- 机械文件 5 个（合并不需要动脑子）：`package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`、`README.md`
+- 机械文件 4 个（合并不需要动脑子，取舍列写 theirs/重生成）：`package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`；另有 `README.md` 一个，但它是「两边都留」（第 14 项），不算机械文件
 - Orca 桥 / 本地气泡功能接入点 12 个（上游没有这些功能，冲突都是「我们加几行」）：`src-tauri/src/lib.rs`、`src-tauri/src/updater.rs`、`src/agentCompanion.ts`、`src/agentCompanionLabel.ts`、`src/main.ts`、`src/menuMain.ts`、`src/obsMain.ts`、`src/catEngine.ts`、`src/catEngine3d.ts`、`menu.html`、`scripts/test-agent-companion-label.mjs`、`scripts/test-v520-features.mjs`
 - 注：`src-tauri/src/mcp.rs`、`src-tauri/src/obs.rs`、`package-lock.json` 这一版没有被上游碰，已退出重叠名单（5.2.3 反而没有改 `mcp.rs`）
 
@@ -88,7 +88,9 @@ git fetch upstream --tags
 git switch rychuan/sockeye
 git merge main            # 或 git merge upstream/main，取决于 main 是否已经跟上
 
-# 3. 解冲突：照上面的表取舍。
+# 3. 解冲突：照上面的表取舍。README.md 例外地「两边都留」——它不是上游独占文件：
+#    `git checkout --merge -- README.md`，双方章节都留下（上游那次的新功能 + 我们的 Orca 一节）；
+#    只有上游把 Orca 一节重排到无法共存时，才取 theirs 再按新结构把该节补回。
 #    先看有没有可复用的解法：
 git rerere status
 git status                # 冲突文件逐个对照表格的「取舍」列
