@@ -4,8 +4,14 @@ import { assert, test } from 'orca/testing'
 import {
   CHAT_TYPING_GRACE_MS,
   DEFAULT_PORT,
+  DONE_TTL_MS,
+  ERROR_TTL_MS,
+  IDLE_TTL_MS,
+  PINNED_SAFETY_TTL_MS,
   KurocatBridge,
+  RENEW_INTERVAL_MS,
   TOOL_INFLIGHT_MAX_MS,
+  WORKING_TTL_MS,
   buildStatusEvent,
   buildToolEvent,
   describeHostCapabilities,
@@ -440,15 +446,21 @@ test('two overlapping tool calls keep the session working until both finish', as
   assert.equal(bridge.phaseOf(key, event, 60_500), 'thinking')
 })
 
-test('expiry deadlines mirror the pet and honour an explicit one', async () => {
-  // KuroCat's own orca_ttl_ms values, so the two deadlines agree.
-  assert.equal(expiryTtlMs({ state: 'working' }), 60_000)
-  // Pinned in the pet; the bridge only keeps a 30 minute safety net for a pane that dies silently.
-  assert.equal(expiryTtlMs({ state: 'blocked' }), 1_800_000)
-  assert.equal(expiryTtlMs({ state: 'waiting' }), 1_800_000)
-  assert.equal(expiryTtlMs({ state: 'done' }), 6_500)
-  assert.equal(expiryTtlMs({ state: 'error' }), 8_500)
-  assert.equal(expiryTtlMs({ state: 'idle' }), 1_000)
+test('expiry deadlines are the named constants, and an explicit one still wins', async () => {
+  // Each of the three numbers the bridge uses has a name, because the pet's own TTL (`orca_ttl_ms`
+  // plus `isPinnedStatus`), the bridge's deadline and the renewal interval only make sense read
+  // together (see `PINNED_SAFETY_TTL_MS`).
+  assert.equal(expiryTtlMs({ state: 'working' }), WORKING_TTL_MS)
+  assert.equal(WORKING_TTL_MS, 60_000, 'the pet expires `working` after 60 s, so the bridge matches it')
+  // A state a person has to act on is pinned in the pet, so this is only the safety net for an
+  // agent that died without Orca ever saying so — deliberately not the pet's own 180 s.
+  assert.equal(expiryTtlMs({ state: 'blocked' }), PINNED_SAFETY_TTL_MS)
+  assert.equal(expiryTtlMs({ state: 'waiting' }), PINNED_SAFETY_TTL_MS)
+  assert.equal(PINNED_SAFETY_TTL_MS, 1_800_000)
+  assert.equal(expiryTtlMs({ state: 'done' }), DONE_TTL_MS)
+  // `error`/`failed` are not states Orca dispatches: only a hand-written payload reaches this.
+  assert.equal(expiryTtlMs({ state: 'error' }), ERROR_TTL_MS)
+  assert.equal(expiryTtlMs({ state: 'idle' }), IDLE_TTL_MS)
   // A payload that names its own lifetime wins, clamped to something sane.
   assert.equal(expiryTtlMs({ state: 'working', ttlMs: 40 }), 40)
   assert.equal(expiryTtlMs({ state: 'working', ttlMs: 5 }), 20)
@@ -562,4 +574,122 @@ test('the capability summary names every gate, on or off', () => {
 
   const unknown = describeHostCapabilities(detectHostCapabilities({}))
   assert.match(unknown, /host API unknown/)
+})
+
+// ---- P2-2: a long tool re-arms the pet's TTL instead of losing the bubble ---------------------
+
+/** A bridge whose timers are handed to the test, so deadlines and renewals can be inspected. */
+function timerControlledBridge(start: number) {
+  const calls: { body: KurocatEvent }[] = []
+  const timers: { handler: () => void; ms: number; cancelled: boolean }[] = []
+  const clock = { now: start }
+  const bridge = new KurocatBridge({
+    endpoint: ENDPOINT,
+    fetch: (async (_url: string, init?: RequestInit) => {
+      calls.push({ body: JSON.parse(String(init?.body)) as KurocatEvent })
+      return { ok: true, status: 200, text: async () => '{"dispatched":true}' } as Response
+    }) as unknown as typeof fetch,
+    timers: {
+      now: () => clock.now,
+      setTimeout: (handler, ms) => {
+        const timer = { handler, ms, cancelled: false }
+        timers.push(timer)
+        return timer
+      },
+      clearTimeout: (handle) => {
+        ;(handle as { cancelled: boolean }).cancelled = true
+      }
+    },
+    onExpire: () => {}
+  })
+  return { bridge, calls, timers, clock }
+}
+
+/** Lets a `void`-ed async send finish: every await inside it is a microtask. */
+const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+
+/** The renewal deadlines still armed: not cancelled, and not one the test already fired. */
+const armed = (
+  timers: { handler: () => void; ms: number; cancelled: boolean }[],
+  fired: Set<unknown>,
+  ms: number
+) => timers.filter((timer) => timer.ms === ms && !timer.cancelled && !fired.has(timer))
+
+test('a working session renews its own TTL instead of vanishing during a long tool', async () => {
+  const { bridge, calls, timers, clock } = timerControlledBridge(100_000)
+  const fired = new Set<unknown>()
+  const event = buildStatusEvent({ ...terminalPayload, state: 'working', receivedAt: 100_000 })
+  assert.ok(event)
+  assert.equal(await bridge.send(event), 'sent')
+  assert.equal(calls.length, 1)
+
+  // Half the pet's 60 s `working` TTL: early enough that the pill never expires between repeats.
+  const renewal = timers.find((timer) => timer.ms === RENEW_INTERVAL_MS)
+  assert.ok(renewal, `a renewal is armed: ${JSON.stringify(timers.map((t) => t.ms))}`)
+  assert.equal(RENEW_INTERVAL_MS, WORKING_TTL_MS / 2)
+
+  // Orca's own once-a-second repeat is still dropped: the renewal is the only extra traffic.
+  const repeat = buildStatusEvent({ ...terminalPayload, state: 'working', receivedAt: 101_000 })
+  assert.ok(repeat)
+  clock.now = 101_000
+  assert.equal(await bridge.send(repeat), 'duplicate')
+  assert.equal(calls.length, 1, 'a deduplicated repeat still posts nothing')
+  assert.equal(armed(timers, fired, RENEW_INTERVAL_MS).length, 1, 'and does not stack a second renewal')
+
+  // The renewal fires with the state unchanged: the same event goes out again, for the same
+  // session — the pet re-arms its TTL on that session's pill, it does not get a second one.
+  clock.now = 130_000
+  fired.add(renewal)
+  renewal.handler()
+  await flush()
+  assert.equal(calls.length, 2, 'the renewal is a real post')
+  assert.equal(sessionKeyOf(calls[1].body), sessionKeyOf(calls[0].body), 'same session, so same pill')
+  assert.equal(calls[1].body.state, 'working')
+  assert.equal(calls[1].body.phase, calls[0].body.phase, 'the phase the bridge already decided stands')
+  assert.deepEqual(
+    { ...calls[1].body, ts: 0 },
+    { ...calls[0].body, ts: 0 },
+    'the renewal repeats the accepted event, it does not invent a new one'
+  )
+  // And it keeps going: the next renewal is armed by the renewal itself.
+  assert.equal(
+    armed(timers, fired, RENEW_INTERVAL_MS).length,
+    1,
+    'the chain carries on for as long as the state does'
+  )
+})
+
+test('a renewal never extends the bridge\'s own deadline, and stops with the state', async () => {
+  const { bridge, calls, timers, clock } = timerControlledBridge(200_000)
+  const fired = new Set<unknown>()
+  const event = buildStatusEvent({ ...terminalPayload, state: 'working', receivedAt: 200_000 })
+  assert.ok(event)
+  await bridge.send(event)
+  bridge.scheduleExpiry(terminalPayload.terminalId, WORKING_TTL_MS)
+
+  const deadline = timers.find((timer) => timer.ms === WORKING_TTL_MS)
+  const renewal = timers.find((timer) => timer.ms === RENEW_INTERVAL_MS)
+  assert.ok(deadline)
+  assert.ok(renewal)
+
+  clock.now = 230_000
+  fired.add(renewal)
+  renewal.handler()
+  await flush()
+  assert.equal(calls.length, 2)
+  // The bridge's deadline is the one thing a renewal must leave alone: a session that goes quiet
+  // forever has to be retired by the bridge, so renewing it would hang the pill until the pet
+  // restarts.
+  assert.equal(deadline.cancelled, false)
+  assert.equal(timers.filter((timer) => timer.ms === WORKING_TTL_MS).length, 1, 'no second deadline')
+  const chained = armed(timers, fired, RENEW_INTERVAL_MS)
+  assert.equal(chained.length, 1, 'the renewal re-armed the next one')
+
+  // The turn ends: the pending renewal is retired with it, and no new one is armed.
+  const done = buildStatusEvent({ ...terminalPayload, state: 'done', receivedAt: 231_000 })
+  assert.ok(done)
+  clock.now = 231_000
+  assert.equal(await bridge.send(done), 'sent')
+  assert.equal(chained[0].cancelled, true, 'a finished state is not renewed')
+  assert.equal(armed(timers, fired, RENEW_INTERVAL_MS).length, 0, 'nothing is left armed')
 })

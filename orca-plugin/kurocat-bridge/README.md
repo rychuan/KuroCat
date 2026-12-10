@@ -121,8 +121,31 @@ agent stopped. The bridge therefore keeps the deadline itself: every report abou
 out, and when it runs out the bridge posts the same `idle` clear it uses for a closed pane.
 Whichever deadline fires first wins; a clear for a pill that is already gone is a no-op.
 
-Lifetimes mirror KuroCat's own `orca_ttl_ms`: `working`/`thinking` 60s, `blocked`/`waiting` 180s,
-`done` 6.5s, `error` 8.5s.
+### Three lifetimes, three jobs
+
+The bubble's lifetime is decided in three places, and which one you are looking at explains most
+"the pill hung" / "the pill vanished" reports:
+
+| Where | Rule | Effective lifetime |
+| --- | --- | --- |
+| the pet (`bubblePolicy.isPinnedStatus`) | `waiting`/`blocked` are **pinned** (`MAX_TIMER_MS`) | **no timeout** — a permission prompt nobody saw is the one bubble that mattered |
+| KuroCat's `orca_ttl_ms` (`src-tauri/src/orca.rs`) | what the pet arms for everything else: `working`/`thinking` 60s, `waiting` 180s (dead code, the pin wins), `done` 6.5s, `error` 8.5s | 60s for `working` |
+| the bridge (`src/kurocat.ts`) | its own deadline, so a throttled `WKWebView` cannot leave an orphan: `working` 60s (matches the pet), `blocked`/`waiting` **30 min** (`PINNED_SAFETY_TTL_MS`), `done` 6.5s, `error` 8.5s, `idle` 1s | a safety net only |
+
+The 30 minutes is not a copy of any pet value: the pet never expires a pinned state, so this exists
+for the one case the pet cannot see — an agent that died without Orca ever reporting it. It must stay
+much longer than the pet's 180s so that walking away for a coffee still finds the question on screen.
+
+### A long tool keeps its bubble
+
+De-duplication (below) means the pet is told about a `working` state **once**. Its `working` TTL is
+60s, so a tool that runs longer than that — `cargo build`, `sleep 120` — used to make the bubble
+disappear and stay gone until the state changed. For a session that is still `working` with an
+unchanged signature, the bridge therefore repeats the accepted event once every **30s**
+(`RENEW_INTERVAL_MS`, half the pet's TTL). The repeat is the same session and the same state, so the
+pet refreshes that pill's timer instead of adding a second one; it is not logged (one line per 30s
+per active agent would be noise), and it never touches the bridge's own deadline — a session that
+really goes quiet is still retired by the bridge.
 
 ## When a pane goes away
 
@@ -138,10 +161,9 @@ things keep that honest:
   `terminalId`/`sessionId` for that list to recognise it by, the session is left alone — its own
   deadline retires it if it really is gone. `workspace.changed` without a `workspaceId` still moves
   the focus (by display name); only the reconciliation step is skipped, with one log line.
-- A `working` bubble expires after 60s of silence, and Orca re-reports every step, so a live
-  agent keeps renewing it (`thinking` bubbles share that lifetime; a pet that is really thinking
-  still hears from Orca once a second). `waiting`/`blocked` keeps the longer 180s: a person has
-  to come back to it.
+- A `working` bubble is re-armed by the bridge every 30s for as long as the session is still
+  working (see above), so a long tool does not lose it. `waiting`/`blocked` is pinned by the pet
+  itself, so nothing needs re-arming there.
 
 ## Where events go
 
@@ -241,11 +263,15 @@ Constants (`src/kurocat.ts`):
 | Constant | Value | Why |
 | --- | --- | --- |
 | `CHAT_TYPING_GRACE_MS` | `3000` | Time for the prompt to be accepted and the first tokens to arrive; a chat that is still silent after it is producing output. |
+| `WORKING_TTL_MS` | `60000` | The bridge's own `working` deadline; matches the pet's `orca_ttl_ms`. |
+| `RENEW_INTERVAL_MS` | `30000` | Half of it: how often an unchanged `working` state is repeated so the pet's TTL never lapses mid-tool. |
+| `PINNED_SAFETY_TTL_MS` | `1800000` | 30 min safety net for a pinned (`waiting`/`blocked`) bubble whose agent died silently. Not the pet's 180s: the pet never expires a pinned bubble. |
+| `DONE_TTL_MS` / `ERROR_TTL_MS` / `IDLE_TTL_MS` | `6500` / `8500` / `1000` | The remaining `orca_ttl_ms` values, so the two ends do not disagree. |
 | `TOOL_INFLIGHT_MAX_MS` | `600000` | A lost `agent.tool.after` (crashed pane, Orca restart) must not pin a bubble to `working` forever. 10 min is far beyond any sane tool call. |
 | `MAX_INFLIGHT_TOOLS` | `8` | Parallel tool calls are normal; more unanswered calls than this means `after` is not coming. |
 
-A `thinking` bubble shares `working`'s 60 s lifetime on the KuroCat side: Orca re-reports a
-live agent about once a second, so 60 s of silence means the agent is gone, not thinking.
+A `thinking` bubble shares `working`'s 60 s lifetime on the KuroCat side, and the 30 s renewal
+covers it as well: 60 s of silence means the agent is gone, not thinking.
 
 KuroCat treats `phase` as the source of truth when it is present and valid, and otherwise falls
 back to its own heuristic (a `working` step that names a tool is executing, a bare one is

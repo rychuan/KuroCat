@@ -149,6 +149,45 @@ export const TOOL_INFLIGHT_MAX_MS = 600_000
 /** At most this many unanswered tool calls are remembered per session (parallel tool calls). */
 const MAX_INFLIGHT_TOOLS = 8
 
+/**
+ * How long the bridge keeps a bubble up after the last thing Orca said about it.
+ *
+ * These are **not** a copy of the pet's own lifetimes, they are the third of three numbers, and the
+ * relationship is worth spelling out because a bug report about "the bubble hangs" or "the bubble
+ * vanished" lands on a different one each time:
+ *
+ * 1. **The pet pins `waiting`/`blocked`** (KuroCat 5.x `isPinnedStatus` -> `MAX_TIMER_MS`, ~24 days):
+ *    a permission prompt nobody saw is the one bubble that mattered, so it stays until something
+ *    replaces it. Effective lifetime: **no timeout at all**.
+ * 2. **KuroCat's `orca_ttl_ms`** (`src-tauri/src/orca.rs`) is what the pet arms for every other
+ *    status: `working`/`thinking` 60 s, `waiting` 180 s, `done` 6.5 s, `error` 8.5 s. For `waiting`
+ *    that number is dead code in practice (rule 1 pins it), which is why it is 180 s and not ∞.
+ * 3. **These** are the bridge's own deadlines. They exist because a `WKWebView` throttles timers to
+ *    about once a minute while the pet is occluded, and because Orca never says anything when a
+ *    pane dies: if nobody speaks for a session again, the bridge posts the same `idle` clear a
+ *    closed pane gets. `working` matches the pet (60 s) so the two do not fight; the pinned state
+ *    gets 30 min, which is purely a safety net for an agent that died without Orca noticing — it is
+ *    **not** the mirror of any pet value, and it must stay much longer than 180 s so a person who
+ *    walks away for a coffee still finds the question on screen.
+ */
+export const WORKING_TTL_MS = 60_000
+export const PINNED_SAFETY_TTL_MS = 1_800_000
+export const DONE_TTL_MS = 6_500
+export const ERROR_TTL_MS = 8_500
+export const IDLE_TTL_MS = 1_000
+
+/**
+ * How often a session that is still `working` re-posts its own unchanged event.
+ *
+ * The de-duplication below exists because Orca re-reports the same state about once a second, but
+ * it also means the pet is never told "still working" — and the pet's `working` TTL is 60 s, so a
+ * tool that runs longer than that (`cargo build`, `sleep 120`) used to make the bubble disappear
+ * and stay gone until the state changed. One repeat per half TTL re-arms it without turning into a
+ * per-second stream; the pet keys bubbles by session, so the repeat refreshes the pill on screen
+ * instead of adding one. See `KurocatBridge.armRenewal`.
+ */
+export const RENEW_INTERVAL_MS = 30_000
+
 /** A request deadline that does not hold the process open once the answer is in. */
 function requestSignal(ms: number): AbortSignal {
   const controller = new AbortController()
@@ -232,7 +271,7 @@ export interface KurocatEvent {
  */
 export type AgentPhase = 'thinking' | 'working'
 
-export type SendOutcome = 'sent' | 'duplicate' | 'backoff' | 'throttled' | 'failed'
+export type SendOutcome = 'sent' | 'renewed' | 'duplicate' | 'backoff' | 'throttled' | 'failed'
 
 export interface BridgeTimers {
   now: () => number
@@ -313,11 +352,12 @@ export function buildClearEvent(target: {
 /**
  * How long the pet may keep showing a session that has gone quiet.
  *
- * Mirrors KuroCat's own `orca_ttl_ms` so the bridge can retire a bubble itself instead of
- * leaving it to the pet window's `setTimeout`: WKWebView throttles timers down to about once a
- * minute while the pet is occluded or in the background, and a pill that outlives its agent is
- * worse than one that leaves early. Orca re-reports a live agent about once a second, so a
- * working session keeps pushing its own deadline out; only silence lets this run out.
+ * The bridge retires a bubble itself instead of leaving it to the pet window's `setTimeout`, because
+ * WKWebView throttles timers down to about once a minute while the pet is occluded, and a pill that
+ * outlives its agent is worse than one that leaves early. Orca re-reports a live agent about once a
+ * second, so a working session keeps pushing its own deadline out; only silence lets this run out.
+ * The three-way relationship between this, `orca_ttl_ms` and the pet's pinning is documented on
+ * `PINNED_SAFETY_TTL_MS`.
  */
 export function expiryTtlMs(payload: { state?: string; ttlMs?: number }): number {
   // A payload that names its own lifetime wins (KuroCat honours the same field), which is also
@@ -329,11 +369,14 @@ export function expiryTtlMs(payload: { state?: string; ttlMs?: number }): number
   const state = String(payload.state ?? '').toLowerCase()
   // A state that needs a person must not quietly disappear: the pet pins it (no TTL), so this is
   // only a safety net for an agent that dies without Orca ever saying so.
-  if (state === 'blocked' || state === 'waiting') return 1_800_000
-  if (state === 'done') return 6_500
-  if (state === 'error' || state === 'failed') return 8_500
-  if (state === 'working') return 60_000
-  return 1_000
+  if (state === 'blocked' || state === 'waiting') return PINNED_SAFETY_TTL_MS
+  if (state === 'done') return DONE_TTL_MS
+  // `error`/`failed` never come from `agent.status.changed` (the host type has four states, see
+  // `OrcaAgentState`); they are kept only for a hand-written `curl` payload, which KuroCat's
+  // `orca_state_to_status` still accepts. Do not treat them as live states anywhere else.
+  if (state === 'error' || state === 'failed') return ERROR_TTL_MS
+  if (state === 'working') return WORKING_TTL_MS
+  return IDLE_TTL_MS
 }
 
 export function buildStatusEvent(
@@ -402,7 +445,9 @@ export function buildToolEvent(
  * Posts events to KuroCat and stays quiet while the pet is not running.
  *
  * Repeated identical events for a session are dropped (Orca re-reports `working` about once a
- * second), and a refused connection backs off exponentially instead of logging on every event.
+ * second), and a refused connection backs off exponentially instead of logging on every event. A
+ * `working` state that outlives the pet's own TTL is repeated once per `RENEW_INTERVAL_MS` so the
+ * bubble does not vanish mid-tool (see `armRenewal`).
  */
 export class KurocatBridge {
   private endpoint: string
@@ -425,6 +470,8 @@ export class KurocatBridge {
   private readonly onExpire: ((key: string) => void) | undefined
   /** sessionKey -> pending deadline, so a new report retires the old one. */
   private readonly expiries = new Map<string, unknown>()
+  /** sessionKey -> pending same-signature renewal, for a state that is still `working`. */
+  private readonly renewals = new Map<string, unknown>()
   private nextAttemptAt = 0
   private failures = 0
   private lastFailureLogAt = 0
@@ -550,6 +597,47 @@ export class KurocatBridge {
   }
 
   /**
+   * Keeps a long `working` state alive on the pet side.
+   *
+   * De-duplication means the pet is never told "still working": it hears the state once and then
+   * only Orca's own repeats, which the bridge drops. The pet's `working` TTL is 60 s, so any tool
+   * that runs longer than that made the bubble vanish and stay gone until the state changed — the
+   * 2026-12-10 audit called this out as P2-2. One repeat per half TTL re-arms the pet's timer, and
+   * because the pet keys bubbles by session the repeat refreshes the pill on screen instead of
+   * adding one (`bubblePolicy` has no "new" concept: same session, same pill).
+   *
+   * The repeat is deliberately not logged: it happens every 30 s per active agent and carries no
+   * new information. It also never touches `expiries` — the bridge's own deadline must keep running
+   * out on silence, or a dead agent's bubble would be renewed forever by the bridge itself.
+   */
+  private armRenewal(key: string, event: KurocatEvent, signature: string): void {
+    this.cancelRenewal(key)
+    if (event.state !== 'working') return
+    const handle = this.setTimeoutImpl(() => {
+      this.renewals.delete(key)
+      // Only the exact event that is still standing may be repeated: if the state moved on (a
+      // `done` that could not be sent, a cleared session, a phase flip), the next real report owns
+      // the bubble and this renewal is stale.
+      if (this.lastState.get(key) !== 'working') return
+      if (this.lastSent.get(key) !== signature) return
+      void this.send({ ...event, ts: this.now() }, { renewal: true })
+    }, Math.max(20, RENEW_INTERVAL_MS))
+    ;(handle as { unref?: () => void } | undefined)?.unref?.()
+    this.renewals.set(key, handle)
+  }
+
+  private cancelRenewal(key: string): void {
+    const handle = this.renewals.get(key)
+    if (handle === undefined) return
+    this.renewals.delete(key)
+    this.clearTimeoutImpl(handle)
+  }
+
+  private cancelAllRenewals(): void {
+    for (const key of [...this.renewals.keys()]) this.cancelRenewal(key)
+  }
+
+  /**
    * Points the bridge at another KuroCat, the way `KUROCAT_URL` does at startup. Used by the
    * `setEndpoint` request so the port can be changed on a running Orca without restarting it.
    */
@@ -557,6 +645,7 @@ export class KurocatBridge {
     this.endpoint = endpoint
     // Everything known about the old peer is irrelevant to the new one.
     this.cancelAllExpiries()
+    this.cancelAllRenewals()
     this.lastSent.clear()
     this.nextAttemptAt = 0
     this.failures = 0
@@ -604,6 +693,7 @@ export class KurocatBridge {
       this.lastToolAt.delete(oldest)
       this.inflightTools.delete(oldest)
       this.workingSince.delete(oldest)
+      this.cancelRenewal(oldest)
     }
   }
 
@@ -627,7 +717,7 @@ export class KurocatBridge {
     this.lastFailureMessage = ''
   }
 
-  public async send(event: KurocatEvent): Promise<SendOutcome> {
+  public async send(event: KurocatEvent, options: { renewal?: boolean } = {}): Promise<SendOutcome> {
     const key = sessionKeyOf(event)
     if (!key) return 'failed'
     // Decide the phase here, synchronously, before the state is remembered: the answer depends on
@@ -636,7 +726,9 @@ export class KurocatBridge {
     if (phase) event.phase = phase
     else delete event.phase
     const signature = this.signatureOf(event)
-    if (this.lastSent.get(key) === signature) return 'duplicate'
+    // A renewal exists precisely to repeat a signature the pet has already accepted, so it skips
+    // the de-duplication — and nothing else.
+    if (!options.renewal && this.lastSent.get(key) === signature) return 'duplicate'
     if (event.tool) {
       const lastToolAt = this.lastToolAt.get(key) ?? 0
       if (this.now() - lastToolAt < TOOL_MIN_GAP_MS) return 'throttled'
@@ -666,6 +758,10 @@ export class KurocatBridge {
       if (event.tool) this.lastToolAt.set(key, this.now())
       this.delivered += 1
       this.remember(key, event)
+      // Armed here rather than in the worker: only the bridge knows the event that was actually
+      // accepted, which is the one a renewal repeats.
+      this.armRenewal(key, event, signature)
+      if (options.renewal) return 'renewed'
       // Worth one line: it is how an owner sees which KuroCat build answered, and whether the
       // pet actually accepted the event (a building without the Orca adapter says `false`).
       const body = typeof response.text === 'function' ? await response.text().catch(() => '') : ''
