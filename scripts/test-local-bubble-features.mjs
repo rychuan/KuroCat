@@ -194,8 +194,13 @@ test('the reported hit box is normalized to the pet stage', () => {
   const stage = { getBoundingClientRect: () => ({ left: 100, top: 200, width: 400, height: 300 }) };
   const host = { getBoundingClientRect: () => ({ left: 200, top: 200, width: 200, height: 60 }) };
   assert.deepEqual(stackHitRect(host, stage), [0.25, 0, 0.5, 0.2]);
-  // No stage element (OBS source, early boot): fall back to the viewport frame.
-  assert.deepEqual(stackHitRect(host, null), [200, 200, 200, 60]);
+  // No stage element (OBS source, early boot) or a zero-sized one is not a frame to normalize
+  // against: reporting pixels where the native side expects 0..1 left the pill unclickable
+  // (audit F4). Claim nothing, the same answer a hidden stack gives.
+  assert.equal(stackHitRect(host, null), null, '没有 stage 就不该上报命中框');
+  const zeroed = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }) };
+  assert.equal(stackHitRect(host, zeroed), null, 'stage 零尺寸同样不可归一化');
+  assert.equal(stackHitRect(host, undefined), null);
   // A hidden stack measures zero and must claim nothing at all.
   const hidden = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }) };
   assert.equal(stackHitRect(hidden, stage), null);

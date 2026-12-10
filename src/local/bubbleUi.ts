@@ -62,7 +62,15 @@ export function jumpTargetOf(
  *
  * Reported so the window can stop being click-through over the pills and only over them: the cat
  * keeps its own silhouette rects, and every pixel outside the stack's box is untouched. `null`
- * means "nobody should catch the mouse here", which is what a hidden or empty stack reports.
+ * means "nobody should catch the mouse here", which is what a hidden or empty stack reports — and
+ * also what a stack with no usable stage reports.
+ *
+ * The stage is not optional detail. Normalizing against a missing stage used to fall back to
+ * `left/top = 0, width/height = 1`, which hands out **pixels** where the native side expects 0..1;
+ * `sanitize_rect` clamps those into a box the cursor (normalized) can never be inside, so the pill
+ * looked clickable and swallowed nothing — the window stayed click-through (2026-12-10 audit, F4).
+ * A frame we cannot measure is a frame we do not report: same answer as a hidden stack, and the
+ * `host` half already worked this way.
  */
 export function stackHitRect(
   host: { getBoundingClientRect(): DOMRectLike } | null | undefined,
@@ -71,15 +79,12 @@ export function stackHitRect(
   const box = host?.getBoundingClientRect()
   if (!box || !(box.width > 0) || !(box.height > 0)) return null
   const frame = stage?.getBoundingClientRect()
-  const left = frame && frame.width > 0 ? frame.left : 0
-  const top = frame && frame.height > 0 ? frame.top : 0
-  const width = frame && frame.width > 0 ? frame.width : 1
-  const height = frame && frame.height > 0 ? frame.height : 1
+  if (!frame || !(frame.width > 0) || !(frame.height > 0)) return null
   const rect: [number, number, number, number] = [
-    (box.left - left) / width,
-    (box.top - top) / height,
-    box.width / width,
-    box.height / height,
+    (box.left - frame.left) / frame.width,
+    (box.top - frame.top) / frame.height,
+    box.width / frame.width,
+    box.height / frame.height,
   ]
   for (const value of rect) {
     if (!Number.isFinite(value)) return null
