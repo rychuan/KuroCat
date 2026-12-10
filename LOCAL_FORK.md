@@ -102,6 +102,7 @@ npm run build
 for f in scripts/test-*.mjs; do node "$f" || break; done
 orca plugin test ./orca-plugin/kurocat-bridge
 orca plugin validate ./orca-plugin/kurocat-bridge
+#    Bridge 的安装副本由脚本锁定：装机后 `node scripts/verify-installed-bridge.mjs --strict` 必须 0（比对三个文件的字节 + `.install-stamp`）
 
 # 5. 版本号：上游版本 + 1 个补丁号（三个文件一起改，三段 semver）
 #    package.json / src-tauri/tauri.conf.json / src-tauri/Cargo.toml

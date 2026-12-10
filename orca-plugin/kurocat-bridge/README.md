@@ -32,6 +32,52 @@ Tests run on the machine, without Orca:
 orca plugin test ./orca-plugin/kurocat-bridge
 ```
 
+## Verified install
+
+KuroCat compiles these files into the app (`include_str!` in `src-tauri/src/mcp.rs`) and
+materializes them in its own app data directory, because Orca dev-loads a *folder*, not a binary.
+That copy is the one that runs, so "is it the same code as the repo" and "which version is loaded"
+should not have to be answered by eye. Next to the sources the app therefore writes a stamp:
+
+```
+.install-stamp
+# sha256 covers, in this order and joined by one NUL byte: orca-plugin.json, src/kurocat.ts, src/worker.ts.
+# Do not edit by hand: the next app start rewrites it, and a hand edit is the drift the verifier reports.
+version=0.2.3
+sha256=1998812360cfa5b1f9d4f3e79835d5f030575edd1ae51fb0ff8613cfce68cab7
+```
+
+`version` is read out of the manifest that was just written, so a stamp cannot claim a version the
+manifest does not carry. `sha256` covers the whole runtime tree — `orca-plugin.json` first, then
+every `src/*.ts` by file name, one NUL byte between files (no source file contains one, so two
+different file sets cannot hash the same) — and moves when any byte of any shipped file moves. The
+stamp is written under the same "identical bytes are not rewritten" rule as the rest of the folder,
+because Orca watches it and a needless write is a needless reload.
+
+Two scripts turn that into something a person (or CI) can run:
+
+```sh
+node scripts/verify-installed-bridge.mjs             # 0 = identical; 2 = drifted, naming the file and line
+node scripts/verify-installed-bridge.mjs --strict    # 3 when there is no installed copy at all
+node scripts/verify-installed-bridge.mjs --self-test # proves the checker can catch drift
+```
+
+The target defaults to `~/Library/Application Support/kuro-cat-pet/orca-plugin/kurocat-bridge`;
+`--dir <path>` or `KUROCAT_BRIDGE_INSTALL_DIR` point it at another machine's copy. Without
+`--strict` a missing folder is a warning and exit 0, so CI on a machine that never installed the
+pet stays green; right after an install `--strict` is the honest switch, because a missing copy
+then means the app never materialized the plugin. `--self-test` builds a matching copy in a
+temporary directory and expects 0, then changes a single character and expects 2 — a verifier that
+could only ever pass fails its own test.
+
+So a hand edit in the install folder is visible on purpose: change one character in
+`src/kurocat.ts` and the verifier exits 2, naming the file, the line and both hashes. Start the pet
+again (or re-run the app once) and it writes its own bytes back; the check passes again.
+`scripts/test-orca-bridge-install.mjs` is the repo-side half and needs no install at all: it fails
+when a runtime file exists that the app does not embed, when an embed points at a file that is not
+there, when a payload is embedded but never written out, and when an older version number is still
+presented as the current one.
+
 ## Host API versions
 
 `engines.orca` in the manifest is an **Orca app** version; it says nothing about the host API the
