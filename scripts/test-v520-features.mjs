@@ -127,21 +127,26 @@ test('knittingState: monotonic merge, sticky one-time bubble dismiss, unlock tra
   assert.equal(dismissed.santaHatBubbleDismissed, true);
 
   // Stale external broadcast with lower totalSeconds, unlocked=false, bubbleDismissed=false
-  // MUST NOT regress totalSeconds, sessionsCount, santaHatUnlocked, or santaHatBubbleDismissed.
-  // 5.2.2 extends that guard to `wearSantaHat`: a profile that has not reached the unlock yet is
-  // stale by definition, so it cannot switch off a hat the unlocked state says is being worn.
-  const afterStaleToggleOff = knitting.mergeKnittingPersisted(dismissed, {
+  // MUST NOT regress totalSeconds, sessionsCount, santaHatUnlocked, santaHatBubbleDismissed,
+  // OR wipe an already-worn Santa Hat (Issue #243 stale pre-unlock guard).
+  const afterStalePreUnlock = knitting.mergeKnittingPersisted(dismissed, {
     totalSeconds: 1200,
     sessionsCount: 1,
     santaHatUnlocked: false,
     santaHatBubbleDismissed: false,
     wearSantaHat: false,
   });
-  assert.equal(afterStaleToggleOff.totalSeconds, 5400);
-  assert.equal(afterStaleToggleOff.sessionsCount, 4);
-  assert.equal(afterStaleToggleOff.santaHatUnlocked, true);
-  assert.equal(afterStaleToggleOff.santaHatBubbleDismissed, true);
-  assert.equal(afterStaleToggleOff.wearSantaHat, true);
+  assert.equal(afterStalePreUnlock.totalSeconds, 5400);
+  assert.equal(afterStalePreUnlock.sessionsCount, 4);
+  assert.equal(afterStalePreUnlock.santaHatUnlocked, true);
+  assert.equal(afterStalePreUnlock.santaHatBubbleDismissed, true);
+  assert.equal(afterStalePreUnlock.wearSantaHat, true);
+
+  // Explicit user toggle off (without stale santaHatUnlocked: false) MUST honor wearSantaHat: false!
+  const afterStaleToggleOff = knitting.mergeKnittingPersisted(afterStalePreUnlock, {
+    wearSantaHat: false,
+  });
+  assert.equal(afterStaleToggleOff.wearSantaHat, false);
 
   // An unlocked peer is authoritative, so an explicit toggle from it is still honored.
   const peerToggleOff = knitting.mergeKnittingPersisted(dismissed, {
