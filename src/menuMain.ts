@@ -1,11 +1,17 @@
 import './style.css';
+// LOCAL_FORK.md #23: the anger plate's two rows need `#anger-plate-block .setting-label` from our
+// own stylesheet, and the menu window loads style.css here — not pet.css or main.ts — so this import
+// is what puts our rules on top of upstream's in this window (see src/local/overrides.css).
+import './local/overrides.css';
 import {
+  angerPlateHint,
   angerPlateLabel,
   ANGER_PLATE_SCALE_RANGE,
   clampAngerPlateScale,
   clampAngerPlateShake,
   headphoneAutoLabel,
   orcaBridgeLabel,
+  type AngerPlateHintKey,
   type AngerPlateLabelKey,
 } from './local';
 import { syncDeskOptions } from './deskOptions';
@@ -768,11 +774,17 @@ function updateScaleSliderVisual(scaleVal: number): void {
 
 // The anger plate's three controls (LOCAL_FORK.md #23). The copy lives in `src/local/strings.ts`,
 // never in `locales/*.json`: `menu.html` ships `data-anger-plate-text="…"` placeholders and this
-// fills them, exactly like the 「Orca 桥」 hint span.
+// fills them, exactly like the 「Orca 桥」 hint span. The two long explanations are the same copy in a
+// `title` (an attribute cannot be a `data-i18n` lookup), so they get their own `data-anger-plate-hint`
+// key and this one function fills both.
 function fillAngerPlateLabels(): void {
   document.querySelectorAll<HTMLElement>('[data-anger-plate-text]').forEach((el) => {
     const key = el.dataset.angerPlateText as AngerPlateLabelKey | undefined;
     if (key) el.textContent = angerPlateLabel(key);
+  });
+  document.querySelectorAll<HTMLElement>('[data-anger-plate-hint]').forEach((el) => {
+    const key = el.dataset.angerPlateHint as AngerPlateHintKey | undefined;
+    if (key) el.title = angerPlateHint(key);
   });
   angerPlateScaleEl?.setAttribute('aria-label', angerPlateLabel('scale'));
 }

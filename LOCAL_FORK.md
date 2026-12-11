@@ -59,10 +59,19 @@
 - **为什么是这张卡**：它本来就在演示 `data-emotion="angry"`（生气），字牌就是生气的表现形式；点一下
   「生气」当场就能看到字牌，不必真去猛敲键盘。
 - **DOM**（`toggle-row sub-toggle-row` + `setting-row` + `scale-slider` + `seg-control seg-3` 全是**现有**
-  class，**没有新增一行 CSS**）：开关 `data-action="toggle-anger-plate"` / 滑杆 `#anger-plate-scale`（0.8–1.4，
+  class，**没有新增上游选择器**；第 28 轮的两条覆盖只在 `src/local/overrides.css` 里）：
+  开关 `data-action="toggle-anger-plate"` / 滑杆 `#anger-plate-scale`（0.8–1.4，
   step 0.05）/ 三档 `data-angershake="0|1|2"`。
 - **文案不进语言包**：`menu.html` 里只有 `data-anger-plate-text="title|scale|shake|low|mid|high"` 空占位，
   `src/menuMain.ts` 用 `src/local/strings.ts` 的 `angerPlateLabel()` 填（和「Orca 桥」那个 span 同一个做法）。
+- **两行说明走 `title`（第 28 轮补）**：`title` 属性没法用 `data-i18n`，所以两个 `.setting-label` 多一个
+  `data-anger-plate-hint="scale|shake"`，同一次填充里由 `src/local/strings.ts` 的 `angerPlateHint()` 写进
+  `title`（zh-CN 是 owner 的原话，zh-TW / en-US 是译文，其余语言回落 en-US）。文案同样不进语言包。
+- **标签被省略号压掉（第 28 轮修）**：上游 `.setting-label` 是 `flex-shrink: 1` + `min-width: 0` +
+  `text-overflow: ellipsis`，而这一行的滑杆是 `width: 100%`，于是「尺寸」被压成「尺..」。修法在
+  `src/local/overrides.css` 里（`#anger-plate-block .setting-label { flex: 0 0 auto }`，id 选择器压过上游的
+  单类选择器），并且**由 `src/menuMain.ts` 引入这份样式**——菜单窗口只加载 `style.css`，不加载 `pet.css`/`main.ts`，
+  所以这一行 `import './local/overrides.css';` 是第 28 轮的合并要点（丢了就等于没修）。
 
 ### 第 23 项的三个设置字段（`src-tauri/src/config.rs`）
 

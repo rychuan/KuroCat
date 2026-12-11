@@ -47,8 +47,8 @@ export { createMediaGate, MEDIA_OFF_DELAY_MS, MEDIA_ON_DELAY_MS } from './media'
 export type { MediaGate } from './media';
 
 // Strings this fork adds on top of `locales/*.json`.
-export { angerPlateLabel, angerPlateText, headphoneAutoLabel, orcaBridgeLabel } from './strings';
-export type { AngerPlateLabelKey } from './strings';
+export { angerPlateHint, angerPlateLabel, angerPlateText, headphoneAutoLabel, orcaBridgeLabel } from './strings';
+export type { AngerPlateHintKey, AngerPlateLabelKey } from './strings';
 
 // The anger plate: per-glyph typography, its lifecycle, and the lazy billboard mount.
 export {

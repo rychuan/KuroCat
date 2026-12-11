@@ -518,6 +518,101 @@ test('the anger plate is configurable from the menu, and the settings survive an
   }
 });
 
+/**
+ * The anger plate's two menu rows, round 28: the owner saw 「尺..」 where 「尺寸」 should be, and
+ * 「强..」 where 「强度」 should be.
+ *
+ * Upstream's `.setting-label` (`src/style.css`) is `white-space: nowrap; overflow: hidden;
+ * text-overflow: ellipsis; min-width: 0; flex-shrink: 1`, and the row's `<input type="range"
+ * class="scale-slider">` carries `width: 100%` — so the label was the only flex item allowed to
+ * shrink and it collapsed. The 「强度」 row lost the same race to `.seg-control.seg-3 { width: 160px }`.
+ *
+ * Three things can silently disappear here, so all three are locked:
+ *
+ *   1. the `#anger-plate-block .setting-label` rule in our own stylesheet — the only place the fix
+ *      is allowed to live (`src/style.css`, `src/pet.css` stay byte-for-byte upstream's),
+ *   2. `menuMain.ts`'s import of that stylesheet: the menu window loads `style.css` through
+ *      `menuMain.ts`, so without the import the rule exists but never reaches the window,
+ *   3. the two `title` tooltips, whose copy has to come from `src/local/strings.ts` and never from
+ *      `locales/*.json`.
+ *
+ * Each assertion is reversible: delete the CSS rule, the import line or the title filler and this
+ * test goes red (verified by deleting the `#anger-plate-block .setting-label` block and re-running).
+ */
+test('the anger plate menu rows keep their labels readable in the menu window', () => {
+  const overrides = stripComments(read('src/local/overrides.css'));
+
+  // 1) The rule that stops the collapse. `#anger-plate-block .setting-label` is (1,1,0) — one id
+  //    plus one class — against upstream's (0,1,0), so the id is what wins, not the source order.
+  const labelRules = ruleBodies(overrides, '#anger-plate-block .setting-label');
+  assert.ok(
+    labelRules.length > 0,
+    lost('src/local/overrides.css 里没有 #anger-plate-block .setting-label 规则（「尺寸」又会被压成「尺..」）'),
+  );
+  assert.match(
+    labelRules[0],
+    /flex:\s*0\s+0\s+auto|flex-shrink:\s*0/,
+    lost('src/local/overrides.css 的 #anger-plate-block .setting-label 不再是不可收缩（flex: 0 0 auto）'),
+  );
+  assert.match(
+    labelRules[0],
+    /text-overflow:\s*clip/,
+    lost('src/local/overrides.css 的 #anger-plate-block .setting-label 还留着省略号'),
+  );
+  // …and the rows' controls take the freed space instead of the label.
+  assert.match(
+    overrides,
+    /#anger-plate-block\s+\.setting-row\s*>\s*input\[type="range"\][^{]*\{[^}]*flex:\s*1\s+1\s+auto/,
+    lost('src/local/overrides.css 里尺寸滑杆不再吃下剩余的宽度（flex: 1 1 auto）'),
+  );
+  assert.match(
+    overrides,
+    /#anger-plate-block\s+\.setting-row\s*>\s*\.seg-control[^{]*\{[^}]*flex:\s*1\s+1\s+auto/,
+    lost('src/local/overrides.css 里强度那一组按钮不再吃下剩余的宽度（flex: 1 1 auto）'),
+  );
+
+  // 2) The rule only helps if the menu window loads the file — and it is upstream's `style.css`,
+  //    not `pet.css`, that this window gets, so the order check is against that import.
+  const menuMain = read('src/menuMain.ts');
+  const styleIdx = menuMain.indexOf(`import './style.css';`);
+  const overrideIdx = menuMain.indexOf(`import './local/overrides.css';`);
+  assert.ok(styleIdx >= 0, lost('src/menuMain.ts 不再引入 style.css（菜单窗口的样式没了）'));
+  assert.ok(
+    overrideIdx > styleIdx,
+    lost('src/menuMain.ts 里 src/local/overrides.css 必须在 style.css 之后导入（菜单窗口里这条覆盖到不了）'),
+  );
+
+  // 3) Both rows' explanations are `title`s filled from our own strings module.
+  const menu = read('menu.html');
+  for (const hint of ['scale', 'shake']) {
+    assert.match(
+      menu,
+      new RegExp(`class="setting-label"[^>]*data-anger-plate-hint="${hint}"`),
+      lost(`menu.html 里「${hint}」那一行没有 data-anger-plate-hint="${hint}"（说明浮不出来）`),
+    );
+  }
+  const strings = read('src/local/strings.ts');
+  assert.match(strings, /export function angerPlateHint\(/, lost('src/local/strings.ts 里没有 angerPlateHint'));
+  for (const key of ['scale', 'shake']) {
+    assert.match(
+      strings,
+      new RegExp(`'zh-CN':\\s*\\{[^}]*\\b${key}:`),
+      lost(`src/local/strings.ts 的 zh-CN 文案里没有字牌提示的 ${key}`),
+    );
+  }
+  assert.match(
+    menuMain,
+    /el\.title\s*=\s*angerPlateHint\(key\)/,
+    lost('src/menuMain.ts 不再把 angerPlateHint() 写进 title'),
+  );
+  // The copy may not drift into a locale catalog (the anger-key check above covers the same ground
+  // for every catalog; this one names the tooltips explicitly).
+  for (const name of readdirSync(path.join(ROOT, 'locales'))) {
+    const raw = read(path.join('locales', name));
+    assert.ok(!raw.includes('跟随宠物大小'), lost(`locales/${name} 里出现了字牌提示的文案`));
+  }
+});
+
 /** Every path this file names has to be spelled exactly like the tracked file. */
 test('every repo path this file names is spelled exactly like the tracked file', () => {
   // macOS ships case-insensitive APFS, so a `read()` naming the engine module with a capital D opens

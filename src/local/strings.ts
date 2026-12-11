@@ -118,3 +118,36 @@ export function angerPlateLabel(key: AngerPlateLabelKey, locale: string = getAct
   const table = pickValue(ANGER_PLATE_LABELS, locale);
   return table[key] ?? ANGER_PLATE_LABELS['en-US'][key];
 }
+
+/**
+ * The two plate rows' tooltips — what 「尺寸」 and 「强度」 actually do. They ride the `title`
+ * attribute (an attribute cannot carry a `data-i18n` lookup, and a long sentence does not belong in
+ * the ten-character label slot), yet the copy still lives here rather than in `locales/*.json`, for
+ * the same reason as the labels above: upstream rewrites all nine catalogs on most releases.
+ *
+ * `zh-CN` is the owner's own wording, verbatim. A long sentence is only worth translating where the
+ * menu's audience reads it, so `zh-TW` and `en-US` carry the translation and every other catalog
+ * falls back to `en-US` — through the same `pickValue` fallback the labels use.
+ */
+export type AngerPlateHintKey = 'scale' | 'shake';
+
+const ANGER_PLATE_HINTS: Record<string, Partial<Record<AngerPlateHintKey, string>>> = {
+  'zh-CN': {
+    scale: '相对倍率，1.0 = 跟随宠物大小（会按窗口与猫脸自动钳制）',
+    shake: '只影响入场抖动与放大过冲；不改字号、字距与停留时间',
+  },
+  'zh-TW': {
+    scale: '相對倍率，1.0 = 跟隨寵物大小（會依視窗與貓臉自動鉗制）',
+    shake: '只影響入場抖動與放大過衝；不改字號、字距與停留時間',
+  },
+  'en-US': {
+    scale: "Relative multiplier: 1.0 follows the pet's size (auto-clamped to the window and the cat's face)",
+    shake: 'Only the entrance shake and the pop overshoot change; font size, letter spacing and hold time stay put',
+  },
+};
+
+/** One of the two rows' tooltips, keyed by the resolved locale. */
+export function angerPlateHint(key: AngerPlateHintKey, locale: string = getActiveLocale()): string {
+  const table = pickValue(ANGER_PLATE_HINTS, locale) ?? {};
+  return table[key] ?? ANGER_PLATE_HINTS['en-US'][key] ?? '';
+}
