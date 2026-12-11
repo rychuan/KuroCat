@@ -1018,18 +1018,18 @@
                 </button>
               </div>
               <!--
-                LOCAL-FORK: 生气字牌（LOCAL_FORK.md 第 23 项）的三项设置就插在这里。
+                LOCAL-FORK: 生气字牌（LOCAL_FORK.md 第 23 项）的四项设置就插在这里。
                 menu.html 是上游热文件，合并规则：**取上游 + 把这一段重新插回**，位置固定在
                 emotions 卡（data-collapse-card="emotions"）里 .emotion-grid 之后、
                 data-action="toggle-expression-hotkeys" 之前。
                 为什么不新开 tab / 不新开卡片：这张卡本来就在演示「生气」
                 （data-emotion="angry" 那句台词就是字牌的来源），字牌就是生气的表现形式；
-                而且点一下「生气」立刻能看到字牌，不用真去猛敲键盘验证尺寸/强度。
+                而且点一下「生气」立刻能看到字牌，不用真去猛敲键盘验证尺寸/强度/持续。
                 文案不写死在这里，也不进 locales/*.json：data-anger-plate-text 只是键，
                 menuMain.ts 用 src/local/strings.ts 的 angerPlateLabel() 把字填进来
-                （和「Orca 桥」那个 span 一样的做法）。两条长说明走 title（属性没法用
-                data-i18n），键是 data-anger-plate-hint="scale|shake"，同一次填充里由
-                angerPlateHint() 写进 title。
+                （和「Orca 桥」那个 span 一样的做法）。三条长说明走 title（属性没法用
+                data-i18n），键是 data-anger-plate-hint="scale|shake|hold"，同一次填充里由
+                angerPlateHint() 写进 title；hold 那条按当前档位算出「停留 X 秒…总 Y 秒」。
               -->
               <div class="anger-plate-block" id="anger-plate-block">
                 <button class="toggle-row sub-toggle-row" data-action="toggle-anger-plate" type="button" role="switch" aria-checked="true" id="sw-anger-plate">
@@ -1057,6 +1057,14 @@
                     <button class="seg-btn" data-angershake="0" type="button" data-anger-plate-text="low">低</button>
                     <button class="seg-btn active" data-angershake="1" type="button" data-anger-plate-text="mid">中</button>
                     <button class="seg-btn" data-angershake="2" type="button" data-anger-plate-text="high">高</button>
+                  </div>
+                </div>
+                <div class="setting-row" id="anger-plate-hold-row">
+                  <span class="setting-label" data-anger-plate-text="hold" data-anger-plate-hint="hold">持续</span>
+                  <div class="seg-control seg-3" id="anger-plate-hold" role="group">
+                    <button class="seg-btn" data-angerhold="2" type="button" data-anger-plate-text="s2">2s</button>
+                    <button class="seg-btn active" data-angerhold="3" type="button" data-anger-plate-text="s3">3s</button>
+                    <button class="seg-btn" data-angerhold="5" type="button" data-anger-plate-text="s5">5s</button>
                   </div>
                 </div>
               </div>

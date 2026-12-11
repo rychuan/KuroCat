@@ -443,11 +443,34 @@ test('the anger plate is configurable from the menu, and the settings survive an
   const plateSwitch = menu.indexOf('data-action="toggle-anger-plate"');
   const plateScale = menu.indexOf('id="anger-plate-scale"');
   const plateShake = menu.indexOf('data-angershake="1"');
+  // Round 29's 「持续」 row, below the intensity row: 2 / 3 / 5 seconds of hold.
+  const plateHold = menu.indexOf('data-angerhold="3"');
   assert.ok(plateSwitch >= 0, lost('menu.html 里没有 data-action="toggle-anger-plate"（开关没了）'));
   assert.ok(plateScale >= 0, lost('menu.html 里没有 id="anger-plate-scale"（尺寸滑杆没了）'));
   assert.ok(plateShake >= 0, lost('menu.html 里没有 data-angershake="1"（三档强度没了）'));
+  assert.ok(plateHold >= 0, lost('menu.html 里没有 data-angerhold="3"（三档持续没了）'));
+  for (const secs of ['2', '3', '5']) {
+    assert.ok(
+      menu.includes(`data-angerhold="${secs}"`),
+      lost(`menu.html 里没有持续 ${secs}s 的档位按钮（只允许 2 / 3 / 5 三档）`),
+    );
+  }
   assert.ok(emojiCard >= 0 && emojiCard < plateSwitch, lost('字牌控件不在「表情互动」那张卡里'));
   assert.ok(plateSwitch < emotionGridEnd, lost('字牌控件被插到了「表情快捷键」开关后面（插入点变了）'));
+  assert.ok(plateHold < emotionGridEnd, lost('「持续」那一行被插到了「表情快捷键」开关后面'));
+  assert.ok(plateShake < plateHold, lost('「持续」那一行不在「强度」下面'));
+  // It is the intensity row's own control, reused — no new upstream selector, and the hold row is the
+  // same `seg-control seg-3` group so `overrides.css`'s two rules cover it for free.
+  assert.match(
+    menu,
+    /class="seg-control seg-3" id="anger-plate-shake"/,
+    lost('「强度」那一行的 seg-control seg-3 变了'),
+  );
+  assert.match(
+    menu,
+    /class="seg-control seg-3" id="anger-plate-hold"/,
+    lost('「持续」那一行没有复用强度那套 seg-control seg-3'),
+  );
   assert.ok(
     menu.indexOf('.emotion-grid') < plateSwitch,
     lost('字牌控件不在 .emotion-grid 之后'),
@@ -480,12 +503,47 @@ test('the anger plate is configurable from the menu, and the settings survive an
   assert.match(config, /anger_plate_scale: default_anger_plate_scale\(\)/, lost('Default::default 没填字牌的尺寸'));
   assert.match(config, /anger_plate_shake: default_anger_plate_shake\(\)/, lost('Default::default 没填字牌的强度'));
 
+  // …and round 29's hold: its own serde default *and* its own deserializer (a hand-edited `null` is
+  // 3 s rather than a reason to throw the whole settings.json away), a default in `Default`, and the
+  // load-time snap that keeps the stored value on the menu's three tiers.
+  assert.match(
+    config,
+    /#\[serde\(\s*default = "default_anger_plate_hold_sec",\s*deserialize_with = "deserialize_anger_plate_hold_sec"\s*\)\]\s*\n\s*pub anger_plate_hold_sec: f32,/,
+    lost('config.rs 的 anger_plate_hold_sec 没有 serde 默认值（旧的 settings.json 会加载失败）'),
+  );
+  assert.match(
+    config,
+    /fn default_anger_plate_hold_sec\(\) -> f32 \{\s*3\.0\s*\}/,
+    lost('持续默认不是 3 秒（3.48 秒总长）'),
+  );
+  assert.match(
+    config,
+    /anger_plate_hold_sec: default_anger_plate_hold_sec\(\)/,
+    lost('Default::default 没填字牌的持续时长'),
+  );
+  assert.match(
+    config,
+    /parsed\.anger_plate_hold_sec = normalize_anger_plate_hold_sec\(parsed\.anger_plate_hold_sec\)/,
+    lost('config.rs 加载时不再把持续时长归到 2/3/5 三档（手改的值会原样进来）'),
+  );
+  assert.match(
+    config,
+    /pub const ANGER_PLATE_HOLD_TIERS: \[f32; 3\] = \[2\.0, 3\.0, 5\.0\]/,
+    lost('config.rs 的三档持续不是 2 / 3 / 5 秒'),
+  );
+
   // 3) The menu side: one marker in `menuMain.ts`, and the handlers it is budgeted for.
   const menuMainMarkers = (menuMain.match(/LOCAL-FORK:/g) ?? []).length;
   assert.equal(menuMainMarkers, 1, lost(`src/menuMain.ts 的 LOCAL-FORK: 标记变成了 ${menuMainMarkers} 处（应为 1）`));
   assert.ok(menuMain.includes("case 'toggle-anger-plate':"), lost('menuMain.ts 没有处理字牌开关'));
   assert.ok(menuMain.includes('angerPlateScale:'), lost('menuMain.ts 不再写回尺寸'));
   assert.ok(menuMain.includes('angerPlateShake:'), lost('menuMain.ts 不再写回强度'));
+  assert.ok(menuMain.includes('angerPlateHoldSec:'), lost('menuMain.ts 不再写回持续时长（第三个按钮点了没反应）'));
+  assert.ok(
+    menuMain.includes('[data-angerhold]'),
+    lost('menuMain.ts 的事件代理里没有 [data-angerhold]（持续三个按钮点不动）'),
+  );
+  assert.ok(menuMain.includes('clampAngerPlateHoldSec('), lost('menuMain.ts 不再用 clampAngerPlateHoldSec 钳制持续时长'));
   assert.ok(menuMain.includes('angerPlateLabel('), lost('menuMain.ts 不再用 src/local/strings.ts 的文案'));
   assert.deepEqual(
     [...menuMain.matchAll(/from '\.\/local\/[^']+'/g)].map((m) => m[0]),
@@ -507,10 +565,22 @@ test('the anger plate is configurable from the menu, and the settings survive an
 
   // 5) The copy lives in `src/local/strings.ts`, never in a locale catalog.
   const strings = read('src/local/strings.ts');
-  for (const key of ['title', 'scale', 'shake', 'low', 'mid', 'high']) {
+  for (const key of ['title', 'scale', 'shake', 'hold', 'low', 'mid', 'high', 's2', 's3', 's5']) {
     assert.match(strings, new RegExp(`\\b${key}:`), lost(`src/local/strings.ts 里没有字牌文案的 ${key}`));
   }
   assert.match(strings, /export function angerPlateLabel\(/, lost('src/local/strings.ts 里没有 angerPlateLabel'));
+  // 「持续」's tooltip is the one that has to say *both* numbers: the hold on the buttons and the
+  // lifetime the owner actually sees (hold + 0.22 pop + 0.26 fade). Both come from the timing table.
+  assert.match(
+    strings,
+    /angerPlateHint\(\s*key: AngerPlateHintKey,\s*locale: string = getActiveLocale\(\),\s*holdSec\?: number,?\s*\)/,
+    lost('src/local/strings.ts 的 angerPlateHint 不再接受持续时长（tooltip 只能写死一个数字）'),
+  );
+  assert.match(
+    strings,
+    /ANGER_PLATE_TIMING\.popMs/,
+    lost('持续那一行的 tooltip 不再从 ANGER_PLATE_TIMING 取弹入时长（口径会和动画脱节）'),
+  );
   for (const name of readdirSync(path.join(ROOT, 'locales'))) {
     const raw = read(path.join('locales', name));
     const bad = [...raw.matchAll(/"([^"\n]*anger[^"\n]*)"\s*:/gi)].map((m) => m[1]);
@@ -582,9 +652,9 @@ test('the anger plate menu rows keep their labels readable in the menu window', 
     lost('src/menuMain.ts 里 src/local/overrides.css 必须在 style.css 之后导入（菜单窗口里这条覆盖到不了）'),
   );
 
-  // 3) Both rows' explanations are `title`s filled from our own strings module.
+  // 3) All three rows' explanations are `title`s filled from our own strings module.
   const menu = read('menu.html');
-  for (const hint of ['scale', 'shake']) {
+  for (const hint of ['scale', 'shake', 'hold']) {
     assert.match(
       menu,
       new RegExp(`class="setting-label"[^>]*data-anger-plate-hint="${hint}"`),
@@ -600,10 +670,12 @@ test('the anger plate menu rows keep their labels readable in the menu window', 
       lost(`src/local/strings.ts 的 zh-CN 文案里没有字牌提示的 ${key}`),
     );
   }
+  // 「持续」's tooltip is the computed one — it has to receive the selected tier, otherwise the
+  // sentence would say 「停留 3 秒」 while the row says 5.
   assert.match(
     menuMain,
-    /el\.title\s*=\s*angerPlateHint\(key\)/,
-    lost('src/menuMain.ts 不再把 angerPlateHint() 写进 title'),
+    /el\.title\s*=\s*angerPlateHint\(key,\s*undefined,\s*holdSec\)/,
+    lost('src/menuMain.ts 不再把当前档位的持续时长交给 angerPlateHint()（提示会写死一个数字）'),
   );
   // The copy may not drift into a locale catalog (the anger-key check above covers the same ground
   // for every catalog; this one names the tooltips explicitly).

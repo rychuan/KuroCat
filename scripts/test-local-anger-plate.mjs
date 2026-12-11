@@ -32,15 +32,19 @@ const {
   ANGER_PLATE_FONT_PROBE_SENTINEL,
   ANGER_PLATE_FONT_PROBE_TEXT,
   ANGER_PLATE_FONT_STACK,
+  ANGER_PLATE_HOLD_RANGE: HOLD_RANGE,
+  ANGER_PLATE_HOLD_TIMINGS: HOLD_TIMINGS,
   ANGER_PLATE_PALETTE: PALETTE,
   ANGER_PLATE_POLICY: POLICY,
   ANGER_PLATE_SCALE_RANGE: SCALE_RANGE,
   ANGER_PLATE_SHAKE_TIERS: SHAKE_TIERS,
   ANGER_PLATE_TIMING: TIMING,
   advancePlate,
+  angerPlateHoldSecs,
   angerPlateSettings,
   angerPlateTiming,
   boardNdcRect,
+  clampAngerPlateHoldSec,
   clampAngerPlateScale,
   clampAngerPlateShake,
   createPlateClock,
@@ -1808,7 +1812,7 @@ test('anger plate: an old settings.json (no angerPlate keys) means on / 1.0× / 
   assert.deepEqual(normalizeAngerPlateSettings(null), ANGER_PLATE_DEFAULT_SETTINGS);
   assert.deepEqual(normalizeAngerPlateSettings({}), ANGER_PLATE_DEFAULT_SETTINGS);
   assert.deepEqual(normalizeAngerPlateSettings({ other: 1 }), ANGER_PLATE_DEFAULT_SETTINGS);
-  assert.deepEqual(ANGER_PLATE_DEFAULT_SETTINGS, { enabled: true, scale: 1, shake: 1 });
+  assert.deepEqual(ANGER_PLATE_DEFAULT_SETTINGS, { enabled: true, scale: 1, shake: 1, hold: 3 });
 
   // A hand-edited / stale value cannot put the plate somewhere the slider cannot express.
   assert.equal(clampAngerPlateScale(9), SCALE_RANGE.max);
@@ -1831,6 +1835,265 @@ test('anger plate: an old settings.json (no angerPlate keys) means on / 1.0× / 
   assert.equal(SCALE_RANGE.max, 1.4);
   assert.equal(SCALE_RANGE.step, 0.05);
   assert.equal(Math.round((SCALE_RANGE.min + SCALE_RANGE.step) * 100) / 100, 0.85);
+});
+
+// ------------------------------------------------------------------------------------------------
+// 7b. the hold (round 29): 2 / 3 / 5 s of hold → 2.48 / 3.48 / 5.48 s of lifetime
+// ------------------------------------------------------------------------------------------------
+
+test('anger plate: 2 / 3 / 5 s of hold are 2.48 / 3.48 / 5.48 s of lifetime, pop and fade untouched', () => {
+  // The row's own domain: three tiers, 3 s shipped.
+  assert.deepEqual([...HOLD_RANGE.tiers], [2, 3, 5]);
+  assert.deepEqual(angerPlateHoldSecs(), [2, 3, 5]);
+  assert.equal(HOLD_RANGE.default, 3);
+  assert.equal(HOLD_RANGE.min, 2);
+  assert.equal(HOLD_RANGE.max, 5);
+
+  // The default hold *is* the shipped table — the same object, not a copy of it.
+  assert.equal(angerPlateTiming(1, 3), TIMING);
+  assert.equal(angerPlateTiming(), TIMING);
+  assert.equal(HOLD_TIMINGS[1][1], TIMING);
+  assert.equal(angerPlateTiming(1, 3).holdMs, 3000);
+
+  for (const [holdSec, totalMs] of [
+    [2, 2480],
+    [3, 3480],
+    [5, 5480],
+  ]) {
+    const timing = angerPlateTiming(1, holdSec);
+    const label = `持续 ${holdSec}s`;
+
+    // Only the hold moves; the pop and the fade are hand feel, not duration.
+    assert.equal(timing.holdMs, holdSec * 1000, `${label}: holdMs 不是 ${holdSec * 1000}`);
+    assert.equal(timing.popMs, 220, `${label}: 弹入变了`);
+    assert.equal(timing.fadeMs, 260, `${label}: 淡出变了`);
+    assert.equal(timing.popFrom, TIMING.popFrom, `${label}: 弹入起点变了`);
+    assert.equal(timing.popPeak, TIMING.popPeak, `${label}: 过冲变了`);
+    assert.equal(timing.shakeMs, TIMING.shakeMs, `${label}: 抖动窗口变了`);
+
+    // …and the total is hold + 480 ms, ±1 ms at both ends.
+    const total = timing.popMs + timing.holdMs + timing.fadeMs;
+    assert.equal(total, totalMs, `${label}: 总时长 ${total} ≠ ${totalMs}`);
+    const holdStart = timing.popMs;
+    const fadeStart = timing.popMs + timing.holdMs;
+
+    // Pop: ends on exactly 220 ms for every hold (the overshoot peak cannot drift either).
+    let peak = 0;
+    for (let ms = 0; ms <= timing.popMs; ms += 0.5) peak = Math.max(peak, platePhase(ms / 1000, timing).scale);
+    assert.ok(Math.abs(peak - TIMING.popPeak) < 1e-6, `${label}: 峰值 ${peak} ≠ ${TIMING.popPeak}`);
+    assert.equal(Number(platePhase(holdStart / 1000, timing).scale.toFixed(12)), 1, `${label}: 弹入结束时不是 1.00`);
+
+    // Hold starts on 220 ms, ends on 220 + hold, full opacity all the way — no 3000 written
+    // anywhere in the state machine.
+    assert.equal(platePhase(0, timing).visible, true, `${label}: 第一帧就不可见`);
+    assert.equal(platePhase(0, timing).scale, TIMING.popFrom, `${label}: 弹入起点变了`);
+    assert.equal(platePhase(0, timing).opacity, 0, `${label}: 第一帧不该已经不透明`);
+    assert.equal(platePhase((holdStart + 1) / 1000, timing).opacity, 1, `${label}: 停留没从 220 ms 开始`);
+    assert.equal(platePhase((fadeStart - 1) / 1000, timing).opacity, 1, `${label}: 淡出没从 ${fadeStart} ms 开始`);
+    assert.equal(platePhase(fadeStart / 1000, timing).opacity, 1, `${label}: 淡出的第一帧不是 1`);
+    for (const ms of [holdStart + 1, (holdStart + fadeStart) / 2, fadeStart - 1]) {
+      const hold = platePhase(ms / 1000, timing);
+      assert.equal(hold.visible, true, `${label}: ${ms.toFixed(0)} ms 时不可见`);
+      assert.equal(hold.opacity, 1, `${label}: ${ms.toFixed(0)} ms 时透明度 ${hold.opacity}`);
+      assert.ok(Math.abs(hold.scale - 1) <= TIMING.breathAmp + 1e-12, `${label}: ${ms.toFixed(0)} ms 呼吸超幅`);
+    }
+
+    // Fade: still exactly 260 ms, linear in opacity, and the breath lands back on 1.00 because the
+    // 3 Hz breath runs a whole number of cycles over every tier (6 / 9 / 15).
+    assert.ok(
+      Math.abs(platePhase((fadeStart + timing.fadeMs / 2) / 1000, timing).opacity - 0.5) < 1e-9,
+      `${label}: 淡出中点不是 0.5`,
+    );
+    assert.equal(fadeStart + timing.fadeMs, totalMs);
+
+    // The exact end, ±1 ms: visible one millisecond before, gone on the millisecond.
+    const justBefore = platePhase((totalMs - 1) / 1000, timing);
+    assert.equal(justBefore.visible, true, `${label}: 结束前 1 ms 就不可见了`);
+    assert.ok(justBefore.opacity > 0 && justBefore.opacity < 0.01, `${label}: 最后一帧 opacity=${justBefore.opacity}`);
+    assert.equal(platePhase(totalMs / 1000, timing).visible, false, `${label}: 总时长应为 ${totalMs} ms`);
+    assert.equal(platePhase((totalMs + 1) / 1000, timing).visible, false);
+  }
+
+  // The three lifetimes are what the tooltip says they are, to the millisecond.
+  assert.deepEqual(
+    [2, 3, 5].map((s) => angerPlateTiming(1, s).popMs + angerPlateTiming(1, s).holdMs + angerPlateTiming(1, s).fadeMs),
+    [2480, 3480, 5480],
+  );
+  // …and no tier leaks the hold change into the entrance's amplitudes.
+  for (const holdSec of [2, 3, 5]) {
+    for (const tier of [0, 1, 2]) {
+      const a = angerPlateTiming(tier, holdSec);
+      const b = SHAKE_TIERS[tier];
+      assert.equal(a.shakeFactor, b.shakeFactor, `档${tier}/${holdSec}s: 抖动幅度被持续带跑了`);
+      assert.equal(a.shakeRotDeg, b.shakeRotDeg, `档${tier}/${holdSec}s: 抖动旋转被持续带跑了`);
+      assert.equal(a.popPeak, b.popPeak, `档${tier}/${holdSec}s: 过冲被持续带跑了`);
+    }
+  }
+});
+
+test('anger plate: the 「持续」 tooltip says both numbers — the hold and the lifetime', async () => {
+  // The one place the owner can read what 「3 秒」 means: the row's `title`. It has to name the hold
+  // *and* the total, because the plate is up for 220 ms longer at the front and 260 ms longer at the
+  // end — a tooltip that said 「总 3 秒」 would be wrong by half a second.
+  const { createServer } = await import('vite');
+  const vite = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false },
+  });
+  try {
+    const strings = await vite.ssrLoadModule('/src/local/strings.ts');
+    assert.deepEqual(
+      [2, 3, 5].map((hold) => strings.angerPlateHint('hold', 'zh-CN', hold)),
+      [
+        '停留 2 秒；加上弹入 0.22s 与淡出 0.26s，总 2.48 秒',
+        '停留 3 秒；加上弹入 0.22s 与淡出 0.26s，总 3.48 秒',
+        '停留 5 秒；加上弹入 0.22s 与淡出 0.26s，总 5.48 秒',
+      ],
+    );
+    // The labels of the row itself: 「持续」 and the three tiers, 2s / 3s / 5s.
+    assert.equal(strings.angerPlateLabel('hold', 'zh-CN'), '持续');
+    assert.deepEqual(
+      ['s2', 's3', 's5'].map((key) => strings.angerPlateLabel(key, 'zh-CN')),
+      ['2s', '3s', '5s'],
+    );
+    // Every locale says something (the numbers come out of the tiers, so a translation cannot drift
+    // from them), and a locale we do not ship falls back to en-US rather than to undefined.
+    for (const locale of ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'de-DE', 'es-ES', 'pt-BR', 'ru-RU']) {
+      const hint = strings.angerPlateHint('hold', locale, 5);
+      assert.ok(hint.includes('5') && hint.includes('5.48'), `${locale} 的提示没写清 5 秒 / 总 5.48 秒：${hint}`);
+      assert.ok(!/undefined|NaN/.test(hint), `${locale} 的提示里有 undefined/NaN：${hint}`);
+      assert.ok(strings.angerPlateLabel('hold', locale).length > 0, `${locale} 没有「持续」标签`);
+    }
+    // A caller that passes no tier gets the shipped 3 s, not a blank sentence.
+    assert.equal(strings.angerPlateHint('hold', 'zh-CN'), '停留 3 秒；加上弹入 0.22s 与淡出 0.26s，总 3.48 秒');
+  } finally {
+    await vite.close();
+  }
+});
+
+test('anger plate: a hold that is not a tier lands on 3 s — never on the nearest edge', () => {
+  // The three tiers pass through.
+  for (const tier of [2, 3, 5]) assert.equal(clampAngerPlateHoldSec(tier), tier);
+  // A number string (a stale menu payload, an `input.value`) still works.
+  assert.equal(clampAngerPlateHoldSec('5'), 5);
+
+  // Inside the range but not a tier: the nearest tier — the intent was a duration, and the row can
+  // only say 2 / 3 / 5.
+  assert.equal(clampAngerPlateHoldSec(2.1), 2);
+  assert.equal(clampAngerPlateHoldSec(2.5), 2);
+  assert.equal(clampAngerPlateHoldSec(2.9), 3);
+  assert.equal(clampAngerPlateHoldSec(3.9), 3);
+  assert.equal(clampAngerPlateHoldSec(4.1), 5);
+
+  // Out of range, or not a number at all: the **default 3.0**, not the nearest edge. 1 and 9 in a
+  // hand-edited settings.json are typos, and 「the shortest / the longest」 is a meaning they never
+  // had; `null` is what the OBS overlay and a stale payload actually deliver.
+  for (const bad of [
+    1,
+    9,
+    0,
+    -3,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    null,
+    undefined,
+    'abc',
+    '',
+    {},
+  ]) {
+    assert.equal(
+      clampAngerPlateHoldSec(bad),
+      3,
+      `非法值 ${String(bad)} 没有落到 3.0（落到了 ${clampAngerPlateHoldSec(bad)}）`,
+    );
+  }
+
+  // The lifecycle follows the same rule, so a bad value can never shift a boundary either.
+  for (const bad of [1, 9, Number.NaN, null]) {
+    assert.equal(angerPlateTiming(1, bad).holdMs, 3000, `${String(bad)} 让停留变成了 ${angerPlateTiming(1, bad).holdMs}`);
+  }
+
+  // …and so does the payload normalizer the pet window and the OBS overlay run.
+  assert.equal(normalizeAngerPlateSettings({ angerPlateHoldSec: 5 }).hold, 5);
+  assert.equal(normalizeAngerPlateSettings({ angerPlateHoldSec: 2 }).hold, 2);
+  assert.equal(normalizeAngerPlateSettings({ angerPlateHoldSec: null }).hold, 3);
+  assert.equal(normalizeAngerPlateSettings({ angerPlateHoldSec: 9 }).hold, 3);
+  assert.equal(normalizeAngerPlateSettings({ angerPlateHoldSec: 1 }).hold, 3);
+  assert.equal(normalizeAngerPlateSettings({}).hold, 3);
+  assert.equal(normalizeAngerPlateSettings(null).hold, 3);
+  // The other three settings are untouched by any of this.
+  assert.equal(normalizeAngerPlateSettings({ angerPlateHoldSec: 5, angerPlateScale: 1.35, angerPlateShake: 2 }).scale, 1.35);
+  assert.equal(normalizeAngerPlateSettings({ angerPlateHoldSec: 5, angerPlateScale: 1.35, angerPlateShake: 2 }).shake, 2);
+});
+
+test('anger plate: a hold changed mid-shout rides out the current run, the next one gets the new value', () => {
+  // The rule lives in the clock, not in the setting: `advancePlate` adopts the table it is handed
+  // when a **fresh outburst** starts and keeps using it until that run has hidden itself.
+  const THREE_S = angerPlateTiming(1, 3);
+  /**
+   * One outburst at 20 ms per frame, to the frame it hides itself. `hold` is the setting in force
+   * when it starts; `switchAtFrame` + `afterHold` simulate the owner picking another tier mid-shout
+   * (from that frame on, every `stepAngerPlate` call reads the new setting — which is exactly what the
+   * mount does with `angerPlateSettings()`).
+   */
+  const runOut = (clock, cross, { dt = 0.02, hold = 3, switchAtFrame = -1, afterHold = null } = {}) => {
+    const frames = [];
+    let lastVisibleAge = -1;
+    for (let i = 0; i < 2000; i += 1) {
+      const holdArg = switchAtFrame >= 0 && i >= switchAtFrame ? afterHold : hold;
+      const adv = advancePlate(clock, dt, cross, angerPlateTiming(1, holdArg));
+      frames.push({ visible: adv.phase.visible, timing: adv.timing, age: adv.age });
+      if (!adv.phase.visible) break;
+      lastVisibleAge = adv.age;
+    }
+    return { frames, totalMs: lastVisibleAge * 1000 };
+  };
+
+  const clock = createPlateClock();
+  // Prime: the very first call only remembers `crossSince`, and it adopts the current setting.
+  const prime = advancePlate(clock, 0.02, -100, THREE_S);
+  assert.equal(prime.phase.visible, false);
+  assert.equal(clock.timing, THREE_S);
+
+  // Control: one outburst at 3 s.
+  const control = runOut(clock, 0);
+  assert.ok(Math.abs(control.totalMs - 3480) < 20, `对照组的生命周期是 ${control.totalMs.toFixed(0)} ms`);
+
+  // Same outburst, but the owner picks 5 s while it is on screen (frame 30 = 0.6 s in, inside the
+  // 3 s hold). The run must finish on **3 s** — not stretch to 5, not get cut short.
+  const midChange = runOut(clock, 1, { switchAtFrame: 30, afterHold: 5 });
+  assert.ok(
+    Math.abs(midChange.totalMs - control.totalMs) < 1e-9,
+    `切到 5s 后当前这次变成了 ${midChange.totalMs.toFixed(0)} ms（对照组 ${control.totalMs.toFixed(0)} ms）`,
+  );
+  // …and every single frame of that run walked the 3 s table, not just the total.
+  for (const [i, frame] of midChange.frames.entries()) {
+    assert.equal(frame.timing, THREE_S, `第 ${i} 帧用错了计时表（holdMs=${frame.timing.holdMs}）`);
+  }
+  // The setting really did change in the middle: the frames after the switch were driven with the
+  // 5 s table on their way in.
+  assert.ok(midChange.frames.length > 100, '这一轮太短了，切换点没落在停留段里');
+
+  // Now it is idle again, so the clock takes the new value — and the next outburst really is 5.48 s.
+  const nextRun = runOut(clock, 2, { hold: 5 });
+  assert.ok(
+    Math.abs(nextRun.totalMs - 5480) < 20,
+    `下一次生气的生命周期是 ${nextRun.totalMs.toFixed(0)} ms（应为 ≈5480）`,
+  );
+  assert.equal(nextRun.frames[0].timing.holdMs, 5000, '下一次生气没有用新的持续时长');
+
+  // A change made while the plate is *idle* (nothing on screen) takes effect immediately and never
+  // re-starts anything: `crossSince` is what does that.
+  const idleClock = createPlateClock();
+  advancePlate(idleClock, 0.02, -100, THREE_S);
+  const idle = runOut(idleClock, 0);
+  assert.ok(Math.abs(idle.totalMs - 3480) < 20, `空闲前那一次是 ${idle.totalMs.toFixed(0)} ms`);
+  advancePlate(idleClock, 0.02, 0, angerPlateTiming(1, 2));
+  assert.equal(idleClock.timing.holdMs, 2000, '空闲时不采纳新设置');
+  const shorter = runOut(idleClock, 1, { hold: 2 });
+  assert.ok(Math.abs(shorter.totalMs - 2480) < 20, `2s 档的生命周期是 ${shorter.totalMs.toFixed(0)} ms`);
 });
 
 test('anger plate: the size multiplier scales the quad proportionally, about its right/bottom edges', () => {
@@ -2090,6 +2353,77 @@ test('anger plate: a settings change re-places the quad and does not re-bake the
   } finally {
     globalThis.window = realWindow;
     globalThis.document.createElement = realCreateElement;
+    setAngerPlateSettings(null);
+    restoreDom();
+  }
+});
+
+test('anger plate: a hold picked while the plate is up does not stretch or cut this appearance', async () => {
+  // The end-to-end version of the clock test above: the real `stepAngerPlate`, the real mount, and the
+  // only thing a user can observe — how many frames the plate is actually on screen. A setting change
+  // is simulated the way the app delivers one: `setAngerPlateSettings`, which every `kuro-settings`
+  // event calls in both windows.
+  const THREE = await import('three');
+  const restoreDom = installFakeCanvasDom();
+  setAngerPlateSettings(null);
+  try {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(22, CANVAS_W / CANVAS_H, 0.1, 100);
+    camera.position.set(0.06, 4.31, 8.01);
+    camera.lookAt(new THREE.Vector3(0.06, 0.82, 0.36));
+    const board = new THREE.Group();
+    const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
+    [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+      keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
+    });
+    keys.instanceMatrix.needsUpdate = true;
+    board.add(keys);
+    scene.add(board);
+    scene.updateMatrixWorld(true);
+
+    const plateOf = () => scene.children.find((o) => o.isMesh && o.material && o.material.map);
+    /** One outburst at 60 fps; counts every frame the plate is actually visible. */
+    const visibleFrames = (cross, onChange) => {
+      let frames = 0;
+      for (let i = 0; i < 600; i += 1) {
+        // „the owner clicks 5 s while it is on screen” — frame 30 = 0.5 s in, inside the hold.
+        if (i === 30 && onChange) onChange();
+        stepAngerPlate(THREE, scene, camera, board, cross, 1 / 60, TEXT);
+        if (plateOf()?.visible) frames += 1;
+      }
+      return frames;
+    };
+
+    // Prime: the first call only remembers `crossSince`.
+    stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
+
+    const threeSecondFrames = visibleFrames(0);
+    assert.ok(
+      Math.abs(threeSecondFrames - Math.round(3480 / (1000 / 60))) <= 1,
+      `3 s 档在 ${threeSecondFrames} 帧后退场（应 ≈208）`,
+    );
+
+    // The shout that is on screen when the setting changes finishes on the **old** value: not one
+    // frame shorter, not one frame longer.
+    const changed = { hold: 3 };
+    const midChangeFrames = visibleFrames(1, () => {
+      setAngerPlateSettings({ angerPlateHoldSec: 5 });
+      changed.hold = angerPlateSettings().hold;
+    });
+    assert.equal(changed.hold, 5, '设置没真的改成 5 秒');
+    assert.equal(
+      midChangeFrames,
+      threeSecondFrames,
+      `显示中切到 5 s，当前这次变成了 ${midChangeFrames} 帧（应为 ${threeSecondFrames}）`,
+    );
+
+    // …and the next outburst picks the new value up: exactly the 120 frames (2 s) more.
+    const fiveSecondFrames = visibleFrames(2);
+    assert.ok(
+      Math.abs(fiveSecondFrames - (threeSecondFrames + 120)) <= 1,
+      `5 s 档在 ${fiveSecondFrames} 帧后退场（应 ≈${threeSecondFrames + 120}）`,
+    );
+  } finally {
     setAngerPlateSettings(null);
     restoreDom();
   }

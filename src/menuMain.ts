@@ -6,7 +6,9 @@ import './local/overrides.css';
 import {
   angerPlateHint,
   angerPlateLabel,
+  ANGER_PLATE_HOLD_RANGE,
   ANGER_PLATE_SCALE_RANGE,
+  clampAngerPlateHoldSec,
   clampAngerPlateScale,
   clampAngerPlateShake,
   headphoneAutoLabel,
@@ -107,10 +109,11 @@ interface AppSettings {
   keyboardLayout: KeyboardLayoutId;
   trackpadEnabled?: boolean;
   whiteKeyboard?: boolean;
-  /** The anger plate's three settings (`LOCAL_FORK.md` #23); absent = on / 1.0× / 中. */
+  /** The anger plate's settings (`LOCAL_FORK.md` #23); absent = on / 1.0× / 中档 / 持续 3 秒. */
   angerPlateEnabled?: boolean;
   angerPlateScale?: number;
   angerPlateShake?: number;
+  angerPlateHoldSec?: number;
   keyboardOrientation: KeyboardOrientation;
   privacyPasswordGuard: boolean;
   tailKeyMode: TailKeyMode;
@@ -772,19 +775,21 @@ function updateScaleSliderVisual(scaleVal: number): void {
   }
 }
 
-// The anger plate's three controls (LOCAL_FORK.md #23). The copy lives in `src/local/strings.ts`,
+// The anger plate's controls (LOCAL_FORK.md #23). The copy lives in `src/local/strings.ts`,
 // never in `locales/*.json`: `menu.html` ships `data-anger-plate-text="…"` placeholders and this
-// fills them, exactly like the 「Orca 桥」 hint span. The two long explanations are the same copy in a
+// fills them, exactly like the 「Orca 桥」 hint span. The long explanations are the same copy in a
 // `title` (an attribute cannot be a `data-i18n` lookup), so they get their own `data-anger-plate-hint`
-// key and this one function fills both.
+// key and this one function fills both. 「持续」 is the computed one: its sentence names the hold *and*
+// the lifetime, so it is rebuilt from the selected tier every time the row is redrawn.
 function fillAngerPlateLabels(): void {
+  const holdSec = clampAngerPlateHoldSec(settings.angerPlateHoldSec ?? ANGER_PLATE_HOLD_RANGE.default);
   document.querySelectorAll<HTMLElement>('[data-anger-plate-text]').forEach((el) => {
     const key = el.dataset.angerPlateText as AngerPlateLabelKey | undefined;
     if (key) el.textContent = angerPlateLabel(key);
   });
   document.querySelectorAll<HTMLElement>('[data-anger-plate-hint]').forEach((el) => {
     const key = el.dataset.angerPlateHint as AngerPlateHintKey | undefined;
-    if (key) el.title = angerPlateHint(key);
+    if (key) el.title = angerPlateHint(key, undefined, holdSec);
   });
   angerPlateScaleEl?.setAttribute('aria-label', angerPlateLabel('scale'));
 }
@@ -801,7 +806,7 @@ function updateAngerPlateScaleVisual(value: number): void {
   if (angerPlateScaleValueEl) angerPlateScaleValueEl.textContent = angerPlateScaleText(value);
 }
 
-/** Reads the three settings out of `settings` and draws them. Called from `syncUI`. */
+/** Reads the four settings out of `settings` and draws them. Called from `syncUI`. */
 function syncAngerPlateControls(): void {
   fillAngerPlateLabels();
   setToggleSwitch('sw-anger-plate', settings.angerPlateEnabled !== false);
@@ -814,6 +819,11 @@ function syncAngerPlateControls(): void {
   const shake = clampAngerPlateShake(settings.angerPlateShake ?? 1);
   document.querySelectorAll<HTMLElement>('[data-angershake]').forEach((btn) => {
     btn.classList.toggle('active', Number(btn.dataset.angershake) === shake);
+  });
+  // 「持续」: 2 / 3 / 5 seconds of hold (the pop and the fade are not settings).
+  const hold = clampAngerPlateHoldSec(settings.angerPlateHoldSec ?? ANGER_PLATE_HOLD_RANGE.default);
+  document.querySelectorAll<HTMLElement>('[data-angerhold]').forEach((btn) => {
+    btn.classList.toggle('active', Number(btn.dataset.angerhold) === hold);
   });
 }
 
@@ -1830,7 +1840,7 @@ function syncUI(): void {
   document.querySelectorAll<HTMLButtonElement>('[data-headphonemode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.headphonemode === headphoneMode);
     // LOCAL-FORK: this fork's `auto` means music and video, not just games — and the anger plate's
-    // three controls (`menu.html`'s emotions card) are read here too; their copy and their numbers
+    // four controls (`menu.html`'s emotions card) are read here too; their copy and their numbers
     // live in `src/local/strings.ts` and `src/local/angerPlate.ts`.
     if (btn.dataset.headphonemode === 'auto') btn.textContent = headphoneAutoLabel();
   });
@@ -2148,7 +2158,7 @@ async function bootstrap(): Promise<void> {
     }
 
     const target = (e.target as HTMLElement).closest<HTMLElement>(
-      '[data-action], [data-emotion], [data-treatflavor], [data-fishrule], [data-fishreel], [data-fishplay], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-hoverfade], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma], [data-angershake]',
+      '[data-action], [data-emotion], [data-treatflavor], [data-fishrule], [data-fishreel], [data-fishplay], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-hoverfade], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma], [data-angershake], [data-angerhold]',
     );
     if (!target) return;
 
@@ -2218,6 +2228,14 @@ async function bootstrap(): Promise<void> {
       const angerShakeAttr = target.dataset.angershake;
       if (angerShakeAttr === '0' || angerShakeAttr === '1' || angerShakeAttr === '2') {
         void applySettingsPatch({ angerPlateShake: clampAngerPlateShake(Number(angerShakeAttr)) });
+        return;
+      }
+
+      // …and its hold tiers: 2 / 3 / 5 **seconds of hold**, not seconds of total lifetime — the
+      // 220 ms pop and the 260 ms fade are added on top (2.48 / 3.48 / 5.48 s). The tooltip says so.
+      const angerHoldAttr = target.dataset.angerhold;
+      if (angerHoldAttr === '2' || angerHoldAttr === '3' || angerHoldAttr === '5') {
+        void applySettingsPatch({ angerPlateHoldSec: clampAngerPlateHoldSec(Number(angerHoldAttr)) });
         return;
       }
 

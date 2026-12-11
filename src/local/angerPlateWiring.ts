@@ -26,11 +26,12 @@
 
 import { setAngerPlateSettings, type AngerPlateSettings } from './angerPlate'
 
-/** The `kuro-settings` payload's three fields, in the camelCase the Rust side serializes. */
+/** The `kuro-settings` payload's four fields, in the camelCase the Rust side serializes. */
 export interface AngerPlateSettingsPayload {
   angerPlateEnabled?: unknown
   angerPlateScale?: unknown
   angerPlateShake?: unknown
+  angerPlateHoldSec?: unknown
 }
 
 export interface AngerPlateSettingsHandle {

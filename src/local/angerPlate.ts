@@ -130,6 +130,16 @@
  * `plateBakeStale` decides the texture became too coarse, so changing the size (or the tier, which
  * does not touch the texture at all) re-places the quad and nothing else.
  *
+ * Round `local/5.2.4-29` adds the fourth setting and the only one that touches the lifetime: **how long
+ * the plate stays up**. `anger_plate_hold_sec` is the *hold* segment, 2 / 3 / 5 s in the menu's 「持续」
+ * row, 3 s by default (so the shipped look is round 28's, byte for byte). The 220 ms pop and the 260 ms
+ * fade are hand feel rather than duration and are **not** settings, which is why the three answers are
+ * lifetimes of 2.48 / 3.48 / 5.48 s — the menu's tooltip spells that arithmetic out so nobody reads
+ * 「3 秒」 as the total. Only `holdMs` moves: `ANGER_PLATE_HOLD_TIMINGS` is the 3 × 3 (tier, hold)
+ * matrix built once at module load, and `PlateClock.timing` locks one run onto one entry so a change
+ * made while the plate is on screen neither cuts this shout short nor stretches it — the next outburst
+ * gets the new value.
+ *
  * The settings themselves arrive through `angerPlateWiring.ts` (one `kuro-settings` subscription plus
  * one startup pull per window); this file only owns the state and the arithmetic, which is why every
  * number above stays unit-testable in plain Node.
@@ -725,7 +735,12 @@ export interface AngerPlateTiming {
 export const ANGER_PLATE_TIMING: AngerPlateTiming = {
   /** Pop in: 0.62 → 1.20 → 1.00, the whole overshoot inside these 220 ms. */
   popMs: 220,
-  /** Hold. 3.0 s is long enough to read 「極・限界突破!!」 at 30-odd px. */
+  /**
+   * Hold. 3.0 s is long enough to read 「極・限界突破!!」 at 30-odd px, and it is the **default** since
+   * round 29 — the menu's 「持续」 row can make it 2.0 or 5.0 instead (`ANGER_PLATE_HOLD_RANGE`), which
+   * moves only this field of only this run's table. The pop and the fade never move: they are feel,
+   * not duration, so the three lifetimes are 2.48 / 3.48 / 5.48 s.
+   */
   holdMs: 3000,
   fadeMs: 260,
   popFrom: 0.62,
@@ -770,6 +785,26 @@ export const ANGER_PLATE_SHAKE_HZ = { x: 12.5, y: 9.5, rot: 7.5 } as const;
 export const ANGER_PLATE_SCALE_RANGE = { min: 0.8, max: 1.4, step: 0.05 } as const;
 
 /**
+ * The hold's domain — the 「持续」 row's three tiers, in **seconds of hold only**.
+ *
+ * This is the one place in the plate's settings where the number is not the whole story: the plate's
+ * lifetime is `popMs + holdMs + fadeMs`, the pop (220 ms) and the fade (260 ms) are hand feel rather
+ * than duration and stay put, so the three tiers are lifetimes of **2.48 / 3.48 / 5.48 s** while the
+ * menu shows **2 / 3 / 5 s**. Every string that surfaces this setting says both (`angerPlateHint`),
+ * and every test asserts the total, not just the middle segment.
+ *
+ * `min`/`max` are the ends of the row (not a free slider): `default` is the shipped 3.0, i.e. rounds
+ * 21–28 exactly.
+ */
+export const ANGER_PLATE_HOLD_RANGE = {
+  min: 2,
+  max: 5,
+  default: 3,
+  /** The row's three buttons, in order. `angerPlateHoldSecs()` is this list, clamped. */
+  tiers: [2, 3, 5] as const,
+} as const;
+
+/**
  * The three intensity tiers. **Index 1 is `ANGER_PLATE_TIMING` itself**, so 「中」 is exactly the
  * look rounds 22–26 shipped and there is no second copy of those numbers to drift.
  *
@@ -802,9 +837,75 @@ export function clampAngerPlateShake(raw: unknown): number {
   return Number.isFinite(n) && n >= 0 && n <= 2 ? n : 1;
 }
 
-/** The timing table for a tier. `angerPlateTiming()` with no argument answers 「中」. */
-export function angerPlateTiming(tier: number = 1): AngerPlateTiming {
-  return ANGER_PLATE_SHAKE_TIERS[clampAngerPlateShake(tier)];
+/** The timing table for a tier. `angerPlateTiming()` with no argument answers 「中」 at the shipped 3 s
+ * hold.
+ *
+ * The hold is the one number the menu can change, and it is **not** free: it is one of
+ * `ANGER_PLATE_HOLD_RANGE.tiers` (2 / 3 / 5 s), which is why this takes the raw setting and snaps it.
+ * Every (tier, hold) pair is precomputed once at module load, so a per-frame lookup still allocates
+ * nothing — and the default-hold entry **is** the tier's own object, so 「中」 at 3 s stays identical
+ * (`===`) to `ANGER_PLATE_TIMING` and cannot drift from rounds 22–28.
+ */
+export function angerPlateTiming(
+  tier: number = 1,
+  holdSec: number = ANGER_PLATE_HOLD_RANGE.default,
+): AngerPlateTiming {
+  const shake = clampAngerPlateShake(tier);
+  const hold = clampAngerPlateHoldSec(holdSec);
+  const holdIndex = ANGER_PLATE_HOLD_RANGE.tiers.findIndex((tier_) => tier_ === hold);
+  return ANGER_PLATE_HOLD_TIMINGS[shake][Math.max(0, holdIndex)];
+}
+
+/** Plain copy for the two non-default holds; the default tier object is passed through as-is. */
+function holdTiming(timing: AngerPlateTiming, holdSec: number): AngerPlateTiming {
+  if (holdSec === ANGER_PLATE_HOLD_RANGE.default) return timing;
+  return { ...timing, holdMs: Math.round(holdSec * 1000) };
+}
+
+/**
+ * `[tier][holdIndex]` — three tiers × three holds, built once. No allocation on the frame path, and
+ * `ANGER_PLATE_HOLD_TIMINGS[1][1] === ANGER_PLATE_TIMING`.
+ */
+export const ANGER_PLATE_HOLD_TIMINGS: readonly (readonly AngerPlateTiming[])[] =
+  ANGER_PLATE_SHAKE_TIERS.map((timing) =>
+    ANGER_PLATE_HOLD_RANGE.tiers.map((holdSec) => holdTiming(timing, holdSec)),
+  );
+
+/**
+ * Snap a stored hold (seconds) onto the three tiers the menu can express.
+ *
+ * Same rule as the Rust side (`normalize_anger_plate_hold_sec`), and for the same reason — the only
+ * way a value this function sees is not already a tier is a hand-edited `settings.json` or a stale
+ * payload:
+ *
+ *   - **inside** 2…5 but not a tier (4.2, 2.5) → the nearest tier, because the intent was a duration
+ *     in the row's range and the row can only say 2 / 3 / 5;
+ *   - **outside** it, or not a number at all (`null`, `"3"`, `NaN`, `Infinity`) → the **default 3.0**,
+ *     never the nearest edge: 1 or 9 in that file is a typo, and pretending it meant 「the shortest」
+ *     or 「the longest」 would give a stray digit a meaning it never had.
+ *
+ * `null` is reachable in practice: the OBS overlay and a stale `kuro-settings` payload are both plain
+ * JSON objects, and the menu writes `angerPlateHoldSec` into the same file the owner may hand-edit.
+ */
+export function clampAngerPlateHoldSec(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : raw == null ? Number.NaN : Number(raw);
+  const { min, max, tiers } = ANGER_PLATE_HOLD_RANGE;
+  if (!Number.isFinite(n) || n < min || n > max) return ANGER_PLATE_HOLD_RANGE.default;
+  let best: number = tiers[0];
+  let bestGap = Math.abs(n - best);
+  for (const tier of tiers) {
+    const gap = Math.abs(n - tier);
+    if (gap < bestGap) {
+      best = tier;
+      bestGap = gap;
+    }
+  }
+  return best;
+}
+
+/** The row's three buttons in seconds — what `menu.html` ships and what the tests pin. */
+export function angerPlateHoldSecs(): readonly number[] {
+  return ANGER_PLATE_HOLD_RANGE.tiers;
 }
 
 /**
@@ -821,7 +922,7 @@ export function clampAngerPlateScale(raw: unknown): number {
   return Math.round(clamped * 100) / 100;
 }
 
-/** The three settings the plate reads, in the frontend's own units. */
+/** The settings the plate reads, in the frontend's own units. */
 export interface AngerPlateSettings {
   /** `false` = no mount, no bake, no texture: the feature costs nothing but this branch. */
   enabled: boolean;
@@ -829,6 +930,12 @@ export interface AngerPlateSettings {
   scale: number;
   /** Intensity tier: 0 = 低, 1 = 中 (shipped), 2 = 高. */
   shake: number;
+  /**
+   * How long the plate **stays** up, in seconds of hold: 2 / 3 / 5 (`ANGER_PLATE_HOLD_RANGE`), 3 =
+   * the shipped look. The lifetime is this plus the fixed 220 ms pop and 260 ms fade, i.e.
+   * 2.48 / 3.48 / 5.48 s — see `ANGER_PLATE_HOLD_RANGE`.
+   */
+  hold: number;
 }
 
 /** What an older `settings.json` (no `angerPlate*` keys) has to behave like. */
@@ -836,26 +943,30 @@ export const ANGER_PLATE_DEFAULT_SETTINGS: AngerPlateSettings = {
   enabled: true,
   scale: 1,
   shake: 1,
+  hold: ANGER_PLATE_HOLD_RANGE.default,
 };
 
 /**
  * Turn whatever arrived on the `kuro-settings` event (or nothing at all) into usable settings.
  *
  * The wire names are the camelCase ones `AppSettings` serializes (`angerPlateEnabled` /
- * `angerPlateScale` / `angerPlateShake`); a missing or non-boolean `enabled` means **on**, which is
- * what keeps an old `settings.json` — and the OBS overlay's own, narrower settings object — working.
+ * `angerPlateScale` / `angerPlateShake` / `angerPlateHoldSec`); a missing or non-boolean `enabled`
+ * means **on**, which is what keeps an old `settings.json` — and the OBS overlay's own, narrower
+ * settings object — working.
  */
 export function normalizeAngerPlateSettings(
   raw?: {
     angerPlateEnabled?: unknown;
     angerPlateScale?: unknown;
     angerPlateShake?: unknown;
+    angerPlateHoldSec?: unknown;
   } | null,
 ): AngerPlateSettings {
   return {
     enabled: raw?.angerPlateEnabled !== false,
     scale: clampAngerPlateScale(raw?.angerPlateScale ?? 1),
     shake: clampAngerPlateShake(raw?.angerPlateShake ?? 1),
+    hold: clampAngerPlateHoldSec(raw?.angerPlateHoldSec ?? ANGER_PLATE_HOLD_RANGE.default),
   };
 }
 
@@ -871,6 +982,7 @@ export function setAngerPlateSettings(
     angerPlateEnabled?: unknown;
     angerPlateScale?: unknown;
     angerPlateShake?: unknown;
+    angerPlateHoldSec?: unknown;
   } | null,
 ): AngerPlateSettings {
   activeSettings = normalizeAngerPlateSettings(raw);
@@ -1444,16 +1556,34 @@ export interface PlateClock {
   primed: boolean;
   seen: number;
   age: number;
+  /**
+   * The timing **this run** is walking, locked at the outburst that started it.
+   *
+   * The hold is a setting, and settings can change in the middle of a shout. Recomputing the
+   * boundaries from the current setting every frame would do one of two ugly things the moment the
+   * owner picks another tier while the plate is up: a shorter hold would cut a half-read plate off
+   * mid-word, a longer one would stretch the fade the owner is watching. So the run owns its timing:
+   * `advancePlate` adopts the value it is handed **when a fresh outburst starts** (and while the
+   * plate is idle, so the very next one is already the new value) and ignores every later change
+   * until this run has walked pop → hold → fade and hidden itself. 「当前这一次按旧值走完，下一次生气
+   * 用新值」 is exactly this field.
+   *
+   * It is also what `stepAngerPlate` reads for the entrance's amplitude and the placement's
+   * peak-frame scan, so one run is measured against **one** table rather than two.
+   */
+  timing: AngerPlateTiming;
 }
 
 export interface PlateAdvance {
   phase: PlatePhase;
   started: boolean;
   age: number;
+  /** The timing the returned phase was computed with — `clock.timing`, handed back for the caller. */
+  timing: AngerPlateTiming;
 }
 
 export function createPlateClock(): PlateClock {
-  return { primed: false, seen: Number.NaN, age: -1 };
+  return { primed: false, seen: Number.NaN, age: -1, timing: ANGER_PLATE_TIMING };
 }
 
 export function advancePlate(
@@ -1461,13 +1591,16 @@ export function advancePlate(
   dt: number,
   crossSince: number,
   timing = ANGER_PLATE_TIMING,
-  out: PlateAdvance = { phase: createPlatePhase(), started: false, age: -1 },
+  out: PlateAdvance = { phase: createPlatePhase(), started: false, age: -1, timing: ANGER_PLATE_TIMING },
 ): PlateAdvance {
   if (!clock.primed) {
     clock.primed = true;
     clock.seen = crossSince;
+    // Not a real run: adopt the setting so the *first* outburst uses it.
+    clock.timing = timing;
     out.started = false;
     out.age = -1;
+    out.timing = clock.timing;
     hidePhase(out.phase);
     return out;
   }
@@ -1476,18 +1609,27 @@ export function advancePlate(
     clock.seen = crossSince;
     clock.age = 0;
     started = true;
+    // A new shout walks the table that is in force **now** — this is the only place a settings
+    // change takes effect (see `PlateClock.timing`).
+    clock.timing = timing;
+  } else if (clock.age < 0) {
+    // Idle between shouts: stay in step with the setting, so the next outburst starts on it even if
+    // nothing re-started this clock.
+    clock.timing = timing;
   }
   if (clock.age < 0) {
     out.started = started;
     out.age = -1;
+    out.timing = clock.timing;
     hidePhase(out.phase);
     return out;
   }
   clock.age += Math.max(0, dt);
-  const phase = platePhase(clock.age, timing, out.phase);
+  const phase = platePhase(clock.age, clock.timing, out.phase);
   if (!phase.visible) clock.age = -1;
   out.started = started;
   out.age = clock.age;
+  out.timing = clock.timing;
   return out;
 }
 
@@ -2459,7 +2601,7 @@ export function stepAngerPlate(
   if (!mount) {
     mount = {
       clock: createPlateClock(),
-      advance: { phase: createPlatePhase(), started: false, age: -1 },
+      advance: { phase: createPlatePhase(), started: false, age: -1, timing: ANGER_PLATE_TIMING },
       lastStepMs: 0,
       text: '',
       mesh: null,
@@ -2481,14 +2623,19 @@ export function stepAngerPlate(
   // Calm: nothing started, nothing running. This is the whole per-frame cost of the feature.
   if (mount.clock.primed && mount.clock.age < 0 && crossSince === mount.clock.seen) return;
 
-  // 「强度」 picks the timing table; index 1 is `ANGER_PLATE_TIMING` itself, so the shipped tier is
-  // byte-identical to rounds 22–26 and the lookup allocates nothing.
-  const timing = angerPlateTiming(settings.shake);
+  // 「强度」 picks the timing table and 「持续」 its hold; index 1 is `ANGER_PLATE_TIMING` itself at the
+  // default 3 s, so the shipped look is byte-identical to rounds 22–28 and the lookup allocates
+  // nothing (the (tier, hold) matrix is built once at module load).
+  const timing = angerPlateTiming(settings.shake, settings.hold);
   const advance = advancePlate(mount.clock, dt, crossSince, timing, mount.advance);
   if (!advance.phase.visible) {
     if (mount.mesh && mount.mesh.visible) hideMount(mount);
     return;
   }
+  // The run's own table, not the one just read: a hold changed while this plate is on screen must
+  // not stretch or cut this appearance, and the entrance and the placement are part of that
+  // appearance (`PlateClock.timing`).
+  const runTiming = advance.timing;
 
   // Project once: the bake size, the min-size floor, the owner's multiplier and the shake amplitude
   // all come off it. Every buffer below belongs to the mount, so a visible frame allocates nothing
@@ -2508,7 +2655,7 @@ export function stepAngerPlate(
     board,
     mount.viewport,
     settings.scale,
-    timing,
+    runTiming,
     ANGER_PLATE_POLICY,
     mount.fit,
   );
@@ -2534,5 +2681,5 @@ export function stepAngerPlate(
   }
 
   mount.lastStepMs = nowMs();
-  placeMount(camera, mount, advance.phase, rect, keyboardWidthNdc, timing);
+  placeMount(camera, mount, advance.phase, rect, keyboardWidthNdc, runTiming);
 }

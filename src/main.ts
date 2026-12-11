@@ -146,10 +146,11 @@ interface AppSettings {
   keyboardLayout: KeyboardLayoutId;
   trackpadEnabled?: boolean;
   whiteKeyboard?: boolean;
-  /** The anger plate's three settings (LOCAL_FORK.md #23); absent = on / 1.0x / medium. */
+  /** The anger plate's settings (`LOCAL_FORK.md` #23); absent = on / 1.0x / medium / 3 s hold. */
   angerPlateEnabled?: boolean;
   angerPlateScale?: number;
   angerPlateShake?: number;
+  angerPlateHoldSec?: number;
   keyboardOrientation: KeyboardOrientation;
   privacyPasswordGuard: boolean;
   tailKeyMode: TailKeyMode;

@@ -49,6 +49,69 @@ fn default_anger_plate_shake() -> u8 {
     1
 }
 
+/// How long the plate **stays** on screen, in seconds — the hold segment only, not the whole
+/// lifetime: 220 ms of pop-in and 260 ms of fade-out are hand feel rather than duration and are not
+/// settings (`ANGER_PLATE_TIMING` in `src/local/angerPlate.ts`). So 3.0 means 220 + 3000 + 260 =
+/// 3.48 s from the first frame to gone, and the menu's tooltip says so in as many words.
+fn default_anger_plate_hold_sec() -> f32 {
+    3.0
+}
+
+/// The three holds the menu's 「持续」 row can express, seconds. Anything else in `settings.json` is a
+/// typo, not a request, so it snaps to the nearest of these (see the normalizer below).
+pub const ANGER_PLATE_HOLD_TIERS: [f32; 3] = [2.0, 3.0, 5.0];
+
+/// Snap a stored hold onto the menu's three tiers.
+///
+/// Two different failures, two different answers, and this is the one deliberate reading in this
+/// field's story:
+///
+///   - a value **inside** 2.0…5.0 that is not a tier (4.0, 2.5) snaps to the nearest tier, because
+///     the owner asked for something in that range and the row can only say 2 / 3 / 5;
+///   - a value **outside** it — or not a number at all (a hand-edited `null`, a `NaN` — `serde`
+///     rejects the former and this catches whatever gets past it) — falls back to the **default
+///     3.0**, not to the nearest edge. 1 and 9 in that file are typos about the unit or the field,
+///     and answering 「the smallest/largest allowed」 would silently give them a meaning they never
+///     had, while 3.0 is exactly what an untouched `settings.json` does. The frontend clamps the
+///     same way (`clampAngerPlateHoldSec`), which is what the node tests pin down.
+pub fn normalize_anger_plate_hold_sec(raw: f32) -> f32 {
+    let fallback = default_anger_plate_hold_sec();
+    let [low, _, high] = ANGER_PLATE_HOLD_TIERS;
+    if !raw.is_finite() || raw < low || raw > high {
+        return fallback;
+    }
+    let mut best = ANGER_PLATE_HOLD_TIERS[0];
+    let mut best_gap = (raw - best).abs();
+    for tier in ANGER_PLATE_HOLD_TIERS.iter().copied() {
+        let gap = (raw - tier).abs();
+        if gap < best_gap {
+            best = tier;
+            best_gap = gap;
+        }
+    }
+    best
+}
+
+/// `anger_plate_hold_sec`'s own deserializer: anything that is not a number (`null`, a string, a
+/// boolean) becomes the default instead of failing the whole file.
+///
+/// Why not just `f32`: `serde` answers `invalid type: null, expected f32` for a hand-edited `null`,
+/// and `load_settings` treats a failed parse as 「this file is broken」 and falls back to
+/// `AppSettings::default()` — so one stray `null` would silently reset the window position, the
+/// breed and every other preference the owner ever set. A setting whose whole story is 「three
+/// tiers, and a typo is not one of them」 has no business doing that.
+fn deserialize_anger_plate_hold_sec<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    let secs = match raw {
+        serde_json::Value::Number(n) => n.as_f64().unwrap_or(f64::NAN) as f32,
+        _ => f32::NAN,
+    };
+    Ok(normalize_anger_plate_hold_sec(secs))
+}
+
 pub fn default_pause_hotkey() -> String {
     "Alt+Shift+P".to_string()
 }
@@ -694,6 +757,11 @@ pub struct AppSettings {
     pub anger_plate_scale: f32,
     #[serde(default = "default_anger_plate_shake")]
     pub anger_plate_shake: u8,
+    #[serde(
+        default = "default_anger_plate_hold_sec",
+        deserialize_with = "deserialize_anger_plate_hold_sec"
+    )]
+    pub anger_plate_hold_sec: f32,
     #[serde(default = "default_keyboard_orientation")]
     pub keyboard_orientation: String,
     #[serde(default = "default_privacy_password_guard")]
@@ -780,6 +848,7 @@ impl Default for AppSettings {
             anger_plate_enabled: default_anger_plate_enabled(),
             anger_plate_scale: default_anger_plate_scale(),
             anger_plate_shake: default_anger_plate_shake(),
+            anger_plate_hold_sec: default_anger_plate_hold_sec(),
             keyboard_orientation: default_keyboard_orientation(),
             privacy_password_guard: default_privacy_password_guard(),
             tail_key_mode: default_tail_key_mode(),
@@ -872,6 +941,11 @@ pub fn load_settings() -> AppSettings {
             parsed.fps_cap = normalize_fps_cap(parsed.fps_cap);
             parsed.language = normalize_language(&parsed.language);
             parsed.pause_hotkey = normalize_pause_hotkey(&parsed.pause_hotkey);
+            // The plate's hold is a *setting with three tiers*, not a free number: a hand-edited or
+            // stale `settings.json` cannot put the plate on a hold the menu cannot express. Read
+            // next to the other `normalize_*` passes on purpose — this file is where a stored value
+            // stops being the file's and starts being the app's.
+            parsed.anger_plate_hold_sec = normalize_anger_plate_hold_sec(parsed.anger_plate_hold_sec);
             parsed.treat_flavor = normalize_treat_flavor(&parsed.treat_flavor);
             return parsed;
         }
@@ -1166,10 +1240,10 @@ mod tests {
         assert!(round_tripped.typing_sound_enabled);
     }
 
-    /// `LOCAL_FORK.md` #23: the anger plate's three settings have to survive both directions — an
-    /// old `settings.json` without them (defaults), and a round trip through the camelCase wire
-    /// format the frontend actually reads (`angerPlateEnabled` / `angerPlateScale` /
-    /// `angerPlateShake`).
+    /// `LOCAL_FORK.md` #23: the anger plate's settings have to survive both directions — an old
+    /// `settings.json` without them (defaults), and a round trip through the camelCase wire format
+    /// the frontend actually reads (`angerPlateEnabled` / `angerPlateScale` / `angerPlateShake` /
+    /// `angerPlateHoldSec`).
     #[test]
     fn anger_plate_defaults_load_from_legacy_settings_and_round_trip() {
         // A settings.json written before this feature existed: no angerPlate* keys at all.
@@ -1188,18 +1262,21 @@ mod tests {
         assert!(parsed.anger_plate_enabled, "字牌默认必须是开着的");
         assert_eq!(parsed.anger_plate_scale, 1.0, "尺寸默认必须是 1.0（跟随宠物缩放）");
         assert_eq!(parsed.anger_plate_shake, 1, "强度默认必须是中档");
+        assert_eq!(parsed.anger_plate_hold_sec, 3.0, "持续默认必须是 3 秒（总 3.48 秒）");
 
         // Default (a fresh install) agrees with the legacy-load answer.
         let fresh = AppSettings::default();
         assert!(fresh.anger_plate_enabled);
         assert_eq!(fresh.anger_plate_scale, 1.0);
         assert_eq!(fresh.anger_plate_shake, 1);
+        assert_eq!(fresh.anger_plate_hold_sec, 3.0);
 
         // CamelCase round-trip: what `update_settings` stores and what `kuro-settings` carries.
         let mut s = AppSettings::default();
         s.anger_plate_enabled = false;
         s.anger_plate_scale = 1.35;
         s.anger_plate_shake = 2;
+        s.anger_plate_hold_sec = 5.0;
         let serialized = serde_json::to_value(&s).expect("settings should serialize");
         assert_eq!(
             serialized.get("angerPlateEnabled").and_then(|v| v.as_bool()),
@@ -1213,12 +1290,84 @@ mod tests {
             serialized.get("angerPlateShake").and_then(|v| v.as_u64()),
             Some(2)
         );
+        assert_eq!(
+            serialized.get("angerPlateHoldSec").and_then(|v| v.as_f64()),
+            Some(5.0f32 as f64)
+        );
 
         let round_tripped: AppSettings =
             serde_json::from_value(serialized).expect("round-trip should parse");
         assert!(!round_tripped.anger_plate_enabled);
         assert_eq!(round_tripped.anger_plate_scale, 1.35);
         assert_eq!(round_tripped.anger_plate_shake, 2);
+        assert_eq!(round_tripped.anger_plate_hold_sec, 5.0);
+    }
+
+    /// The hold's whole contract: three tiers, 3.0 by default, and a value that is not one of them
+    /// lands on 3.0 rather than on the nearest edge or on the raw number.
+    #[test]
+    fn anger_plate_hold_sec_snaps_to_the_three_tiers_and_falls_back_to_three() {
+        assert_eq!(default_anger_plate_hold_sec(), 3.0);
+        assert_eq!(ANGER_PLATE_HOLD_TIERS, [2.0, 3.0, 5.0]);
+
+        // The three tiers pass through untouched.
+        for tier in ANGER_PLATE_HOLD_TIERS {
+            assert_eq!(normalize_anger_plate_hold_sec(tier), tier);
+        }
+        // Inside the range but not a tier: the nearest one.
+        assert_eq!(normalize_anger_plate_hold_sec(2.1), 2.0);
+        assert_eq!(normalize_anger_plate_hold_sec(2.9), 3.0);
+        assert_eq!(normalize_anger_plate_hold_sec(3.9), 3.0);
+        assert_eq!(normalize_anger_plate_hold_sec(4.1), 5.0);
+        // Out of range, or not a number at all: 3.0, i.e. the default — never the nearest edge.
+        for bad in [1.0, 9.0, 0.0, -3.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                normalize_anger_plate_hold_sec(bad),
+                3.0,
+                "非法值 {bad} 没有落到默认的 3.0"
+            );
+        }
+
+        // And the same through the wire: a `null` (the one a hand-edited file can hold) is 3.0
+        // without taking the rest of the file down with it — that is what the field's own
+        // deserializer is for.
+        let mut base = AppSettings::default();
+        base.scale = 0.47;
+        for raw in [
+            serde_json::json!(null),
+            serde_json::json!("3"),
+            serde_json::json!(true),
+            serde_json::json!({ "x": 1 }),
+            serde_json::json!([]),
+        ] {
+            let mut wire = serde_json::to_value(&base).expect("default should serialize");
+            wire["angerPlateHoldSec"] = raw.clone();
+            let parsed: AppSettings = serde_json::from_value(wire)
+                .unwrap_or_else(|e| panic!("{raw} 让整个文件解析失败：{e}"));
+            assert_eq!(parsed.anger_plate_hold_sec, 3.0, "{raw} 没有落到 3.0");
+            assert_eq!(parsed.scale, 0.47, "{raw} 把别的设置一起吃掉了");
+        }
+        // A number in the file is normalized on load, not just snapped on write.
+        for (raw, want) in [
+            (serde_json::json!(4.2), 5.0f32),
+            (serde_json::json!(2.5), 2.0),
+            (serde_json::json!(9), 3.0),
+            (serde_json::json!(5), 5.0),
+        ] {
+            let mut wire = serde_json::to_value(&base).expect("default should serialize");
+            wire["angerPlateHoldSec"] = raw.clone();
+            let parsed: AppSettings =
+                serde_json::from_value(wire).unwrap_or_else(|e| panic!("{raw} 解析失败：{e}"));
+            assert_eq!(parsed.anger_plate_hold_sec, want, "{raw} 没有归到 {want}");
+        }
+        // …and a file that simply does not have the key keeps every other preference.
+        let mut wire = serde_json::to_value(&base).expect("default should serialize");
+        wire.as_object_mut()
+            .expect("settings are an object")
+            .remove("angerPlateHoldSec");
+        let parsed: AppSettings = serde_json::from_value(wire).expect("a legacy file should parse");
+        assert_eq!(parsed.anger_plate_hold_sec, 3.0);
+        assert_eq!(parsed.scale, 0.47);
     }
 
     #[test]
