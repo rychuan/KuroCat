@@ -2,10 +2,12 @@
  * LOCAL FORK CUSTOMIZATIONS — this file is OURS, not upstream's.
  *
  * The plate the cat slaps up over the right-hand end of the keyboard the moment it loses its
- * temper: per-glyph jittered lettering with a 3-pass ink outline, a 9-step extrusion and a 6-stop
- * paint job. The owner picked this look out of the prototype (variant B of `plate-text-v2.html`,
- * "手绘抖动版"); the numbers below are that prototype's, re-expressed relative to the font size so
- * one bake is correct at any resolution.
+ * temper: per-glyph jittered lettering with a single hard ink outline, a 9-step extrusion and a
+ * flat white paint job. The owner picked this look out of the prototype (variant **5 「收敛版」** of
+ * `plate-clarity.html` — the variant whose whole point is readability at the pet's real size: the
+ * wobble is halved, the outline is one thick pass painted at the glyph's own origin, and the fill is
+ * plain #FFFFFF instead of the lilac→white→purple ramp); the numbers below are that prototype's,
+ * re-expressed relative to the font size so one bake is correct at any resolution.
  *
  * Two halves on purpose:
  *
@@ -18,9 +20,10 @@
  * `three` is only ever `import type`d. The menus and the OBS overlay import the `./local` barrel,
  * and a top-level `import * as THREE` here would drag the whole engine into those bundles.
  *
- * Honest limitation: these glyphs are *procedural* jitter — a seeded PRNG offsetting each pass of
- * each stroke. It gets close to the prototype's ink-line feel, but it is not hand lettering: at
- * 100 % zoom the three outline passes are reproducible noise, not a drawn line.
+ * Honest limitation: the layout wobble (glyph size, baseline, rotation) is still *procedural* — a
+ * seeded PRNG, not hand lettering — so two bakes of the same text are pixel-identical and neither
+ * is drawn by a human. Since variant 5 the outline itself is no longer jittered at all, which is
+ * exactly why the glyphs read cleanly at 30-odd px on screen.
  */
 
 import type * as THREE from 'three';
@@ -34,6 +37,8 @@ export const ANGER_PLATE_PALETTE = {
   edgeInner: '#4C1D95',
   extrudeFrom: '#160628',
   extrudeTo: '#3B0764',
+  /** Variant 5 paints every glyph flat white; the four stops below are the older gradient. */
+  fillSolid: '#FFFFFF',
   fillTop: '#F5EAFF',
   fillMid: '#FFFFFF',
   fillLower: '#DDD6FE',
@@ -70,25 +75,41 @@ export interface AngerPlateBakeParams {
   charRotDeg: number;
   /** Whole-string lean, degrees. Negative leans right-hand-side up. */
   skewDeg: number;
-  /** Outline width, as a fraction of the glyph size (0.163 = the prototype's 15 px at 92 px). */
+  /** Outline width, as a fraction of the glyph size (0.23 = the prototype's 21 px at 92 px). */
   strokeWidthFactor: number;
-  /** How many jittered outline passes. 3 is what makes it look inked rather than printed. */
+  /**
+   * How many outline passes. 1 since variant 5: the same outline painted twice or three times at
+   * slightly different offsets/sizes reads as a soft, smudged edge at 30 px, which is the one thing
+   * the owner kept rejecting. 0 would drop the outline entirely; 2+ brings the mush back.
+   */
   strokePasses: number;
-  /** Outline jitter, as a fraction of the glyph size (0.0163 = ±1.5 px at 92 px). */
+  /**
+   * Outline jitter, as a fraction of the glyph size (0 would be a clean single pass).
+   * 0 since variant 5, and `strokeWidthJitter` with it — see the guard in `drawPlate`.
+   */
   strokeJitterFactor: number;
-  /** Line width wobble per pass, as a fraction of the outline width (±15 %). */
+  /** Line width wobble per pass, as a fraction of the outline width (±15 %). 0 alongside the above. */
   strokeWidthJitter: number;
   /** Extrusion drop-shadow: how many steps, and how far each one moves (× glyph size). */
   extrudeSteps: number;
   extrudeStepFactor: number;
-  /** The thin purple line inside the dark outline, as a fraction of the outline width. */
+  /**
+   * The thin purple line inside the dark outline, as a fraction of the **glyph size** (the
+   * prototype's `inner`: 0.06 × 92 px ≈ 5.5 px). Not of the outline width — the prototype draws it
+   * independently of `stroke`, so the two can be tuned apart.
+   */
   innerLineFactor: number;
-  /** Outer glow blur, as a fraction of the glyph size (0.239 = the prototype's 22 px at 92 px). */
+  /** Outer glow blur, as a fraction of the glyph size (0.2 = the prototype's 18 px at 92 px). */
   glowBlurFactor: number;
   /** White top highlight: alpha, and how far up-left it sits (× glyph size). */
   highlightAlpha: number;
   highlightDxFactor: number;
   highlightDyFactor: number;
+  /**
+   * `solid` fills every glyph flat `palette.fillSolid`; `gradient` walks the palette's four stops
+   * top-to-bottom. Variant 5 is `solid` — the gradient is what read as "washed out" at pet size.
+   */
+  fillMode: 'solid' | 'gradient';
   /** Air around the glyphs for the glow and the extrusion, × base size. */
   padFactor: number;
 }
@@ -102,25 +123,29 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
   canvasH: 200,
   baseSizeMax: 92,
   baseSizeMin: 34,
-  sizeJitter: 0.18,
+  // Variant 5 "收敛": half the old size wobble (±8 %), a gentler baseline wave, a tighter fit, a
+  // smaller rotation, a shallower lean, one thick outline pass instead of three jittered ones, a
+  // flat white fill, a shallower extrusion and a dimmer glow.
+  sizeJitter: 0.08,
   smallChars: '・!ッン',
   smallFactor: 0.82,
-  waveAmp: 0.14,
-  waveFreq: 1.5,
-  overlap: 0.16,
-  charRotDeg: 6,
-  skewDeg: -9,
-  strokeWidthFactor: 0.163,
-  strokePasses: 3,
-  strokeJitterFactor: 0.0163,
-  strokeWidthJitter: 0.3,
+  waveAmp: 0.07,
+  waveFreq: 1.4,
+  overlap: 0.2,
+  charRotDeg: 4,
+  skewDeg: -8,
+  strokeWidthFactor: 0.23,
+  strokePasses: 1,
+  strokeJitterFactor: 0,
+  strokeWidthJitter: 0,
   extrudeSteps: 9,
-  extrudeStepFactor: 0.0076,
-  innerLineFactor: 0.32,
-  glowBlurFactor: 0.239,
-  highlightAlpha: 0.32,
+  extrudeStepFactor: 0.006,
+  innerLineFactor: 0.06,
+  glowBlurFactor: 0.2,
+  highlightAlpha: 0.28,
   highlightDxFactor: 0.012,
   highlightDyFactor: 0.05,
+  fillMode: 'solid',
   padFactor: 0.7,
 };
 
@@ -198,7 +223,7 @@ export interface PlateLayout {
   /** Baseline centre inside the canvas. */
   centerY: number;
   skewDeg: number;
-  /** Bounding box of the laid-out glyph boxes (em boxes, rotated + sheared), bake px. */
+  /** Bounding box of the painted glyphs (em box + half the outline + the extrusion), bake px. */
   ink: PlateBox;
 }
 
@@ -261,8 +286,10 @@ export function layoutPlate(
     }
 
     const startX = canvasW / 2 - totalW / 2;
-    const centerY = canvasH / 2 + baseSize * 0.04;
-    const ink = measureInk(glyphs, startX, centerY, params.skewDeg);
+    // The prototype's `cy = cssH / 2 + base × 0.03`: the string sits a hair below the middle so the
+    // extrusion (which climbs back up-right) stays inside the canvas.
+    const centerY = canvasH / 2 + baseSize * 0.03;
+    const ink = measureInk(glyphs, startX, centerY, params);
 
     return {
       text,
@@ -300,9 +327,21 @@ function clampSize(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/** Union of every glyph's em box after its own rotation and the string's lean. */
-function measureInk(glyphs: PlateGlyph[], startX: number, centerY: number, skewDeg: number): PlateBox {
-  const skewTan = Math.tan((skewDeg * Math.PI) / 180);
+/**
+ * Union of every glyph's painted ink after its own rotation and the string's lean: the em box grown
+ * by half the outline (a stroked glyph is `strokeWidth` wider on every side, and variant 5's outline
+ * is 40 % thicker than the old one) plus the extrusion's reach down-right. The glow is deliberately
+ * left out — it is a soft 0.2 × size blur whose last few percent are invisible, so counting it would
+ * shrink the type for no visible gain.
+ */
+function measureInk(
+  glyphs: PlateGlyph[],
+  startX: number,
+  centerY: number,
+  params: AngerPlateBakeParams,
+): PlateBox {
+  const skewTan = Math.tan((params.skewDeg * Math.PI) / 180);
+  const extrude = params.extrudeSteps * params.extrudeStepFactor;
   let left = Number.POSITIVE_INFINITY;
   let right = Number.NEGATIVE_INFINITY;
   let top = Number.POSITIVE_INFINITY;
@@ -311,10 +350,13 @@ function measureInk(glyphs: PlateGlyph[], startX: number, centerY: number, skewD
     const rad = (g.rot * Math.PI) / 180;
     const cos = Math.cos(rad);
     const sin = Math.sin(rad);
-    for (const sx of [-0.5, 0.5]) {
-      for (const sy of [-0.5, 0.5]) {
-        const lx = sx * g.w;
-        const ly = sy * g.size;
+    const halfStroke = Math.max(1.1, params.strokeWidthFactor * g.size) / 2;
+    const hx = g.w / 2 + halfStroke + extrude * g.size;
+    const hy = g.size / 2 + halfStroke + extrude * g.size;
+    for (const sx of [-1, 1]) {
+      for (const sy of [-1, 1]) {
+        const lx = sx * hx;
+        const ly = sy * hy;
         const shearedX = lx + skewTan * ly;
         const px = startX + g.x + shearedX * cos - ly * sin;
         const py = centerY + g.dy + shearedX * sin + ly * cos;
@@ -373,7 +415,11 @@ export function mixHex(from: string, to: string, t: number): string {
 
 /**
  * Paint the plate. Layer order per glyph is the prototype's, and it matters:
- * glow → extrusion → three jittered outline passes → inner purple line → gradient fill → highlight.
+ * glow → extrusion → **one** hard outline pass → inner purple line → flat white fill → highlight.
+ *
+ * Variant 5 dropped the two extra outline passes and their per-pass jitter, so the outline loop below
+ * has no random branch at all in the shipped configuration (`strokeJitterFactor: 0`); the jittered
+ * path is kept so the numbers stay in one table rather than in a branch away from them.
  */
 export function drawPlate(
   ctx: PlatePaintContext,
@@ -388,7 +434,7 @@ export function drawPlate(
 
   for (const g of layout.glyphs) {
     const size = g.size;
-    const strokeW = params.strokeWidthFactor * size;
+    const strokeW = Math.max(1.1, params.strokeWidthFactor * size);
     const glowBlur = params.glowBlurFactor * size;
     const step = params.extrudeStepFactor * size;
     const jitterPx = params.strokeJitterFactor * size;
@@ -424,29 +470,38 @@ export function drawPlate(
       ctx.fillText(g.ch, i * step, i * step);
     }
 
-    // 3) the outline, three passes with a fresh offset and a fresh width each time — this is the
-    //    whole "inked by hand" trick.
+    // 3) the outline. One pass, one width, painted at the glyph's own origin: no offset, no width
+    //    wobble, no PRNG. `strokeJitterFactor: 0` is what makes this the "hard edge" variant.
     for (let p = 0; p < params.strokePasses; p += 1) {
-      ctx.lineWidth = strokeW + (rnd() - 0.5) * strokeW * params.strokeWidthJitter;
-      ctx.strokeStyle = palette.edge;
-      const jx = (rnd() - 0.5) * jitterPx * 2;
-      const jy = (rnd() - 0.5) * jitterPx * 2;
-      ctx.strokeText(g.ch, jx, jy);
+      if (jitterPx > 0) {
+        ctx.lineWidth = strokeW * (1 + (rnd() - 0.5) * params.strokeWidthJitter);
+        ctx.strokeStyle = palette.edge;
+        ctx.strokeText(g.ch, (rnd() - 0.5) * jitterPx * 2, (rnd() - 0.5) * jitterPx * 2);
+      } else {
+        ctx.lineWidth = strokeW;
+        ctx.strokeStyle = palette.edge;
+        ctx.strokeText(g.ch, 0, 0);
+      }
     }
 
-    // 4) inner purple line.
-    ctx.lineWidth = Math.max(0.5, strokeW * params.innerLineFactor);
+    // 4) inner purple line — a fraction of the glyph size, independent of the outline width.
+    ctx.lineWidth = Math.max(1, params.innerLineFactor * size);
     ctx.strokeStyle = palette.edgeInner;
     ctx.strokeText(g.ch, 0, 0);
 
-    // 5) gradient fill: lilac → white → pale violet → purple, top to bottom of the glyph box.
-    const grad = ctx.createLinearGradient(0, -size * 0.82, 0, size * 0.62);
-    grad.addColorStop(0, palette.fillTop);
-    grad.addColorStop(0.42, palette.fillMid);
-    grad.addColorStop(0.78, palette.fillLower);
-    grad.addColorStop(1, palette.fillBottom);
-    ctx.fillStyle = grad;
-    ctx.fillText(g.ch, 0, 0);
+    // 5) the fill: flat white for variant 5, or the older lilac → white → violet → purple ramp.
+    if (params.fillMode === 'solid') {
+      ctx.fillStyle = palette.fillSolid;
+      ctx.fillText(g.ch, 0, 0);
+    } else {
+      const grad = ctx.createLinearGradient(0, -size * 0.82, 0, size * 0.62);
+      grad.addColorStop(0, palette.fillTop);
+      grad.addColorStop(0.42, palette.fillMid);
+      grad.addColorStop(0.78, palette.fillLower);
+      grad.addColorStop(1, palette.fillBottom);
+      ctx.fillStyle = grad;
+      ctx.fillText(g.ch, 0, 0);
+    }
 
     // 6) white top highlight.
     ctx.save();

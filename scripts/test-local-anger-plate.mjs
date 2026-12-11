@@ -64,6 +64,7 @@ function stubMeasure(ch, size) {
 /** Records every call so the layer order can be asserted. */
 function recordingContext() {
   const calls = [];
+  const alphaStack = [];
   const gradient = { addColorStop: (stop, color) => calls.push(['addColorStop', stop, color]) };
   const ctx = {
     calls,
@@ -79,8 +80,16 @@ function recordingContext() {
     shadowBlur: 0,
     globalAlpha: 1,
     clearRect: (...a) => calls.push(['clearRect', ...a]),
-    save: () => calls.push(['save']),
-    restore: () => calls.push(['restore']),
+    // `save`/`restore` really do carry `globalAlpha` here — the highlight paints at 0.28 and the
+    // next glyph's fill has to come back out at 1, so a recording-only pair would poison the log.
+    save: () => {
+      alphaStack.push(ctx.globalAlpha);
+      calls.push(['save']);
+    },
+    restore: () => {
+      if (alphaStack.length) ctx.globalAlpha = alphaStack.pop();
+      calls.push(['restore']);
+    },
     translate: (...a) => calls.push(['translate', ...a]),
     rotate: (...a) => calls.push(['rotate', ...a]),
     transform: (...a) => calls.push(['transform', ...a]),
@@ -100,7 +109,10 @@ function recordingContext() {
 // 1. typography
 // ------------------------------------------------------------------------------------------------
 
-test('anger plate: every glyph gets its own size within ±18 %', () => {
+test('anger plate: every glyph gets its own size within ±8 %', () => {
+  // Variant 5 "收敛": the wobble is half the old ±18 %, so the bound is now tight enough that a
+  // regression towards the old table is caught on the first glyph.
+  assert.equal(BAKE.sizeJitter, 0.08);
   const layout = layoutPlate(TEXT, stubMeasure);
   assert.equal(layout.glyphs.length, Array.from(TEXT).length);
   for (const g of layout.glyphs) {
@@ -111,9 +123,12 @@ test('anger plate: every glyph gets its own size within ±18 %', () => {
       `字号波动超范围：${g.ch} ratio=${ratio.toFixed(4)}`,
     );
   }
-  // The wobble must actually be used, not a 1.0 no-op.
-  const spread = layout.glyphs.map((g) => g.size / layout.baseSize);
-  assert.ok(Math.max(...spread) - Math.min(...spread) > 0.15, '逐字字号没有波动');
+  // The wobble must actually be used, not a 1.0 no-op — but it is only ±8 % now, so the spread
+  // across the eight glyphs is about 0.11 rather than the 0.2 a ±18 % table gave.
+  const ratio = layout.glyphs.map((g) => g.size / (layout.baseSize * (BAKE.smallChars.includes(g.ch) ? BAKE.smallFactor : 1)));
+  const spread = Math.max(...ratio) - Math.min(...ratio);
+  assert.ok(spread > 0.08, `逐字字号没有波动（极差 ${spread.toFixed(4)}）`);
+  assert.ok(spread <= 2 * BAKE.sizeJitter + 1e-9, `逐字字号极差 ${spread.toFixed(4)} 超出 ±8 % 上限`);
 });
 
 test('anger plate: small glyphs ride at 0.82 of a full-width glyph', () => {
@@ -139,11 +154,14 @@ test('anger plate: overlapping advances are tighter than the glyphs are wide', (
   assert.ok(layout.totalW < layout.naturalW, '字距没有收紧');
   assert.ok(
     Math.abs(layout.totalW - sum * (1 - BAKE.overlap)) < 1e-6,
-    `重叠后总宽应为 84 %，实得 ${(layout.totalW / sum).toFixed(4)}`,
+    `重叠后总宽应为 80 %，实得 ${(layout.totalW / sum).toFixed(4)}`,
   );
 });
 
-test('anger plate: per-glyph rotation stays inside ±(6 + 2.1)°', () => {
+test('anger plate: per-glyph rotation stays inside ±(4 + 1.4)° = ±5.4°', () => {
+  assert.equal(BAKE.charRotDeg, 4);
+  // …and the extra sine term never exceeds charRotDeg × 0.35, so 5.4° is the hard ceiling.
+  assert.ok(Math.abs(layoutPlate(TEXT, stubMeasure, BAKE).glyphs[0].rot) <= 5.4 + 1e-9);
   const limit = BAKE.charRotDeg * (1 + 0.35) + 1e-9;
   for (const seed of [1, 777, 20261211]) {
     const layout = layoutPlate(TEXT, stubMeasure, BAKE, seed);
@@ -155,14 +173,16 @@ test('anger plate: per-glyph rotation stays inside ±(6 + 2.1)°', () => {
 
 test('anger plate: baseline wave, lean and baked canvas match the chosen prototype', () => {
   const layout = layoutPlate(TEXT, stubMeasure);
-  assert.equal(layout.skewDeg, -9);
+  assert.equal(layout.skewDeg, -8);
   assert.equal(layout.canvasW, 560);
   assert.equal(layout.canvasH, 200);
   assert.ok(layout.baseSize <= BAKE.baseSizeMax && layout.baseSize >= BAKE.baseSizeMin);
-  // dy = sin(i·1.5π)·size·0.07 + cos(i·0.93π+1.1)·size·0.031, per the prototype's wave=14 %/freq=1.5
+  // dy = sin(i·1.4π)·size·0.035 + cos(i·0.868π+1.1)·size·0.0154 — variant 5's wave=7 %/freq=1.4.
+  assert.equal(BAKE.waveFreq, 1.4);
+  assert.equal(BAKE.waveAmp, 0.07);
   for (const [i, g] of layout.glyphs.entries()) {
-    const phase = i * 1.5 * Math.PI;
-    const expected = Math.sin(phase) * g.size * 0.07 + Math.cos(phase * 0.62 + 1.1) * g.size * 0.031;
+    const phase = i * 1.4 * Math.PI;
+    const expected = Math.sin(phase) * g.size * 0.035 + Math.cos(phase * 0.62 + 1.1) * g.size * 0.0154;
     assert.ok(Math.abs(g.dy - expected) < 0.02 * g.size, `第 ${i} 字基线偏移 ${g.dy.toFixed(2)} ≠ ${expected.toFixed(2)}`);
   }
   // The whole string has to fit, glow and extrusion included.
@@ -182,7 +202,7 @@ test('anger plate: a bake is reproducible — same text and seed, same drawing',
 // 2. painting
 // ------------------------------------------------------------------------------------------------
 
-test('anger plate: the six layers are painted in order, with the jittered outline done 3 times', () => {
+test('anger plate: the six layers are painted in order, with one hard outline pass', () => {
   const layout = layoutPlate(TEXT, stubMeasure);
   const ctx = recordingContext();
   drawPlate(ctx, layout, BAKE, PALETTE);
@@ -202,14 +222,14 @@ test('anger plate: the six layers are painted in order, with the jittered outlin
     const size = layout.glyphs[i].size;
     const strokes = calls.filter((c) => c[0] === 'strokeText');
     const fills = calls.filter((c) => c[0] === 'fillText');
-    // glow ×2 + extrusion ×9 + outline ×3 + inner line ×1
+    // glow ×2 + extrusion ×9 + outline ×1 + inner line ×1
     assert.equal(strokes.length, 2 + BAKE.extrudeSteps + BAKE.strokePasses + 1, `第 ${i} 字的描边次数不对`);
-    // extrusion ×9 + gradient fill ×1 + highlight ×1
+    // extrusion ×9 + fill ×1 + highlight ×1
     assert.equal(fills.length, BAKE.extrudeSteps + 2, `第 ${i} 字的填充次数不对`);
 
-    // 1) glow first, on the stroke only, blurred to ≈0.24 × size.
+    // 1) glow first, on the stroke only, blurred to ≈0.20 × size (variant 5 dimmed it from 0.239).
     assert.equal(strokes[0][4], PALETTE.glow);
-    assert.ok(Math.abs(strokes[0][6] - 0.24 * size) < 0.02 * size, '外发光半径不是 0.24×字号');
+    assert.ok(Math.abs(strokes[0][6] - 0.2 * size) < 0.001 * size, '外发光半径不是 0.20×字号');
 
     // 2) extrusion next: a 9-step `#160628 → #3B0764` ramp climbing down-right.
     const extrusion = strokes.slice(2, 2 + BAKE.extrudeSteps);
@@ -222,37 +242,102 @@ test('anger plate: the six layers are painted in order, with the jittered outlin
     for (let k = 1; k < offsets.length; k += 1) {
       assert.ok(offsets[k][0] < offsets[k - 1][0], '挤出步长没有逐级收窄');
     }
-    assert.ok(Math.abs(offsets.at(-1)[0] - BAKE.extrudeStepFactor * size) < 1e-9, '挤出步长不是 0.0076×字号');
+    assert.ok(Math.abs(offsets.at(-1)[0] - BAKE.extrudeStepFactor * size) < 1e-9, '挤出步长不是 0.006×字号');
 
-    // 3) the three outline passes: same navy, different width, different offset each time.
+    // 3) ONE outline pass: same navy, its own width, painted at the glyph's origin.
     const outline = strokes.slice(2 + BAKE.extrudeSteps, 2 + BAKE.extrudeSteps + BAKE.strokePasses);
-    assert.equal(new Set(outline.map((c) => c[4])).size, 1);
+    assert.equal(outline.length, 1, '描边画了不止一遍');
     assert.equal(outline[0][4], PALETTE.edge);
-    assert.ok(new Set(outline.map((c) => c[5].toFixed(3))).size > 1, '三遍描边的线宽没有抖动');
-    assert.ok(new Set(outline.map((c) => `${c[2].toFixed(2)},${c[3].toFixed(2)}`)).size > 1, '三遍描边没有位移抖动');
-    for (const c of outline) {
-      assert.ok(Math.abs(c[2]) <= 0.0163 * size + 1e-9, '描边抖动超过 ±1.5px@92');
-      assert.ok(Math.abs(c[5] - BAKE.strokeWidthFactor * size) <= 0.15 * BAKE.strokeWidthFactor * size + 1e-9);
-    }
+    assert.ok(Math.abs(outline[0][5] - BAKE.strokeWidthFactor * size) < 1e-9, '描边宽度不是 0.23×字号');
+    assert.equal(outline[0][2], 0, '描边被横向位移了');
+    assert.equal(outline[0][3], 0, '描边被纵向位移了');
+    assert.equal(BAKE.strokeWidthFactor, 0.23);
 
-    // 4) the inner purple line, thinner than the outline.
+    // 4) the inner purple line: 0.06 × the glyph size, and thinner than the outline.
     assert.equal(strokes.at(-1)[4], PALETTE.edgeInner);
-    assert.ok(strokes.at(-1)[5] < outline[0][5]);
+    assert.ok(Math.abs(strokes.at(-1)[5] - Math.max(1, 0.06 * size)) < 1e-9, '内圈紫线不是 0.06×字号');
+    assert.ok(strokes.at(-1)[5] < outline[0][5], '内圈紫线比描边还粗');
 
-    // 5) the gradient: four stops, top lilac → white → pale violet → purple.
-    const stops = calls.filter((c) => c[0] === 'addColorStop').map((c) => [c[1], c[2]]);
-    assert.deepEqual(stops, [
-      [0, PALETTE.fillTop],
-      [0.42, PALETTE.fillMid],
-      [0.78, PALETTE.fillLower],
-      [1, PALETTE.fillBottom],
-    ]);
+    // 5) the fill is flat white (see the dedicated test below for the no-gradient lock).
+    const glyphFill = fills.at(-2);
+    assert.equal(glyphFill[4], PALETTE.fillSolid);
+    assert.deepEqual([glyphFill[1], glyphFill[2], glyphFill[3]], [TEXT[i] ?? glyphFill[1], 0, 0]);
+    assert.equal(glyphFill[5], 1);
 
-    // 6) the white highlight, at 0.32 alpha, nudged up-left.
+    // 6) the white highlight, at 0.28 alpha, nudged up-left.
     const highlight = fills.at(-1);
     assert.equal(highlight[4], '#FFFFFF');
-    assert.equal(highlight[5], 0.32);
+    assert.equal(highlight[5], 0.28);
     assert.ok(highlight[3] < 0, '高光没有往上偏');
+    assert.ok(highlight[2] < 0, '高光没有往左偏');
+  }
+});
+
+/** Every `PALETTE.edge` stroke of a fresh bake: `[ch, x, y, lineWidth, size]`. */
+function outlinePasses(seed) {
+  const layout = layoutPlate(TEXT, stubMeasure, BAKE, seed);
+  const ctx = recordingContext();
+  drawPlate(ctx, layout, BAKE, PALETTE, seed ^ 0x9e3779b9);
+  const out = [];
+  let glyphSize = 0;
+  let glyphIndex = -1;
+  for (const call of ctx.calls) {
+    if (call[0] === 'translate') {
+      glyphIndex += 1;
+      glyphSize = layout.glyphs[glyphIndex].size;
+    }
+    if (call[0] === 'strokeText' && call[4] === PALETTE.edge) {
+      out.push({ ch: call[1], x: call[2], y: call[3], lineWidth: call[5], size: glyphSize });
+    }
+  }
+  return out;
+}
+
+test('anger plate: the outline is painted exactly once, with no random displacement', () => {
+  // The table itself: one pass, no jitter distance, no per-pass width wobble.
+  assert.equal(BAKE.strokePasses, 1, '描边不是单遍');
+  assert.equal(BAKE.strokeJitterFactor, 0, '描边位移抖动没有关掉');
+  assert.equal(BAKE.strokeWidthJitter, 0, '描边线宽抖动没有关掉');
+
+  // …and the source keeps the random branch gated on `jitterPx > 0`, so the shipped config cannot
+  // wander into it even if the numbers are retuned later.
+  const source = read('src/local/angerPlate.ts');
+  assert.match(source, /if \(jitterPx > 0\) \{/, '描边随机分支不再由 jitterPx 把关');
+
+  // Behavioural, at three seeds: exactly one edge-coloured stroke per glyph, at the origin, at the
+  // full width — three passes, or any ±15 % width wobble, would break all three.
+  for (const seed of [1, 777, 20261211]) {
+    const passes = outlinePasses(seed);
+    assert.equal(passes.length, Array.from(TEXT).length, `seed ${seed}: 描边遍了数不对`);
+    for (const [i, pass] of passes.entries()) {
+      assert.equal(pass.x, 0, `seed ${seed} 第 ${i} 字：描边有横向位移`);
+      assert.equal(pass.y, 0, `seed ${seed} 第 ${i} 字：描边有纵向位移`);
+      assert.ok(
+        Math.abs(pass.lineWidth - BAKE.strokeWidthFactor * pass.size) < 1e-9,
+        `seed ${seed} 第 ${i} 字：描边线宽 ${pass.lineWidth.toFixed(2)} 不是 0.23×字号`,
+      );
+    }
+  }
+});
+
+test('anger plate: the fill is flat #FFFFFF — no gradient is built at all', () => {
+  assert.equal(BAKE.fillMode, 'solid', '填充模式不再是纯色');
+  assert.equal(PALETTE.fillSolid, '#FFFFFF');
+  const layout = layoutPlate(TEXT, stubMeasure);
+  const ctx = recordingContext();
+  drawPlate(ctx, layout, BAKE, PALETTE);
+
+  // The old look built one 4-stop gradient per glyph; variant 5 builds none.
+  assert.equal(ctx.calls.filter((c) => c[0] === 'createLinearGradient').length, 0, '还在建渐变');
+  assert.equal(ctx.calls.filter((c) => c[0] === 'addColorStop').length, 0, '还在给渐变加色标');
+
+  // The glyph's own fill — the `fillText` before the highlight — is opaque white at the origin.
+  const fills = ctx.calls.filter((c) => c[0] === 'fillText');
+  const glyphFills = fills.filter((c) => c[4] === PALETTE.fillSolid && c[5] === 1 && c[2] === 0 && c[3] === 0);
+  assert.equal(glyphFills.length, layout.glyphs.length, '不是每个字都用了纯白填充');
+  // No glyph is filled with any of the old gradient stops.
+  for (const stop of [PALETTE.fillTop, PALETTE.fillLower, PALETTE.fillBottom]) {
+    assert.equal(fills.filter((c) => c[4] === stop).length, 0, `还在用旧渐变颜色 ${stop} 填充`);
   }
 });
 
