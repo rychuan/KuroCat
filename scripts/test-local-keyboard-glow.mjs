@@ -439,7 +439,7 @@ class FakeMesh extends FakeObject3D {
 }
 
 function makeFakeThree() {
-  const stats = { textures: 0 };
+  const stats = { textures: 0, made: [] };
   const context2d = () => {
     const noop = () => {};
     return {
@@ -488,6 +488,7 @@ function makeFakeThree() {
       constructor(image) {
         this.image = image;
         stats.textures += 1;
+        stats.made.push(this);
         this.disposed = false;
       }
       dispose() {
@@ -538,32 +539,62 @@ test('the mount caps its pools and bakes each texture exactly once', async () =>
   assert.equal(stats.textures, 0, 'no textures on construction');
   assert.equal(desk.boardGroup.children.length, 0, 'no objects on construction');
 
+  // The three arc maps are the first three textures baked, so a live arc is a sprite using one.
+  const arcMaps = new Set();
+  const liveArcs = () =>
+    desk.boardGroup.children.filter((c) => c.isSprite && c.visible && arcMaps.has(c.material.map)).length;
+  const visiblePlates = () =>
+    desk.boardGroup.children.filter((c) => c.renderOrder === 52 && c.visible).length;
+
   let now = 0;
   const dt = FRAME;
   let level = 0;
-  let sawFlash = 0;
   let maxVisible = 0;
+  let burstFrame = -1;
+  let arcsAtBurst = 0;
+  let arcsBeforeBurst = 0;
+  let arcsEver = 0;
   const tintByLevel = new Map();
   for (let frame = 0; frame < 60 * 4; frame += 1) {
     now += dt;
     for (let k = 0; k < 10; k += 1) mount.noteKey(`k${frame % 7}`, now); // deep typing
     level = mount.step(dt, now, 12, false);
     if (!tintByLevel.has(level)) tintByLevel.set(level, desk.tints[desk.tints.length - 1]);
-    // The flash is the one sprite parented to the scene rather than the board.
-    for (const child of scene.children) if (child.visible) sawFlash = Math.max(sawFlash, child.material.opacity);
+    for (const tex of stats.made.slice(0, 3)) arcMaps.add(tex);
+    const arcsNow = liveArcs();
+    arcsEver = Math.max(arcsEver, arcsNow);
+    // cry and burst always land together, so a third visible plate is the 極限突破 frame.
+    if (burstFrame < 0 && visiblePlates() >= 3) {
+      burstFrame = frame;
+      arcsAtBurst = arcsNow;
+    } else if (burstFrame < 0) {
+      arcsBeforeBurst = Math.max(arcsBeforeBurst, arcsNow);
+    }
     maxVisible = Math.max(maxVisible, desk.boardGroup.children.filter((c) => c.visible).length);
   }
 
   assert.equal(level, 3, 'three seconds of fast typing reaches MAX');
-  // Textures: three arc variants + ring + wash + white flash + four plates = 10, baked once.
-  assert.equal(stats.textures, 10, `baked ${stats.textures} textures, expected exactly 10`);
+  // Textures: three arc variants + ring + wash + four plates = 9, baked once.
+  assert.equal(stats.textures, 9, `baked ${stats.textures} textures, expected exactly 9`);
 
-  // 3 key lights + 3 arcs + 4 plates (MAX, ゴゴゴ, cry, burst) + 1 board wash = 11 objects, ever.
-  assert.equal(
-    desk.boardGroup.children.length,
-    11,
-    `boardGroup holds ${desk.boardGroup.children.length} objects, expected the full pool of 11`,
+  // 3 key lights + up to 8 arc slots (3 normal + the burst fan) + 4 plates + 1 wash = 16 at most.
+  const arcSprites = desk.boardGroup.children.filter((c) => c.isSprite && arcMaps.has(c.material.map));
+  assert.ok(
+    arcSprites.length <= KEYBOARD_GLOW.burstArcs,
+    `${arcSprites.length} arc sprites exist; the burst ceiling is ${KEYBOARD_GLOW.burstArcs}`,
   );
+  assert.ok(
+    desk.boardGroup.children.length <= 16,
+    `boardGroup holds ${desk.boardGroup.children.length} objects, expected at most 16`,
+  );
+  // Typing alone never passes the normal cap; 極限突破 throws its fan past it, up to burstArcs.
+  assert.ok(arcsBeforeBurst <= KEYBOARD_GLOW.maxArcs, `${arcsBeforeBurst} arcs on screen while merely typing`);
+  assert.ok(burstFrame > 0, '極限突破 never fired');
+  assert.ok(
+    arcsAtBurst >= KEYBOARD_GLOW.burstArcMin && arcsAtBurst <= KEYBOARD_GLOW.burstArcs,
+    `the 極限突破 frame threw ${arcsAtBurst} arcs`,
+  );
+  assert.ok(arcsEver <= KEYBOARD_GLOW.burstArcs, `${arcsEver} arcs at once, over the burst ceiling`);
   // 極限突破 really drew: both slam plates exist and several things were on screen at once.
   assert.ok(maxVisible >= 5, `at most ${maxVisible} panels were visible at once`);
   // The wash mesh is a child of the board, and only one of them exists.
@@ -577,9 +608,6 @@ test('the mount caps its pools and bakes each texture exactly once', async () =>
   assert.equal(tintByLevel.get(3)[0], glowColor(3));
   assert.ok(tintByLevel.get(1)[1] < tintByLevel.get(3)[1], 'MAX tints harder than L1');
 
-  // 極限突破 fired once MAX had held 1.5 s: the white flash actually lit the frame.
-  assert.ok(sawFlash > 0.8, `the 極限突破 flash peaked at ${sawFlash.toFixed(2)}`);
-
   // Privacy mode clears everything in one frame and leaves no lit object behind.
   mount.step(dt, now, 12, true);
   for (const child of desk.boardGroup.children) {
@@ -587,10 +615,8 @@ test('the mount caps its pools and bakes each texture exactly once', async () =>
   }
   assert.deepEqual(desk.tints[desk.tints.length - 1], [0, 0], 'the key tint is cleared');
   assert.equal(mount.step(dt, now, 12, true), 0);
-  assert.ok(
-    scene.children.every((c) => !c.visible),
-    'the white flash sheet is hidden too',
-  );
+  // The white flash sheet used to live here; nothing of ours is parented to the scene any more.
+  assert.equal(scene.children.length, 0, 'the glow draws through `boardGroup` only');
 
   // Typing again later re-uses the same baked textures.
   const before = stats.textures;

@@ -7,7 +7,7 @@
  *   1. L1 key glow  — the pressed keycap takes the level colour, a ring of light spills around it
  *   2. L2 arcs      — branching lightning sprites over the keys, 120–200 ms each, three at a time
  *   3. L3 MAX       — the whole board washes purple, a `LV.3 MAX!` plate appears, the cat perks up
- *   4. 極限突破      — once MAX has held 1.5 s: two plates slam down, one white frame, a small jolt
+ *   4. 極限突破      — once MAX has held 1.5 s: two plates slam down, a fan of arcs, a small jolt
  *
  * `hitColor` is left alone: that accent is shared with the mouse wheel, the tablet and the gamepad,
  * so the glow keeps its own tint and hands it to the keyboard separately.
@@ -53,13 +53,19 @@ export const KEYBOARD_GLOW = {
   /** Same-screen caps. */
   maxKeyLights: 3,
   maxArcs: 3,
+  /**
+   * 極限突破's own fan of bolts, for that one frame only: the normal cap above stays 3, this is the
+   * temporary same-screen ceiling the burst frame is allowed to reach.
+   */
+  burstArcs: 8,
+  burstArcMin: 5,
+  burstArcMax: 7,
   arcVariants: 3,
   /** Lifetimes in seconds. */
   keyLightSec: 0.34,
   arcLifeMinSec: 0.12,
   arcLifeMaxSec: 0.2,
   plateFadeSec: 0.22,
-  flashSec: 0.07,
   shakeSec: 0.22,
   burstPlateSec: 1.05,
   cryPlateSec: 0.9,
@@ -394,12 +400,10 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
   let cryPlate: LabelSlot | null = null;
   let burstPlate: LabelSlot | null = null;
   let boardWash: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null = null;
-  let flash: THREE.Sprite | null = null;
 
   let visible = false;
   let broken = false;
   let shakeLeft = 0;
-  let flashLeft = 0;
   let cryLeft = 0;
   let burstLeft = 0;
   let menacingUntil = 0;
@@ -409,7 +413,6 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
   const tmpWorld = new T.Vector3();
   const tmpLocal = new T.Vector3();
   const shakeOffset = new T.Vector3();
-  const forward = new T.Vector3();
 
   // ---- pending keystrokes: a fixed 3-slot ring, so typing never allocates ---------------------
   const pendingIds: string[] = ['', '', ''];
@@ -434,7 +437,6 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     for (let v = 0; v < KEYBOARD_GLOW.arcVariants; v += 1) made.set(`arc${v}`, bakeArcTexture(T, v));
     made.set('ring', bakeRingTexture(T));
     made.set('wash', bakeWashTexture(T));
-    made.set('white', bakeSolidTexture(T));
     made.set('max', bakeLabelTexture(T, ctx.labels.max, 'max'));
     made.set('cry', bakeLabelTexture(T, ctx.labels.cry, 'cry'));
     made.set('burst', bakeLabelTexture(T, ctx.labels.burst, 'burst'));
@@ -466,6 +468,11 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     return out;
   };
 
+  /**
+   * Reuse a dead slot from the pool, or the oldest one once `cap` of them are live. `cap` is the
+   * same-screen limit: keystrokes pass `maxArcs`, the 極限突破 fan passes `burstArcs` for its one
+   * frame, so the normal cap stays 3 while that fan may reach 8.
+   */
   const recycle = (pool: PooledSprite[], cap: number, tex: THREE.Texture, make: (s: THREE.Sprite) => PooledSprite): PooledSprite => {
     for (let i = 0; i < cap; i += 1) {
       if (!pool[i]) {
@@ -478,6 +485,34 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     let oldest = pool[0];
     for (let i = 1; i < cap; i += 1) if (pool[i].life < oldest.life) oldest = pool[i];
     return oldest;
+  };
+
+  const arcLife = (): number =>
+    KEYBOARD_GLOW.arcLifeMinSec +
+    Math.random() * (KEYBOARD_GLOW.arcLifeMaxSec - KEYBOARD_GLOW.arcLifeMinSec);
+
+  /** Arm one bolted slot in place. 120–200 ms per the brief, whatever placed it. */
+  const armArc = (
+    slot: PooledSprite,
+    tex: THREE.Texture,
+    x: number,
+    y: number,
+    z: number,
+    height: number,
+    spread: number,
+    rotation: number,
+  ): void => {
+    slot.sprite.material.map = tex;
+    slot.baseH = height;
+    slot.baseW = height * 0.5 * spread;
+    slot.baseY = y + height * 0.42;
+    slot.sprite.position.set(x, slot.baseY, z);
+    slot.sprite.scale.set(slot.baseW, slot.baseH, 1);
+    slot.sprite.material.rotation = rotation;
+    slot.sprite.material.opacity = 0.95;
+    slot.sprite.visible = true;
+    slot.max = arcLife();
+    slot.life = slot.max;
   };
 
   const spawnKeyLight = (keyId: string, level: number): void => {
@@ -501,22 +536,39 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     const variant = Math.floor(Math.random() * KEYBOARD_GLOW.arcVariants) % KEYBOARD_GLOW.arcVariants;
     const tex = ensureTextures().get(`arc${variant}`)!;
     const slot = recycle(arcs, KEYBOARD_GLOW.maxArcs, tex, makeArcSlot);
-    slot.sprite.material.map = tex;
     const height = 0.30 + 0.05 * Math.min(2, Math.max(0, level - 2));
-    slot.baseH = height;
-    slot.baseW = height * 0.5;
     keyTopLocal(keyId, tmpLocal);
-    slot.baseY = tmpLocal.y + height * 0.42;
-    slot.sprite.position.set(tmpLocal.x, slot.baseY, tmpLocal.z);
-    slot.sprite.scale.set(slot.baseW, slot.baseH, 1);
-    slot.sprite.material.rotation = (Math.random() - 0.5) * 0.55;
-    slot.sprite.material.opacity = 0.95;
-    slot.sprite.visible = true;
-    // 120–200 ms per the brief.
-    slot.max =
-      KEYBOARD_GLOW.arcLifeMinSec +
-      Math.random() * (KEYBOARD_GLOW.arcLifeMaxSec - KEYBOARD_GLOW.arcLifeMinSec);
-    slot.life = slot.max;
+    armArc(slot, tex, tmpLocal.x, tmpLocal.y, tmpLocal.z, height, 1, (Math.random() - 0.5) * 0.55);
+  };
+
+  /**
+   * 極限突破's own fan: 5–7 short bolts spread across the whole board, thrown on the burst frame so
+   * the shake, the plates and the arcs land together. Same 120–200 ms lifetimes as the keystroke
+   * arcs, and it may use the whole `burstArcs` slice of the pool for that frame only.
+   */
+  const spawnBurstArcs = (): void => {
+    const boardW = desk.getBoardWidth();
+    const span = boardW * 0.84;
+    const baseY = desk.keyCapTopY();
+    const count =
+      KEYBOARD_GLOW.burstArcMin +
+      Math.floor(Math.random() * (KEYBOARD_GLOW.burstArcMax - KEYBOARD_GLOW.burstArcMin + 1));
+    for (let i = 0; i < count; i += 1) {
+      const variant = Math.floor(Math.random() * KEYBOARD_GLOW.arcVariants) % KEYBOARD_GLOW.arcVariants;
+      const tex = ensureTextures().get(`arc${variant}`)!;
+      const slot = recycle(arcs, KEYBOARD_GLOW.burstArcs, tex, makeArcSlot);
+      const u = count > 1 ? i / (count - 1) : 0.5;
+      armArc(
+        slot,
+        tex,
+        (u - 0.5) * span + (Math.random() - 0.5) * boardW * 0.05,
+        baseY,
+        0.02,
+        0.44,
+        1.24,
+        (Math.random() - 0.5) * 1.1,
+      );
+    }
   };
 
   const makeLabel = (key: string, w: number, h: number, x: number, y: number): LabelSlot => {
@@ -530,7 +582,7 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
   const ensureMaxPlate = (): LabelSlot => {
     if (!maxPlate) {
       const boardW = desk.getBoardWidth();
-      maxPlate = makeLabel('max', 0.46, 0.26, boardW * 0.30, 0.30);
+      maxPlate = makeLabel('max', 0.46, 0.26, boardW * 0.30, 0.93);
     }
     return maxPlate;
   };
@@ -538,18 +590,18 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
   const ensureMenacing = (): LabelSlot => {
     if (!menacing) {
       const boardW = desk.getBoardWidth();
-      menacing = makeLabel('menacing', 0.3, 0.16, -boardW * 0.26, 0.31);
+      menacing = makeLabel('menacing', 0.3, 0.16, -boardW * 0.26, 0.83);
     }
     return menacing;
   };
 
   const ensureCry = (): LabelSlot => {
-    if (!cryPlate) cryPlate = makeLabel('cry', 0.66, 0.32, 0, 0.52);
+    if (!cryPlate) cryPlate = makeLabel('cry', 0.66, 0.32, 0, 0.94);
     return cryPlate;
   };
 
   const ensureBurst = (): LabelSlot => {
-    if (!burstPlate) burstPlate = makeLabel('burst', 0.84, 0.30, 0.06, 0.30);
+    if (!burstPlate) burstPlate = makeLabel('burst', 0.84, 0.30, 0.06, 0.93);
     return burstPlate;
   };
 
@@ -575,14 +627,6 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     return mesh;
   };
 
-  const ensureFlash = (): THREE.Sprite => {
-    if (flash) return flash;
-    flash = addSprite(ensureTextures().get('white')!, 60);
-    flash.position.set(0, 0, 0);
-    scene.add(flash);
-    return flash;
-  };
-
   // ---- camera jolt: translate only, undone next frame (the engine only re-seats the camera when
   // its framing key changes, so the offset has to be ours to remove).
   const applyShake = (dt: number, level: number): void => {
@@ -602,24 +646,6 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
       0,
     );
     camera.position.add(shakeOffset);
-  };
-
-  const applyFlash = (dt: number): void => {
-    if (flashLeft <= 0) return;
-    const sheet = ensureFlash();
-    // The trigger frame is the white one: read the envelope before this frame's decay.
-    const envelope = flashLeft / KEYBOARD_GLOW.flashSec;
-    flashLeft = Math.max(0, flashLeft - dt);
-    camera.getWorldDirection(forward);
-    sheet.position.copy(camera.position).addScaledVector(forward, 0.7);
-    const halfH = Math.tan((camera.fov * Math.PI) / 360) * 0.7 * 1.2;
-    sheet.scale.set(halfH * 2 * Math.max(1, camera.aspect), halfH * 2, 1);
-    sheet.material.opacity = 0.88 * envelope;
-    sheet.visible = true;
-    if (flashLeft <= 0) {
-      sheet.visible = false;
-      sheet.material.opacity = 0;
-    }
   };
 
   const animateSlam = (slot: LabelSlot | null, dt: number, left: number, life: number): void => {
@@ -661,11 +687,6 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
       boardWash.visible = false;
       boardWash.material.opacity = 0;
     }
-    if (flash) {
-      flash.visible = false;
-      flash.material.opacity = 0;
-    }
-    flashLeft = 0;
     cryLeft = 0;
     burstLeft = 0;
     shakeLeft = 0;
@@ -796,21 +817,21 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
       menacingUntil = 0;
     }
 
-    // 極限突破: both plates slam down, one white frame, a small jolt.
+    // 極限突破: both plates slam down, a fan of arcs, a small jolt.
     if (frame.burst) {
       ensureCry().sprite.visible = true;
       ensureBurst().sprite.visible = true;
       cryLeft = KEYBOARD_GLOW.cryPlateSec;
       burstLeft = KEYBOARD_GLOW.burstPlateSec;
       shakeLeft = KEYBOARD_GLOW.shakeSec;
-      flashLeft = KEYBOARD_GLOW.flashSec;
+      // The third thing on that frame, next to the shake and the plates: bolts across the board.
+      spawnBurstArcs();
     }
     animateSlam(cryPlate, dt, cryLeft, KEYBOARD_GLOW.cryPlateSec);
     animateSlam(burstPlate, dt, burstLeft, KEYBOARD_GLOW.burstPlateSec);
     if (cryLeft > 0) cryLeft = Math.max(0, cryLeft - dt);
     if (burstLeft > 0) burstLeft = Math.max(0, burstLeft - dt);
 
-    applyFlash(dt);
     applyShake(dt, level);
 
     visible =
@@ -819,7 +840,6 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
       liveCount(arcs) > 0 ||
       cryLeft > 0 ||
       burstLeft > 0 ||
-      flashLeft > 0 ||
       shakeLeft > 0;
     if (!visible) resetVisuals();
     return level;
@@ -868,11 +888,6 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     menacing = null;
     cryPlate = null;
     burstPlate = null;
-    if (flash) {
-      flash.removeFromParent();
-      flash.material.dispose();
-      flash = null;
-    }
     if (boardWash) {
       boardWash.removeFromParent();
       boardWash.geometry.dispose();
@@ -1019,15 +1034,6 @@ function bakeWashTexture(T: typeof import('three')): THREE.CanvasTexture {
   grad.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = grad;
   g.fillRect(0, 0, w, h);
-  const tex = new T.CanvasTexture(canvas);
-  tex.colorSpace = T.SRGBColorSpace;
-  return tex;
-}
-
-function bakeSolidTexture(T: typeof import('three')): THREE.CanvasTexture {
-  const [canvas, g] = newCanvas(8, 8);
-  g.fillStyle = '#ffffff';
-  g.fillRect(0, 0, 8, 8);
   const tex = new T.CanvasTexture(canvas);
   tex.colorSpace = T.SRGBColorSpace;
   return tex;
