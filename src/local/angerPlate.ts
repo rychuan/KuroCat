@@ -35,6 +35,38 @@
  * scaled down, so both levers are needed and both are locked in
  * `scripts/test-local-anger-plate.mjs`.
  *
+ * Round `local/5.2.4-23` is the owner's 「文字还是模糊」, and the diagnosis this time is **not how it
+ * is painted — it is how few pixels there are to paint into**. The whole 3D scene is drawn at no more
+ * than 1.25 device pixels per CSS pixel (`catEngine3d.ts` `setPixelRatio(Math.min(1.25, dpr))`), and
+ * the owner runs `settings.scale = 0.47`, which pulls the camera 2.13× back; the plate rides the
+ * keyboard's projection, so at that scale its ink was only 19.6 × 89.1 CSS px — 24.5 × 111 of the
+ * *1.25-px* pixels this renderer ever has, i.e. glyph stems a pixel or two wide. So this round adds
+ * pixels and takes softness out, in three parts:
+ *
+ *   1. **A floor under the on-screen size** (`policy.minInkHeightCssPx = 34`): if the projected ink is
+ *      shorter than that, the whole quad is scaled up about its **right and bottom** edges, so it only
+ *      ever grows leftwards and upwards and never sinks into the keyboard it hangs off. It stops at
+ *      whichever comes first — the narrow window, or the width of the board itself
+ *      (`policy.maxInkWidthVsKeyboard`), because a plate wider than its keyboard swallows the keys and
+ *      climbs into the cat's face. At 0.47 both caps bite at 1.678× and the ink comes out **32.9 px**
+ *      (65 % layout) and **31.6 px** (108 %) tall instead of 34, which is the honest maximum: at 34
+ *      the 108 % plate's ink would cross the cat's lower eyelid on the entrance's peak frame. At
+ *      `settings.scale` 1.0 the floor never fires at all — the ink is already 43.9 / 41.8 px;
+ *   2. **A bake sized in device pixels** (`plateBakeSize`): `ceil(3 × 1.25 × the displayed CSS width)`,
+ *      capped at 1600, instead of a hard-wired 640. At the owner's 0.47 the plate used to be so small
+ *      that 640 already over-sampled it ~5×, so this part is nearly a no-op there; at
+ *      `settings.scale` 1.0 it takes the texture from 640 to ~880 and it is what keeps the new, larger
+ *      plate at ≥3× once the floor above grows it;
+ *   3. **Less softness**: the outer glow's blur drops 0.20 → **0.08 × size** and is painted **once**
+ *      (it used to be stroked twice, and two glow passes stack into a grey halo), the inner purple line
+ *      is gone (two rings at this resolution pollute each other into mush), and a hard `#7C3AED` edge
+ *      is added between the white fill and the dark outline, so the transition reads
+ *      「白 → 硬紫边 → 深描边 → 光晕」 instead of one long blur.
+ *
+ * Nothing about the type or the motion moved: `overlap` 0.05, `strokeWidthFactor` 0.13, `sizeJitter`
+ * 0.08, the wave/rotation/lean, `fillMode` solid, the 220 + 3000 + 260 ms life and the 0.022 ×
+ * keyboard-width shiver are all round 22's.
+ *
  * Two halves on purpose:
  *
  *   1. everything above the mount is pure — no DOM, no THREE, no clock — so
@@ -60,7 +92,14 @@ type ThreeNamespace = typeof import('three');
 export const ANGER_PLATE_PALETTE = {
   glow: '#D946EF',
   edge: '#1B0833',
-  edgeInner: '#4C1D95',
+  /**
+   * Round 23's hard edge, stroked **between** the dark outline and the white fill.
+   *
+   * It replaces round 22's inner purple line (`#4C1D95`): two soft purple rings inside one dark
+   * outline is one ring too many at 20-odd screen px — they bleed into each other and the whole
+   * boundary reads as a lilac haze. One saturated step is a step; two are a gradient.
+   */
+  hardEdge: '#7C3AED',
   extrudeFrom: '#160628',
   extrudeTo: '#3B0764',
   /** Variant 5 paints every glyph flat white; the four stops below are the older gradient. */
@@ -87,8 +126,14 @@ export interface AngerPlateBakeParams {
    *   - **width** is the typography budget: `layoutPlate` shrinks the base size until the string fits
    *     `canvasW − 2 × padFactor × size`, so round 22's looser spacing (overlap 0.05) needed 640 px
    *     to keep the fitted size at 79.30 px instead of 66.89 px;
-   *   - **size** is the sampling ratio: the quad is ~235 × 73 px on the pet, so 640 × 200 is a 2.7×
-   *     bake and `LinearFilter` without mips shows no aliasing at that reduction.
+   *   - **size** is the sampling ratio: the quad is ~235 × 73 px on the pet at `settings.scale` 1.0,
+   *     so 640 × 200 is a 2.7× bake and `LinearFilter` without mips shows no aliasing at that
+   *     reduction.
+   *
+   * Since round 23 these are the **reference** numbers, not the pair every bake uses: the mount
+   * derives the real one from the projection with `plateBakeSize` (≈ 3 × the plate's device pixels,
+   * capped at 1600 wide). Their *ratio* is what the quad's height comes from, so the shape of this
+   * pair is the shape of every bake.
    */
   canvasW: number;
   canvasH: number;
@@ -135,13 +180,20 @@ export interface AngerPlateBakeParams {
   extrudeStepsMax: number;
   extrudeStepFactor: number;
   /**
-   * The thin purple line inside the dark outline, as a fraction of the **glyph size** (the
-   * prototype's `inner`: 0.06 × 92 px ≈ 5.5 px, thinned to 0.05 on round 22 so the two rings do not
-   * add back up to the outline width the owner just asked to lose). Not of the outline width — the
-   * prototype draws it independently of `stroke`, so the two can be tuned apart.
+   * The hard `#7C3AED` edge, as a fraction of the **glyph size**, and the one number round 23 added
+   * to the stack. `max(1, 0.012 × size)` at the real 79.3 px bake is exactly 1 bake px: a hairline
+   * just outside the white fill, inside the 0.13 × size dark outline, which gives the boundary an
+   * intermediate saturated step instead of one antialiased white→navy jump.
+   *
+   * 0 skips the pass entirely (the guard in `drawPlate`), which is how round 22's stack is still
+   * reachable from this one table.
    */
-  innerLineFactor: number;
-  /** Outer glow blur, as a fraction of the glyph size (0.2 = the prototype's 18 px at 92 px). */
+  hardEdgeFactor: number;
+  /**
+   * Outer glow blur, as a fraction of the glyph size. Round 22 had 0.2 (the prototype's 18 px at
+   * 92 px); round 23 cuts it to **0.08** — a glow that wide, on a plate that small, is a grey halo
+   * around every glyph, which is a large part of what the owner read as 「模糊」.
+   */
   glowBlurFactor: number;
   /** White top highlight: alpha, and how far up-left it sits (× glyph size). */
   highlightAlpha: number;
@@ -168,10 +220,11 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
   // Variant 5 "收敛", opened up twice: round 21 took the advances from 80 % to 87 %, round 22 to
   // **95 %** (overlap 0.05) because 「重叠还是太多」 — neighbouring strokes now stand clear of each
   // other at pet size. The outline is one hard pass, twice thinned (0.23 → 0.17 → **0.13** ≈ 10 px at
-  // this bake's 79.3 px base size) with the inner purple line down 0.06 → **0.05** so the two rings
-  // do not add back up. The extrusion count is derived from the font size (5 steps in the real bake)
-  // rather than pinned at 9, the size wobble is ±8 %, the baseline wave is gentle, the rotation is
-  // small, the lean is shallow, the fill is flat white and the glow is dim.
+  // this bake's 79.3 px base size) followed since round 23 by a 1-px hard `#7C3AED` edge
+  // (**0.012 × size**) instead of round 22's 0.05 × size inner purple line. The extrusion count is
+  // derived from the font size (5 steps in the real bake) rather than pinned at 9, the size wobble is
+  // ±8 %, the baseline wave is gentle, the rotation is small, the lean is shallow, the fill is flat
+  // white and the glow is **0.08 × size** (round 22: 0.2), painted once.
   sizeJitter: 0.08,
   smallChars: '・!ッン',
   smallFactor: 0.82,
@@ -187,14 +240,58 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
   extrudeStepsMin: 4,
   extrudeStepsMax: 10,
   extrudeStepFactor: 0.006,
-  innerLineFactor: 0.05,
-  glowBlurFactor: 0.2,
+  hardEdgeFactor: 0.012,
+  glowBlurFactor: 0.08,
   highlightAlpha: 0.28,
   highlightDxFactor: 0.012,
   highlightDyFactor: 0.05,
   fillMode: 'solid',
   padFactor: 0.7,
 };
+
+/**
+ * The bake-size rule (round 23). The plate is the one thing in the scene whose whole job is to be
+ * *read*, so its texture is measured against the pixels the renderer actually has — device pixels,
+ * not CSS pixels:
+ *
+ *     bakeW = ceil(oversample × devicesPerCss × displayedCssWidth)     clamped to [minW, maxW]
+ *
+ * `devicesPerCss` is not a free number: `catEngine3d.ts` caps the whole scene's pixel ratio at
+ * `min(1.25, devicePixelRatio)`, so a CSS pixel is worth at most 1.25 render pixels no matter what
+ * the display does. That cap is an upstream performance decision and this file deliberately does not
+ * touch it — the plate just stops pretending CSS pixels are free. `oversample` 3 is what the owner
+ * asked for: three texture texels per device pixel, so the bilinear filter has something to work
+ * with and the downscale cannot smear an edge.
+ *
+ * `minW` 640 is round 22's proven canvas (below that the fit loop starts shrinking the type, and
+ * `baseSizeMin` eventually clips it); `maxW` 1600 is the memory ceiling — 1600 × 500 RGBA is 3.2 MB,
+ * which is a lot of texture for one shout but still trivial next to the scene.
+ */
+export const ANGER_PLATE_BAKE_SIZE = {
+  devicesPerCss: 1.25,
+  oversample: 3,
+  minW: 640,
+  maxW: 1600,
+} as const;
+
+/**
+ * The bake canvas for a plate displayed `displayCssWidth` CSS px wide: `ceil(3 × 1.25 × width)`,
+ * clamped to 640…1600, with the height following the reference canvas's 3.2 : 1 shape.
+ *
+ * `displayCssWidth` 0 or `NaN` (no viewport yet — the bake is being sized before anything has been
+ * projected) falls through to the reference 640 × 200, which is exactly round 22's behaviour.
+ */
+export function plateBakeSize(
+  displayCssWidth: number,
+  size = ANGER_PLATE_BAKE_SIZE,
+  params: AngerPlateBakeParams = ANGER_PLATE_BAKE,
+): { canvasW: number; canvasH: number } {
+  const css = Number.isFinite(displayCssWidth) ? Math.max(0, displayCssWidth) : 0;
+  const wanted = Math.ceil(size.oversample * size.devicesPerCss * css);
+  const canvasW = Math.min(size.maxW, Math.max(size.minW, wanted));
+  const canvasH = Math.round(canvasW * (params.canvasH / params.canvasW));
+  return { canvasW, canvasH };
+}
 
 /** Where the plate hangs and how big it is, in screen terms. */
 export const ANGER_PLATE_POLICY = {
@@ -213,6 +310,30 @@ export const ANGER_PLATE_POLICY = {
   viewportInset: 0.99,
   /** Camera-local distance in front of the camera. Everything in the scene is ≥4 units away. */
   distance: 1.2,
+  /**
+   * The floor under the on-screen size, in **CSS px of ink height** (round 23).
+   *
+   * Why a height and not a width: the plate is a line of text, and what makes text illegible is the
+   * *stroke* thinning out, which tracks the glyph height. At the owner's `settings.scale` 0.47 the
+   * plate's ink measured ~19.6 CSS px tall — under 25 render pixels for a whole line of 900-weight
+   * kabuki type, which is the blur the owner keeps seeing. 34 px puts it back in the range where a
+   * 0.13 × size outline is still ~3 render pixels wide.
+   *
+   * When the projected ink is shorter than this, `plateFitScale` grows the quad about its right and
+   * bottom edges until it is 34 px tall — or until it hits one of the caps in
+   * `maxInkWidthVsKeyboard` / `viewportInset`, whichever comes first. The floor is a *target*, not a
+   * promise: a 420-px-wide window at 0.47 cannot show 34 px of ink without a plate wider than the
+   * keyboard it hangs off, and this file would rather report the shortfall than cover the cat.
+   */
+  minInkHeightCssPx: 34,
+  /**
+   * …and the cap that decides the shortfall: the ink may not get wider than the keyboard it hangs
+   * off (`1.0` = exactly as wide). A plate wider than the board stops reading as a shout pinned to
+   * the keys and starts reading as a banner over the whole scene — and, measured at the owner's
+   * window, it is also what would push the ink's top edge into the cat's lower eyelid (see
+   * `scripts/test-local-anger-plate.mjs` for the px). 0 disables the cap (the window still applies).
+   */
+  maxInkWidthVsKeyboard: 1.0,
   /** Above every renderOrder the engine uses (paws 20/21, anger sprite 45, click marker 150). */
   renderOrder: 200,
   /**
@@ -528,7 +649,15 @@ export function mixHex(from: string, to: string, t: number): string {
 
 /**
  * Paint the plate. Layer order per glyph is the prototype's, and it matters:
- * glow → extrusion → **one** hard outline pass → inner purple line → flat white fill → highlight.
+ *
+ *     glow → extrusion → dark outline → hard purple edge → flat white fill → highlight
+ *
+ * so the boundary a pixel travels is 「白 → #7C3AED → #1B0833 → 光晕」 — two saturated steps and then
+ * a narrow halo, instead of round 22's
+ *
+ *     white → soft purple line → navy → wide double-painted glow
+ *
+ * which at 20-odd screen px is one continuous lilac-to-grey gradient, i.e. blur.
  *
  * Variant 5 dropped the two extra outline passes and their per-pass jitter, so the outline loop below
  * has no random branch at all in the shipped configuration (`strokeJitterFactor: 0`); the jittered
@@ -564,13 +693,14 @@ export function drawPlate(
     ctx.lineJoin = 'round';
     ctx.miterLimit = 2;
 
-    // 1) outer glow — stroke only, so the fill stays crisp.
+    // 1) outer glow — stroke only, so the fill stays crisp, and **one** pass: the same stroke painted
+    //    twice stacks two 8 %-opacity haloes into a 15 %-opacity grey ring, which is half of what the
+    //    owner was calling blur.
     ctx.save();
     ctx.shadowColor = palette.glow;
     ctx.shadowBlur = glowBlur;
     ctx.lineWidth = strokeW;
     ctx.strokeStyle = palette.glow;
-    ctx.strokeText(g.ch, 0, 0);
     ctx.strokeText(g.ch, 0, 0);
     ctx.restore();
 
@@ -599,10 +729,16 @@ export function drawPlate(
       }
     }
 
-    // 4) inner purple line — a fraction of the glyph size, independent of the outline width.
-    ctx.lineWidth = Math.max(1, params.innerLineFactor * size);
-    ctx.strokeStyle = palette.edgeInner;
-    ctx.strokeText(g.ch, 0, 0);
+    // 4) the hard purple edge: a hairline stroked *inside* the navy outline and *outside* the white
+    //    fill, so the fill's own edge meets a saturated colour before it meets the dark ring. Drawn
+    //    after the outline (it has to cover the outline's inner half) and before the fill (which
+    //    covers its inner half). `hardEdgeFactor: 0` skips it, which is how round 22's stack is still
+    //    reachable from this table.
+    if (params.hardEdgeFactor > 0) {
+      ctx.lineWidth = Math.max(1, params.hardEdgeFactor * size);
+      ctx.strokeStyle = palette.hardEdge;
+      ctx.strokeText(g.ch, 0, 0);
+    }
 
     // 5) the fill: flat white for variant 5, or the older lilac → white → violet → purple ramp.
     if (params.fillMode === 'solid') {
@@ -888,6 +1024,91 @@ export function plateNdcRect(
   return { left, right, top, bottom, width, height };
 }
 
+/**
+ * The ink's share of the bake canvas, both axes. A placed quad's ink is the quad scaled by this, and
+ * it is the only thing that is *stable* across bakes: `layoutPlate` fits the string to the canvas, so
+ * a 640-px bake and a 1600-px bake of the same text are the same drawing at two scales.
+ */
+export function plateInkFraction(layout: PlateLayout): { w: number; h: number } {
+  return {
+    w: Math.max(1e-6, (layout.ink.right - layout.ink.left) / Math.max(1, layout.canvasW)),
+    h: Math.max(1e-6, (layout.ink.bottom - layout.ink.top) / Math.max(1, layout.canvasH)),
+  };
+}
+
+/**
+ * How tall the ink lands on screen, CSS px, for a quad placed on `rect`. NDC spans 2 units over the
+ * window's height, hence the `/ 2`; `viewportCssHeight` 0 (nothing measured yet) answers 0.
+ */
+export function plateInkHeightCss(
+  rect: NdcRect,
+  layout: PlateLayout,
+  viewportCssHeight: number,
+): number {
+  if (!(viewportCssHeight > 0) || !(rect.height > 0)) return 0;
+  return (rect.height * plateInkFraction(layout).h * viewportCssHeight) / 2;
+}
+
+/**
+ * The scale the quad needs so its ink is `policy.minInkHeightCssPx` tall — 1 when it already is, and
+ * never more than the plate can have without running out of room:
+ *
+ *   - `maxInkWidthVsKeyboard` keeps the ink no wider than the board it hangs off;
+ *   - `viewportInset` keeps it inside the window (the left shrink and the top climb).
+ *
+ * All three are honest limits on the same growth, so the answer is the `min` of the four and never
+ * below 1: this function can only ever make the plate bigger, never smaller, which is what keeps
+ * round 22's placement intact at `settings.scale` 1.0 (ink 43.9 px there, so the floor never fires).
+ */
+export function plateFitScale(
+  rect: NdcRect,
+  layout: PlateLayout,
+  keyboardWidthNdc: number,
+  viewportCssHeight: number,
+  policy = ANGER_PLATE_POLICY,
+): number {
+  const ink = plateInkFraction(layout);
+  const target = policy.minInkHeightCssPx;
+  if (!(target > 0) || !(viewportCssHeight > 0) || !(keyboardWidthNdc > 0)) return 1;
+  const inkCss = plateInkHeightCss(rect, layout, viewportCssHeight);
+  if (!(inkCss > 0)) return 1;
+  const wanted = target / inkCss;
+  const widthCap =
+    policy.maxInkWidthVsKeyboard > 0
+      ? (keyboardWidthNdc * policy.maxInkWidthVsKeyboard) / Math.max(1e-6, rect.width * ink.w)
+      : Number.POSITIVE_INFINITY;
+  const leftCap = (rect.right + policy.viewportInset) / Math.max(1e-6, rect.width);
+  const topCap = (policy.viewportInset - rect.bottom) / Math.max(1e-6, rect.height);
+  return Math.max(1, Math.min(wanted, widthCap, leftCap, topCap));
+}
+
+/**
+ * `plateNdcRect`, scaled up about its **right and bottom** edges so a plate that came out too small
+ * only ever grows leftwards and upwards.
+ *
+ * Which pair of edges is pinned is not a detail. Pinning the top edge instead (the obvious reading of
+ * 「顶部挂在键盘上方」) looks harmless until it is measured at the owner's 0.47: the plate then grows
+ * straight down into the keyboard — scaling by 1.678 pushes the bottom edge ~11 px inside the keys,
+ * because the gap between the plate and the keys is itself only 11.2 px at that scale. Pinning the
+ * bottom edge keeps that gap exactly where round 22 put it, and spends the extra height on the empty
+ * screen between the plate and the cat.
+ */
+export function plateFitRect(
+  rect: NdcRect,
+  layout: PlateLayout,
+  keyboardWidthNdc: number,
+  viewportCssHeight: number,
+  policy = ANGER_PLATE_POLICY,
+): NdcRect {
+  const k = plateFitScale(rect, layout, keyboardWidthNdc, viewportCssHeight, policy);
+  if (!(k > 1)) return rect;
+  const width = rect.width * k;
+  const height = rect.height * k;
+  const right = rect.right;
+  const bottom = rect.bottom;
+  return { left: right - width, right, top: bottom + height, bottom, width, height };
+}
+
 /** NDC (y up) → window px (y down), for the report and the projection tests. */
 export function ndcRectToPx(
   rect: NdcRect,
@@ -937,6 +1158,10 @@ interface PlateMount {
   mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null;
   texture: THREE.CanvasTexture | null;
   layout: PlateLayout | null;
+  /** Width of the canvas `mount.layout` was fitted to — the bake's half of `plateBakeStale`. */
+  canvasW: number;
+  /** The engine viewport in CSS px, refreshed in place every visible frame (no allocation). */
+  viewport: { width: number; height: number };
   scratch: PlateScratch;
   quaternion: THREE.Quaternion;
   scaleOut: THREE.Vector3;
@@ -997,11 +1222,41 @@ function hideMount(mount: PlateMount): void {
   }
 }
 
-function bakeMount(THREE_: ThreeNamespace, scene: THREE.Scene, mount: PlateMount, text: string): void {
-  const params = ANGER_PLATE_BAKE;
+/**
+ * The engine's viewport in CSS px, written into `out`.
+ *
+ * The pet canvas fills `.pet-stage`, which is `100vw × (100vh − --bubble-headroom)`, and the headroom
+ * is `0px` unless a bubble is open (`main.ts`), so the window *is* the viewport to within the bubble's
+ * headroom — and the headroom only makes this number slightly large, i.e. the floor below would ask
+ * for slightly less growth than it could. `0` means "no browser" and switches the CSS-px rules off.
+ */
+function readViewportCss(out: { width: number; height: number }): void {
+  const w = typeof window === 'undefined' ? 0 : Number(window.innerWidth);
+  const h = typeof window === 'undefined' ? 0 : Number(window.innerHeight);
+  out.width = Number.isFinite(w) && w > 0 ? w : 0;
+  out.height = Number.isFinite(h) && h > 0 ? h : 0;
+}
+
+/**
+ * Bake the plate — the first outburst only, at the resolution this placement actually needs.
+ *
+ * Two passes over the same canvas, and the first one never paints: `layoutPlate` is cheap (it only
+ * measures) and it is the only way to learn the ink's share of the canvas, which is what turns
+ * 「ink must be ≥ 34 CSS px tall」 into a displayed width, which is in turn what `plateBakeSize`
+ * wants. The ratio is size-invariant — the fit loop scales the whole layout with the canvas — so the
+ * probe's answer is the final layout's answer to within the fit loop's rounding.
+ */
+function bakeMount(
+  THREE_: ThreeNamespace,
+  scene: THREE.Scene,
+  mount: PlateMount,
+  text: string,
+  base: NdcRect,
+  keyboardWidthNdc: number,
+): void {
   const canvas = document.createElement('canvas');
-  canvas.width = params.canvasW;
-  canvas.height = params.canvasH;
+  canvas.width = ANGER_PLATE_BAKE.canvasW;
+  canvas.height = ANGER_PLATE_BAKE.canvasH;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const measure = (ch: string, size: number): number => {
@@ -1009,6 +1264,21 @@ function bakeMount(THREE_: ThreeNamespace, scene: THREE.Scene, mount: PlateMount
     const w = ctx.measureText(ch).width;
     return Number.isFinite(w) && w > 0 ? w : size * 0.5;
   };
+
+  // 1) probe at the reference size, purely to learn how big the ink is.
+  const probe = layoutPlate(text, measure, ANGER_PLATE_BAKE);
+  // 2) the quad the plate will really occupy, display CSS px: the floor from `plateFitScale`, then
+  //    NDC → CSS (2 NDC units span the viewport).
+  const fit = plateFitScale(base, probe, keyboardWidthNdc, mount.viewport.height);
+  const displayCssWidth = ((base.width * fit) / 2) * mount.viewport.width;
+  // 3) three device pixels per displayed pixel, capped at 1600 wide.
+  const { canvasW, canvasH } = plateBakeSize(displayCssWidth);
+  canvas.width = canvasW;
+  canvas.height = canvasH;
+  const params =
+    canvasW === ANGER_PLATE_BAKE.canvasW && canvasH === ANGER_PLATE_BAKE.canvasH
+      ? ANGER_PLATE_BAKE
+      : { ...ANGER_PLATE_BAKE, canvasW, canvasH };
   const layout = layoutPlate(text, measure, params);
   drawPlate(ctx, layout, params, ANGER_PLATE_PALETTE);
 
@@ -1044,7 +1314,21 @@ function bakeMount(THREE_: ThreeNamespace, scene: THREE.Scene, mount: PlateMount
   mount.mesh = mesh;
   mount.texture = texture;
   mount.layout = layout;
+  mount.canvasW = canvasW;
   mount.text = text;
+}
+
+/**
+ * True when the baked canvas has become materially too small for the placement — i.e. the owner opened
+ * the pet window, or turned `settings.scale` up, since the shout was baked. Only *growth* counts: a
+ * bake that is now over-sampled than asked is still sharp, and re-baking it would only cost a frame.
+ * The 1.2 slack keeps a window drag from re-baking on every pixel.
+ */
+function plateBakeStale(mount: PlateMount, base: NdcRect, keyboardWidthNdc: number): boolean {
+  if (!mount.layout) return true;
+  const fit = plateFitScale(base, mount.layout, keyboardWidthNdc, mount.viewport.height);
+  const want = plateBakeSize(((base.width * fit) / 2) * mount.viewport.width).canvasW;
+  return want > mount.canvasW * 1.2;
 }
 
 export interface PlateLocalQuad {
@@ -1078,14 +1362,16 @@ export function plateLocalQuad(
 
 function placeMount(
   camera: THREE.PerspectiveCamera,
-  boardGroup: THREE.Object3D,
   mount: PlateMount,
   phase: PlatePhase,
+  base: NdcRect,
+  keyboardWidthNdc: number,
 ): void {
   const mesh = mount.mesh;
-  if (!mesh) return;
-  const board = boardNdcRect(camera, boardGroup, mount.scratch);
-  const rect = plateNdcRect(board, camera.aspect);
+  if (!mesh || !mount.layout) return;
+  // The min-size floor from round 23: right and bottom pinned, so the plate only ever grows left and
+  // up. At `settings.scale` 1.0 the floor never fires and this is exactly round 22's rect.
+  const rect = plateFitRect(base, mount.layout, keyboardWidthNdc, mount.viewport.height);
   const quad = plateLocalQuad(camera, rect);
   const d = ANGER_PLATE_POLICY.distance;
 
@@ -1103,7 +1389,7 @@ function placeMount(
     // owner asked for on round 22. Multiplying the phase's −1…1 offsets by it keeps the arithmetic
     // here.
     const e = camera.projectionMatrix.elements;
-    const kbWidthUnits = ((board.right - board.left) * d) / e[0];
+    const kbWidthUnits = (keyboardWidthNdc * d) / e[0];
     const amp = ANGER_PLATE_TIMING.shakeFactor * kbWidthUnits;
     mesh.translateX(phase.shakeX * amp);
     mesh.translateY(phase.shakeY * amp);
@@ -1115,7 +1401,8 @@ function placeMount(
 
 /**
  * Called once per frame from the grumpy block in `catEngine3d`. When the cat is calm this is a few
- * comparisons and no allocation; the first outburst bakes the texture, and every later one reuses it.
+ * comparisons and no allocation; the first outburst bakes the texture, and every later one reuses it
+ * unless the placement outgrew the canvas it was baked at.
  */
 export function stepAngerPlate(
   THREE_: ThreeNamespace,
@@ -1136,6 +1423,8 @@ export function stepAngerPlate(
       mesh: null,
       texture: null,
       layout: null,
+      canvasW: 0,
+      viewport: { width: 0, height: 0 },
       scratch: createPlateScratch(THREE_),
       quaternion: new THREE_.Quaternion(),
       scaleOut: new THREE_.Vector3(),
@@ -1151,7 +1440,13 @@ export function stepAngerPlate(
     return;
   }
 
-  if (!mount.mesh || mount.text !== text) {
+  // Project once: the bake size, the min-size floor and the shake amplitude all come off it.
+  readViewportCss(mount.viewport);
+  const board = boardNdcRect(camera, boardGroup, mount.scratch);
+  const base = plateNdcRect(board, camera.aspect);
+  const keyboardWidthNdc = Math.max(1e-6, board.right - board.left);
+
+  if (!mount.mesh || mount.text !== text || plateBakeStale(mount, base, keyboardWidthNdc)) {
     if (mount.mesh) {
       scene.remove(mount.mesh);
       mount.mesh.geometry.dispose();
@@ -1160,10 +1455,10 @@ export function stepAngerPlate(
       mount.mesh = null;
       mount.texture = null;
     }
-    bakeMount(THREE_, scene, mount, text);
+    bakeMount(THREE_, scene, mount, text, base, keyboardWidthNdc);
     if (!mount.mesh) return;
   }
 
   mount.lastStepMs = nowMs();
-  placeMount(camera, boardGroup, mount, advance.phase);
+  placeMount(camera, mount, advance.phase, base, keyboardWidthNdc);
 }

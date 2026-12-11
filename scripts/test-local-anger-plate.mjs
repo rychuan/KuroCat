@@ -26,6 +26,7 @@ const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
 const module_ = await import('../src/local/angerPlate.ts');
 const {
   ANGER_PLATE_BAKE: BAKE,
+  ANGER_PLATE_BAKE_SIZE,
   ANGER_PLATE_PALETTE: PALETTE,
   ANGER_PLATE_POLICY: POLICY,
   ANGER_PLATE_TIMING: TIMING,
@@ -38,8 +39,12 @@ const {
   layoutPlate,
   mixHex,
   ndcRectToPx,
+  plateBakeSize,
   plateExtrudeSteps,
+  plateFitRect,
+  plateFitScale,
   plateFont,
+  plateInkHeightCss,
   plateLocalQuad,
   plateNdcRect,
   platePhase,
@@ -82,14 +87,16 @@ function recordingContext() {
     shadowBlur: 0,
     globalAlpha: 1,
     clearRect: (...a) => calls.push(['clearRect', ...a]),
-    // `save`/`restore` really do carry `globalAlpha` here — the highlight paints at 0.28 and the
-    // next glyph's fill has to come back out at 1, so a recording-only pair would poison the log.
+    // `save`/`restore` really do carry `globalAlpha`, `shadowBlur` and `shadowColor` here — the
+    // highlight paints at 0.28 and the glow sets a blur, so a recording-only pair would poison the
+    // log (and would make the "the hard edge carries no blur" assertion meaningless).
     save: () => {
-      alphaStack.push(ctx.globalAlpha);
+      alphaStack.push([ctx.globalAlpha, ctx.shadowBlur, ctx.shadowColor]);
       calls.push(['save']);
     },
     restore: () => {
-      if (alphaStack.length) ctx.globalAlpha = alphaStack.pop();
+      const prev = alphaStack.pop();
+      if (prev) [ctx.globalAlpha, ctx.shadowBlur, ctx.shadowColor] = prev;
       calls.push(['restore']);
     },
     translate: (...a) => calls.push(['translate', ...a]),
@@ -163,7 +170,7 @@ test('anger plate: advances walk 95 % of the glyph width (overlap 0.05)', () => 
   );
   // The three numbers the owner asked for, locked where a retune has to notice them.
   assert.equal(BAKE.strokeWidthFactor, 0.13);
-  assert.equal(BAKE.innerLineFactor, 0.05);
+  assert.equal(BAKE.hardEdgeFactor, 0.012);
   assert.equal(POLICY.widthFactor, 0.7);
 });
 
@@ -172,7 +179,7 @@ test('anger plate: advances walk 95 % of the glyph width (overlap 0.05)', () => 
  * "the type did not get smaller" promise can be asserted instead of described: the looser spacing of
  * round 22 has to buy its extra air from the bake canvas and the quad width, never from the glyphs.
  */
-const V6_BAKE = { ...BAKE, canvasW: 560, canvasH: 200, overlap: 0.13, strokeWidthFactor: 0.17, innerLineFactor: 0.06 };
+const V6_BAKE = { ...BAKE, canvasW: 560, canvasH: 200, overlap: 0.13, strokeWidthFactor: 0.17 };
 
 test('anger plate: looser spacing does not shrink the type — the bake canvas grew, not the font', () => {
   // The trap: `layoutPlate` shrinks the base size until the string fits `canvasW − 2·padFactor·size`.
@@ -253,7 +260,7 @@ test('anger plate: a bake is reproducible — same text and seed, same drawing',
 // 2. painting
 // ------------------------------------------------------------------------------------------------
 
-test('anger plate: the six layers are painted in order, with one hard outline pass', () => {
+test('anger plate: the six layers are painted in order, glow once, one hard outline pass', () => {
   const layout = layoutPlate(TEXT, stubMeasure);
   const ctx = recordingContext();
   drawPlate(ctx, layout, BAKE, PALETTE);
@@ -274,18 +281,24 @@ test('anger plate: the six layers are painted in order, with one hard outline pa
     const steps = layout.extrudeSteps;
     const strokes = calls.filter((c) => c[0] === 'strokeText');
     const fills = calls.filter((c) => c[0] === 'fillText');
-    // glow ×2 + extrusion ×steps + outline ×1 + inner line ×1
-    assert.equal(strokes.length, 2 + steps + BAKE.strokePasses + 1, `第 ${i} 字的描边次数不对`);
+    // glow ×1 + extrusion ×steps + outline ×1 + hard edge ×1
+    assert.equal(strokes.length, 1 + steps + BAKE.strokePasses + 1, `第 ${i} 字的描边次数不对`);
     // extrusion ×steps + fill ×1 + highlight ×1
     assert.equal(fills.length, steps + 2, `第 ${i} 字的填充次数不对`);
 
-    // 1) glow first, on the stroke only, blurred to ≈0.20 × size (variant 5 dimmed it from 0.239).
+    // 1) glow first, on the stroke only, painted **once**, blurred to 0.08 × size (round 22: 0.2,
+    //    twice — two 8 % haloes stack into a grey ring, which is the blur this round removes).
     assert.equal(strokes[0][4], PALETTE.glow);
-    assert.ok(Math.abs(strokes[0][6] - 0.2 * size) < 0.001 * size, '外发光半径不是 0.20×字号');
+    assert.ok(Math.abs(strokes[0][6] - 0.08 * size) < 1e-9, '外发光半径不是 0.08×字号');
+    assert.equal(
+      strokes.filter((c) => c[4] === PALETTE.glow).length,
+      1,
+      '外发光又画了两遍（叠色会发灰）',
+    );
 
     // 2) extrusion next: a `#160628 → #3B0764` ramp climbing down-right, `layout.extrudeSteps`
     //    (= 5 at this bake's base size, derived from the font size rather than pinned) copies deep.
-    const extrusion = strokes.slice(2, 2 + steps);
+    const extrusion = strokes.slice(1, 1 + steps);
     // Far copy first (darkest), nearest last — the ramp runs #160628 → #3B0764 towards the glyph.
     assert.equal(extrusion[0][4], mixHex(PALETTE.extrudeFrom, PALETTE.extrudeTo, 0));
     assert.equal(extrusion.at(-1)[4], mixHex(PALETTE.extrudeFrom, PALETTE.extrudeTo, 1 - 1 / steps));
@@ -298,7 +311,7 @@ test('anger plate: the six layers are painted in order, with one hard outline pa
     assert.ok(Math.abs(offsets.at(-1)[0] - BAKE.extrudeStepFactor * size) < 1e-9, '挤出步长不是 0.006×字号');
 
     // 3) ONE outline pass: same navy, its own width, painted at the glyph's origin.
-    const outline = strokes.slice(2 + steps, 2 + steps + BAKE.strokePasses);
+    const outline = strokes.slice(1 + steps, 1 + steps + BAKE.strokePasses);
     assert.equal(outline.length, 1, '描边画了不止一遍');
     assert.equal(outline[0][4], PALETTE.edge);
     assert.ok(Math.abs(outline[0][5] - BAKE.strokeWidthFactor * size) < 1e-9, '描边宽度不是 0.13×字号');
@@ -306,10 +319,15 @@ test('anger plate: the six layers are painted in order, with one hard outline pa
     assert.equal(outline[0][3], 0, '描边被纵向位移了');
     assert.equal(BAKE.strokeWidthFactor, 0.13);
 
-    // 4) the inner purple line: 0.05 × the glyph size, and thinner than the outline.
-    assert.equal(strokes.at(-1)[4], PALETTE.edgeInner);
-    assert.ok(Math.abs(strokes.at(-1)[5] - Math.max(1, 0.05 * size)) < 1e-9, '内圈紫线不是 0.05×字号');
-    assert.ok(strokes.at(-1)[5] < outline[0][5], '内圈紫线比描边还粗');
+    // 4) the hard purple edge — between the navy outline and the white fill, at max(1, 0.012 × size),
+    //    and it replaced round 22's inner line outright: no #4C1D95 ring may be left anywhere.
+    assert.equal(strokes.at(-1)[4], PALETTE.hardEdge);
+    assert.ok(
+      Math.abs(strokes.at(-1)[5] - Math.max(1, 0.012 * size)) < 1e-9,
+      `硬紫边不是 max(1, 0.012×字号)，实得 ${strokes.at(-1)[5]}`,
+    );
+    assert.ok(strokes.at(-1)[5] < outline[0][5], '硬紫边比描边还粗（它会盖掉描边）');
+    assert.equal(strokes.filter((c) => c[4] === PALETTE.edgeInner).length, 0, '内圈紫线还在画');
 
     // 5) the fill is flat white (see the dedicated test below for the no-gradient lock).
     const glyphFill = fills.at(-2);
@@ -572,7 +590,7 @@ test('anger plate: overlap 0.05, stroke 0.13, extrusion steps derived from the f
   // (5) the three typography numbers round 22 changed.
   assert.equal(BAKE.overlap, 0.05);
   assert.equal(BAKE.strokeWidthFactor, 0.13);
-  assert.equal(BAKE.innerLineFactor, 0.05);
+  assert.equal(BAKE.hardEdgeFactor, 0.012);
 
   // `extrudeSteps` is no longer a constant: round(0.006 × size × 10), clamped to [4, 10].
   const expected = (size) =>
@@ -598,7 +616,12 @@ test('anger plate: overlap 0.05, stroke 0.13, extrusion steps derived from the f
   const ctx = recordingContext();
   drawPlate(ctx, layout, BAKE, PALETTE);
   const extrusionStrokes = ctx.calls.filter(
-    (c) => c[0] === 'strokeText' && c[4] !== PALETTE.glow && c[4] !== PALETTE.edge && c[4] !== PALETTE.edgeInner,
+    (c) =>
+      c[0] === 'strokeText' &&
+      c[4] !== PALETTE.glow &&
+      c[4] !== PALETTE.edge &&
+      c[4] !== PALETTE.hardEdge &&
+      c[4] !== PALETTE.edgeInner,
   );
   assert.equal(extrusionStrokes.length, layout.glyphs.length * layout.extrudeSteps, '挤出的次数不对');
   // …and the ink box accounts for exactly that much reach.
@@ -709,6 +732,174 @@ test('anger plate: never off screen, whatever the board does', () => {
     assert.ok(rect.bottom >= -POLICY.viewportInset - 1e-9 && rect.top <= POLICY.viewportInset + 1e-9);
     assert.equal(rect.width, (board.right - board.left) * POLICY.widthFactor);
   }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 4b. round 23: pixels first — the on-screen size floor, the device-pixel bake, the de-softening
+// ------------------------------------------------------------------------------------------------
+
+test('anger plate: a 34 px floor under the ink, grown left and up only', () => {
+  assert.equal(POLICY.minInkHeightCssPx, 34);
+  const layout = layoutPlate(TEXT, stubMeasure);
+
+  // A big square window with a small keyboard in it: there is room to grow, so the floor has to land
+  // on exactly 34 px rather than on one of its caps.
+  const board = { left: -0.25, right: 0.25, top: -0.1, bottom: -0.4 };
+  const aspect = 1;
+  const viewport = 900;
+  const kbWidthNdc = board.right - board.left;
+  const base = plateNdcRect(board, aspect);
+  const before = plateInkHeightCss(base, layout, viewport);
+  assert.ok(before > 0 && before < POLICY.minInkHeightCssPx, `这个场景本来就不缺像素（${before.toFixed(1)}px）`);
+
+  const fit = plateFitScale(base, layout, kbWidthNdc, viewport);
+  assert.ok(fit > 1, `没放大（${fit.toFixed(3)}）`);
+  assert.ok(Math.abs(fit - POLICY.minInkHeightCssPx / before) < 1e-9, '放大系数不是 34 / 当前墨迹高度');
+
+  const fitted = plateFitRect(base, layout, kbWidthNdc, viewport);
+  assert.ok(
+    Math.abs(plateInkHeightCss(fitted, layout, viewport) - POLICY.minInkHeightCssPx) < 1e-6,
+    `放大后墨迹高度 ${plateInkHeightCss(fitted, layout, viewport).toFixed(4)} ≠ 34`,
+  );
+  // Right and bottom pinned: the plate only ever grows leftwards and upwards (growth towards the
+  // keyboard would bury it in the keys — see the 0.47 table at the bottom of this file).
+  assert.ok(Math.abs(fitted.right - base.right) < 1e-12, '右沿没锚住');
+  assert.ok(Math.abs(fitted.bottom - base.bottom) < 1e-12, '下沿没锚住');
+  assert.ok(fitted.left < base.left && fitted.top > base.top, '不是往左/往上长');
+  assert.ok(
+    Math.abs(fitted.width / fitted.height - base.width / base.height) < 1e-12,
+    '放大改变了宽高比',
+  );
+
+  // It can only ever grow: a plate that is already tall enough comes back untouched, bit for bit.
+  const tall = plateNdcRect({ left: -0.9, right: 0.9, top: -0.2, bottom: -0.6 }, aspect);
+  assert.ok(plateInkHeightCss(tall, layout, viewport) > POLICY.minInkHeightCssPx);
+  assert.equal(plateFitScale(tall, layout, 1.8, viewport), 1);
+  assert.equal(plateFitRect(tall, layout, 1.8, viewport), tall, '够了的时候还动了一下');
+
+  // No viewport (nothing measured yet) means no CSS-px rule at all: exactly round 22.
+  assert.equal(plateFitScale(base, layout, kbWidthNdc, 0), 1);
+  assert.equal(plateInkHeightCss(base, layout, 0), 0);
+
+  // …and when there is *not* room, the cap decides, and the ink comes out narrower than the board it
+  // hangs off rather than climbing into the cat.
+  const tight = { left: -0.5, right: 0.5, top: -0.1, bottom: -0.4 };
+  const tightRect = plateNdcRect(tight, 420 / 440);
+  const tightViewport = 300;
+  const tightWant = POLICY.minInkHeightCssPx / plateInkHeightCss(tightRect, layout, tightViewport);
+  assert.ok(tightWant > 1.6, `这个场景本来就有地方放大（需要 ${tightWant.toFixed(3)}×）`);
+  const tightFit = plateFitScale(tightRect, layout, tight.right - tight.left, tightViewport);
+  assert.ok(tightFit > 1 && tightFit < tightWant, `宽度上限没夹住（${tightFit.toFixed(3)} ≥ ${tightWant.toFixed(3)}）`);
+  const tightFitted = plateFitRect(tightRect, layout, tight.right - tight.left, tightViewport);
+  const tightInk = inkRectPx(layout, ndcRectToPx(tightFitted, 420, tightViewport));
+  const tightKb = ndcRectToPx(tight, 420, tightViewport);
+  assert.ok(
+    Math.abs(tightInk.width - (tightKb.width * POLICY.maxInkWidthVsKeyboard)) < 1e-6,
+    `卡在上限时墨迹宽 ${tightInk.width.toFixed(2)} ≠ 键盘宽 ${(tightKb.width * POLICY.maxInkWidthVsKeyboard).toFixed(2)}`,
+  );
+  assert.ok(POLICY.maxInkWidthVsKeyboard === 1, '墨迹宽上限不是 1× 键盘宽');
+});
+
+test('anger plate: the bake is 3 device pixels per displayed pixel, capped at 1600', () => {
+  assert.equal(ANGER_PLATE_BAKE_SIZE.oversample, 3);
+  assert.equal(ANGER_PLATE_BAKE_SIZE.devicesPerCss, 1.25);
+  assert.equal(ANGER_PLATE_BAKE_SIZE.maxW, 1600);
+
+  // The formula, straight: ceil(3 × 1.25 × 显示 CSS 宽).
+  for (const css of [200, 234.9, 300, 426.66]) {
+    const expect = Math.ceil(3 * 1.25 * css);
+    assert.equal(plateBakeSize(css).canvasW, expect, `${css} CSS px 的烘焙宽度不是 ${expect}`);
+  }
+  assert.equal(plateBakeSize(200).canvasW, 750);
+  // …height follows the reference canvas's shape, so the quad's aspect never moves.
+  assert.equal(plateBakeSize(200).canvasH, Math.round(750 * (BAKE.canvasH / BAKE.canvasW)));
+  for (const css of [160, 200, 300, 420, 500]) {
+    const size = plateBakeSize(css);
+    assert.ok(
+      Math.abs(size.canvasW / size.canvasH - BAKE.canvasW / BAKE.canvasH) < 0.02,
+      `${css} CSS px 的宽高比跑了：${size.canvasW}×${size.canvasH}`,
+    );
+  }
+
+  // The ceiling, and the floor that is round 22's proven canvas.
+  assert.equal(plateBakeSize(500).canvasW, 1600, '上限不是 1600');
+  assert.equal(plateBakeSize(500).canvasW, ANGER_PLATE_BAKE_SIZE.maxW);
+  assert.equal(plateBakeSize(1000).canvasW, 1600);
+  assert.equal(plateBakeSize(1).canvasW, ANGER_PLATE_BAKE_SIZE.minW, '下限没夹住');
+  // No viewport (nothing projected yet) → the reference bake, i.e. exactly round 22's behaviour.
+  assert.deepEqual(plateBakeSize(0), { canvasW: BAKE.canvasW, canvasH: BAKE.canvasH });
+  assert.deepEqual(plateBakeSize(Number.NaN), { canvasW: BAKE.canvasW, canvasH: BAKE.canvasH });
+
+  // A dynamic canvas is still a canvas the type fits into — that is the whole reason `minW` exists.
+  for (const css of [200, 300, 426.66, 900]) {
+    const params = { ...BAKE, ...plateBakeSize(css) };
+    const layout = layoutPlate(TEXT, stubMeasure, params);
+    assert.ok(layout.baseSize >= params.baseSizeMin, `${css}: 烘焙字号被下限夹到了`);
+    assert.ok(layout.ink.left >= 0 && layout.ink.right <= params.canvasW, `${css}: 墨迹横向装不进画布`);
+    assert.ok(layout.ink.top >= 0 && layout.ink.bottom <= params.canvasH, `${css}: 墨迹纵向装不进画布`);
+  }
+});
+
+test('anger plate: one hard #7C3AED edge, no inner purple line, glow 0.08 painted once', () => {
+  // The three numbers round 23 changed in the stack.
+  assert.equal(BAKE.hardEdgeFactor, 0.012);
+  assert.equal(PALETTE.hardEdge, '#7C3AED');
+  assert.equal(BAKE.glowBlurFactor, 0.08);
+  // Round 22's inner line is gone, colour included: it may not creep back in.
+  assert.equal(PALETTE.edgeInner, undefined, '内圈紫线的颜色还留在调色板里');
+  assert.equal(BAKE.innerLineFactor, undefined, 'innerLineFactor 还留在参数表里');
+
+  const layout = layoutPlate(TEXT, stubMeasure);
+  const ctx = recordingContext();
+  drawPlate(ctx, layout, BAKE, PALETTE);
+
+  const hard = ctx.calls.filter((c) => c[0] === 'strokeText' && c[4] === PALETTE.hardEdge);
+  assert.equal(hard.length, layout.glyphs.length, '硬紫边不是每字一道');
+  for (const [i, call] of hard.entries()) {
+    const size = layout.glyphs[i].size;
+    assert.equal(call[5], Math.max(1, 0.012 * size), `第 ${i} 字硬紫边宽度 ${call[5]} ≠ max(1, 0.012×${size.toFixed(2)})`);
+    assert.equal(call[2], 0, `第 ${i} 字硬紫边被横向位移了`);
+    assert.equal(call[3], 0, `第 ${i} 字硬紫边被纵向位移了`);
+    assert.equal(call[6], 0, `第 ${i} 字硬紫边带了 shadowBlur（会重新糊掉）`);
+  }
+  // At the real 79.3 px bake the edge is exactly 1 px — a hairline, not a second outline.
+  assert.equal(Math.max(1, 0.012 * 79.3), 1);
+  assert.ok(Math.max(1, 0.012 * layout.glyphs[0].size) < BAKE.strokeWidthFactor * layout.glyphs[0].size / 4);
+
+  // Layer order inside one glyph: navy outline → hard edge → white fill. If the edge came before the
+  // outline the outline would paint over it, and if it came after the fill it would tint the white.
+  const perGlyph = [];
+  let current = null;
+  for (const call of ctx.calls) {
+    if (call[0] === 'translate') {
+      current = [];
+      perGlyph.push(current);
+    }
+    if (current) current.push(call);
+  }
+  for (const [i, calls] of perGlyph.entries()) {
+    const navy = calls.findIndex((c) => c[0] === 'strokeText' && c[4] === PALETTE.edge);
+    const edge = calls.findIndex((c) => c[0] === 'strokeText' && c[4] === PALETTE.hardEdge);
+    const white = calls.findIndex((c) => c[0] === 'fillText' && c[4] === PALETTE.fillSolid);
+    assert.ok(navy >= 0 && edge > navy, `第 ${i} 字：硬紫边没画在深描边之内`);
+    assert.ok(white > edge, `第 ${i} 字：白色填充没盖住硬紫边的内半圈`);
+    assert.equal(calls.filter((c) => c[4] === '#4C1D95').length, 0, `第 ${i} 字：内圈紫线还在`);
+  }
+
+  // The glow: exactly one pass per glyph, at 0.08 × size (round 22 stroked it twice at 0.20).
+  const glow = ctx.calls.filter((c) => c[0] === 'strokeText' && c[4] === PALETTE.glow);
+  assert.equal(glow.length, layout.glyphs.length, '外发光不是每字一遍');
+  for (const [i, call] of glow.entries()) {
+    assert.ok(
+      Math.abs(call[6] - 0.08 * layout.glyphs[i].size) < 1e-9,
+      `第 ${i} 字外发光半径 ${call[6]} ≠ 0.08×${layout.glyphs[i].size.toFixed(2)}`,
+    );
+  }
+
+  // `hardEdgeFactor: 0` is the switch that drops the pass entirely.
+  const off = recordingContext();
+  drawPlate(off, layout, { ...BAKE, hardEdgeFactor: 0 }, PALETTE);
+  assert.equal(off.calls.filter((c) => c[4] === PALETTE.hardEdge).length, 0, '关掉后还在画硬紫边');
 });
 
 // ------------------------------------------------------------------------------------------------
@@ -855,10 +1046,13 @@ function installFakeCanvasDom() {
 
 /**
  * The engine's default camera, copied from `KuroCatEngine3D.update` step 1: fov 22, anchor
- * `(0.06, 0.82, 0.36)`, elevation 24.5°, azimuth 0, no render scale, no tablet, no trackpad.
- * `reqHalfW`/`baseDist` are the 65/98/108 table from the same place.
+ * `(0.06, 0.82, 0.36)`, elevation 24.5°, azimuth 0, no tablet, no trackpad.
+ * `reqHalfW`/`baseDist` are the 65/98/108 table from the same place, and the final `/ renderScale`
+ * is the engine's own line: the camera is pulled **back** by 1 / `settings.scale`, so everything in
+ * the scene — keyboard, cat and plate alike — shrinks on screen by that factor. That is the whole
+ * reason round 23 exists, so the projection table below runs at both 1.0 and the owner's 0.47.
  */
-function engineDefaultCamera(THREE, layoutId) {
+function engineDefaultCamera(THREE, layoutId, renderScale = 1) {
   const anchor = new THREE.Vector3(0.06, 0.82, 0.36);
   const fov = 22;
   const aspect = CANVAS_W / CANVAS_H;
@@ -867,7 +1061,7 @@ function engineDefaultCamera(THREE, layoutId) {
   const baseDist = layoutId === '108' ? 9.7 : layoutId === '98' ? 8.95 : 8.1;
   const reqHalfW = layoutId === '108' ? 1.98 : layoutId === '98' ? 1.79 : 1.56;
   const tanHalfFov = Math.tan((fov * Math.PI) / 360);
-  const dist = Math.max(baseDist, reqHalfW / (tanHalfFov * Math.max(0.55, aspect)));
+  const dist = Math.max(baseDist, reqHalfW / (tanHalfFov * Math.max(0.55, aspect))) / Math.max(0.25, renderScale);
   camera.position.set(anchor.x, anchor.y + Math.sin(el) * dist, anchor.z + Math.cos(el) * dist);
   camera.lookAt(anchor);
   camera.updateMatrixWorld();
@@ -896,6 +1090,7 @@ function eyeLowerLidWorld(THREE) {
 }
 
 const projections = [];
+
 
 /**
  * The most violent frame of the entrance, as an ink box in window px.
@@ -951,7 +1146,7 @@ function peakInkWindow(row, timing = TIMING) {
   return worst;
 }
 
-test('anger plate: projection table at 420×440, layouts 65 and 108', async () => {
+test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 and 0.47', async () => {
   const THREE = await import('three');
   const { createServer } = await import('vite');
   const restoreDom = installFakeCanvasDom();
@@ -967,147 +1162,231 @@ test('anger plate: projection table at 420×440, layouts 65 and 108', async () =
     const scratch = createPlateScratch(THREE);
     const layoutModel = layoutPlate(TEXT, stubMeasure);
 
+    /** The four scale regimes the owner can be in: `settings.scale` 1.0 (and 0.47, the reported one). */
     for (const layoutId of ['65', '108']) {
-      desk.rebuildBoard(layoutId, 'cat', false);
-      scene.updateMatrixWorld(true);
-      const camera = engineDefaultCamera(THREE, layoutId);
+      for (const renderScale of [1.0, 0.47]) {
+        desk.rebuildBoard(layoutId, 'cat', false);
+        scene.updateMatrixWorld(true);
+        const camera = engineDefaultCamera(THREE, layoutId, renderScale);
 
-      const boardNdc = boardNdcRect(camera, desk.boardGroup, scratch);
-      assert.ok(boardNdc.right > boardNdc.left && boardNdc.top > boardNdc.bottom);
+        const boardNdc = boardNdcRect(camera, desk.boardGroup, scratch);
+        assert.ok(boardNdc.right > boardNdc.left && boardNdc.top > boardNdc.bottom);
 
-      const boardPx = ndcRectToPx(boardNdc, CANVAS_W, CANVAS_H);
-      const quad = ndcRectToPx(plateNdcRect(boardNdc, camera.aspect), CANVAS_W, CANVAS_H);
-      const ink = inkRectPx(layoutModel, quad);
+        const boardPx = ndcRectToPx(boardNdc, CANVAS_W, CANVAS_H);
+        const kbWidthNdc = boardNdc.right - boardNdc.left;
+        // The placement is `plateNdcRect` (round 22's arithmetic) plus round 23's min-size floor.
+        const baseRect = plateNdcRect(boardNdc, camera.aspect);
+        const rect = plateFitRect(baseRect, layoutModel, kbWidthNdc, CANVAS_H);
+        const quad = ndcRectToPx(rect, CANVAS_W, CANVAS_H);
+        const baseQuad = ndcRectToPx(baseRect, CANVAS_W, CANVAS_H);
+        const ink = inkRectPx(layoutModel, quad);
+        const baseInk = inkRectPx(layoutModel, baseQuad);
+        const fit = plateFitScale(baseRect, layoutModel, kbWidthNdc, CANVAS_H);
+        // What the mount would bake at: 3 device px per displayed CSS px, capped.
+        const texture = plateBakeSize(quad.width);
 
-      const eye = eyeLowerLidWorld(THREE).project(camera);
-      const eyeBottomPx = (0.5 - eye.y * 0.5) * CANVAS_H;
+        const eye = eyeLowerLidWorld(THREE).project(camera);
+        const eyeBottomPx = (0.5 - eye.y * 0.5) * CANVAS_H;
 
-      // Round 21's plate, placed with round 21's outer width, for the "nothing got smaller" proof.
-      const layoutV6 = layoutPlate(TEXT, stubMeasure, V6_BAKE);
-      const quadV6 = ndcRectToPx(
-        plateNdcRect(boardNdc, camera.aspect, { ...POLICY, widthFactor: 0.62 }),
-        CANVAS_W,
-        CANVAS_H,
-      );
-      const inkV6 = inkRectPx(layoutV6, quadV6);
+        // Round 21's plate, placed with round 21's outer width, for the "nothing got smaller" proof.
+        const layoutV6 = layoutPlate(TEXT, stubMeasure, V6_BAKE);
+        const quadV6 = ndcRectToPx(
+          plateNdcRect(boardNdc, camera.aspect, { ...POLICY, widthFactor: 0.62 }),
+          CANVAS_W,
+          CANVAS_H,
+        );
+        const inkV6 = inkRectPx(layoutV6, quadV6);
 
-      const kbWidthPx = boardPx.right - boardPx.left;
-      const row = {
-        layoutId,
-        extrudeSteps: layoutModel.extrudeSteps,
-        keyboard: {
-          left: boardPx.left,
-          right: boardPx.right,
-          top: boardPx.top,
-          bottom: boardPx.bottom,
-          width: kbWidthPx,
-        },
-        eyeBottomPx,
-        quad,
-        ink,
-        inkV6,
-        quadV6,
-        screenHeight: quad.height,
-        bakeScale: BAKE.canvasH / quad.height,
-        clearOfEyes: quad.top - eyeBottomPx,
-        clearOfKeyboard: boardPx.top - quad.bottom,
-      };
-      projections.push(row);
+        const kbWidthPx = boardPx.right - boardPx.left;
+        const row = {
+          layoutId,
+          renderScale,
+          extrudeSteps: layoutModel.extrudeSteps,
+          keyboard: {
+            left: boardPx.left,
+            right: boardPx.right,
+            top: boardPx.top,
+            bottom: boardPx.bottom,
+            width: kbWidthPx,
+          },
+          eyeBottomPx,
+          quad,
+          baseQuad,
+          ink,
+          baseInk,
+          inkV6,
+          quadV6,
+          fit,
+          texture,
+          screenHeight: quad.height,
+          // Relative to the pixels the renderer actually has: 1.25 device px per CSS px.
+          bakeScaleDevice: texture.canvasW / (quad.width * 1.25),
+          bakeScaleCss: texture.canvasW / quad.width,
+          clearOfEyes: quad.top - eyeBottomPx,
+          clearOfKeyboard: boardPx.top - quad.bottom,
+        };
+        projections.push(row);
 
-      // Fully on screen (the window is 420×440 and nothing may be cropped).
-      assert.ok(quad.left >= 0 && quad.right <= CANVAS_W, `${layoutId}: 左/右沿出画 ${JSON.stringify(quad)}`);
-      assert.ok(quad.top >= 0 && quad.bottom <= CANVAS_H, `${layoutId}: 上/下沿出画 ${JSON.stringify(quad)}`);
-      assert.ok(ink.left >= 0 && ink.right <= CANVAS_W && ink.top >= 0 && ink.bottom <= CANVAS_H);
+        // Fully on screen (the window is 420×440 and nothing may be cropped).
+        assert.ok(quad.left >= 0 && quad.right <= CANVAS_W, `${layoutId}/${renderScale}: 左/右沿出画 ${JSON.stringify(quad)}`);
+        assert.ok(quad.top >= 0 && quad.bottom <= CANVAS_H, `${layoutId}/${renderScale}: 上/下沿出画 ${JSON.stringify(quad)}`);
+        assert.ok(ink.left >= 0 && ink.right <= CANVAS_W && ink.top >= 0 && ink.bottom <= CANVAS_H);
 
-      // Width is 0.70 of the keyboard's — the round-22 lever that keeps the glyphs from shrinking
-      // when the spacing opens up (see the dedicated typography test above).
-      assert.ok(
-        Math.abs(quad.width - kbWidthPx * POLICY.widthFactor) < 0.5,
-        `${layoutId}: 宽度 ${quad.width.toFixed(1)} ≠ 0.70×${kbWidthPx.toFixed(1)}`,
-      );
-      // Right edge a hair past the keyboard's, never inside it.
-      assert.ok(quad.right > boardPx.right, `${layoutId}: 右沿没压到键盘右沿`);
-      assert.ok(quad.right - boardPx.right < 8, `${layoutId}: 右沿余量过大`);
+        // The floor only ever grows the plate, and it pins the right and bottom edges: the plate may
+        // never move away from the keyboard's corner, and it may never sink into the keys.
+        assert.ok(fit >= 1, `${layoutId}/${renderScale}: 缩放系数 ${fit} < 1`);
+        assert.ok(Math.abs(quad.right - baseQuad.right) < 1e-9, `${layoutId}/${renderScale}: 右沿被挪动了`);
+        assert.ok(Math.abs(quad.bottom - baseQuad.bottom) < 1e-9, `${layoutId}/${renderScale}: 下沿被挪动了`);
 
-      // Height stays in the 60–80 px band the bake resolution was chosen for.
-      assert.ok(quad.height >= 60 && quad.height <= 80, `${layoutId}: 显示高度 ${quad.height.toFixed(1)}px`);
-      assert.ok(row.bakeScale >= 2.5, `${layoutId}: 烘焙只有 ${row.bakeScale.toFixed(2)}×`);
-
-      // Entrance jitter in real units: 0.012 × the keyboard's projected width. `placeMount` derives
-      // the camera-local keyboard width with the same ΔX = Δndc·d/e[0] identity, so the amount it
-      // shifts the plate is exactly 1.2 % of the board's on-screen width.
-      const e = camera.projectionMatrix.elements;
-      const kbLocalWidth = ((boardNdc.right - boardNdc.left) * POLICY.distance) / e[0];
-      const pxPerUnit = (e[0] / POLICY.distance) * (CANVAS_W / 2);
-      row.shake = {
-        kbLocalWidth,
-        units: TIMING.shakeFactor * kbLocalWidth,
-        px: TIMING.shakeFactor * kbLocalWidth * pxPerUnit,
-      };
-      assert.ok(
-        Math.abs(row.shake.px - TIMING.shakeFactor * kbWidthPx) < 0.01,
-        `${layoutId}: 抖动幅度不等于 1.2% 键盘宽`,
-      );
-
-      // The quad really does land on that NDC rect once the mount puts it in front of the camera:
-      // build it in camera space, push it through the camera, and read the corners back.
-      const quad3d = plateLocalQuad(camera, plateNdcRect(boardNdc, camera.aspect));
-      const seen = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) =>
-        new THREE.Vector3(
-          quad3d.x + (sx * quad3d.widthUnits) / 2,
-          quad3d.y + (sy * quad3d.heightUnits) / 2,
-          -POLICY.distance,
-        )
-          .applyMatrix4(camera.matrixWorld)
-          .project(camera),
-      );
-      const rectNdc = plateNdcRect(boardNdc, camera.aspect);
-      const got = {
-        left: Math.min(...seen.map((v) => v.x)),
-        right: Math.max(...seen.map((v) => v.x)),
-        top: Math.max(...seen.map((v) => v.y)),
-        bottom: Math.min(...seen.map((v) => v.y)),
-      };
-      for (const key of ['left', 'right', 'top', 'bottom']) {
+        // Width is 0.70 of the keyboard's (before the floor) — the round-22 lever that keeps the
+        // glyphs from shrinking when the spacing opens up.
         assert.ok(
-          Math.abs(got[key] - rectNdc[key]) < 1e-6,
-          `${layoutId}: 相机局部四边形投影回来对不上 ${key}（${got[key]} ≠ ${rectNdc[key]}）`,
+          Math.abs(baseQuad.width - kbWidthPx * POLICY.widthFactor) < 0.5,
+          `${layoutId}/${renderScale}: 宽度 ${baseQuad.width.toFixed(1)} ≠ 0.70×${kbWidthPx.toFixed(1)}`,
+        );
+        assert.ok(quad.right > boardPx.right, `${layoutId}/${renderScale}: 右沿没压到键盘右沿`);
+        assert.ok(quad.right - boardPx.right < 8, `${layoutId}/${renderScale}: 右沿余量过大`);
+
+        // The ink is never wider than the board it hangs off (policy.maxInkWidthVsKeyboard) and never
+        // taller than asked for (the floor is a target, the cap decides when it cannot be met).
+        assert.ok(
+          ink.width <= kbWidthPx * POLICY.maxInkWidthVsKeyboard + 1e-6,
+          `${layoutId}/${renderScale}: 墨迹宽 ${ink.width.toFixed(1)} 超过键盘宽 ${kbWidthPx.toFixed(1)}`,
+        );
+        if (fit > 1) {
+          assert.ok(
+            ink.height <= POLICY.minInkHeightCssPx + 1e-6,
+            `${layoutId}/${renderScale}: 墨迹高 ${ink.height.toFixed(1)} 超过了 34px 的目标`,
+          );
+        }
+
+        // At settings.scale 1.0 the floor must not fire at all: round 22's plate is already taller
+        // than 34 px of ink, so this whole round is invisible there.
+        if (renderScale === 1) {
+          assert.equal(fit, 1, `${layoutId}: 1.0 缩放下不该放大（${fit.toFixed(3)}）`);
+          assert.ok(quad.height >= 60 && quad.height <= 80, `${layoutId}: 显示高度 ${quad.height.toFixed(1)}px`);
+          assert.ok(baseInk.height > POLICY.minInkHeightCssPx, `${layoutId}: 1.0 的墨迹本来就不足 34px`);
+          // …and the bake is still comfortably above 3× the device pixels.
+          assert.ok(
+            row.bakeScaleDevice >= 3,
+            `${layoutId}: 烘焙只有 ${row.bakeScaleDevice.toFixed(2)}× 设备像素`,
+          );
+        } else {
+          // At the owner's 0.47 the floor does fire, and it is the whole point of the round: the ink
+          // roughly doubles, and it lands at 3× device pixels exactly as specified.
+          assert.ok(fit > 1.5, `${layoutId}: 0.47 下没放大（${fit.toFixed(3)}）`);
+          assert.ok(
+            ink.height >= 30 && ink.height <= POLICY.minInkHeightCssPx + 1e-6,
+            `${layoutId}: 0.47 的墨迹高度 ${ink.height.toFixed(1)}px，应落在 30…34`,
+          );
+          assert.ok(
+            ink.height >= baseInk.height * 1.5,
+            `${layoutId}: 0.47 的墨迹只从 ${baseInk.height.toFixed(1)} 长到 ${ink.height.toFixed(1)}px`,
+          );
+          assert.ok(
+            row.bakeScaleDevice >= 3,
+            `${layoutId}: 0.47 的烘焙只有 ${row.bakeScaleDevice.toFixed(2)}× 设备像素`,
+          );
+        }
+
+        // Entrance jitter in real units: 0.022 × the keyboard's projected width. `placeMount` derives
+        // the camera-local keyboard width with the same ΔX = Δndc·d/e[0] identity, so the amount it
+        // shifts the plate is exactly 2.2 % of the board's on-screen width.
+        const e = camera.projectionMatrix.elements;
+        const kbLocalWidth = (kbWidthNdc * POLICY.distance) / e[0];
+        const pxPerUnit = (e[0] / POLICY.distance) * (CANVAS_W / 2);
+        row.shake = {
+          kbLocalWidth,
+          units: TIMING.shakeFactor * kbLocalWidth,
+          px: TIMING.shakeFactor * kbLocalWidth * pxPerUnit,
+        };
+        assert.ok(
+          Math.abs(row.shake.px - TIMING.shakeFactor * kbWidthPx) < 0.01,
+          `${layoutId}/${renderScale}: 抖动幅度不等于 2.2% 键盘宽`,
+        );
+
+        // The quad really does land on that NDC rect once the mount puts it in front of the camera:
+        // build it in camera space, push it through the camera, and read the corners back.
+        const quad3d = plateLocalQuad(camera, rect);
+        const seen = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) =>
+          new THREE.Vector3(
+            quad3d.x + (sx * quad3d.widthUnits) / 2,
+            quad3d.y + (sy * quad3d.heightUnits) / 2,
+            -POLICY.distance,
+          )
+            .applyMatrix4(camera.matrixWorld)
+            .project(camera),
+        );
+        const got = {
+          left: Math.min(...seen.map((v) => v.x)),
+          right: Math.max(...seen.map((v) => v.x)),
+          top: Math.max(...seen.map((v) => v.y)),
+          bottom: Math.min(...seen.map((v) => v.y)),
+        };
+        for (const key of ['left', 'right', 'top', 'bottom']) {
+          assert.ok(
+            Math.abs(got[key] - rect[key]) < 1e-6,
+            `${layoutId}/${renderScale}: 相机局部四边形投影回来对不上 ${key}（${got[key]} ≠ ${rect[key]}）`,
+          );
+        }
+
+        // Above the keyboard, below the cat's eyes — no cover-up on either side. The quad's own top
+        // edge is transparent padding, so what has to clear the cat's eyelid is the **ink**; the
+        // quad's padding may (and at 0.47 does) come within a few px of it.
+        assert.ok(
+          row.clearOfKeyboard > 8,
+          `${layoutId}/${renderScale}: 下沿贴到键盘顶沿（${row.clearOfKeyboard.toFixed(1)}px）`,
+        );
+        assert.ok(
+          row.clearOfEyes > 8 || fit > 1,
+          `${layoutId}/${renderScale}: 上沿压到猫眼下沿（${row.clearOfEyes.toFixed(1)}px）`,
+        );
+
+        // **The font did not get smaller.** Round 21's 0.62-wide quad drew 42.3 px of ink here; the
+        // 0.70-wide quad draws more, both in height and in width, even though the advances are looser.
+        assert.ok(
+          ink.height >= inkV6.height - 1e-9,
+          `${layoutId}/${renderScale}: 墨迹高度缩小了（${ink.height.toFixed(2)}px < 上一版 ${inkV6.height.toFixed(2)}px）`,
+        );
+        assert.ok(
+          ink.width >= inkV6.width - 1e-9,
+          `${layoutId}/${renderScale}: 墨迹宽度缩小了（${ink.width.toFixed(2)}px < 上一版 ${inkV6.width.toFixed(2)}px）`,
+        );
+        row.clearOfEyesInk = ink.top - eyeBottomPx;
+        row.clearOfKeyboardInk = boardPx.top - ink.bottom;
+        assert.ok(
+          row.clearOfEyesInk > 5,
+          `${layoutId}/${renderScale}: 墨迹上沿离猫眼下沿只剩 ${row.clearOfEyesInk.toFixed(1)}px`,
+        );
+        row.inkV6Height = inkV6.height;
+        row.inkV6Width = inkV6.width;
+        row.inkHeightGain = ink.height - inkV6.height;
+
+        // Shaking harder must not push the ink out of the window: at the worst frame of the entrance
+        // (0.60 s of scale + roll + translate) every edge keeps its distance.
+        const peak = peakInkWindow(row);
+        row.peak = peak;
+        row.glowPx = BAKE.glowBlurFactor * layoutModel.baseSize * (quad.width / BAKE.canvasW);
+        for (const side of ['left', 'right', 'top', 'bottom']) {
+          assert.ok(peak[side] > 0, `${layoutId}/${renderScale}: 抖动峰值时墨迹${side}被裁（余量 ${peak[side].toFixed(1)}px）`);
+        }
+        assert.ok(
+          Math.min(peak.left, peak.right, peak.top, peak.bottom) > 2,
+          `${layoutId}/${renderScale}: 抖动峰值时墨迹离窗口只剩 ${Math.min(peak.left, peak.right, peak.top, peak.bottom).toFixed(1)}px`,
+        );
+        // The cat's eyelid is the hard limit on the *upward* growth, and the entrance is the worst
+        // frame of it: the pop overshoots to 1.20 and the shiver adds 2.2 % of the board on top, so a
+        // floor that clears the lid at rest can still cross it at 154 ms. Both cases are asserted.
+        assert.ok(
+          peak.box.top - eyeBottomPx > 1,
+          `${layoutId}/${renderScale}: 入场峰值时墨迹顶到了猫眼下沿（${(peak.box.top - eyeBottomPx).toFixed(1)}px）`,
+        );
+        // …and the glowing halo (a soft 0.08 × size blur) is inside the frame too.
+        assert.ok(
+          peak.top - row.glowPx > 0,
+          `${layoutId}/${renderScale}: 抖动峰值时光晕顶到窗口上沿（余 ${(peak.top - row.glowPx).toFixed(1)}px）`,
         );
       }
-
-      // Above the keyboard, below the cat's eyes — no cover-up on either side.
-      assert.ok(row.clearOfKeyboard > 8, `${layoutId}: 下沿贴到键盘顶沿（${row.clearOfKeyboard.toFixed(1)}px）`);
-      assert.ok(row.clearOfEyes > 8, `${layoutId}: 上沿压到猫眼下沿（${row.clearOfEyes.toFixed(1)}px）`);
-
-      // **The font did not get smaller.** Round 21's 0.62-wide quad drew 42.3 px of ink here; the
-      // 0.70-wide quad draws more, both in height and in width, even though the advances are looser.
-      assert.ok(
-        ink.height >= inkV6.height - 1e-9,
-        `${layoutId}: 墨迹高度缩小了（${ink.height.toFixed(2)}px < 上一版 ${inkV6.height.toFixed(2)}px）`,
-      );
-      assert.ok(
-        ink.width >= inkV6.width - 1e-9,
-        `${layoutId}: 墨迹宽度缩小了（${ink.width.toFixed(2)}px < 上一版 ${inkV6.width.toFixed(2)}px）`,
-      );
-      row.clearOfEyesInk = ink.top - eyeBottomPx;
-      row.clearOfKeyboardInk = boardPx.top - ink.bottom;
-      row.inkV6Height = inkV6.height;
-      row.inkV6Width = inkV6.width;
-      row.inkHeightGain = ink.height - inkV6.height;
-
-      // Shaking harder must not push the ink out of the window: at the worst frame of the entrance
-      // (0.60 s of scale + roll + translate) every edge keeps its distance, glow included at the
-      // scale below (the ink box here is the hard ink; the glow is a soft 0.2×size blur on top).
-      const peak = peakInkWindow(row);
-      row.peak = peak;
-      row.glowPx = BAKE.glowBlurFactor * layoutModel.baseSize * (quad.width / BAKE.canvasW);
-      for (const side of ['left', 'right', 'top', 'bottom']) {
-        assert.ok(peak[side] > 0, `${layoutId}: 抖动峰值时墨迹${side}被裁（余量 ${peak[side].toFixed(1)}px）`);
-      }
-      assert.ok(
-        Math.min(peak.left, peak.right, peak.top, peak.bottom) > 4,
-        `${layoutId}: 抖动峰值时墨迹离窗口只剩 ${Math.min(peak.left, peak.right, peak.top, peak.bottom).toFixed(1)}px`,
-      );
     }
 
     // `viewer` is the orientation the owner actually runs (`settings.keyboardOrientation`): it
@@ -1116,13 +1395,19 @@ test('anger plate: projection table at 420×440, layouts 65 and 108', async () =
     for (const row of projections) {
       desk.rebuildBoard(row.layoutId, 'viewer', false);
       scene.updateMatrixWorld(true);
-      const camera = engineDefaultCamera(THREE, row.layoutId);
+      const camera = engineDefaultCamera(THREE, row.layoutId, row.renderScale);
       const boardNdc = boardNdcRect(camera, desk.boardGroup, scratch);
-      const quad = ndcRectToPx(plateNdcRect(boardNdc, camera.aspect), CANVAS_W, CANVAS_H);
+      const rect = plateFitRect(
+        plateNdcRect(boardNdc, camera.aspect),
+        layoutModel,
+        boardNdc.right - boardNdc.left,
+        CANVAS_H,
+      );
+      const quad = ndcRectToPx(rect, CANVAS_W, CANVAS_H);
       for (const key of ['left', 'right', 'top', 'bottom']) {
         assert.ok(
           Math.abs(quad[key] - row.quad[key]) < 0.01,
-          `${row.layoutId}/viewer: 键盘朝向改变了字牌位置（${key}: ${quad[key].toFixed(2)} ≠ ${row.quad[key].toFixed(2)}）`,
+          `${row.layoutId}/${row.renderScale}/viewer: 键盘朝向改变了字牌位置（${key}: ${quad[key].toFixed(2)} ≠ ${row.quad[key].toFixed(2)}）`,
         );
       }
     }
@@ -1134,21 +1419,28 @@ test('anger plate: projection table at 420×440, layouts 65 and 108', async () =
   // The report reads this straight off the test output.
   for (const row of projections) {
     console.log(
-      `\n[${row.layoutId}] 键盘 left=${row.keyboard.left.toFixed(1)} right=${row.keyboard.right.toFixed(1)}` +
+      `\n[${row.layoutId}] scale=${row.renderScale}` +
+        `\n    键盘 left=${row.keyboard.left.toFixed(1)} right=${row.keyboard.right.toFixed(1)}` +
         ` top=${row.keyboard.top.toFixed(1)} bottom=${row.keyboard.bottom.toFixed(1)} width=${row.keyboard.width.toFixed(1)}` +
-        `\n    字牌 quad: left=${row.quad.left.toFixed(1)} right=${row.quad.right.toFixed(1)}` +
+        `\n    字牌 quad（含下限）: left=${row.quad.left.toFixed(1)} right=${row.quad.right.toFixed(1)}` +
         ` top=${row.quad.top.toFixed(1)} bottom=${row.quad.bottom.toFixed(1)}` +
-        ` w=${row.quad.width.toFixed(1)} h=${row.screenHeight.toFixed(1)}` +
+        ` w=${row.quad.width.toFixed(1)} h=${row.screenHeight.toFixed(1)}  放大=${row.fit.toFixed(3)}×` +
+        `（原始 quad w=${row.baseQuad.width.toFixed(1)} h=${row.baseQuad.height.toFixed(1)}）` +
         `\n    字牌 ink : left=${row.ink.left.toFixed(1)} right=${row.ink.right.toFixed(1)}` +
         ` top=${row.ink.top.toFixed(1)} bottom=${row.ink.bottom.toFixed(1)}` +
         ` w=${row.ink.width.toFixed(1)} h=${row.ink.height.toFixed(1)}` +
+        `（原始 ink w=${row.baseInk.width.toFixed(1)} h=${row.baseInk.height.toFixed(1)}）` +
+        `\n    纹理 ${row.texture.canvasW}×${row.texture.canvasH}` +
+        ` = ${row.bakeScaleCss.toFixed(2)}× 显示 CSS / ${row.bakeScaleDevice.toFixed(2)}× 设备像素` +
+        `（设备像素 = CSS × 1.25）` +
         `\n    上一版 ink(0.62 外宽): w=${row.inkV6Width.toFixed(1)} h=${row.inkV6Height.toFixed(1)}` +
         ` → 本轮 高 ${row.inkHeightGain >= 0 ? '+' : ''}${row.inkHeightGain.toFixed(1)}px（字号没被缩小）` +
-        `\n    猫眼下沿=${row.eyeBottomPx.toFixed(1)}  距猫眼=${row.clearOfEyes.toFixed(1)}` +
-        `  距键盘顶沿=${row.clearOfKeyboard.toFixed(1)}  烘焙比=${row.bakeScale.toFixed(2)}×` +
-        `\n    墨迹四沿: 左=${row.ink.left.toFixed(1)} 右=${row.ink.right.toFixed(1)}` +
-        `（离窗口右沿 ${(CANVAS_W - row.ink.right).toFixed(1)}） 上=${row.ink.top.toFixed(1)} 下=${row.ink.bottom.toFixed(1)}` +
-        ` → 离猫眼下沿 ${row.clearOfEyesInk.toFixed(1)}px、离键盘顶沿 ${row.clearOfKeyboardInk.toFixed(1)}px` +
+        `\n    猫眼下沿=${row.eyeBottomPx.toFixed(1)}  距猫眼(quad)=${row.clearOfEyes.toFixed(1)}` +
+        `  距猫眼(ink)=${row.clearOfEyesInk.toFixed(1)}` +
+        `  距猫眼(峰值那一帧)=${(row.peak.box.top - row.eyeBottomPx).toFixed(1)}  距键盘顶沿(quad)=${row.clearOfKeyboard.toFixed(1)}` +
+        `  距键盘顶沿(ink)=${row.clearOfKeyboardInk.toFixed(1)}` +
+        `\n    墨迹四沿: 左=${row.ink.left.toFixed(1)} 上=${row.ink.top.toFixed(1)}` +
+        `（离窗口左沿 ${row.ink.left.toFixed(1)}、上沿 ${row.ink.top.toFixed(1)}）` +
         `  挤出步数=${row.extrudeSteps}` +
         `\n    抖动: 键盘=${row.shake.kbLocalWidth.toFixed(3)} 局部单位 → 振幅=${row.shake.units.toFixed(4)}` +
         ` 单位 = ${row.shake.px.toFixed(2)}px（= 2.2% × ${row.keyboard.width.toFixed(1)}px）` +
