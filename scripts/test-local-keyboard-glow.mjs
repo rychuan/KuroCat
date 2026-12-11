@@ -4,15 +4,20 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   KEYBOARD_GLOW,
+  arcHeight,
+  arcsForKey,
   burstNow,
   createGlowState,
   energyStep,
+  gainPerSec,
   glowColor,
   glowTintMix,
   keyboardGlowEnabled,
+  noteKeyEnergy,
   popupTint,
   levelFor,
   resetGlowState,
+  setGlowTraceSink,
   shouldSuppress,
   stepGlowState,
 } from '../src/local/keyboardGlow.ts';
@@ -21,8 +26,9 @@ import {
  * The keyboard glow's four beats, pinned without a browser: the module's pure layer is plain
  * arithmetic, so the numbers here are the same numbers the engine runs every frame.
  *
- * A merge that drops the engine's two call sites fails in these same tests (the text assertions at
- * the bottom look at the hookups); the behaviour of the beats themselves is pinned below.
+ * v14 retune: the climb is now `one keystroke's impulse + a sustained gain driven by the measured
+ * rate`, instead of a ramp that only started biting above 4 cps behind a 5 cps gate. The reach-time
+ * table below is the point of the change and is printed on every run.
  */
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -44,95 +50,194 @@ function typeFor(state, startSec, seconds, cps, opts = {}) {
   return { now, level };
 }
 
+/**
+ * Realistic typing: one keystroke every `1 / cps` seconds, fed through `noteKeyEnergy` exactly as
+ * the mount does, with the engine's one-second window count handed to `stepGlowState`.
+ *
+ * `warm: false` models the episode starting with the very first key (the mount is created on that
+ * key, so the idle gap is measured from there); `warm: true` models a hand that was already typing
+ * before the effect came up, which is what the second key of a real burst always looks like.
+ */
+function simulateTyping(cps, seconds, { warm = false, seedState = null } = {}) {
+  const state = seedState ?? createGlowState(0);
+  state.lastKeySec = warm ? -100 : 0;
+  const strokes = [];
+  const reached = new Map();
+  const levelAt = [];
+  const gap = 1 / cps;
+  let now = 0;
+  let nextKey = gap;
+  const frames = Math.round(seconds / FRAME);
+  for (let i = 0; i < frames; i += 1) {
+    now += FRAME;
+    while (nextKey <= now + 1e-9) {
+      noteKeyEnergy(state, nextKey);
+      strokes.push(nextKey);
+      nextKey += gap;
+    }
+    while (strokes.length > 0 && now - strokes[0] >= 1) strokes.shift();
+    const frame = stepGlowState(state, now, strokes.length, FRAME, { privacyMode: false });
+    levelAt.push([now, frame.level]);
+    if (frame.level > 0 && !reached.has(frame.level)) reached.set(frame.level, now);
+  }
+  return { reached, levelAt, state, now };
+}
+
 test('the level thresholds sit where the brief put them', () => {
-  assert.deepEqual([...KEYBOARD_GLOW.up], [0.15, 0.45, 0.98]);
-  assert.deepEqual([...KEYBOARD_GLOW.down], [0.11, 0.36, 0.9]);
+  assert.deepEqual([...KEYBOARD_GLOW.up], [0.1, 0.32, 0.8]);
+  assert.deepEqual([...KEYBOARD_GLOW.down], [0.07, 0.25, 0.7]);
   // Rising from nothing, with a real typing burst behind it.
-  assert.equal(levelFor(0.14, 0, 99, 10), 0);
-  assert.equal(levelFor(0.15, 0, 99, 10), 1);
-  assert.equal(levelFor(0.44, 1, 99, 10), 1);
-  assert.equal(levelFor(0.45, 1, 99, 10), 2);
-  assert.equal(levelFor(0.97, 2, 99, 10), 2);
-  assert.equal(levelFor(0.98, 2, 99, 10), 3);
+  assert.equal(levelFor(0.09, 0, 99, 10), 0);
+  assert.equal(levelFor(0.1, 0, 99, 10), 1);
+  assert.equal(levelFor(0.31, 1, 99, 10), 1);
+  assert.equal(levelFor(0.32, 1, 99, 10), 2);
+  assert.equal(levelFor(0.79, 2, 99, 10), 2);
+  assert.equal(levelFor(0.8, 2, 99, 10), 3);
 });
 
 test('levels fall on lower thresholds than they rise on, so nothing strobes', () => {
-  // L1 -> 0 only below 0.11, not below 0.15.
-  assert.equal(levelFor(0.13, 1, 99, 10), 1);
-  assert.equal(levelFor(0.10, 1, 99, 10), 0);
-  // L2 -> 1 only below 0.36, not below 0.45.
-  assert.equal(levelFor(0.40, 2, 99, 10), 2);
-  assert.equal(levelFor(0.35, 2, 99, 10), 1);
-  // L3 -> 2 only below 0.90, not below 0.98.
-  assert.equal(levelFor(0.95, 3, 99, 10), 3);
-  assert.equal(levelFor(0.89, 3, 99, 10), 2);
+  // L1 -> 0 only below 0.07, not below 0.10.
+  assert.equal(levelFor(0.09, 1, 99, 10), 1);
+  assert.equal(levelFor(0.06, 1, 99, 10), 0);
+  // L2 -> 1 only below 0.25, not below 0.32.
+  assert.equal(levelFor(0.30, 2, 99, 10), 2);
+  assert.equal(levelFor(0.24, 2, 99, 10), 1);
+  // L3 -> 2 only below 0.70, not below 0.80.
+  assert.equal(levelFor(0.75, 3, 99, 10), 3);
+  assert.equal(levelFor(0.69, 3, 99, 10), 2);
   // Exactly on the exit threshold still holds the level.
-  assert.equal(levelFor(0.36, 2, 99, 10), 2);
+  assert.equal(levelFor(0.25, 2, 99, 10), 2);
 });
 
 test('a level is held for the minimum dwell before it can change again', () => {
   // Energy is already MAX-worthy, but the cat has only been at L1 for 0.1 s.
-  assert.equal(levelFor(0.99, 1, 0.1, 10), 1);
-  assert.equal(levelFor(0.99, 1, KEYBOARD_GLOW.minDwellSec, 10), 3);
-  assert.equal(KEYBOARD_GLOW.minDwellSec, 0.3);
+  assert.equal(levelFor(0.79, 1, 0.1, 10), 1);
+  assert.equal(levelFor(0.79, 1, KEYBOARD_GLOW.dwellSec, 10), 2);
+  assert.equal(KEYBOARD_GLOW.dwellSec, 0.22);
 });
 
-test('L1 needs a typing burst, not just leftover energy', () => {
-  // Energy above the L1 threshold but only two keys per second: stays dark.
-  assert.equal(levelFor(0.16, 0, 99, 4.9), 0);
-  assert.equal(levelFor(0.16, 0, 99, KEYBOARD_GLOW.cpsGateLevel1), 1);
+test('the ladder is climbed one beat at a time, never L1 straight to MAX', () => {
+  // Energy is above every threshold and the dwell has expired: still only one step.
+  assert.equal(levelFor(1, 0, 99, 12), 1);
+  assert.equal(levelFor(1, 1, 99, 12), 2);
+  assert.equal(levelFor(1, 2, 99, 12), 3);
 });
 
-test('energy rises while typing, holds a beat, then bleeds off at the stated rate', () => {
-  // Full ramp (10 cps) adds risePerSec per second.
+test('one keystroke is exactly L1; a climb past it needs a measured rate', () => {
+  // A single key is worth `up[0]`, so a lone tap lights one keycap for a beat.
+  assert.equal(KEYBOARD_GLOW.keyImpulse, KEYBOARD_GLOW.up[0]);
+  assert.equal(levelFor(0.7, 0, 99, 1), 1, 'slow typing cannot jump to MAX from nothing');
+  assert.equal(levelFor(0.7, 1, 99, 1), 1, 'and it cannot leave L1 either');
+  assert.equal(levelFor(0.7, 1, 99, KEYBOARD_GLOW.gateCps), 2);
+});
+
+test('energy rises with the measured rate, holds a beat, then bleeds off at the stated rate', () => {
+  // The sustained climb is gainBase + gainCps·rate/cpsRef.
+  assert.ok(Math.abs(gainPerSec(0) - KEYBOARD_GLOW.gainBase) < 1e-9);
+  assert.ok(Math.abs(gainPerSec(8) - (KEYBOARD_GLOW.gainBase + KEYBOARD_GLOW.gainCps)) < 1e-9);
   const full = energyStep(0, 10, 0, 0.5);
-  assert.ok(Math.abs(full - KEYBOARD_GLOW.risePerSec * 0.5) < 1e-9);
-  // Half ramp.
-  assert.ok(Math.abs(energyStep(0, 7, 0, 0.5) - KEYBOARD_GLOW.risePerSec * 0.5 * 0.5) < 1e-9);
-  // Below the ramp floor nothing accrues.
-  assert.equal(energyStep(0.2, 4, 0, 0.5), 0.2);
+  assert.ok(Math.abs(full - gainPerSec(10) * 0.5) < 1e-9);
+  // Below the gate nothing accrues on its own.
+  assert.equal(energyStep(0.2, 2.9, 0, 0.5), 0.2);
   // Within the quiet window after the last key, still nothing decays.
-  assert.equal(energyStep(0.8, 0, KEYBOARD_GLOW.decayAfterIdleSec, 0.5), 0.8);
-  // Past it, ~0.55/s.
+  assert.equal(energyStep(0.8, 0, KEYBOARD_GLOW.idleGraceSec, 0.5), 0.8);
+  // Past it, decayPerSec.
   assert.ok(
-    Math.abs(energyStep(0.8, 0, KEYBOARD_GLOW.decayAfterIdleSec + 0.01, 1) - (0.8 - KEYBOARD_GLOW.decayPerSec)) < 1e-9,
+    Math.abs(
+      energyStep(0.8, 0, KEYBOARD_GLOW.idleGraceSec + 0.01, 1) - (0.8 - KEYBOARD_GLOW.decayPerSec),
+    ) < 1e-9,
   );
-  assert.equal(KEYBOARD_GLOW.decayPerSec, 0.55);
-  assert.equal(KEYBOARD_GLOW.decayAfterIdleSec, 0.4);
+  assert.equal(KEYBOARD_GLOW.decayPerSec, 0.42);
+  assert.equal(KEYBOARD_GLOW.idleGraceSec, 0.7);
   // And it clamps at both ends.
   assert.equal(energyStep(1, 10, 0, 1), 1);
   assert.equal(energyStep(0.01, 0, 5, 1), 0);
 });
 
-test('the four beats arrive in order while typing fast', () => {
+test('one keystroke banks the impulse and its gap becomes the instant rate', () => {
   const state = createGlowState(0);
-  const seen = [];
-  const reachedAt = new Map();
-  let now = 0;
-  for (let i = 0; i < 240; i += 1) {
-    now += FRAME;
-    state.lastKeySec = now;
-    const frame = stepGlowState(state, now, 10, FRAME, { privacyMode: false });
-    if (seen[seen.length - 1] !== frame.level) {
-      seen.push(frame.level);
-      reachedAt.set(frame.level, now);
+  state.lastKeySec = 0;
+  noteKeyEnergy(state, 0.2);
+  assert.equal(state.energy, KEYBOARD_GLOW.keyImpulse);
+  assert.ok(Math.abs(state.keyRate - 5) < 1e-9, `keyRate ${state.keyRate}`);
+  assert.equal(state.lastKeySec, 0.2);
+  // A real pause means the hand stopped: the instant rate resets instead of going stale-fast.
+  noteKeyEnergy(state, 1.5);
+  assert.equal(state.keyRate, 0);
+  assert.ok(Math.abs(state.energy - 2 * KEYBOARD_GLOW.keyImpulse) < 1e-9);
+});
+
+test('arcs start at L1, sparsely, and get denser and longer as the level climbs', () => {
+  assert.equal(arcsForKey(0, 0), 0, 'no arcs at rest');
+  // L1: some keys spark, not all.
+  assert.equal(arcsForKey(1, 0), 1);
+  assert.equal(arcsForKey(1, 0.99), 0);
+  assert.ok(KEYBOARD_GLOW.arcChanceLevel1 > 0.25 && KEYBOARD_GLOW.arcChanceLevel1 < 0.75);
+  // L2: every key; L3: two per key.
+  assert.equal(arcsForKey(2, 0.99), 1);
+  assert.equal(arcsForKey(3, 0.99), 2);
+  // Longer as it climbs, and the pool can hold an L3 pair.
+  assert.ok(arcHeight(1) < arcHeight(2) && arcHeight(2) < arcHeight(3));
+  assert.ok(KEYBOARD_GLOW.maxArcs >= 2 * (arcsForKey(3, 0)));
+});
+
+test('the reach times hit the brief at 3 / 6 / 10 / 14 cps', () => {
+  const want = {
+    3: { limit: [0.6, 2.0, Infinity] },
+    6: { limit: [0.3, 1.0, 2.5] },
+    10: { limit: [0.2, 0.6, 1.2] },
+    14: { limit: [0.2, 0.6, 1.2] },
+  };
+  const rows = [];
+  for (const cps of [3, 6, 10, 14]) {
+    for (const warm of [false, true]) {
+      const { reached, levelAt } = simulateTyping(cps, 6, { warm });
+      const t = (lvl) => (reached.has(lvl) ? reached.get(lvl) : null);
+      rows.push(
+        `${String(cps).padStart(2)} cps ${warm ? 'warm' : 'cold'}  ` +
+          `L1=${(t(1) ?? NaN).toFixed(3)}s  L2=${(t(2) ?? NaN).toFixed(3)}s  L3=${(t(3) ?? NaN).toFixed(3)}s`,
+      );
+      // The ladder is always walked in order, one beat at a time.
+      const order = [];
+      for (const [, lvl] of levelAt) if (order[order.length - 1] !== lvl) order.push(lvl);
+      assert.deepEqual(order.slice(0, 4), [0, 1, 2, 3], `${cps} cps ${warm ? 'warm' : 'cold'}: ${order}`);
+      const limits = want[cps].limit;
+      for (const [i, lvl] of [1, 2, 3].entries()) {
+        const got = t(lvl);
+        if (!Number.isFinite(limits[i])) continue;
+        assert.ok(got !== null, `${cps} cps never reached L${lvl}`);
+        assert.ok(
+          got <= limits[i],
+          `${cps} cps ${warm ? 'warm' : 'cold'} reached L${lvl} at ${got.toFixed(3)}s, budget ${limits[i]}s`,
+        );
+      }
     }
   }
-  assert.deepEqual(seen, [0, 1, 2, 3], 'L1, then L2, then MAX — never skipping a beat');
-  // The whole climb from cold to MAX is about 0.7 s of fast typing: 0.1 s to L1, then one
-  // minimum dwell per level on top of it.
-  const toMax = reachedAt.get(3);
-  assert.ok(toMax > 0.5 && toMax < 1.0, `MAX arrived at ${toMax.toFixed(3)}s`);
-  assert.ok(reachedAt.get(1) < 0.2, 'L1 comes almost at once');
+  // Printed on every run: this is the number the report quotes.
+  console.log('\n  keyboard glow — seconds from cold to each level, uniform typing\n    ' + rows.join('\n    ') + '\n');
+});
+
+test('a slow hunt-and-peck never climbs past L1, and a real burst still can', () => {
+  // 2 cps for four seconds: the impulses pile up but the gate keeps the level at L1.
+  const slow = simulateTyping(2, 4);
+  assert.ok(slow.state.energy > 0.5, 'energy does build up');
+  const levels = new Set(slow.levelAt.map(([, l]) => l));
+  assert.ok(!levels.has(2) && !levels.has(3), `2 cps reached ${[...levels]}`);
+  // Ten seconds of silence puts it all the way out.
+  let now = slow.now;
+  for (let i = 0; i < 60 * 10; i += 1) {
+    now += FRAME;
+    stepGlowState(slow.state, now, 0, FRAME, { privacyMode: false });
+  }
+  assert.equal(slow.state.energy, 0);
+  assert.equal(slow.state.level, 0);
 });
 
 test('極限突破 fires once per MAX episode, after the hold, and then cools down', () => {
-  const state = createGlowState(0);
-  const typed = typeFor(state, 0, 1.2, 10);
-  assert.equal(typed.level, 3, 'MAX is up');
+  const { state, now: typedAt } = simulateTyping(10, 3);
+  assert.equal(state.level, 3, 'MAX is up');
 
-  // Keep MAX alive without firing yet: no burst before maxHoldSec.
-  let now = typed.now;
+  let now = typedAt;
   state.maxHoldSec = 0;
   state.burstFired = false;
   state.cooldownUntilSec = 0;
@@ -140,21 +245,23 @@ test('極限突破 fires once per MAX episode, after the hold, and then cools do
   let elapsedInMax = 0;
   for (let i = 0; i < 60 * 3; i += 1) {
     now += FRAME;
-    state.lastKeySec = now;
+    noteKeyEnergy(state, now);
     elapsedInMax += FRAME;
     const frame = stepGlowState(state, now, 10, FRAME, { privacyMode: false });
     if (frame.burst) fired += 1;
-    if (elapsedInMax < KEYBOARD_GLOW.maxHoldSec && frame.burst) {
+    if (elapsedInMax < KEYBOARD_GLOW.burstHoldSec && frame.burst) {
       assert.fail('極限突破 fired before MAX had held long enough');
     }
   }
   assert.equal(fired, 1, 'one 極限突破 per MAX episode, not one per frame');
+  assert.equal(KEYBOARD_GLOW.burstHoldSec, 1.0);
 
-  // Same episode, still holding MAX: the cooldown keeps it from firing again.
+  // Same episode, still holding MAX: the cooldown keeps it from firing again. (Two seconds only —
+  // the cooldown is 10 s now, and the re-earn case below has to land inside it.)
   const before = fired;
-  for (let i = 0; i < 60 * 5; i += 1) {
+  for (let i = 0; i < 60 * 2; i += 1) {
     now += FRAME;
-    state.lastKeySec = now;
+    noteKeyEnergy(state, now);
     if (stepGlowState(state, now, 10, FRAME, { privacyMode: false }).burst) fired += 1;
   }
   assert.equal(fired, before, 'still one');
@@ -166,14 +273,13 @@ test('極限突破 fires once per MAX episode, after the hold, and then cools do
   state.level = 0;
   state.levelSec = 0;
   const reHeld = [];
-  for (let i = 0; i < 60 * 3; i += 1) {
+  for (let i = 0; i < 60 * 2; i += 1) {
     now += FRAME;
-    state.lastKeySec = now;
-    const frame = stepGlowState(state, now, 12, FRAME, { privacyMode: false });
-    reHeld.push(frame.burst);
+    noteKeyEnergy(state, now);
+    reHeld.push(stepGlowState(state, now, 12, FRAME, { privacyMode: false }).burst);
   }
-  assert.equal(reHeld.filter(Boolean).length, 0, 'the 20 s cooldown holds across episodes');
-  assert.equal(KEYBOARD_GLOW.burstCooldownSec, 20);
+  assert.equal(reHeld.filter(Boolean).length, 0, 'the 10 s cooldown holds across episodes');
+  assert.equal(KEYBOARD_GLOW.burstCooldownSec, 10);
 
   // Past the cooldown, a fresh MAX episode fires again.
   now += KEYBOARD_GLOW.burstCooldownSec;
@@ -184,7 +290,7 @@ test('極限突破 fires once per MAX episode, after the hold, and then cools do
   let late = 0;
   for (let i = 0; i < 60 * 5; i += 1) {
     now += FRAME;
-    state.lastKeySec = now;
+    noteKeyEnergy(state, now);
     if (stepGlowState(state, now, 12, FRAME, { privacyMode: false }).burst) late += 1;
   }
   assert.equal(late, 1, 'one more after the cooldown ran out');
@@ -193,7 +299,7 @@ test('極限突破 fires once per MAX episode, after the hold, and then cools do
 test('burstNow resets the episode counters when MAX drops', () => {
   const state = createGlowState(0);
   state.level = 3;
-  state.maxHoldSec = KEYBOARD_GLOW.maxHoldSec;
+  state.maxHoldSec = KEYBOARD_GLOW.burstHoldSec;
   assert.equal(burstNow(state, 5, FRAME), true);
   assert.equal(state.burstFired, true);
   state.level = 2;
@@ -213,7 +319,7 @@ test('privacy mode kills the glow in the same frame, with no fade', () => {
   let now = 0;
   for (let i = 0; i < 120; i += 1) {
     now += FRAME;
-    state.lastKeySec = now;
+    noteKeyEnergy(state, now);
     stepGlowState(state, now, 10, FRAME, { privacyMode: false });
   }
   assert.ok(state.energy > 0.5);
@@ -225,6 +331,7 @@ test('privacy mode kills the glow in the same frame, with no fade', () => {
   // The cooldown is not refunded by hiding.
   resetGlowState(state, now);
   assert.equal(state.energy, 0);
+  assert.equal(state.keyRate, 0, 'the instant rate is forgotten too, or the first key back is stale');
 });
 
 test('the colours run cyan -> violet -> near-white', () => {
@@ -265,12 +372,12 @@ test('the floating key label is tinted, but only at L2 and up, and only lightly'
 
 test('the effect keeps its caps and lifetimes in one constant table', () => {
   assert.equal(KEYBOARD_GLOW.maxKeyLights, 3);
-  assert.equal(KEYBOARD_GLOW.maxArcs, 3);
+  assert.equal(KEYBOARD_GLOW.maxArcs, 4);
   assert.equal(KEYBOARD_GLOW.arcVariants, 3);
   assert.equal(KEYBOARD_GLOW.arcLifeMinSec, 0.12, 'arcs live 120-200 ms');
   assert.equal(KEYBOARD_GLOW.arcLifeMaxSec, 0.2);
-  assert.equal(KEYBOARD_GLOW.maxHoldSec, 1.5);
-  assert.equal(KEYBOARD_GLOW.cpsGateLevel1, 5);
+  assert.equal(KEYBOARD_GLOW.burstHoldSec, 1.0);
+  assert.equal(KEYBOARD_GLOW.gateCps, 3);
 });
 
 test('the glow defaults on and the setting can still say off', () => {
@@ -335,7 +442,9 @@ test('both engine hookups are still there, and the marker budget did not grow', 
 // ---------------------------------------------------------------------------------------------
 // Mount-layer smoke test. The mount is the only part that touches THREE, and it cannot run in a
 // browser here — so it runs against a stub namespace instead: that is enough to prove the pools are
-// capped, the textures are baked once, the tint follows the level, and privacy clears everything.
+// capped, the textures are baked once, the tint follows the level, privacy clears everything, and
+// the camera jolt is always taken back out. Whether the sprites land on screen is a different
+// question, answered with the real THREE in scripts/test-local-keyboard-glow-visibility.mjs.
 // ---------------------------------------------------------------------------------------------
 
 class FakeVector3 {
@@ -371,6 +480,12 @@ class FakeVector3 {
   lengthSq() {
     return this.x * this.x + this.y * this.y + this.z * this.z;
   }
+  distanceToSquared(v) {
+    const dx = this.x - v.x;
+    const dy = this.y - v.y;
+    const dz = this.z - v.z;
+    return dx * dx + dy * dy + dz * dz;
+  }
 }
 
 class FakeObject3D {
@@ -383,6 +498,7 @@ class FakeObject3D {
     this.parent = null;
     this.visible = true;
     this.renderOrder = 0;
+    this.name = '';
   }
   add(child) {
     if (child.parent && child.parent !== this) child.removeFromParent();
@@ -520,12 +636,14 @@ function makeFakeDesk() {
   };
 }
 
-test('the mount caps its pools and bakes each texture exactly once', async () => {
+test('the mount caps its pools, bakes each texture exactly once, and traces the beats', async () => {
   const { createKeyboardGlowMount } = await import('../src/local/keyboardGlow.ts');
   const { Three, stats } = makeFakeThree();
   const desk = makeFakeDesk();
   const scene = new FakeObject3D();
   const camera = Object.assign(new FakeObject3D(), { fov: 22, aspect: 1.4 });
+  const lines = [];
+  setGlowTraceSink((line) => lines.push(line));
   const mount = createKeyboardGlowMount({
     THREE: Three,
     scene,
@@ -534,85 +652,208 @@ test('the mount caps its pools and bakes each texture exactly once', async () =>
     labels: { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
   });
 
-  // Nothing is baked until the first keystroke is drawn.
-  assert.equal(stats.textures, 0, 'no textures on construction');
-  assert.equal(desk.boardGroup.children.length, 0, 'no objects on construction');
+  try {
+    // Nothing is baked until the first keystroke is drawn.
+    assert.equal(stats.textures, 0, 'no textures on construction');
+    assert.equal(desk.boardGroup.children.length, 0, 'no objects on construction');
 
-  let now = 0;
-  const dt = FRAME;
-  let level = 0;
-  let sawFlash = 0;
-  let maxVisible = 0;
-  const tintByLevel = new Map();
-  for (let frame = 0; frame < 60 * 4; frame += 1) {
-    now += dt;
-    for (let k = 0; k < 10; k += 1) mount.noteKey(`k${frame % 7}`, now); // deep typing
-    level = mount.step(dt, now, 12, false);
-    if (!tintByLevel.has(level)) tintByLevel.set(level, desk.tints[desk.tints.length - 1]);
-    // The flash is the one sprite parented to the scene rather than the board.
-    for (const child of scene.children) if (child.visible) sawFlash = Math.max(sawFlash, child.material.opacity);
-    maxVisible = Math.max(maxVisible, desk.boardGroup.children.filter((c) => c.visible).length);
+    let now = 0;
+    const dt = FRAME;
+    let level = 0;
+    let sawFlash = 0;
+    let maxVisible = 0;
+    const tintByLevel = new Map();
+    const arcsSeenAtLevel = new Set();
+    for (let frame = 0; frame < 60 * 5; frame += 1) {
+      now += dt;
+      for (let k = 0; k < 10; k += 1) mount.noteKey(`k${frame % 7}`, now); // deep typing
+      level = mount.step(dt, now, 12, false);
+      if (!tintByLevel.has(level)) tintByLevel.set(level, desk.tints[desk.tints.length - 1]);
+      // The flash is the one sprite parented to the scene rather than the board.
+      for (const child of scene.children) if (child.visible) sawFlash = Math.max(sawFlash, child.material.opacity);
+      maxVisible = Math.max(maxVisible, desk.boardGroup.children.filter((c) => c.visible).length);
+      for (const child of desk.boardGroup.children) {
+        if (child.name === 'kuroGlowArc' && child.visible && child.material.opacity > 0) {
+          arcsSeenAtLevel.add(level);
+          // Arcs are live at L1 too now, not only from L2.
+          assert.ok(level >= 1, `an arc was alive at L${level}`);
+        }
+      }
+    }
+
+    assert.equal(level, 3, 'five seconds of fast typing reaches MAX');
+    assert.ok(arcsSeenAtLevel.has(1), 'arcs start at L1');
+    assert.ok(arcsSeenAtLevel.has(3), 'and they get denser at MAX');
+    // Textures: three arc variants + ring + wash + white flash + four plates = 10, baked once.
+    assert.equal(stats.textures, 10, `baked ${stats.textures} textures, expected exactly 10`);
+    // 3 key lights + 4 arcs + 4 plates (MAX, ゴゴゴ, cry, burst) + 1 board wash = 12 objects, ever.
+    assert.equal(
+      desk.boardGroup.children.length,
+      12,
+      `boardGroup holds ${desk.boardGroup.children.length} objects, expected the full pool of 12`,
+    );
+    assert.ok(maxVisible >= 5, `at most ${maxVisible} panels were visible at once`);
+    // The wash mesh is a child of the board, and only one of them exists, under every plate.
+    const washes = desk.boardGroup.children.filter((c) => c instanceof FakeMesh);
+    assert.equal(washes.length, 1, 'exactly one board wash');
+    assert.ok(washes[0].visible && washes[0].material.opacity > 0.5, 'MAX lights the whole board');
+    for (const child of desk.boardGroup.children) {
+      if (child.isSprite && child.visible) {
+        assert.ok(
+          child.renderOrder > washes[0].renderOrder,
+          `${child.name} must draw after the wash (${child.renderOrder} > ${washes[0].renderOrder})`,
+        );
+        assert.equal(child.material.depthTest, false, `${child.name} must ignore depth`);
+        assert.equal(child.material.depthWrite, false, `${child.name} must not write depth`);
+      }
+    }
+
+    // The key tint follows the level ladder and never crosses into `hitColor`.
+    assert.equal(tintByLevel.get(1)[0], glowColor(1));
+    assert.equal(tintByLevel.get(2)[0], glowColor(2));
+    assert.equal(tintByLevel.get(3)[0], glowColor(3));
+    assert.ok(tintByLevel.get(1)[1] < tintByLevel.get(3)[1], 'MAX tints harder than L1');
+
+    // 極限突破 fired once MAX had held 1 s: the white flash actually lit the frame.
+    assert.ok(sawFlash > 0.8, `the 極限突破 flash peaked at ${sawFlash.toFixed(2)}`);
+
+    // --- the trace: one line per transition, in the order a reviewer reads them ---------------
+    assert.ok(lines.length > 0, 'the trace wrote nothing');
+    for (const line of lines) {
+      assert.match(
+        line,
+        /^t=\d+\.\d{3} event=\S+ level=\d energy=\d\.\d{3} cps=\d+\.\d( .*)?$/,
+        `malformed trace line: ${line}`,
+      );
+    }
+    const events = lines.join('\n');
+    assert.match(events, /event=升到L1/, 'the trace never said L1');
+    assert.match(events, /event=升到L2/, 'the trace never said L2');
+    assert.match(events, /event=升到L3/, 'the trace never said L3');
+    assert.match(events, /event=电弧池创建/, 'the arc pool was never reported');
+    assert.match(events, /event=生成电弧/, 'an arc spawn was never reported');
+    assert.match(events, /event=出现MAX字牌/, 'the MAX plate was never reported');
+    assert.match(events, /event=出现キィイン字牌/, 'the キィイン!! plate was never reported');
+    assert.match(events, /event=出现極限突破字牌/, 'the 極限突破!! plate was never reported');
+    assert.match(events, /event=出现ゴゴゴ字牌/, 'the ゴゴゴ plate was never reported');
+    assert.match(events, /event=極限突破/, 'the 極限突破 beat was never reported');
+    // Once-only events stay once: five seconds of typing is still one MAX plate line.
+    assert.equal((events.match(/出现MAX字牌/g) ?? []).length, 1, 'the plate trace repeats');
+
+    // Privacy mode clears everything in one frame and leaves no lit object behind.
+    mount.step(dt, now, 12, true);
+    for (const child of desk.boardGroup.children) {
+      if (child.visible && child.material) assert.equal(child.material.opacity, 0, 'nothing left lit');
+    }
+    assert.deepEqual(desk.tints[desk.tints.length - 1], [0, 0], 'the key tint is cleared');
+    assert.equal(mount.step(dt, now, 12, true), 0);
+    assert.ok(
+      scene.children.every((c) => !c.visible),
+      'the white flash sheet is hidden too',
+    );
+
+    // Typing again later re-uses the same baked textures.
+    const before = stats.textures;
+    for (let frame = 0; frame < 60; frame += 1) {
+      now += dt;
+      mount.noteKey('k1', now);
+      mount.step(dt, now, 12, false);
+    }
+    assert.equal(stats.textures, before, 'no re-baking after the first burst');
+
+    mount.dispose();
+    assert.equal(desk.boardGroup.children.length, 0, 'dispose detaches every sprite');
+    assert.ok(
+      [...desk.boardGroup.children].every((c) => c.parent === null),
+      'nothing left parented',
+    );
+  } finally {
+    setGlowTraceSink(null);
   }
+});
 
-  assert.equal(level, 3, 'three seconds of fast typing reaches MAX');
-  // Textures: three arc variants + ring + wash + white flash + four plates = 10, baked once.
-  assert.equal(stats.textures, 10, `baked ${stats.textures} textures, expected exactly 10`);
+test('the camera jolt is always taken back out, even when the engine re-seats the camera', async () => {
+  const { createKeyboardGlowMount } = await import('../src/local/keyboardGlow.ts');
+  const { Three } = makeFakeThree();
+  setGlowTraceSink(() => {});
+  const desk = makeFakeDesk();
+  const camera = Object.assign(new FakeObject3D(), { fov: 22, aspect: 1.4 });
+  const FRAMING = { x: 0.06, y: 4.18, z: 7.74 };
+  const reseat = () => camera.position.set(FRAMING.x, FRAMING.y, FRAMING.z);
+  const drift = () =>
+    Math.hypot(
+      camera.position.x - FRAMING.x,
+      camera.position.y - FRAMING.y,
+      camera.position.z - FRAMING.z,
+    );
+  const mount = createKeyboardGlowMount({
+    THREE: Three,
+    scene: new FakeObject3D(),
+    camera,
+    desk,
+    labels: { max: 'M', cry: 'C', burst: 'B', menacing: 'G' },
+  });
+  try {
+    let now = 0;
+    const dt = FRAME;
+    const stepOnce = () => {
+      now += dt;
+      for (let k = 0; k < 10; k += 1) mount.noteKey('k', now);
+      mount.step(dt, now, 12, false);
+    };
 
-  // 3 key lights + 3 arcs + 4 plates (MAX, ゴゴゴ, cry, burst) + 1 board wash = 11 objects, ever.
-  assert.equal(
-    desk.boardGroup.children.length,
-    11,
-    `boardGroup holds ${desk.boardGroup.children.length} objects, expected the full pool of 11`,
-  );
-  // 極限突破 really drew: both slam plates exist and several things were on screen at once.
-  assert.ok(maxVisible >= 5, `at most ${maxVisible} panels were visible at once`);
-  // The wash mesh is a child of the board, and only one of them exists.
-  const washes = desk.boardGroup.children.filter((c) => c instanceof FakeMesh);
-  assert.equal(washes.length, 1, 'exactly one board wash');
-  assert.ok(washes[0].visible && washes[0].material.opacity > 0.5, 'MAX lights the whole board');
+    // Type until 極限突破 fires: the first frame the camera moves is the jolt's first frame. The
+    // engine re-seats the camera on every one of these frames, the way an orbit does.
+    let joltStart = -1;
+    let maxDuring = 0;
+    for (let frame = 0; frame < 60 * 4 && joltStart < 0; frame += 1) {
+      reseat();
+      stepOnce();
+      maxDuring = Math.max(maxDuring, drift());
+      if (drift() > 1e-6) joltStart = frame;
+    }
+    assert.ok(joltStart >= 0, '極限突破 never jolted the camera');
+    assert.ok(
+      maxDuring <= KEYBOARD_GLOW.shakeAmp + 1e-9,
+      `the jolt reached ${maxDuring.toFixed(4)}, past its own ${KEYBOARD_GLOW.shakeAmp} amplitude`,
+    );
 
-  // The key tint follows the level ladder and never crosses into `hitColor`.
-  assert.equal(tintByLevel.get(1)[0], glowColor(1));
-  assert.equal(tintByLevel.get(2)[0], glowColor(2));
-  assert.equal(tintByLevel.get(3)[0], glowColor(3));
-  assert.ok(tintByLevel.get(1)[1] < tintByLevel.get(3)[1], 'MAX tints harder than L1');
-
-  // 極限突破 fired once MAX had held 1.5 s: the white flash actually lit the frame.
-  assert.ok(sawFlash > 0.8, `the 極限突破 flash peaked at ${sawFlash.toFixed(2)}`);
-
-  // Privacy mode clears everything in one frame and leaves no lit object behind.
-  mount.step(dt, now, 12, true);
-  for (const child of desk.boardGroup.children) {
-    if (child.visible && child.material) assert.equal(child.material.opacity, 0, 'nothing left lit');
-  }
-  assert.deepEqual(desk.tints[desk.tints.length - 1], [0, 0], 'the key tint is cleared');
-  assert.equal(mount.step(dt, now, 12, true), 0);
-  assert.ok(
-    scene.children.every((c) => !c.visible),
-    'the white flash sheet is hidden too',
-  );
-
-  // Typing again later re-uses the same baked textures.
-  const before = stats.textures;
-  for (let frame = 0; frame < 60; frame += 1) {
+    // One re-seat inside the jolt window — a layout switch, a finish change, a resize: the framing
+    // key changes once, and the engine puts the camera back where its own maths wants it.
     now += dt;
-    mount.noteKey('k1', now);
+    for (let k = 0; k < 10; k += 1) mount.noteKey('k', now);
+    reseat();
     mount.step(dt, now, 12, false);
-  }
-  assert.equal(stats.textures, before, 'no re-baking after the first burst');
 
-  mount.dispose();
-  assert.equal(desk.boardGroup.children.length, 0, 'dispose detaches every sprite');
-  assert.ok(
-    [...desk.boardGroup.children].every((c) => c.parent === null),
-    'nothing left parented',
-  );
+    // No more re-seats: run past the end of the jolt and well beyond it. Nothing of ours may be
+    // left in `camera.position` — a single frame that forgets to take its offset back out shifts
+    // the whole picture for good.
+    for (let frame = 0; frame < 40; frame += 1) stepOnce();
+    assert.ok(drift() < 1e-12, `the camera drifted ${drift().toExponential(2)} and stayed there`);
+
+    // And with the engine re-seating every frame, on every frame the camera must be exactly where
+    // the engine put it (plus, at most, this frame's own jolt).
+    for (let frame = 0; frame < 20; frame += 1) {
+      reseat();
+      stepOnce();
+      assert.ok(drift() <= KEYBOARD_GLOW.shakeAmp + 1e-9, `frame ${frame}: drift ${drift().toFixed(4)}`);
+    }
+    mount.step(dt, now, 12, true); // privacy off-switch clears it all
+    assert.ok(drift() < 1e-12, 'privacy mode left the camera shifted');
+  } finally {
+    mount.dispose();
+    setGlowTraceSink(null);
+  }
 });
 
 test('the idle path does no work at all', async () => {
   const { createKeyboardGlowMount } = await import('../src/local/keyboardGlow.ts');
   const { Three, stats } = makeFakeThree();
   const desk = makeFakeDesk();
+  let traced = 0;
+  setGlowTraceSink(() => {
+    traced += 1;
+  });
   const mount = createKeyboardGlowMount({
     THREE: Three,
     scene: new FakeObject3D(),
@@ -620,16 +861,21 @@ test('the idle path does no work at all', async () => {
     desk,
     labels: { max: 'M', cry: 'C', burst: 'B', menacing: 'G' },
   });
-  const tintsBefore = desk.tints.length;
-  let now = 0;
-  for (let frame = 0; frame < 600; frame += 1) {
-    now += FRAME;
-    assert.equal(mount.step(FRAME, now, 0, false), 0);
+  try {
+    const tintsBefore = desk.tints.length;
+    let now = 0;
+    for (let frame = 0; frame < 600; frame += 1) {
+      now += FRAME;
+      assert.equal(mount.step(FRAME, now, 0, false), 0);
+    }
+    assert.equal(stats.textures, 0, 'ten idle seconds bake nothing');
+    assert.equal(desk.boardGroup.children.length, 0, 'ten idle seconds create no objects');
+    assert.equal(desk.tints.length, tintsBefore, 'ten idle seconds write no tint');
+    assert.equal(traced, 0, 'ten idle seconds write no trace');
+  } finally {
+    mount.dispose();
+    setGlowTraceSink(null);
   }
-  assert.equal(stats.textures, 0, 'ten idle seconds bake nothing');
-  assert.equal(desk.boardGroup.children.length, 0, 'ten idle seconds create no objects');
-  assert.equal(desk.tints.length, tintsBefore, 'ten idle seconds write no tint');
-  mount.dispose();
 });
 
 test('a broken canvas switches the effect off instead of taking the render loop down', async () => {
@@ -652,6 +898,7 @@ test('a broken canvas switches the effect off instead of taking the render loop 
   const warnings = [];
   const realWarn = console.warn;
   console.warn = (...args) => warnings.push(args.join(' '));
+  setGlowTraceSink(() => {});
   try {
     let now = 0;
     for (let frame = 0; frame < 120; frame += 1) {
@@ -664,6 +911,7 @@ test('a broken canvas switches the effect off instead of taking the render loop 
     assert.match(warnings[0], /keyboardGlow/);
   } finally {
     console.warn = realWarn;
+    setGlowTraceSink(null);
+    mount.dispose();
   }
-  mount.dispose();
 });

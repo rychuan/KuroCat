@@ -4,22 +4,31 @@
  * The owner's reference is a JoJo panel: a purple keyboard, white arcs, `LV.3 MAX!`, `キィイン!!`,
  * `極・限界突破!!`. Four beats, in this order, driven by how fast the user is typing:
  *
- *   1. L1 key glow  — the pressed keycap takes the level colour, a ring of light spills around it
- *   2. L2 arcs      — branching lightning sprites over the keys, 120–200 ms each, three at a time
- *   3. L3 MAX       — the whole board washes purple, a `LV.3 MAX!` plate appears, the cat perks up
- *   4. 極限突破      — once MAX has held 1.5 s: two plates slam down, one white frame, a small jolt
+ *   1. L1 key glow  — the pressed keycap takes the level colour, a ring of light spills around it,
+ *                     and the first sparse arcs start here too (short ones, roughly every other key)
+ *   2. L2 arcs      — branching lightning sprites over the keys, 120–200 ms each, one per key and
+ *                     longer than at L1
+ *   3. L3 MAX       — the whole board washes purple, a `LV.3 MAX!` plate appears at once, the arcs
+ *                     double up and get longer again, the cat perks up
+ *   4. 極限突破      — once MAX has held 1 s: two plates slam down, one white frame, a small jolt
  *
  * `hitColor` is left alone: that accent is shared with the mouse wheel, the tablet and the gamepad,
  * so the glow keeps its own tint and hands it to the keyboard separately.
  *
  * Two layers, on purpose:
  *
- *   - the pure layer (`energyStep`, `levelFor`, `glowColor`, `shouldSuppress`, `stepGlowState`,
- *     `burstNow`) is plain arithmetic with no THREE import and no `./strings` import, so
- *     `scripts/test-local-keyboard-glow.mjs` can load this file in plain Node;
+ *   - the pure layer (`noteKeyEnergy`, `energyStep`, `levelFor`, `arcsForKey`, `glowColor`,
+ *     `shouldSuppress`, `stepGlowState`, `burstNow`) is plain arithmetic with no THREE import and no
+ *     `./strings` import, so `scripts/test-local-keyboard-glow.mjs` can load this file in plain Node;
  *   - the mount layer below is the only place that talks to THREE, and it receives the THREE
  *     namespace through `ctx.THREE` instead of importing it: pulling `src/local` into the menu
  *     window or the OBS browser source must not drag `three` along.
+ *
+ * Whether the sprites actually land inside the camera's frustum is a question a stub THREE cannot
+ * answer, so `scripts/test-local-keyboard-glow-visibility.mjs` runs the real mount on the real
+ * `KeyboardAndMouse3D` with a real `PerspectiveCamera` at the engine's own framing and projects
+ * every element; `scripts/trace-keyboard-glow.mjs` writes the transition trace to
+ * `/tmp/kurocat-keyboard-glow.log`.
  *
  * Perf contract: one `step()` per existing render frame, no rAF, no allocation in the hot path,
  * every texture baked once on first use and reused, and a step with nothing to show returns before
@@ -30,35 +39,54 @@
 
 import type * as THREE from 'three';
 
-/** Every tunable lives here; nothing below repeats a number. */
+/**
+ * Every tunable lives here; nothing below repeats a number.
+ *
+ * v14 retune ("随手打字就会亮"): the old table needed ~10 cps before the ramp bit at all and
+ * `cpsGateLevel1: 5` locked out a hand typing at 4 cps, so in normal use the level sat at 0 and
+ * neither the arcs (L2) nor a plate (L3) could ever appear. The climb is now
+ *
+ *     energy' = keyImpulse (per real keystroke) + (gainBase + gainCps·rate/cpsRef) · dt
+ *
+ * with `rate = max(engine window cps, 1/last key gap)` — the gap term is what makes the first
+ * keystroke of a burst count, instead of waiting for a one-second average to fill up.
+ */
 export const KEYBOARD_GLOW = {
-  /** Below `cpsRampFrom` the ramp does not bite; above `cpsRampTo` it is at full speed. */
-  cpsRampFrom: 4,
-  cpsRampTo: 10,
-  /** L1 additionally needs this many keys per second, so one slow tap lights nothing. */
-  cpsGateLevel1: 5,
-  /** Energy gained per second at a full ramp. */
-  risePerSec: 1.55,
-  /** Energy lost per second once the user has been quiet for `decayAfterIdleSec`. */
-  decayPerSec: 0.55,
-  decayAfterIdleSec: 0.4,
+  /** Energy added by one real keystroke. One key is exactly L1 (see `up[0]`). */
+  keyImpulse: 0.1,
+  /** Sustained climb, energy per second at zero and per `cpsRef` keys per second. */
+  gainBase: 0.03,
+  gainCps: 0.85,
+  cpsRef: 8,
+  /** A gap longer than this means the hand stopped, so the instant rate resets to zero. */
+  rateGapMaxSec: 0.6,
+  /** L2 and up need a measured rate; one stray key may light L1 but never MAX. */
+  gateCps: 3,
+  /** Energy lost per second once the user has been quiet for `idleGraceSec`. */
+  decayPerSec: 0.42,
+  idleGraceSec: 0.7,
   /** Enter thresholds for L1 / L2 / L3 and the lower exit thresholds — hysteresis. */
-  up: [0.15, 0.45, 0.98],
-  down: [0.11, 0.36, 0.9],
+  up: [0.1, 0.32, 0.8],
+  down: [0.07, 0.25, 0.7],
   /** A level is held this long before another change may be taken. */
-  minDwellSec: 0.3,
+  dwellSec: 0.22,
   /** MAX must hold this long before 極限突破 fires; the move then cools down this long. */
-  maxHoldSec: 1.5,
-  burstCooldownSec: 20,
+  burstHoldSec: 1.0,
+  burstCooldownSec: 10,
   /** Same-screen caps. */
   maxKeyLights: 3,
-  maxArcs: 3,
+  maxArcs: 4,
   arcVariants: 3,
+  /** Arcs start at L1, sparsely: that share of L1 keystrokes gets one. */
+  arcChanceLevel1: 0.45,
+  /** Arc height in board units: L1 short, then longer at L2 and L3. */
+  arcBaseH: 0.2,
+  arcGrowH: 0.06,
   /** Lifetimes in seconds. */
   keyLightSec: 0.34,
   arcLifeMinSec: 0.12,
   arcLifeMaxSec: 0.2,
-  plateFadeSec: 0.22,
+  plateFadeSec: 0.14,
   flashSec: 0.07,
   shakeSec: 0.22,
   burstPlateSec: 1.05,
@@ -83,6 +111,8 @@ export interface GlowState {
   levelSec: number;
   /** Engine time of the last real keystroke. */
   lastKeySec: number;
+  /** Keys per second inferred from the last inter-key gap (0 after a real pause). */
+  keyRate: number;
   /** Seconds MAX has been held in this episode. */
   maxHoldSec: number;
   /** 極限突破 already fired while MAX has been held this time. */
@@ -96,9 +126,10 @@ export function createGlowState(nowSec = 0): GlowState {
     energy: 0,
     level: 0,
     // Start out owing nothing: the dwell timer only protects a level that has just been reached, so
-    // the very first beat is not delayed by `minDwellSec`.
-    levelSec: KEYBOARD_GLOW.minDwellSec,
+    // the very first beat is not delayed by `dwellSec`.
+    levelSec: KEYBOARD_GLOW.dwellSec,
     lastKeySec: nowSec,
+    keyRate: 0,
     maxHoldSec: 0,
     burstFired: false,
     cooldownUntilSec: 0,
@@ -109,39 +140,61 @@ export function createGlowState(nowSec = 0): GlowState {
 export function resetGlowState(state: GlowState, nowSec: number): void {
   state.energy = 0;
   state.level = 0;
-  state.levelSec = KEYBOARD_GLOW.minDwellSec;
+  state.levelSec = KEYBOARD_GLOW.dwellSec;
   state.lastKeySec = nowSec;
+  state.keyRate = 0;
   state.maxHoldSec = 0;
   state.burstFired = false;
 }
 
+/** Sustained climb at a measured rate: `gainBase` plus `gainCps` per `cpsRef` keys per second. */
+export function gainPerSec(rate: number): number {
+  const r = rate > 0 ? rate : 0;
+  return KEYBOARD_GLOW.gainBase + (KEYBOARD_GLOW.gainCps * r) / KEYBOARD_GLOW.cpsRef;
+}
+
 /**
- * One energy tick: rises while typing is fast enough, holds for `decayAfterIdleSec` after the last
- * key, then bleeds off at `decayPerSec` until it reaches zero.
+ * One real keystroke: refresh the instant rate from the gap that just ended, and bank the impulse.
+ *
+ * The gap is the honest measure of "how fast is this hand moving right now" — a one-second count
+ * cannot know anything until a whole second has filled up, which is why the old thresholds felt
+ * unreachable while the keys were already flying.
  */
-export function energyStep(energy: number, cps: number, idleSec: number, dt: number): number {
+export function noteKeyEnergy(state: GlowState, nowSec: number): void {
+  const gap = nowSec - state.lastKeySec;
+  if (gap > 0 && gap <= KEYBOARD_GLOW.rateGapMaxSec) state.keyRate = 1 / gap;
+  else if (gap > KEYBOARD_GLOW.rateGapMaxSec) state.keyRate = 0;
+  state.energy = clamp01(state.energy + KEYBOARD_GLOW.keyImpulse);
+  state.lastKeySec = nowSec;
+}
+
+/**
+ * One energy tick: rises while the hand is measurably moving, holds through `idleGraceSec` after
+ * the last key, then bleeds off at `decayPerSec` until it reaches zero.
+ */
+export function energyStep(energy: number, rate: number, idleSec: number, dt: number): number {
   if (!(dt > 0)) return clamp01(energy);
-  if (idleSec > KEYBOARD_GLOW.decayAfterIdleSec) {
+  if (idleSec > KEYBOARD_GLOW.idleGraceSec) {
     return clamp01(energy - KEYBOARD_GLOW.decayPerSec * dt);
   }
-  const ramp = clamp01(
-    (cps - KEYBOARD_GLOW.cpsRampFrom) / (KEYBOARD_GLOW.cpsRampTo - KEYBOARD_GLOW.cpsRampFrom),
-  );
-  if (ramp <= 0) return clamp01(energy);
-  return clamp01(energy + KEYBOARD_GLOW.risePerSec * ramp * dt);
+  // Below the gate nothing accumulates on its own: the impulses of a slow hunt-and-peck never add
+  // up to a MAX the typist did not earn. Idle decay above still applies.
+  if (rate < KEYBOARD_GLOW.gateCps) return clamp01(energy);
+  return clamp01(energy + gainPerSec(rate) * dt);
 }
 
 /**
  * The level this energy earns right now.
  *
  * Rising uses `up`, falling uses `down`, so a level resting on its threshold cannot strobe; a level
- * that just changed is held for `minDwellSec`; and entering L1 also needs a real typing burst.
+ * that just changed is held for `dwellSec`; L1 is one keystroke's worth of energy, while L2 and up
+ * additionally need the hand to be measurably moving (`gateCps`).
  */
 export function levelFor(
   energy: number,
   prevLevel: number,
   dwellSec = Number.POSITIVE_INFINITY,
-  cps = Number.POSITIVE_INFINITY,
+  rate = Number.POSITIVE_INFINITY,
 ): number {
   if (energy <= 0) return 0;
   let wanted = 0;
@@ -149,9 +202,28 @@ export function levelFor(
     const threshold = prevLevel < k ? KEYBOARD_GLOW.up[k - 1] : KEYBOARD_GLOW.down[k - 1];
     if (energy >= threshold) wanted = k;
   }
-  if (wanted === 1 && prevLevel < 1 && cps < KEYBOARD_GLOW.cpsGateLevel1) wanted = 0;
-  if (wanted !== prevLevel && dwellSec < KEYBOARD_GLOW.minDwellSec) return prevLevel;
+  // A single stray key may light L1 (it is one keycap and one ring for a third of a second), but a
+  // climb past L1 has to be earned by a rate the window or the last gap can see.
+  if (wanted > 1 && rate < KEYBOARD_GLOW.gateCps) wanted = Math.max(1, Math.min(wanted, prevLevel));
+  // One beat at a time: a very fast hand can cross two thresholds inside one dwell window, and the
+  // ladder must still be seen to pass through L2 rather than skipping straight to MAX.
+  if (wanted > prevLevel + 1) wanted = prevLevel + 1;
+  if (wanted !== prevLevel && dwellSec < KEYBOARD_GLOW.dwellSec) return prevLevel;
   return wanted;
+}
+
+/** How many arcs one keystroke draws at a level: none, maybe one at L1, then one, then two. */
+export function arcsForKey(level: number, rnd: number): number {
+  if (level <= 0) return 0;
+  if (level === 1) return rnd < KEYBOARD_GLOW.arcChanceLevel1 ? 1 : 0;
+  if (level === 2) return 1;
+  return 2;
+}
+
+/** Arc height in board units — short at L1, longer at L2, longest at L3. */
+export function arcHeight(level: number): number {
+  const k = Math.min(2, Math.max(0, level - 1));
+  return KEYBOARD_GLOW.arcBaseH + KEYBOARD_GLOW.arcGrowH * k;
 }
 
 /** Key-tint colour for a level (0 = no tint). */
@@ -202,7 +274,7 @@ export function burstNow(state: GlowState, nowSec: number, dt: number): boolean 
     return false;
   }
   state.maxHoldSec += dt > 0 ? dt : 0;
-  if (state.burstFired || state.maxHoldSec < KEYBOARD_GLOW.maxHoldSec) return false;
+  if (state.burstFired || state.maxHoldSec < KEYBOARD_GLOW.burstHoldSec) return false;
   if (nowSec < state.cooldownUntilSec) return false;
   state.burstFired = true;
   state.cooldownUntilSec = nowSec + KEYBOARD_GLOW.burstCooldownSec;
@@ -212,6 +284,8 @@ export function burstNow(state: GlowState, nowSec: number, dt: number): boolean 
 export interface GlowFrame {
   level: number;
   burst: boolean;
+  /** The rate the climb actually used this frame — `max(window cps, last key gap)`. */
+  rate: number;
 }
 
 /**
@@ -227,14 +301,22 @@ export function stepGlowState(
 ): GlowFrame {
   if (shouldSuppress(opts.privacyMode, opts.enabled ?? true)) {
     resetGlowState(state, nowSec);
-    return { level: 0, burst: false };
+    return { level: 0, burst: false, rate: 0 };
   }
 
   const idleSec = Math.max(0, nowSec - state.lastKeySec);
-  state.energy = energyStep(state.energy, cps, idleSec, dt);
+  // The engine's one-second window is the sustained signal; the last key gap is the instant one.
+  // Whichever says "faster" is what the hand is doing, and the faster one is what the eye reads.
+  const rate = Math.max(cps, state.keyRate);
+  state.energy = energyStep(state.energy, rate, idleSec, dt);
+
+  // The gate reads the instant rate when there is one: the one-second window is quantised, so a
+  // steady 2 cps hand can read 3 on the frame a key falls off the end of it, and a quantisation
+  // wobble must not buy a level. With no instant rate (first key of a burst) the window answers.
+  const gateRate = state.keyRate > 0 ? state.keyRate : cps;
 
   const prev = state.level;
-  const next = levelFor(state.energy, prev, state.levelSec, cps);
+  const next = levelFor(state.energy, prev, state.levelSec, gateRate);
   if (next !== prev) {
     state.level = next;
     state.levelSec = 0;
@@ -246,7 +328,7 @@ export function stepGlowState(
     state.levelSec += dt;
   }
 
-  return { level: state.level, burst: burstNow(state, nowSec, dt) };
+  return { level: state.level, burst: burstNow(state, nowSec, dt), rate };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -280,6 +362,31 @@ export function attachKeyboardGlowSetting(): void {
       // Not inside Tauri (Node tests, a plain browser): the default stays on.
     }
   })();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Trace. Default on, cheap, and disposable: it only ever runs on a transition (a level change, an
+// arc, a plate's first appearance, the 極限突破), never per frame, and it builds no objects in the
+// hot path. The sink is injectable so a driver script can point it at
+// /tmp/kurocat-keyboard-glow.log; the default just writes to the console (the packaged app's
+// webview has no filesystem, so that is where the running app's copy lands).
+// ---------------------------------------------------------------------------------------------
+
+export type GlowTraceSink = (line: string) => void;
+
+const defaultTraceSink: GlowTraceSink = (line) => {
+  try {
+    if (typeof console !== 'undefined' && typeof console.log === 'function') console.log(line);
+  } catch {
+    // A missing console must never cost a frame.
+  }
+};
+
+let traceSink: GlowTraceSink = defaultTraceSink;
+
+/** Install a sink (a driver that appends to /tmp), or pass `null` to go back to the console. */
+export function setGlowTraceSink(sink: GlowTraceSink | null): void {
+  traceSink = sink ?? defaultTraceSink;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -345,6 +452,7 @@ interface PooledSprite {
 
 /** Slot factories for `recycle`; module-level so a keystroke allocates nothing. */
 function makeKeyLightSlot(sprite: THREE.Sprite): PooledSprite {
+  sprite.name = 'kuroGlowKeyLight';
   return {
     sprite,
     life: 0,
@@ -356,6 +464,7 @@ function makeKeyLightSlot(sprite: THREE.Sprite): PooledSprite {
 }
 
 function makeArcSlot(sprite: THREE.Sprite): PooledSprite {
+  sprite.name = 'kuroGlowArc';
   return {
     sprite,
     life: 0,
@@ -409,7 +518,27 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
   const tmpWorld = new T.Vector3();
   const tmpLocal = new T.Vector3();
   const shakeOffset = new T.Vector3();
+  const shakeBase = new T.Vector3();
+  const shakeExpect = new T.Vector3();
   const forward = new T.Vector3();
+
+  // ---- trace scratch: only ever touched on a transition ---------------------------------------
+  const traced = new Set<string>();
+  let traceT = 0;
+  let traceLevel = 0;
+  let traceEnergy = 0;
+  let traceCps = 0;
+  const trace = (event: string, note = ''): void => {
+    traceSink(
+      `t=${traceT.toFixed(3)} event=${event} level=${traceLevel} energy=${traceEnergy.toFixed(3)} cps=${traceCps.toFixed(1)}${note}`,
+    );
+  };
+  /** Fire a line the first time only — "四块字牌首次出现", the arc pool, and so on. */
+  const traceOnce = (key: string, event: string, note = ''): void => {
+    if (traced.has(key)) return;
+    traced.add(key);
+    trace(event, note);
+  };
 
   // ---- pending keystrokes: a fixed 3-slot ring, so typing never allocates ---------------------
   const pendingIds: string[] = ['', '', ''];
@@ -497,17 +626,22 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     slot.life = slot.max;
   };
 
-  const spawnArc = (keyId: string, level: number): void => {
+  const spawnArc = (keyId: string, level: number, index: number): void => {
     const variant = Math.floor(Math.random() * KEYBOARD_GLOW.arcVariants) % KEYBOARD_GLOW.arcVariants;
     const tex = ensureTextures().get(`arc${variant}`)!;
+    const poolEmpty = arcs.length === 0;
     const slot = recycle(arcs, KEYBOARD_GLOW.maxArcs, tex, makeArcSlot);
+    if (poolEmpty) traceOnce('arc-pool', '电弧池创建');
     slot.sprite.material.map = tex;
-    const height = 0.30 + 0.05 * Math.min(2, Math.max(0, level - 2));
+    // L1 arcs are short; L2 and L3 arcs are longer, and L3 draws two of them per key.
+    const height = arcHeight(level);
     slot.baseH = height;
     slot.baseW = height * 0.5;
     keyTopLocal(keyId, tmpLocal);
+    // The second arc of a pair is nudged sideways so the two do not sit on top of each other.
+    const spread = index > 0 ? (Math.random() - 0.5) * 0.5 : 0;
     slot.baseY = tmpLocal.y + height * 0.42;
-    slot.sprite.position.set(tmpLocal.x, slot.baseY, tmpLocal.z);
+    slot.sprite.position.set(tmpLocal.x + spread * height, slot.baseY, tmpLocal.z);
     slot.sprite.scale.set(slot.baseW, slot.baseH, 1);
     slot.sprite.material.rotation = (Math.random() - 0.5) * 0.55;
     slot.sprite.material.opacity = 0.95;
@@ -517,10 +651,12 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
       KEYBOARD_GLOW.arcLifeMinSec +
       Math.random() * (KEYBOARD_GLOW.arcLifeMaxSec - KEYBOARD_GLOW.arcLifeMinSec);
     slot.life = slot.max;
+    trace('生成电弧', ` slot=${arcs.indexOf(slot) + 1} h=${height.toFixed(2)}`);
   };
 
   const makeLabel = (key: string, w: number, h: number, x: number, y: number): LabelSlot => {
     const sprite = addSprite(ensureTextures().get(key)!, 52);
+    sprite.name = `kuroGlowPlate:${key}`;
     sprite.position.set(x, y, 0.34);
     sprite.scale.set(w, h, 1);
     anchorToBoard(sprite);
@@ -538,7 +674,7 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
   const ensureMenacing = (): LabelSlot => {
     if (!menacing) {
       const boardW = desk.getBoardWidth();
-      menacing = makeLabel('menacing', 0.3, 0.16, -boardW * 0.26, 0.31);
+      menacing = makeLabel('menacing', 0.38, 0.24, -boardW * 0.26, 0.31);
     }
     return menacing;
   };
@@ -565,10 +701,13 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
       opacity: 0,
     });
     const mesh = new T.Mesh(geo, mat);
+    mesh.name = 'kuroGlowWash';
     mesh.rotation.x = -Math.PI / 2;
     // Just above the tallest keycap, whatever the layout and finish are.
     mesh.position.set(0, desk.keyCapTopY() + 0.006, 0.02);
     mesh.visible = false;
+    // 12 is far below every plate (52) and every arc (46), so the additive layer can never paint
+    // over them; and because they all depthTest:false, nothing in the scene can eat them either.
     mesh.renderOrder = 12;
     anchorToBoard(mesh);
     boardWash = mesh;
@@ -578,24 +717,35 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
   const ensureFlash = (): THREE.Sprite => {
     if (flash) return flash;
     flash = addSprite(ensureTextures().get('white')!, 60);
+    flash.name = 'kuroGlowFlash';
     flash.position.set(0, 0, 0);
     scene.add(flash);
     return flash;
   };
 
-  // ---- camera jolt: translate only, undone next frame (the engine only re-seats the camera when
-  // its framing key changes, so the offset has to be ours to remove).
+  // ---- camera jolt: translate only, and every frame starts by taking our previous offset back
+  // out. The engine re-seats `camera.position` (framing + lookAt) whenever its framing key changes
+  // — which includes every frame of an orbit — so "subtract what I added" is not safe on its own:
+  // on a re-seat frame our offset is already gone and subtracting would shift the view for good.
+  // So we only undo when the camera is still exactly where we left it.
+  const restoreShake = (): void => {
+    if (shakeOffset.lengthSq() === 0) return;
+    shakeExpect.copy(shakeBase).add(shakeOffset);
+    if (camera.position.distanceToSquared(shakeExpect) < 1e-12) camera.position.copy(shakeBase);
+    // Otherwise the engine re-seated the camera this frame and none of our offset survives: leave
+    // its framing alone. Either way nothing of ours is in `camera.position` after this line.
+    shakeOffset.set(0, 0, 0);
+  };
+
   const applyShake = (dt: number, level: number): void => {
-    if (shakeOffset.lengthSq() > 0) {
-      camera.position.sub(shakeOffset);
-      shakeOffset.set(0, 0, 0);
-    }
+    restoreShake();
     if (shakeLeft <= 0 || level < 3) {
       shakeLeft = 0;
       return;
     }
     shakeLeft = Math.max(0, shakeLeft - dt);
     const k = shakeLeft / KEYBOARD_GLOW.shakeSec;
+    shakeBase.copy(camera.position);
     shakeOffset.set(
       (Math.random() - 0.5) * 2 * KEYBOARD_GLOW.shakeAmp * k,
       (Math.random() - 0.5) * 2 * KEYBOARD_GLOW.shakeAmp * k,
@@ -610,6 +760,9 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     // The trigger frame is the white one: read the envelope before this frame's decay.
     const envelope = flashLeft / KEYBOARD_GLOW.flashSec;
     flashLeft = Math.max(0, flashLeft - dt);
+    // Refresh the camera's world matrix: the engine re-seats position and lookAt without rebuilding
+    // it, and a stale matrix would put the sheet a frame behind an orbit. Four frames per burst.
+    camera.updateMatrixWorld();
     camera.getWorldDirection(forward);
     sheet.position.copy(camera.position).addScaledVector(forward, 0.7);
     const halfH = Math.tan((camera.fov * Math.PI) / 360) * 0.7 * 1.2;
@@ -695,7 +848,10 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
       if (!keyId) continue;
       if (nowSec - at > 0.25) continue; // a key queued before a stall, not worth drawing now
       spawnKeyLight(keyId, level);
-      if (level >= 2) spawnArc(keyId, level);
+      // Arcs start at L1 (sparse, short) and get denser and longer at L2/L3. Previously they were
+      // L2-only, which — with the old thresholds — meant they were never reached at all.
+      const howMany = arcsForKey(level, Math.random());
+      for (let i = 0; i < howMany; i += 1) spawnArc(keyId, level, i);
     }
   };
 
@@ -709,8 +865,19 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
       return 0;
     }
 
+    const prevLevelForTrace = state.level;
     const frame = stepGlowState(state, nowSec, cps, dt, { privacyMode: false, enabled: true });
     const level = frame.level;
+
+    // Trace scratch: the line writers read these, so no per-frame string work happens.
+    traceT = nowSec;
+    traceLevel = level;
+    traceEnergy = state.energy;
+    traceCps = frame.rate;
+    if (level !== prevLevelForTrace) {
+      if (level > prevLevelForTrace) trace(`升到L${level}`);
+      else trace(`降回L${level}`);
+    }
 
     // Nothing to draw and nothing on screen: the zero-cost path (no objects, no writes).
     if (level === 0 && pendingCount === 0 && !visible) return 0;
@@ -757,6 +924,7 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
       const plate = ensureMaxPlate();
       plate.sprite.visible = true;
       plate.sprite.material.opacity = Math.min(1, plate.sprite.material.opacity + dt / KEYBOARD_GLOW.plateFadeSec);
+      traceOnce('plate-max', '出现MAX字牌');
       const wash = ensureWash();
       wash.visible = true;
       wash.material.opacity = Math.min(0.85, wash.material.opacity + (dt / KEYBOARD_GLOW.plateFadeSec) * 0.85);
@@ -774,6 +942,7 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
         const tag = ensureMenacing();
         tag.sprite.visible = true;
         tag.sprite.material.opacity = 0.6;
+        traceOnce('plate-menacing', '出现ゴゴゴ字牌');
       } else if (menacing && menacing.sprite.visible) {
         menacing.sprite.visible = false;
       }
@@ -804,14 +973,19 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
       burstLeft = KEYBOARD_GLOW.burstPlateSec;
       shakeLeft = KEYBOARD_GLOW.shakeSec;
       flashLeft = KEYBOARD_GLOW.flashSec;
+      traceOnce('plate-cry', '出现キィイン字牌');
+      traceOnce('plate-burst', '出现極限突破字牌');
+      trace('極限突破');
     }
     animateSlam(cryPlate, dt, cryLeft, KEYBOARD_GLOW.cryPlateSec);
     animateSlam(burstPlate, dt, burstLeft, KEYBOARD_GLOW.burstPlateSec);
     if (cryLeft > 0) cryLeft = Math.max(0, cryLeft - dt);
     if (burstLeft > 0) burstLeft = Math.max(0, burstLeft - dt);
 
-    applyFlash(dt);
+    // The jolt first, the flash second: the sheet is placed along the camera's own axis, so it has
+    // to read the position the renderer is about to use, not last frame's.
     applyShake(dt, level);
+    applyFlash(dt);
 
     visible =
       level > 0 ||
@@ -890,8 +1064,9 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
   return {
     noteKey(keyId: string, nowSec: number): void {
       if (!keyboardGlowOn) return;
-      // The idle clock the energy decay reads; without this the ramp has nothing to be idle from.
-      state.lastKeySec = nowSec;
+      // Bank the impulse and refresh the instant rate from the gap that just ended; this also moves
+      // the idle clock the decay reads, or the ramp would have nothing to be idle from.
+      noteKeyEnergy(state, nowSec);
       const slot = (pendingHead + pendingCount) % PENDING_SLOTS;
       pendingIds[slot] = keyId;
       pendingTimes[slot] = nowSec;
