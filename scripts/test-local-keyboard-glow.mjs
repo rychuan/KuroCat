@@ -11,15 +11,20 @@ import {
   energyStep,
   gainPerSec,
   glowColor,
+  glowControl,
   glowTintMix,
   keyboardGlowEnabled,
+  labelQuadSize,
   noteKeyEnergy,
   popupTint,
   levelFor,
+  requestForcedGlowBurst,
   resetGlowState,
+  setForcedGlowLevel,
   setGlowTraceSink,
   shouldSuppress,
   stepGlowState,
+  takeForcedGlowBurst,
 } from '../src/local/keyboardGlow.ts';
 
 /**
@@ -747,6 +752,11 @@ test('the mount caps its pools, bakes each texture exactly once, and traces the 
     }
     assert.deepEqual(desk.tints[desk.tints.length - 1], [0, 0], 'the key tint is cleared');
     assert.equal(mount.step(dt, now, 12, true), 0);
+    // Suppression is a transition worth a line of its own: it is the one thing that explains an
+    // empty screen while the owner is typing. Once per suppression, never once per frame.
+    const suppressedLines = lines.filter((l) => l.includes('event=被抑制'));
+    assert.equal(suppressedLines.length, 1, `privacy mode wrote ${suppressedLines.length} lines`);
+    assert.match(suppressedLines[0], /privacy=true enabled=true/);
     assert.ok(
       scene.children.every((c) => !c.visible),
       'the white flash sheet is hidden too',
@@ -813,9 +823,13 @@ test('the camera jolt is always taken back out, even when the engine re-seats th
       if (drift() > 1e-6) joltStart = frame;
     }
     assert.ok(joltStart >= 0, '極限突破 never jolted the camera');
+    // The jolt is one offset *per axis* (`shakeOffset.set(dx, dy, 0)`, each up to `shakeAmp`), so
+    // the distance from the framing point is at most the diagonal, `shakeAmp * √2`. Asserting the
+    // straight amplitude against a diagonal distance made this test fail about one run in three,
+    // depending only on `Math.random()`.
     assert.ok(
-      maxDuring <= KEYBOARD_GLOW.shakeAmp + 1e-9,
-      `the jolt reached ${maxDuring.toFixed(4)}, past its own ${KEYBOARD_GLOW.shakeAmp} amplitude`,
+      maxDuring <= KEYBOARD_GLOW.shakeAmp * Math.SQRT2 + 1e-9,
+      `the jolt reached ${maxDuring.toFixed(4)}, past its own ${KEYBOARD_GLOW.shakeAmp}×√2 bound`,
     );
 
     // One re-seat inside the jolt window — a layout switch, a finish change, a resize: the framing
@@ -836,7 +850,10 @@ test('the camera jolt is always taken back out, even when the engine re-seats th
     for (let frame = 0; frame < 20; frame += 1) {
       reseat();
       stepOnce();
-      assert.ok(drift() <= KEYBOARD_GLOW.shakeAmp + 1e-9, `frame ${frame}: drift ${drift().toFixed(4)}`);
+      assert.ok(
+        drift() <= KEYBOARD_GLOW.shakeAmp * Math.SQRT2 + 1e-9,
+        `frame ${frame}: drift ${drift().toFixed(4)}`,
+      );
     }
     mount.step(dt, now, 12, true); // privacy off-switch clears it all
     assert.ok(drift() < 1e-12, 'privacy mode left the camera shifted');
@@ -911,6 +928,244 @@ test('a broken canvas switches the effect off instead of taking the render loop 
     assert.match(warnings[0], /keyboardGlow/);
   } finally {
     console.warn = realWarn;
+    setGlowTraceSink(null);
+    mount.dispose();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Task D of the 5.2.4-15 round: is MAX reachable by a real hand?
+//
+// Every reach-time table before this one typed at a *constant* rate, which no human does. This one
+// types the way a person does — a burst of keys, a thinking pause, another burst — because a pause
+// is what can take MAX away before it has held for `burstHoldSec`.
+// ---------------------------------------------------------------------------------------------
+
+/** Burst, pause, burst: `keysPerBurst` keys `gap` apart, then `pause` of nothing. */
+function simulateBursts({ gap, keysPerBurst, pause, bursts, seconds }) {
+  const state = createGlowState(0);
+  state.lastKeySec = 0;
+  const strokes = [];
+  const schedule = [];
+  for (let b = 0; b < bursts; b += 1) {
+    const base = b * (keysPerBurst * gap + pause) + gap;
+    for (let k = 0; k < keysPerBurst; k += 1) schedule.push(base + k * gap);
+  }
+  const reached = new Map();
+  const burstsFired = [];
+  const losses = [];
+  const lastKeyAt = schedule[schedule.length - 1];
+  let now = 0;
+  let next = 0;
+  let prevLevel = 0;
+  let levelThreeSince = null;
+  for (let i = 0; i < Math.round(seconds / FRAME); i += 1) {
+    now += FRAME;
+    while (next < schedule.length && schedule[next] <= now + 1e-9) {
+      noteKeyEnergy(state, schedule[next]);
+      strokes.push(schedule[next]);
+      next += 1;
+    }
+    while (strokes.length > 0 && now - strokes[0] >= 1) strokes.shift();
+    const frame = stepGlowState(state, now, strokes.length, FRAME, { privacyMode: false });
+    if (frame.level > 0 && !reached.has(frame.level)) reached.set(frame.level, now);
+    if (frame.burst) burstsFired.push(now);
+    if (frame.level === 3 && prevLevel < 3) levelThreeSince = now;
+    if (frame.level < 3 && prevLevel === 3) {
+      // How long MAX actually held before the pause ate it (never, if 極限突破 got there first).
+      // Only losses *during* the typing count: after the last key the bleed is the point.
+      if (now <= lastKeyAt) losses.push(now - (levelThreeSince ?? now));
+      levelThreeSince = null;
+    }
+    prevLevel = frame.level;
+  }
+  return { state, reached, burstsFired, losses, schedule };
+}
+
+test('a human burst-pause-burst rhythm reaches MAX in about a second, and MAX survives the pause', () => {
+  const rows = [];
+  // 0.12 s between keys is fast but ordinary for a burst; 0.25 s is a two-finger hunt. A 0.9 s
+  // pause between bursts is the one that matters: `idleGraceSec` is 0.7 s, so the bleed starts
+  // 0.7 s in and MAX only falls below `down[2]` (0.7) after ~1.4 s of silence.
+  for (const [gap, pause] of [
+    [0.12, 0.9],
+    [0.15, 0.9],
+    [0.18, 0.9],
+    [0.2, 0.9],
+    [0.25, 1.2],
+    [0.12, 1.5],
+  ]) {
+    const r = simulateBursts({ gap, keysPerBurst: 20, pause, bursts: 3, seconds: 12 });
+    const t = (lvl) => (r.reached.has(lvl) ? r.reached.get(lvl) : null);
+    rows.push(
+      `${(1 / gap).toFixed(1).padStart(4)} cps (${gap}s gap, ${pause}s pause)  ` +
+        `L1=${(t(1) ?? NaN).toFixed(2)}s  L2=${(t(2) ?? NaN).toFixed(2)}s  L3=${(t(3) ?? NaN).toFixed(2)}s  ` +
+        `極限突破=${r.burstsFired.length ? r.burstsFired[0].toFixed(2) + 's' : 'never'}  ` +
+        `MAX lost after=${r.losses.length ? r.losses.map((s) => s.toFixed(2)).join('/') + 's' : 'never'}`,
+    );
+    // The ladder is reached, and it is reached inside a second and a half of typing.
+    assert.ok(t(3) !== null, `${gap}s gap: MAX was never reached at all`);
+    assert.ok(t(3) <= 1.5, `${gap}s gap: MAX took ${t(3).toFixed(2)}s, over the 1.5 s budget`);
+    // And MAX held long enough for 極限突破 to fire on the first burst. (Two frames of slack: the
+    // hold counter starts on the frame the level is set, so wall-clock time differs by one tick.)
+    assert.equal(r.burstsFired.length, 1, `${gap}s gap: 極限突破 fired ${r.burstsFired.length} times`);
+    assert.ok(
+      r.burstsFired[0] - t(3) >= KEYBOARD_GLOW.burstHoldSec - 2 * FRAME,
+      `${gap}s gap: 極限突破 fired ${(r.burstsFired[0] - t(3)).toFixed(2)}s after MAX, before the hold`,
+    );
+    // A 0.9 s pause must not take MAX away: the grace plus the bleed covers ~1.4 s of silence.
+    if (pause <= 0.9) {
+      assert.deepEqual(r.losses, [], `${gap}s gap: MAX fell at ${r.losses.join(', ')}s`);
+    }
+  }
+  console.log(
+    '\n  keyboard glow — a real hand: burst of 20 keys, pause, burst of 20 keys\n    ' +
+      rows.join('\n    ') +
+      '\n',
+  );
+});
+
+test('a plate takes the shape of its texture, and shrinks rather than squashing', () => {
+  // Free: the quad is exactly the texture's aspect at the requested height.
+  for (const aspect of [1.38, 1.69, 1.84, 2.8, 3.6]) {
+    const { w, h } = labelQuadSize(0.5, aspect);
+    assert.ok(Math.abs(h - 0.5) < 1e-12, `aspect ${aspect}: height moved to ${h}`);
+    assert.ok(Math.abs(w / h - aspect) < 1e-12, `aspect ${aspect}: quad is ${(w / h).toFixed(3)}`);
+  }
+  // Width-bound: the height gives way, the aspect does not. `極・限界突破!!` is ~5.7:1 in a real
+  // Japanese font, so at a 1.2-unit budget it can only be 0.21 units tall — and it stays 5.7:1.
+  const budget = 1.2;
+  const extreme = labelQuadSize(0.5, 5.66, budget);
+  assert.ok(extreme.w <= budget + 1e-12, `width ${extreme.w} over the ${budget} budget`);
+  assert.ok(Math.abs(extreme.w / extreme.h - 5.66) < 1e-12, 'the aspect moved when it shrank');
+  assert.ok(extreme.h < 0.5, 'the height did not give way');
+  // The budget is quoted at the slam scale, so the *drawn* plate stays inside it.
+  const slammed = labelQuadSize(0.5, 5.66, budget, 1.55);
+  assert.ok(slammed.w * 1.55 <= budget + 1e-12, `${slammed.w * 1.55} over the slam budget`);
+  // Nonsense in, sense out: a missing texture size must not produce NaN or Infinity.
+  for (const bad of [0, -3, NaN, Infinity]) {
+    const q = labelQuadSize(0.4, bad);
+    assert.ok(Number.isFinite(q.w) && Number.isFinite(q.h) && q.h > 0 && q.w > 0, `aspect ${bad}`);
+  }
+  // The table itself: heights are a fraction of the board, so 65 and 108 read the same size.
+  assert.ok(KEYBOARD_GLOW.plateHOfBoard.max > 0 && KEYBOARD_GLOW.plateHOfBoard.max < 0.5);
+  assert.ok(KEYBOARD_GLOW.plateWidthBudgetOfBoard > 0.5 && KEYBOARD_GLOW.plateWidthBudgetOfBoard < 1);
+  assert.equal(KEYBOARD_GLOW.slamScale, 1.55);
+});
+
+test('the /tmp force switch pins a level, fires 極限突破 once, and lets go when removed', async () => {
+  const { createKeyboardGlowMount } = await import('../src/local/keyboardGlow.ts');
+  const { applyGlowForceValue, resetGlowDebugForTests, toForcedLevel } = await import(
+    '../src/local/glowDebug.ts'
+  );
+  const { Three } = makeFakeThree();
+  const desk = makeFakeDesk();
+  const mount = createKeyboardGlowMount({
+    THREE: Three,
+    scene: new FakeObject3D(),
+    camera: Object.assign(new FakeObject3D(), { fov: 22, aspect: 1.4 }),
+    desk,
+    labels: { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
+  });
+  setGlowTraceSink(() => {});
+  const plateVisible = (key) =>
+    desk.boardGroup.children.some((c) => c.name === `kuroGlowPlate:${key}` && c.visible);
+  try {
+    // ---- the pure setters ----------------------------------------------------------------
+    assert.equal(glowControl.forcedLevel, null, 'off by default');
+    setForcedGlowLevel(2);
+    assert.equal(glowControl.forcedLevel, 2);
+    setForcedGlowLevel(9);
+    assert.equal(glowControl.forcedLevel, 2, 'a level that does not exist is ignored');
+    setForcedGlowLevel(null);
+    assert.equal(glowControl.forcedLevel, null);
+
+    // ---- the file's contents, as `applyGlowForceValue` reads them -------------------------
+    applyGlowForceValue(0);
+    assert.equal(glowControl.forcedLevel, 0);
+    applyGlowForceValue(3);
+    assert.equal(glowControl.forcedLevel, 3);
+    applyGlowForceValue(null);
+    assert.equal(glowControl.forcedLevel, null, 'a deleted file goes back to normal');
+    applyGlowForceValue('burst\n');
+    assert.equal(glowControl.forcedLevel, 3, 'burst pins MAX, so the jolt has a lit board');
+    assert.equal(takeForcedGlowBurst(), true, 'burst asks for one slam');
+    // The file still says `burst` on the next poll, and the one after that: the slam must not
+    // repeat, or two polls a second would keep the plates on screen forever.
+    applyGlowForceValue('burst\n');
+    applyGlowForceValue('burst');
+    assert.equal(takeForcedGlowBurst(), false, 'a repeated poll does not re-fire the slam');
+    // Reading a number is the same as reading that number's string.
+    assert.equal(toForcedLevel('2'), 2);
+    assert.equal(toForcedLevel(2), 2);
+    assert.equal(toForcedLevel(' 2\n'), 2);
+    for (const nothing of [null, undefined, '', '\n', '4', '-1', 'bursty', 'two', NaN, true]) {
+      assert.equal(toForcedLevel(nothing), null, `${String(nothing)} is not a level`);
+    }
+    // Nonsense lets go exactly like a removed file.
+    applyGlowForceValue('nonsense');
+    assert.equal(glowControl.forcedLevel, null, 'nonsense is not a level to stay pinned at');
+
+    // ---- and what the mount does with it, with no typing at all --------------------------
+    setForcedGlowLevel(0);
+    let now = 0;
+    now += FRAME;
+    assert.equal(mount.step(FRAME, now, 0, false), 0, 'forced 0 is dark');
+    assert.equal(plateVisible('max'), false);
+
+    setForcedGlowLevel(2);
+    for (let i = 0; i < 10; i += 1) {
+      now += FRAME;
+      assert.equal(mount.step(FRAME, now, 0, false), 2, 'forced L2 is pinned without a keystroke');
+    }
+    assert.equal(plateVisible('max'), false, 'L2 draws arcs, not MAX plates');
+    assert.deepEqual(desk.tints[desk.tints.length - 1][0], glowColor(2), 'the key tint follows');
+
+    setForcedGlowLevel(3);
+    for (let i = 0; i < 10; i += 1) {
+      now += FRAME;
+      mount.step(FRAME, now, 0, false);
+    }
+    assert.ok(plateVisible('max'), 'forced L3 shows the MAX plate');
+    assert.ok(plateVisible('menacing'), 'and the ゴゴゴ plate');
+    const wash = desk.boardGroup.children.find((c) => c.name === 'kuroGlowWash');
+    assert.ok(wash && wash.visible && wash.material.opacity > 0, 'and the board wash');
+
+    // A pinned MAX is not an earned MAX: it must sit there and *not* slam by itself, however long
+    // it is left on (the earned rule would fire once a second, then every ten).
+    for (let i = 0; i < 60 * 3; i += 1) {
+      now += FRAME;
+      mount.step(FRAME, now, 0, false);
+    }
+    assert.equal(plateVisible('cry'), false, 'forced L3 did not slam by itself');
+    assert.equal(plateVisible('burst'), false, 'forced L3 did not slam by itself');
+
+    // `burst` fires the slam once, and only once.
+    requestForcedGlowBurst();
+    now += FRAME;
+    mount.step(FRAME, now, 0, false);
+    assert.ok(plateVisible('cry'), 'the キィイン!! plate slammed');
+    assert.ok(plateVisible('burst'), 'the 極限突破!! plate slammed');
+    assert.equal(glowControl.forcedBurst, false, 'the request is consumed');
+    // Three seconds later the slam sequence is over and nothing has slammed again.
+    for (let i = 0; i < 60 * 3; i += 1) {
+      now += FRAME;
+      mount.step(FRAME, now, 0, false);
+    }
+    assert.equal(plateVisible('cry'), false, 'the slam did not repeat');
+    assert.ok(plateVisible('max'), 'and MAX is still pinned');
+
+    // Removing the file hands control back to the ladder: no keys, so it bleeds out.
+    setForcedGlowLevel(null);
+    for (let i = 0; i < 60 * 4; i += 1) {
+      now += FRAME;
+      mount.step(FRAME, now, 0, false);
+    }
+    assert.equal(mount.step(FRAME, now, 0, false), 0, 'back to normal behaviour');
+    assert.equal(plateVisible('max'), false, 'and the plate is gone');
+  } finally {
+    setForcedGlowLevel(null);
+    resetGlowDebugForTests();
     setGlowTraceSink(null);
     mount.dispose();
   }

@@ -86,9 +86,8 @@ const vite = await createServer({
 // `three` is externalised by vite's SSR loader, so this is the same module instance the engine's
 // own imports resolve to — `instanceof THREE.Object3D` in here is the real thing.
 const { KeyboardAndMouse3D } = await vite.ssrLoadModule('/src/keyboard3d.ts');
-const { createKeyboardGlowMount, setGlowTraceSink } = await vite.ssrLoadModule(
-  '/src/local/keyboardGlow.ts',
-);
+const { createKeyboardGlowMount, setGlowTraceSink, labelQuadSize, KEYBOARD_GLOW } =
+  await vite.ssrLoadModule('/src/local/keyboardGlow.ts');
 test.after(async () => {
   await vite.close();
 });
@@ -235,10 +234,18 @@ function collectElements(layoutId, viewport) {
         const key = child.name.slice('kuroGlowPlate:'.length);
         const prev = plates.get(key);
         if (!prev || child.material.opacity > prev.opacity) {
+          const image = child.material.map?.image ?? {};
+          const texW = Number(image.width ?? 0);
+          const texH = Number(image.height ?? 0);
           plates.set(key, {
             ...billboard(camera, child, viewport.h),
             opacity: child.material.opacity,
             renderOrder: child.renderOrder,
+            // The quad the sprite is drawn on, and the texture's own aspect — the pair that has to
+            // agree, or the type is squashed sideways.
+            quadW: child.scale.x,
+            quadH: child.scale.y,
+            texAspect: texW > 0 && texH > 0 ? texW / texH : NaN,
           });
         }
       } else if (child.name === 'kuroGlowWash') {
@@ -325,12 +332,38 @@ test('every arc, plate, wash and flash lands inside the frame at a readable size
           b.pxH >= 0.05 * viewport.h,
           `${tag} plate ${key} is only ${b.pxH.toFixed(1)}px tall in a ${viewport.h}px frame`,
         );
+        // The quad has to take the *texture's* aspect. A hard-coded w/h pair squashes the type,
+        // which is precisely what the owner saw as "字牌被横向压扁约 50%".
+        assert.ok(
+          Number.isFinite(b.texAspect) && b.texAspect > 0,
+          `${tag} plate ${key}: the baked texture reports no canvas size (${b.texAspect})`,
+        );
+        const quadAspect = b.quadW / b.quadH;
+        const aspectError = Math.abs(quadAspect / b.texAspect - 1);
+        assert.ok(
+          aspectError < 0.05,
+          `${tag} plate ${key}: quad aspect ${quadAspect.toFixed(3)} vs texture aspect ${b.texAspect.toFixed(3)} — ${(aspectError * 100).toFixed(1)}% off, the type is squashed`,
+        );
+        const pxW = b.pxH * quadAspect;
         report.push(
-          `${tag.padEnd(21)} ${key.padEnd(8)} ndc=(${b.centre.x.toFixed(2)},${b.centre.y.toFixed(2)},${b.centre.z.toFixed(3)})  h=${b.pxH.toFixed(1)}px  order=${b.renderOrder}`,
+          `${tag.padEnd(21)} ${key.padEnd(8)} ndc=(${b.centre.x.toFixed(2)},${b.centre.y.toFixed(2)},${b.centre.z.toFixed(3)})  ${pxW.toFixed(0)}x${b.pxH.toFixed(1)}px  aspect=${quadAspect.toFixed(2)}/${b.texAspect.toFixed(2)}  cover=${(((pxW * b.pxH) / (viewport.w * viewport.h)) * 100).toFixed(1)}%  order=${b.renderOrder}`,
         );
       }
 
-      // The brief's own pixel budget: a plate is at least 40 px tall at 900x640.
+      // The app's own window is 420x440 (`tauri.conf.json`), so this is where the readable-size
+      // floor belongs: what the owner sees, in the window he actually runs.
+      if (viewport.w === 420 && viewport.h === 440) {
+        const floors = { max: 60, cry: 90, burst: 85, menacing: 45 };
+        for (const [key, floor] of Object.entries(floors)) {
+          const b = plates.get(key);
+          assert.ok(
+            b.pxH >= floor,
+            `${tag} plate ${key} is ${b.pxH.toFixed(1)}px tall, under the ${floor}px app-window floor`,
+          );
+        }
+      }
+
+      // The brief's own pixel budget: a plate is at least 40 px tall at 900x640 (the upper bound).
       if (viewport.w === 900 && viewport.h === 640) {
         for (const key of ['max', 'cry', 'burst', 'menacing']) {
           assert.ok(
@@ -417,4 +450,74 @@ test('below the engine aspect floor the whole keyboard overflows, glow included'
     .applyMatrix4(desk.boardGroup.matrixWorld)
     .project(camera);
   assert.ok(edge.x > 1, `the keyboard's own edge is at NDC ${edge.x.toFixed(2)} in a 150x440 window`);
+});
+
+/**
+ * The stub `measureText` above returns `length * 20`, which is a convenient placeholder but not what
+ * a Japanese font does. Hiragino Kaku Gothic gives a full-width glyph a full em of advance, so
+ * `極・限界突破!!` bakes to about 5.7:1 and `LV.3 MAX!` to about 3.2:1 — much wider than the stub's
+ * 1.69 and 1.84. That difference is the whole reason this block exists: it is what the owner will
+ * actually see, and it is what the width budget in `plateWidthBudgetOfBoard` is there to absorb.
+ *
+ * The numbers below are printed, not asserted against a pixel floor: at 420 px of window a 5.7:1
+ * string cannot be 85 px tall (that would be 480 px wide), so the honest answer is "it is width
+ * bound, here is exactly how big it comes out".
+ */
+function realLabelAspect(text, fontSize, canvasHeight) {
+  // Rough advance widths in em for the baked font (`900 italic <font>`): full-width CJK and the
+  // Japanese punctuation are exactly 1 em; these are the few ASCII shapes the four labels use.
+  const em = { L: 0.58, V: 0.62, M: 0.86, A: 0.68, X: 0.64, '.': 0.28, ' ': 0.26, '!': 0.3 };
+  let width = 0;
+  for (const ch of text) width += em[ch] ?? 1;
+  return (width * fontSize + 56) / canvasHeight;
+}
+
+test('at the real font metrics the plates are width bound, and here is exactly how big', () => {
+  const rows = [];
+  const { desk, camera } = makeScene('65', VIEWPORTS[0]);
+  let now = 0;
+  for (let frame = 0; frame < 60 * 8; frame += 1) {
+    now += FRAME;
+    desk.boardGroup.updateMatrixWorld(true);
+  }
+  const boardW = desk.getBoardWidth();
+  const budget = boardW * KEYBOARD_GLOW.plateWidthBudgetOfBoard;
+  // Pixels per board unit at the app window, read off the same projection the assertions use.
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial());
+  sprite.scale.set(1, 1, 1);
+  sprite.position.set(0, 0.34, 0.34);
+  desk.boardGroup.add(sprite);
+  desk.boardGroup.updateMatrixWorld(true);
+  const pxPerUnit = billboard(camera, sprite, VIEWPORTS[0].h).pxH;
+  desk.boardGroup.remove(sprite);
+
+  const size = { max: 76, cry: 88, burst: 88, menacing: 60 };
+  const canvasH = { max: 128, cry: 128, burst: 128, menacing: 96 };
+  const text = { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' };
+  for (const key of ['max', 'cry', 'burst', 'menacing']) {
+    const aspect = realLabelAspect(text[key], size[key], canvasH[key]);
+    const wantH = KEYBOARD_GLOW.plateHOfBoard[key] * boardW;
+    const { w, h } = labelQuadSize(wantH, aspect, budget);
+    const slam = key === 'cry' || key === 'burst' ? KEYBOARD_GLOW.slamScale : 1;
+    const pxW = w * pxPerUnit * slam;
+    const pxH = h * pxPerUnit * slam;
+    assert.ok(
+      w * slam <= budget + 1e-9,
+      `${key}: ${(w * slam).toFixed(3)} units at the slam, over the ${budget.toFixed(3)} budget`,
+    );
+    assert.ok(
+      Math.abs(w / h - aspect) < 1e-9,
+      `${key}: the quad squashes the type (${(w / h).toFixed(2)} vs ${aspect.toFixed(2)})`,
+    );
+    rows.push(
+      `${key.padEnd(8)} texture ${aspect.toFixed(2)}:1  quad ${w.toFixed(3)}x${h.toFixed(3)} units  ` +
+        `-> ${pxW.toFixed(0)}x${pxH.toFixed(0)}px${w * slam >= budget - 1e-9 ? ' (width bound)' : ''}  ` +
+        `cover=${(((pxW * pxH) / (VIEWPORTS[0].w * VIEWPORTS[0].h)) * 100).toFixed(1)}%`,
+    );
+  }
+  console.log(
+    '\n  keyboard glow — the four plates at real Hiragino metrics, 420x440 window\n    ' +
+      rows.join('\n    ') +
+      '\n',
+  );
 });

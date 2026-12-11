@@ -7,6 +7,7 @@
 //! See LOCAL_FORK.md for the merge rules.
 
 pub mod bubble_hit;
+pub mod glow_debug;
 pub mod media_activity;
 pub mod obs_gate;
 pub mod orca_jump;

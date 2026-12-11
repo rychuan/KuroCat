@@ -11468,6 +11468,8 @@ pub fn run() {
             // (see src-tauri/src/local/).
             local::bubble_hit::set_bubble_hit_rect,
             local::orca_jump::local_orca_jump,
+            local::glow_debug::glow_trace,
+            local::glow_debug::glow_debug_poll,
             obs::load_local_whale_avatar,
             get_settings,
             trackpad_unavailable,

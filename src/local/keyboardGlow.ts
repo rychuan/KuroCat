@@ -95,6 +95,26 @@ export const KEYBOARD_GLOW = {
   shakeAmp: 0.018,
   /** Key tint per level: none, cyan, violet, near-white. */
   colors: [0x000000, 0x63e6ff, 0x9d6bff, 0xf2e9ff],
+
+  /**
+   * Plate heights, as a fraction of `getBoardWidth()` — so both layouts read the same size on the
+   * owner's 420×440 window (the 108 board is fitted further from the camera, and a fixed world
+   * height came out a third smaller there).
+   *
+   * The width is never chosen: it is `h · textureAspect`, so the type keeps the shape it was baked
+   * with. v15 raised the heights because the old 0.26-unit MAX plate came out 38.6 px tall at
+   * 420×440 — technically on screen, unreadable in practice.
+   */
+  plateHOfBoard: { max: 0.195, cry: 0.18, burst: 0.172, menacing: 0.142 },
+  /**
+   * Width budget for a plate, as a fraction of the board, measured at the *slam* scale (so the
+   * widest frame of 極限突破 still fits). A plate whose texture aspect would exceed the budget is
+   * scaled down uniformly, never squashed: `極・限界突破!!` bakes to about 5.7:1 in a real Japanese
+   * font, and stretching that into a 2.8:1 quad is exactly the bug this replaces.
+   */
+  plateWidthBudgetOfBoard: 0.92,
+  /** Bigger than life on the way in, then settled — the manga "slam". */
+  slamScale: 1.55,
 } as const;
 
 const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -210,6 +230,30 @@ export function levelFor(
   if (wanted > prevLevel + 1) wanted = prevLevel + 1;
   if (wanted !== prevLevel && dwellSec < KEYBOARD_GLOW.dwellSec) return prevLevel;
   return wanted;
+}
+
+/**
+ * The quad a plate is drawn on: the texture's own aspect, scaled to a height, shrunk to a width
+ * budget when the aspect is extreme enough that the height alone would leave the frame.
+ *
+ * Pure on purpose — `scripts/test-local-keyboard-glow.mjs` feeds it the aspects a real Japanese
+ * font produces (a full-width glyph is 1 em, so `極・限界突破!!` bakes to ~5.7:1) and checks that
+ * the quad never squashes and never exceeds its budget.
+ */
+export function labelQuadSize(
+  wantH: number,
+  texAspect: number,
+  widthBudget = Number.POSITIVE_INFINITY,
+  slamScale: number = KEYBOARD_GLOW.slamScale,
+): { w: number; h: number } {
+  const aspect = Number.isFinite(texAspect) && texAspect > 0 ? texAspect : 1;
+  // The budget covers the biggest frame the plate is ever drawn at, so divide it back out.
+  const budget =
+    Number.isFinite(widthBudget) && widthBudget > 0
+      ? widthBudget / (Number.isFinite(slamScale) && slamScale > 0 ? slamScale : 1)
+      : Number.POSITIVE_INFINITY;
+  const h = Math.min(Math.max(0, wantH), budget / aspect);
+  return { w: h * aspect, h };
 }
 
 /** How many arcs one keystroke draws at a level: none, maybe one at L1, then one, then two. */
@@ -374,11 +418,65 @@ export function attachKeyboardGlowSetting(): void {
 
 export type GlowTraceSink = (line: string) => void;
 
+// ---------------------------------------------------------------------------------------------
+// The debug knobs (`src/local/glowDebug.ts` writes them over the Tauri bridge). They live here
+// rather than in their own module because this file has to stay loadable in plain Node for
+// `scripts/test-local-keyboard-glow.mjs`: it has no runtime import besides the type-only `three`,
+// and Node's type stripping does not resolve an extensionless relative specifier.
+// ---------------------------------------------------------------------------------------------
+
+/** All of them default to "off", so importing this module can never change what the app draws. */
+export const glowControl = {
+  /** `0`–`3` pins the level; `null` = the energy ladder decides, as always. */
+  forcedLevel: null as number | null,
+  /** Set by `burst` in the force file, consumed by the next frame. */
+  forcedBurst: false,
+  /** Second destination for a trace line (the packaged app's `/tmp` log); `null` when unset. */
+  traceFile: null as ((line: string) => void) | null,
+};
+
+/** Pin the level, or `null` to go back to the energy ladder. Out-of-range input is ignored. */
+export function setForcedGlowLevel(level: number | null): void {
+  if (level === null) {
+    glowControl.forcedLevel = null;
+    glowControl.forcedBurst = false;
+    return;
+  }
+  if (!Number.isFinite(level)) return;
+  const whole = Math.round(level);
+  if (whole < 0 || whole > 3) return;
+  glowControl.forcedLevel = whole;
+}
+
+/** Ask for one 極限突破 on the next frame. */
+export function requestForcedGlowBurst(): void {
+  glowControl.forcedBurst = true;
+}
+
+/** Take the pending burst, if any — one caller, one frame, once. */
+export function takeForcedGlowBurst(): boolean {
+  if (!glowControl.forcedBurst) return false;
+  glowControl.forcedBurst = false;
+  return true;
+}
+
+/** Install (or clear) the `/tmp` trace destination. */
+export function setGlowTraceFile(sink: ((line: string) => void) | null): void {
+  glowControl.traceFile = sink;
+}
+
 const defaultTraceSink: GlowTraceSink = (line) => {
   try {
     if (typeof console !== 'undefined' && typeof console.log === 'function') console.log(line);
   } catch {
     // A missing console must never cost a frame.
+  }
+  // The packaged app's copy on disk, installed by `src/local/glowDebug.ts`. It is read here rather
+  // than captured so a sink installed after the first line still receives the next one.
+  try {
+    glowControl.traceFile?.(line);
+  } catch {
+    // A broken log must never cost a frame either.
   }
 };
 
@@ -484,6 +582,12 @@ interface LabelSlot {
 
 const PENDING_SLOTS = 3;
 
+/**
+ * The energy the meter shows while a level is forced. Mid-band on purpose, so a forced frame looks
+ * exactly like an earned one: 0.20 reads as L1, 0.55 as L2, 0.95 as MAX.
+ */
+const FORCED_ENERGIES = [0, 0.2, 0.55, 0.95];
+
 export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowMount {
   const T = ctx.THREE;
   const scene = ctx.scene;
@@ -493,6 +597,9 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
   attachKeyboardGlowSetting();
 
   const state = createGlowState(0);
+
+  // The /tmp trace and the `/tmp/kurocat-glow-force` switch, both no-ops outside Tauri.
+  void import('./glowDebug.ts').then((m) => m.installGlowDebug()).catch(() => {});
 
   // ---- lazily baked resources: nothing exists until the first typed key -----------------------
   let textures: Map<string, THREE.CanvasTexture> | null = null;
@@ -507,6 +614,7 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
 
   let visible = false;
   let broken = false;
+  let suppressed = false;
   let shakeLeft = 0;
   let flashLeft = 0;
   let cryLeft = 0;
@@ -570,6 +678,25 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     made.set('menacing', bakeLabelTexture(T, ctx.labels.menacing, 'menacing'));
     textures = made;
     return made;
+  };
+
+  /**
+   * A baked label's own `canvas.width / canvas.height`, remembered on first use.
+   *
+   * The type width depends on the string and the font, so the only honest source for it is the
+   * canvas the text was baked into. A plate is then built from this instead of from a hard-coded
+   * pair, which is what squashed it before.
+   */
+  const labelAspectCache = new Map<string, number>();
+  const labelTextureAspect = (key: string): number => {
+    const cached = labelAspectCache.get(key);
+    if (cached !== undefined) return cached;
+    const image = ensureTextures().get(key)?.image as { width?: number; height?: number } | undefined;
+    const w = Number(image?.width ?? 0);
+    const h = Number(image?.height ?? 0);
+    const aspect = w > 0 && h > 0 ? w / h : 2.8; // 2.8 = the old fixed quad, a safe shape
+    labelAspectCache.set(key, aspect);
+    return aspect;
   };
 
   const addSprite = (tex: THREE.Texture, order: number): THREE.Sprite => {
@@ -654,10 +781,17 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     trace('生成电弧', ` slot=${arcs.indexOf(slot) + 1} h=${height.toFixed(2)}`);
   };
 
-  const makeLabel = (key: string, w: number, h: number, x: number, y: number): LabelSlot => {
+  const makeLabel = (key: string, wantH: number, x: number, y: number): LabelSlot => {
     const sprite = addSprite(ensureTextures().get(key)!, 52);
     sprite.name = `kuroGlowPlate:${key}`;
     sprite.position.set(x, y, 0.34);
+    // The quad takes the *texture's* aspect and scales uniformly: a fixed w/h pair squashes the
+    // type, which is what made the plates look like they had been squeezed 50% sideways.
+    const { w, h } = labelQuadSize(
+      wantH,
+      labelTextureAspect(key),
+      desk.getBoardWidth() * KEYBOARD_GLOW.plateWidthBudgetOfBoard,
+    );
     sprite.scale.set(w, h, 1);
     anchorToBoard(sprite);
     return { sprite, baseW: w, baseH: h, baseY: y };
@@ -666,7 +800,9 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
   const ensureMaxPlate = (): LabelSlot => {
     if (!maxPlate) {
       const boardW = desk.getBoardWidth();
-      maxPlate = makeLabel('max', 0.46, 0.26, boardW * 0.30, 0.30);
+      // Nudged inwards from 0.30·boardW: the plate is wider now, and its right edge has to stay
+      // clear of the frame at the slam scale.
+      maxPlate = makeLabel('max', KEYBOARD_GLOW.plateHOfBoard.max * boardW, boardW * 0.24, 0.34);
     }
     return maxPlate;
   };
@@ -674,18 +810,37 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
   const ensureMenacing = (): LabelSlot => {
     if (!menacing) {
       const boardW = desk.getBoardWidth();
-      menacing = makeLabel('menacing', 0.38, 0.24, -boardW * 0.26, 0.31);
+      menacing = makeLabel(
+        'menacing',
+        KEYBOARD_GLOW.plateHOfBoard.menacing * boardW,
+        -boardW * 0.23,
+        0.35,
+      );
     }
     return menacing;
   };
 
   const ensureCry = (): LabelSlot => {
-    if (!cryPlate) cryPlate = makeLabel('cry', 0.66, 0.32, 0, 0.52);
+    if (!cryPlate) {
+      cryPlate = makeLabel(
+        'cry',
+        KEYBOARD_GLOW.plateHOfBoard.cry * desk.getBoardWidth(),
+        0,
+        0.55,
+      );
+    }
     return cryPlate;
   };
 
   const ensureBurst = (): LabelSlot => {
-    if (!burstPlate) burstPlate = makeLabel('burst', 0.84, 0.30, 0.06, 0.30);
+    if (!burstPlate) {
+      burstPlate = makeLabel(
+        'burst',
+        KEYBOARD_GLOW.plateHOfBoard.burst * desk.getBoardWidth(),
+        0.05,
+        0.34,
+      );
+    }
     return burstPlate;
   };
 
@@ -785,7 +940,7 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     const land = Math.min(1, u / 0.16);
     const fade = u > 0.72 ? 1 - (u - 0.72) / 0.28 : 1;
     slot.sprite.position.y = slot.baseY + (1 - land) * 0.22;
-    const s = 1.55 - 0.55 * land;
+    const s = KEYBOARD_GLOW.slamScale - (KEYBOARD_GLOW.slamScale - 1) * land;
     slot.sprite.scale.set(slot.baseW * s, slot.baseH * s, 1);
     slot.sprite.material.opacity = Math.max(0, fade);
     slot.sprite.visible = fade > 0.01;
@@ -858,16 +1013,46 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
   const stepInner = (dt: number, nowSec: number, cps: number, privacyMode: boolean): number => {
     const enabled = keyboardGlowEnabled();
     if (shouldSuppress(privacyMode, enabled)) {
+      // Told once per suppression, not once per frame: this is the line that explains an empty
+      // screen while the owner is typing, so it has to be in the log.
+      if (!suppressed) {
+        suppressed = true;
+        traceT = nowSec;
+        traceLevel = state.level;
+        traceEnergy = state.energy;
+        traceCps = 0;
+        trace('被抑制', ` privacy=${privacyMode} enabled=${enabled}`);
+      }
       if (visible) resetVisuals();
       resetGlowState(state, nowSec);
       pendingCount = 0;
       pendingHead = 0;
       return 0;
     }
+    suppressed = false;
 
     const prevLevelForTrace = state.level;
     const frame = stepGlowState(state, nowSec, cps, dt, { privacyMode: false, enabled: true });
-    const level = frame.level;
+    let level = frame.level;
+    let burst = frame.burst;
+
+    // The `/tmp/kurocat-glow-force` switch (see glowDebug.ts). It pins the level the energy ladder
+    // produced, and everything downstream — key tint, arcs, plates, wash, jolt — follows `level`,
+    // so one override here is the whole feature. Removing the file answers `null` and the ladder
+    // takes over on the next frame.
+    if (glowControl.forcedLevel !== null) {
+      level = glowControl.forcedLevel;
+      state.level = level;
+      state.energy = FORCED_ENERGIES[level];
+      state.levelSec = KEYBOARD_GLOW.dwellSec;
+      // A pinned level is not an earned one: the MAX-hold rule does not accumulate while the switch
+      // is on, so `echo 3` gives a steady MAX with no jolt every ten seconds, and `echo burst` is
+      // the only thing that slams. Without this the switch would keep firing 極限突破 on its own
+      // cooldown, which is not what "触发一次" means.
+      state.maxHoldSec = 0;
+      state.burstFired = false;
+      burst = takeForcedGlowBurst();
+    }
 
     // Trace scratch: the line writers read these, so no per-frame string work happens.
     traceT = nowSec;
@@ -875,8 +1060,8 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     traceEnergy = state.energy;
     traceCps = frame.rate;
     if (level !== prevLevelForTrace) {
-      if (level > prevLevelForTrace) trace(`升到L${level}`);
-      else trace(`降回L${level}`);
+      if (level > prevLevelForTrace) trace(`升到L${level}`, glowControl.forcedLevel !== null ? ' forced=1' : '');
+      else trace(`降回L${level}`, glowControl.forcedLevel !== null ? ' forced=1' : '');
     }
 
     // Nothing to draw and nothing on screen: the zero-cost path (no objects, no writes).
@@ -966,7 +1151,7 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     }
 
     // 極限突破: both plates slam down, one white frame, a small jolt.
-    if (frame.burst) {
+    if (burst) {
       ensureCry().sprite.visible = true;
       ensureBurst().sprite.visible = true;
       cryLeft = KEYBOARD_GLOW.cryPlateSec;
