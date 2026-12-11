@@ -353,6 +353,70 @@ test('both engines read their anger numbers from our policy module', () => {
   );
 });
 
+/**
+ * The anger plate's call site, which `test-local-anger-plate.mjs` covers from the behaviour side. This
+ * one locks the *merge* side, in the same file that locks every other customization: the plate's only
+ * entry into an upstream hot file is one call line inside an existing `LOCAL-FORK:` block, the logic
+ * itself lives in `src/local/angerPlate.ts`, and the block did not grow a marker to hold it.
+ *
+ * Without this, an upstream merge that rewrites the grumpy block could drop `stepAngerPlate(...)` —
+ * the cat would stop shouting and every other test here would stay green, because the plate's own
+ * suite tests the module, not the hookup.
+ */
+test('the anger plate is driven from a marker block in the engine, not from a block of its own', () => {
+  assert.ok(exists('src/local/angerPlate.ts'), lost('src/local/angerPlate.ts 不见了'));
+
+  const engine = read('src/catEngine3d.ts');
+  const calls = engine.match(/stepAngerPlate\(/g) ?? [];
+  assert.equal(calls.length, 1, lost(`src/catEngine3d.ts 里 stepAngerPlate 调用了 ${calls.length} 次（应为 1）`));
+  assert.ok(
+    engine.includes('stepAngerPlate') && /from '\.\/local'/.test(engine),
+    lost('src/catEngine3d.ts 不再从 ./local 取 stepAngerPlate'),
+  );
+
+  const lines = engine.split('\n');
+  const callLine = lines.findIndex((line) => line.includes('stepAngerPlate('));
+  assert.ok(callLine >= 0, lost('stepAngerPlate 的调用行找不到了'));
+
+  // Walk back to the nearest `LOCAL-FORK:` comment and require it to be close: the call has to sit in
+  // a block that a merge replay would re-insert, not in the middle of rewritten upstream logic.
+  let markerLine = -1;
+  for (let i = callLine; i >= 0 && callLine - i <= 6; i -= 1) {
+    if (lines[i].includes('LOCAL-FORK:')) {
+      markerLine = i;
+      break;
+    }
+  }
+  assert.ok(markerLine >= 0, lost('stepAngerPlate 的调用掉出了 LOCAL-FORK: 标记块（合并时会丢）'));
+
+  // …and it is still inside the privacy/sleep/scruff guard, so a sleeping or hidden cat cannot shout.
+  const guardLine = lines.findIndex(
+    (line) => line.includes('if (!isNaiwa && !this.privacyMode && !this.asleep && !scruffWanted)'),
+  );
+  assert.ok(guardLine >= 0, lost('生气块的前置条件不见了（隐私/睡觉/被拎起来时必须跳过）'));
+  assert.ok(
+    guardLine < markerLine && markerLine < callLine,
+    lost('stepAngerPlate 不再落在「隐私/睡觉/拎起来」守卫生效的那段里'),
+  );
+
+  // The plate is one marker *less* than nothing: it reuses the grumpy block's marker, so the total
+  // budget stays 22. A dedicated marker here would push `src/catEngine3d.ts` to 3 > its budget of 2.
+  const engineMarkers = (engine.match(/LOCAL-FORK:/g) ?? []).length;
+  assert.ok(engineMarkers <= 2, lost(`src/catEngine3d.ts 的 LOCAL-FORK: 标记涨到 ${engineMarkers} 处`));
+
+  // The rule that keeps this feature mergeable: the plate lives in our directory, and the barrel is
+  // the only way in.
+  assert.ok(
+    read('src/local/index.ts').includes('stepAngerPlate,'),
+    lost('src/local/index.ts 不再导出 stepAngerPlate'),
+  );
+  assert.deepEqual(
+    [...engine.matchAll(/from '\.\/local\/[^']+'/g)].map((m) => m[0]),
+    [],
+    lost('src/catEngine3d.ts 绕过了 barrel 去深引 src/local/angerPlate.ts'),
+  );
+});
+
 /** Every path this file names has to be spelled exactly like the tracked file. */
 test('every repo path this file names is spelled exactly like the tracked file', () => {
   // macOS ships case-insensitive APFS, so a `read()` naming the engine module with a capital D opens

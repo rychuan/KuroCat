@@ -47,6 +47,7 @@
 | 20 | `LOCAL-FORK:` 标记预算（合并时的重放清单）：总数 **22**（曾经 32），`agentCompanion.ts` ≤ 4、`main.ts` ≤ 6、`lib.rs` ≤ 5、`catEngine.ts` ≤ 2、`catEngine3d.ts` ≤ 2、`menuMain.ts` ≤ 1、`mcp.rs` ≤ 1、`obs.rs` ≤ 1、`obsMain.ts` ≤ 2（当前 0） | 上游热文件里的注释；我们自己的目录里一个都没有 | **手合**（超预算说明新逻辑该搬进我们自己的文件，不是继续往上堆；掉到 0 说明调用点被上游吃掉了） | `test-local-customizations.mjs` #7 | — |
 | 21 | 只用我们自己的样式：气泡的悬停/点击回执不新增上游选择器，全在 `src/local/overrides.css` | `src/local/overrides.css` | **ours** | #1、`test-local-bubble-features.mjs` #1 | — |
 | 22 | **locale 语义分歧**（MERGE_PLAYBOOK 指出的账本缺口）：`locale_base` / `is_locale_unset` / `LocaleProbe` 三个判定 + 重构后的 `resolve_locale_tag`——显式 env 优先、剥掉 `.UTF-8`/`@euro` 后缀、macOS 上回落 `AppleLocale`，只为修「`C.UTF-8` 被当成英文」（9ce1bf0） | `src-tauri/src/i18n.rs`（**上游也会改的共享文件**，不是我们的目录） | **手合**（保留 `locale_base` / `is_locale_unset` / `LocaleProbe` 语义；上游若重构 `resolve_locale_tag`，用 shim 把新接口映射到这三个判定，别丢它们） | `scripts/test-compat-surface.mjs`「i18n semantics」 | 上游每版整片重写 `locales/*.json`；`i18n.rs` 偶发改动（本轮 #275 未碰） |
+| 23 | **生气字牌**：猫翻脸时在键盘右上角掸出「極・限界突破!!」——逐字抖动+单遍硬描边+4× 超采样的 `CanvasTexture`，贴在相机前 1.2 单位的公告牌上。外观参数（`overlap` 0.05、`strokeWidthFactor` 0.13、`hardEdgeFactor` 0.040、`glowBandFactor` 0.10 零模糊、`waveAmp`/`charRotDeg`/`skewDeg`、220+3000+260 ms、抖动 0.022×/0.60 s、过冲 1.20、`renderOrder` 200）全在 `ANGER_PLATE_*` 常量表里，**字体是 Hiragino Sans**（`ANGER_PLATE_FONT_FAMILY` 一处改完；Toppan 第 25 轮试过、WKWebView 看不见 `AssetsV2` 里的下载字体，已评估并搁置）。烘焙一次、之后只改 `position/scale/rotation/opacity` | `src/local/angerPlate.ts`（新文件，整份归我们）+ `src/local/strings.ts` 的 `angerPlateText`（9 语言，CJK 一律「極・限界突破!!」）+ `src/local/index.ts` 的 re-export 块；调用点只有一行：`src/catEngine3d.ts` 里**复用第 15 项那个** `LOCAL-FORK: every number below comes from src/local/grumpy.ts.` 块内的 `stepAngerPlate(...)` | **ours**（字牌整份保留；合并后只要那**一行调用**还在生气块里，功能就完整——所以 `catEngine3d.ts` **不新增标记**，总数仍是 22） | `scripts/test-local-anger-plate.mjs`（31 项：排版/图层顺序/生命周期/投影表/不重烘焙）、`test-local-customizations.mjs` #11（调用点还在标记块里、只出现一次、落在隐私守卫内） | 无对应（新功能）。上游每版重写 `catEngine3d.ts` 的生气块，`grumpyParams()` 那一行和这一行要一起补回 |
 
 
 **当前仍然重叠的上游热文件**（`git diff --name-only <merge-base> HEAD -- .` ∩ 上游 v5.2.3 改过的文件）= 17 个：
@@ -55,6 +56,7 @@
 - Orca 桥 / 本地气泡功能接入点 12 个（上游没有这些功能，冲突都是「我们加几行」）：`src-tauri/src/lib.rs`、`src-tauri/src/updater.rs`、`src/agentCompanion.ts`、`src/agentCompanionLabel.ts`、`src/main.ts`、`src/menuMain.ts`、`src/obsMain.ts`、`src/catEngine.ts`、`src/catEngine3d.ts`、`menu.html`、`scripts/test-agent-companion-label.mjs`、`scripts/test-v520-features.mjs`
 - 注：`src-tauri/src/obs.rs`、`package-lock.json` 这一版没有被上游碰，已退出重叠名单
 - **2026-12-11 更正**：`src-tauri/src/mcp.rs` 重新回到重叠名单——上游 #275（OpenCode v2.x）重写了 `ensure_opencode_bridge_plugin`（约 254 行），并**把 `src-tauri/gen/schemas/macOS-schema.json` 从版本控制里删掉**（Tauri 构建产物，同轮已跟随 untrack 并进 `.gitignore`）。本轮实际零冲突（`git merge-tree` 先验 + 合并结果都验证过），但「mcp.rs 上游不碰」这句话不再成立
+- **生气字牌（第 23 项）没有新增重叠文件**：`git diff --name-only 84ab5af HEAD`（该功能的全部改动）里 5 个文件，与上游 `v5.2.2..v5.2.3` 改过的 77 个文件求交集只剩 **1 个**——`src/catEngine3d.ts`，而它早就在名单里。`src/local/angerPlate.ts`、`src/local/strings.ts`、`src/local/index.ts`、`scripts/test-local-anger-plate.mjs` 四个上游都没有（`git cat-file -e v5.2.3:<path>` 全部失败），`src/keyboard3d.ts` 一行没碰。所以这个功能对合并的影响 = `catEngine3d.ts` 里 **+2/−1 行**（1 行 import、1 行调用），零个新文件、零个新标记
 
 `src-tauri/src/obs.rs` 只多了一个 `has_clients()` 探针（3 行），给第 19 项的合帧用：OBS 关着时合帧模块直接早退，不为此付一次定时器。
 
@@ -165,7 +167,14 @@ node scripts/test-local-customizations.mjs
    `selectVisiblePills` / `createCoalescer` / `BUBBLE_PRIORITY` 的第二份实现；
 9. 两个门还在：`src/local/index.ts` 与 `src-tauri/src/local/mod.rs` 必须存在，`src/` 与
    `src-tauri/src/` 根下不许再出现 `local*` 文件，热文件只能从 `'./local'` 进来（不许深引
-   `'./local/xxx'`）；`src-tauri/src/local/mod.rs` 还必须声明那四个 `pub mod`。
+   `'./local/xxx'`）；`src-tauri/src/local/mod.rs` 还必须声明那四个 `pub mod`；
+10. 生气字牌（第 23 项）的调用点：`src/local/angerPlate.ts` 存在、`src/local/index.ts` 导出
+    `stepAngerPlate`、`src/catEngine3d.ts` 里 `stepAngerPlate(` **只出现一次**且**紧跟在某个
+    `LOCAL-FORK:` 标记之后 6 行以内**、并且仍落在
+    `if (!isNaiwa && !this.privacyMode && !this.asleep && !scruffWanted)` 那段里面（隐私/睡觉/被拎起来
+    时不能喊），`catEngine3d.ts` 的标记数仍 ≤ 2。这一条存在的原因：上游重写生气块时把那一行调用
+    删掉，猫就再也不喊了，而字牌自己的 31 项测试测的是模块、不是挂接点，全绿也发现不了。
+    反向验证：把那一行上面的 `LOCAL-FORK:` 注释删掉，「标记预算」那条和这一条同时变红。
 
 每一条都做过反向验证：把 9.5px 改回 11.5px、删掉 `mod orca;`、往 `zh-CN.json` 加回
 `copy_orca`、往 `main.ts` 多塞两个 `LOCAL-FORK:` 标记、把 `selectVisiblePills` 改名，

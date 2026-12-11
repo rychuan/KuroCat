@@ -55,69 +55,71 @@
  *      (`ANGER_PLATE_BAKE_SIZE.supersample`), which is the one change that costs milliseconds instead
  *      of pixels.
  *
- * Round `local/5.2.4-25` changes **one thing**: the typeface. `ANGER_PLATE_FONT_STACK` now leads with
- * **Toppan Bunkyu Midashi Gothic**, which the owner picked in a real-size side-by-side against round
- * 24's Hiragino Sans W9. Nothing else moved — the same table (`overlap` 0.05, `strokeWidthFactor` 0.13,
- * `hardEdgeFactor` 0.040, `glowBandFactor` 0.10 with zero blur, `sizeJitter` 0.08, `waveAmp` 0.04,
- * `waveFreq` 1.4, `charRotDeg` 2, `skewDeg` −4, `fillMode` solid), the same 220 + 3000 + 260 ms life,
- * the same 0.022 × keyboard-width shiver, the same 4× supersampled bake, the same device-pixel bake size
- * formula, the same placement and the same `renderOrder` 200.
+ * Round `local/5.2.4-26` is an **audit round, not a look round**: every visual number above is
+ * byte-identical to round 24's, and the one thing it changes is the typeface, back to where round 24
+ * had it. `ANGER_PLATE_FONT_STACK` leads with **Hiragino Sans** again.
  *
- * Two rules come with that swap, and both are load-bearing:
+ * Round 25 had put **Toppan Bunkyu Midashi Gothic** in front of it, and that was measured wrong in the
+ * app even though it measured right in a browser. The face ships as a *downloadable* system font asset
+ * (`/System/Library/AssetsV2/com_apple_MobileAsset_Font8/…`), and Tauri renders this WebView with
+ * **WKWebView**, whose WebContent process does not see fonts under `AssetsV2` — every face in
+ * `/System/Library/Fonts` is visible, and Toppan is not. So in the shipped app no spelling of the
+ * family resolved (not the family name, not the `… Extrabold` full name, not the PostScript name, not
+ * the Japanese 「凸版文久見出しゴシック」, not a `@font-face { src: local(…) }` alias) and the plate
+ * painted Hiragino Sans all along. Only Blink — a real Chrome canvas, which is where round 25's numbers
+ * came from — resolved it, which is why round 25's report and the app's actual pixels disagreed.
  *
- *   1. **Referenced by name, never shipped.** Toppan is a commercially licensed face; an `.otf` in the
- *      bundle (or a base64 copy of one) would be a licence violation, so the app asks the OS for the
- *      family and keeps the old fallback chain behind it. On a machine without it the plate renders in
- *      Hiragino exactly as round 24 did;
- *   2. **The fallback is visible.** `plateFontFellBack` measures our family against a family name that
- *      cannot exist — a missing family is skipped by the cascade, so both strings fall through to the
- *      same default face and measure *identical*. `bakeMount` runs that probe **once ever** (not per
- *      frame, not per bake) and logs a single `console.warn` when it says fallback. No file, no dialog.
+ * The owner's decision is therefore to keep **Hiragino** and stop paying for the experiment:
  *
- * What the swap actually did to the numbers (real system fonts, real Chrome canvas, the shipped bake
- * path, 0.47 / 65 % — measured, not estimated):
+ *   1. **The stack is Hiragino-first again**, with the same fallbacks behind it. One constant
+ *      (`ANGER_PLATE_FONT_FAMILY`) plus its stack is the whole typeface story; changing face again is
+ *      changing that one line, not hunting through the file. `plateFont()` is still the single font
+ *      string the bake and the measure share, and no font data is embedded or bundled — Toppan is
+ *      commercially licensed, Hiragino is the OS's, and neither is ours to ship;
+ *   2. **The fallback warning is gone.** `plateFontFellBack` used to run from `bakeMount` and log a
+ *      `console.warn` whenever the family did not resolve. With Hiragino first that condition is
+ *      always false on macOS, and while Toppan was first it was always true — either way it was a line
+ *      of noise in every user's log, and it is now **not called from the bake path at all**. The probe
+ *      itself stays exported and unit-tested (its arithmetic is the guard you want the day the constant
+ *      changes again); re-enabling it is one call in `bakeMount`, not a rewrite.
  *
- *   - **the quad did not move**: still **104.7 × 32.7 CSS px**, because its size is the placement's
- *     (`widthFactor` × the keyboard's projection, height from the reference canvas's aspect) and no
- *     part of it is derived from font metrics;
- *   - **the fitted base size rose 79.30 → 81.58 px** (+2.9 %): Toppan's advances are ~7.7 % narrower per
- *     em than Hiragino W9's, so the fit loop — which sizes the string to the canvas, not to a number —
- *     lands higher in the same 640-px budget;
- *   - **the ink went 88.995 × 17.985 → 88.995 × 18.639 CSS px**: width identical (the fit loop is what
- *     sets it), height **+0.65 px (+3.6 %)**. Round 22's 89.0 × 18.0 is therefore still the number;
- *   - **nothing is clipped**: on the 640 × 200 texture the painted ink keeps 55 / 41 / 46 / 40 bake px
- *     of margin on the left / right / top / bottom (≈ 9.0 / 6.7 / 7.5 / 6.5 CSS px), and `padFactor`
- *     0.7 is what buys that;
- *   - **the face itself is lighter, and that is the actual visual change**: at the same fitted size the
- *     glyph area of 極 drops 5497 → 4959 bake px and its median horizontal stroke 21 → 14 px, so Toppan
- *     separates neighbouring strokes (the counters of 極 / 界 stay open at 18 px of ink) where W9's fat
- *     strokes merge into one white blob. The trade-off is a slightly fainter fill: white is 43.7 % of the
- *     ink in round 24 and **36.6 %** here, the rest being the rim and the outline.
+ * What the return to Hiragino does to the numbers (real Chrome canvas, the shipped bake path, 0.47 /
+ * 65 % — measured for this round, see the report): the **quad is untouched** at 104.7 × 32.7 CSS px,
+ * because its size is the placement's (`widthFactor` × the keyboard's projection, height from the
+ * reference canvas's aspect) and no part of it comes from font metrics; the **fitted base size** comes
+ * back from round 25's 81.58 px to **79.30 px**, because Hiragino W9's advances are ~7.7 % wider per em
+ * than Toppan's and the fit loop sizes the string to the 640-px canvas rather than to a number; the
+ * texture, the plan and the extruded step count are **unchanged** (640 × 200, `supersample` 4, 5
+ * steps); and the ink box measures **532.91 × 103.48 bake px** on that 640 × 200 canvas, which is
+ * **87.2 × 16.9 CSS px** on the quad — measured now, and 1.4 px shorter than round 22's 89.0 × 18.0
+ * because round 24 halved both the lean (−8° → −4°) and the roll (±4° → ±2°), which are the two
+ * parameters that stretch the *box* rather than the glyphs. (Round 25's 88.995 × 17.985 matches round
+ * 22's box rather than round 24's, on a face the app never painted — see the report.)
  *
- * The tests lock the parts that a later round could silently break: the stack's order (Toppan first,
- * Hiragino / PingFang / `sans-serif` behind it), `plateFont` as the only font string in the file, no
- * embedded font data, and the probe's own arithmetic (equal widths = fallback).
- *
- * **What the app's own engine says — the one thing to know about this round.** Tauri renders this
- * WebView with **WKWebView**, not Blink, and the two engines disagree about this font. In Blink (a real
- * Chrome canvas) the family resolves and every number above is what you get. In WKWebView on this
- * machine **no spelling of the family resolves at all**: `"Toppan Bunkyu Midashi Gothic"`, its
- * `… Extrabold` full name, its PostScript name, the Japanese 「凸版文久見出しゴシック」, and even a
- * `@font-face { src: local(…) }` alias all measure the *default* face (725.344 px for the probe string,
- * identical to a family that cannot exist; Hiragino W9 answers 828.16 px in the same context). Toppan
- * ships as a **downloadable system font asset**
- * (`/System/Library/AssetsV2/com_apple_MobileAsset_Font8/…`), and WebKit's WebContent process does not
- * see fonts that live under `AssetsV2` — every face in `/System/Library/Fonts` is fine. So in the app
- * **the plate falls back to Hiragino Sans and the probe logs its one warning**, which is exactly the
- * case the probe was added for. Painting Toppan for real needs the `.otf` copied into `/Library/Fonts`
- * or `~/Library/Fonts` (a per-machine install the owner does once, not something the app ships).
- *
- * Whichever engine wins, the fallback is invisible to the *layout*: both faces get the same fit loop,
- * the same canvas and the same placement, so the quad is 104.7 × 32.7 either way and only the ink's
- * height and stroke weight move.
+ * The tests lock the parts a later round could silently break: the stack's order (Hiragino first,
+ * `Hiragino Kaku Gothic ProN` / `PingFang SC` / `sans-serif` behind it), `plateFont` as the only font
+ * string in the file, no embedded font data, the probe's own arithmetic (equal widths = fallback), and
+ * that the bake path does not call the probe.
  *
  * (`document.fonts.check` is deliberately *not* the probe: both engines answer `true` for
  * `"__anger_plate_missing_font__"`, so it cannot tell the two states apart.)
+ *
+ * Also from this round, all engineering — none of it moves a pixel:
+ *
+ *   - the 4× supersample canvas is now **released explicitly** (`width = height = 0`) right after the
+ *     downscale, instead of waiting for a GC to drop a 8.2 MB (0.47) / 15.6 MB (`settings.scale` 1.0)
+ *     backing store;
+ *   - the bake no longer allocates a 640 × 200 canvas and then throws it away: the texture size is
+ *     computed first and the canvas is sized **once**;
+ *   - the displayed path allocates nothing: the eight corner projections reuse a scratch pair, and
+ *     `boardNdcRect` / `plateNdcRect` / `plateLocalQuad` write into the mount's own objects via their
+ *     optional `out` argument, while `plateFitScale` reads its switch before building anything and
+ *     `plateBakeStale` asks for a bare width (`plateBakeWidth`) instead of a `{ canvasW, canvasH }` pair.
+ *     Measured on the shipped code: **0 objects per visible frame** (was **9**: three axis arrays, the
+ *     board box, the base rect, two `plateInkFraction` pairs and the local quad);
+ *   - the two places that clamp a stroke to a minimum width share one constant
+ *     (`ANGER_PLATE_MIN_STROKE_PX`) instead of each carrying their own `1.1`, so the ink box the layout
+ *     measures and the ink the painter paints cannot drift apart.
  *
  * Note on the owner's diagnosis: on its own `widthFactor` cannot shrink the baked type — the fit
  * loop measures against the canvas, not the screen — but it *does* set how far the finished bake is
@@ -216,26 +218,31 @@ export const ANGER_PLATE_PALETTE = {
 } as const;
 
 /**
- * Style + stack. **Toppan Bunkyu Midashi Gothic** since round 25 (the owner picked it in a real-size
- * side-by-side against round 24's Hiragino): a display gothic whose kanji carry visibly thicker
- * strokes and much less internal white (内白) at the same nominal size, which is exactly what a 900
- * weight line of 「極・限界突破!!」 needs at ~17 px of ink. Weight `900` maps to the family's heaviest
- * face — its **Extrabold**; there is no separate italic, so the renderer synthesises the slant the
- * same way it did for Hiragino.
+ * Style + stack. **Hiragino Sans** — the OS's own Japanese gothic, on every macOS since forever, so it
+ * is one name away from being there and needs no licence, no download and no asset. Weight `900` picks
+ * W8/W9, the heaviest cut the family has, which is what a line of 「極・限界突破!!」 at ~18 px of ink
+ * needs; there is no separate italic, so the renderer synthesises the slant.
  *
- * **Referenced by name only, deliberately.** Toppan is a commercially licensed face; shipping an
- * `.otf`/`.ttf` (or a base64 copy of one) inside the app would be a licence violation. So the stack
- * asks the OS for the family and the fallbacks behind it carry the feature on any machine that does
- * not have it: Hiragino Sans (every macOS), Hiragino Kaku Gothic ProN, PingFang SC, `sans-serif`.
- * `plateFontFellBack` below makes that degradation **visible** instead of silent — see the probe in
- * `bakeMount`.
+ * **This is the whole typeface story**: change `ANGER_PLATE_FONT_FAMILY` and the stack below follows it,
+ * because `plateFont()` is the only font string in the file and both the painter and the measurer call
+ * it. Nothing else in here knows a font name.
+ *
+ * **Referenced by name only, never shipped.** No `.otf`/`.ttf` — ours or anyone's — is bundled or
+ * embedded: Hiragino is part of macOS, and a commercial display face (Toppan Bunkyu Midashi Gothic was
+ * evaluated in round 25 and dropped, see the header) would also be a licence violation to ship. The
+ * fallbacks behind it carry the feature on any machine that resolves neither: Hiragino Kaku Gothic
+ * ProN, PingFang SC, `sans-serif`.
+ *
+ * `plateFontFellBack` below still exists — exported, unit-tested, and deliberately **not** called from
+ * the bake path — so that whoever changes the constant next gets a two-line detector instead of a
+ * silent fallback. See the header for why the warning it used to print was removed.
  */
-export const ANGER_PLATE_FONT_FAMILY = 'Toppan Bunkyu Midashi Gothic';
+export const ANGER_PLATE_FONT_FAMILY = 'Hiragino Sans';
 
 export const ANGER_PLATE_FONT_STACK =
-  `"${ANGER_PLATE_FONT_FAMILY}", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "PingFang SC", sans-serif`;
+  `"${ANGER_PLATE_FONT_FAMILY}", "Hiragino Kaku Gothic ProN", "PingFang SC", sans-serif`;
 
-/** `italic 900 92px "Toppan Bunkyu Midashi Gothic", …` — the one font string the bake and the measure share. */
+/** `italic 900 92px "Hiragino Sans", …` — the one font string the bake and the measure share. */
 export function plateFont(size: number): string {
   return `italic 900 ${size}px ${ANGER_PLATE_FONT_STACK}`;
 }
@@ -260,6 +267,12 @@ export function plateFont(size: number): string {
  * across two faces that disagree wildly on kanji, which is the only script that matters here.
  *
  * `measure(font, text)` is the caller's 2D context, so this stays pure and unit-testable in Node.
+ *
+ * **Deliberately not called from `bakeMount` any more**. Round 25 wired it there to print one
+ * `console.warn` per app run when Toppan was missing — which, in WKWebView, was *every* run, so the
+ * warning was permanent noise describing a state the owner had already accepted. The stack leads with
+ * Hiragino now and the probe is a tool, not a watchdog: call it from `bakeMount` again if the family
+ * constant ever names something that is not guaranteed to exist.
  */
 export const ANGER_PLATE_FONT_PROBE_TEXT = '極・限界突破!!WMwm@0';
 
@@ -311,9 +324,8 @@ export interface AngerPlateBakeParams {
   charRotDeg: number;
   /** Whole-string lean, degrees. Negative leans right-hand-side up. */
   skewDeg: number;
-  /** Outline width, as a fraction of the glyph size (0.13 ≈ 10.3 px at round 24's 79.3 px base size,
-   * 10.6 px at round 25's 81.58 px Toppan fit; the prototype's 21 px at 92 px thinned twice, rounds 21
-   * and 22). */
+  /** Outline width, as a fraction of the glyph size (0.13 ≈ **10.31 px** at the shipped Hiragino fit of
+   * 79.30 px; the prototype's 21 px at 92 px thinned twice, rounds 21 and 22). */
   strokeWidthFactor: number;
   /**
    * How many outline passes. 1 since variant 5: the same outline painted twice or three times at
@@ -344,7 +356,7 @@ export interface AngerPlateBakeParams {
    * Round 23 used 0.012, which at that round's enlarged plate (bake 3.75 texels per CSS px) came to
    * **0.29 CSS px** — sub-pixel, i.e. a saturated *transition* rather than a step: the fill, the hard
    * edge and the navy outline all landed inside the same device pixel. Round 24 raises it to **0.040
-   * × size**, which is 3.2 bake px at round 24's 79.3 px bake and 3.3 px at round 25's 81.58 px one:
+   * × size**, which is **3.17 bake px** at the shipped 79.30 px fit:
    * with round 23's growth removed that is 0.53 CSS px / 0.66 device px, and with 4× supersampling it
    * resolves as a clean partial-coverage step
    * instead of a smear (see `ANGER_PLATE_BAKE_SIZE.supersample`).
@@ -360,7 +372,7 @@ export interface AngerPlateBakeParams {
    * `strokeWidthFactor` wide, so it already covers `strokeWidthFactor / 2` on the outside. What is
    * left of a band stroked `b + strokeWidthFactor / 2` wide is exactly `b` — so `drawPlate` strokes
    * `2 × (glowBandFactor + strokeWidthFactor / 2) × size` and the visible purple rim is
-   * `glowBandFactor × size` = **0.10 × 81.58 ≈ 8.2 bake px ≈ 1.3 CSS px ≈ 1.7 device px** at the
+   * `glowBandFactor × size` = **0.10 × 79.30 ≈ 7.9 bake px ≈ 1.3 CSS px ≈ 1.7 device px** at the
    * owner's 0.47. One solid purple pixel and a half is what makes the letter edge read as deliberate
    * against any wallpaper; a blurred one of the same weight reads as softness.
    */
@@ -375,7 +387,7 @@ export interface AngerPlateBakeParams {
    * 92 px); round 23 cut it to 0.08; round 24 turns it **off**.
    *
    * Why zero and not small: at the owner's 0.47 the ink is ~19 CSS px tall, and a Gaussian of radius
-   * 0.08 × 81.58 = 6.5 bake px spreads the outline's outer edge over roughly ±2σ ≈ 13 bake px ≈ 2
+   * 0.08 × 79.30 = 6.3 bake px spreads the outline's outer edge over roughly ±2σ ≈ 13 bake px ≈ 2
    * CSS px ≈ 2.5 device px. On strokes that are themselves ~1 CSS px wide, that is not a glow, it is
    * everything the owner has been calling 「模糊」 since round 23. `drawPlate` still applies it when
    * this is > 0 (so round 23's look is one number away), and the unit test asserts a bake never sets
@@ -407,7 +419,7 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
   // Variant 5 "收敛", opened up twice: round 21 took the advances from 80 % to 87 %, round 22 to
   // **95 %** (overlap 0.05) because 「重叠还是太多」 — neighbouring strokes now stand clear of each
   // other at pet size. The outline is one hard pass, twice thinned (0.23 → 0.17 → **0.13** ≈ 10 px at
-  // the fitted base size: 79.3 px with round 24's Hiragino, 81.58 px with round 25's Toppan), ringed
+  // the shipped 79.30 px Hiragino fit), ringed
   // since round 24 by a solid **0.10 × size** `#D946EF` band
   // instead of round 23's 0.08 × size blur (and round 22's 0.2 × size one), and stepped by a
   // **0.040 × size** `#7C3AED` edge inside it (round 23: 0.012, sub-pixel). The extrusion count is
@@ -514,11 +526,27 @@ export function plateBakeSize(
   size = ANGER_PLATE_BAKE_SIZE,
   params: AngerPlateBakeParams = ANGER_PLATE_BAKE,
 ): { canvasW: number; canvasH: number } {
-  const css = Number.isFinite(displayCssWidth) ? Math.max(0, displayCssWidth) : 0;
-  const wanted = Math.ceil(size.oversample * size.devicesPerCss * css);
-  const canvasW = Math.min(size.maxW, Math.max(size.minW, wanted));
+  const canvasW = plateBakeWidth(displayCssWidth, size);
   const canvasH = Math.round(canvasW * (params.canvasH / params.canvasW));
   return { canvasW, canvasH };
+}
+
+/**
+ * Just the texture width from `plateBakeSize`'s rule — the number `plateBakeStale` needs every visible
+ * frame, as a **number** instead of a `{ canvasW, canvasH }` pair.
+ *
+ * It exists only so the staleness check allocates nothing: a visible plate already reuses its rects,
+ * quads and corner vectors, and returning an object here was the last literal left on the per-frame
+ * path. `plateBakeSize` is `plateBakeWidth` plus the height derived from the reference canvas's shape,
+ * so the two cannot disagree about what the width is.
+ */
+export function plateBakeWidth(
+  displayCssWidth: number,
+  size = ANGER_PLATE_BAKE_SIZE,
+): number {
+  const css = Number.isFinite(displayCssWidth) ? Math.max(0, displayCssWidth) : 0;
+  const wanted = Math.ceil(size.oversample * size.devicesPerCss * css);
+  return Math.min(size.maxW, Math.max(size.minW, wanted));
 }
 
 /** A whole bake, planned before anything is allocated: the texture it ends up as, and the canvas it is painted on. */
@@ -716,8 +744,8 @@ export interface PlateLayout {
  *
  * 0.006 × size is how far one step travels, so the shadow's total reach is
  * `steps × 0.006 × size` — ~3.5 % of the glyph at 5 steps. The real Hiragino bake fits
- * 「極・限界突破!!」 to 79.30 px with round 24's Hiragino and 81.58 px with round 25's Toppan (both on
- * the 640-px canvas), so the formula gives 4.76 → **5** and 4.89 → **5** steps here (6 for the test's
+ * 「極・限界突破!!」 to **79.30 px** on the 640-px canvas (round 24's and round 26's measurement), so the
+ * formula gives 4.76 → **5** steps here (6 for the test's
  * arithmetic stub, which fits to ~92 px); the clamp only bites at the extremes (a tiny bake keeps 4 so
  * the shadow is still a shadow, a huge one stops at 10 so it cannot grow a long tail).
  */
@@ -829,6 +857,20 @@ function clampSize(value: number, min: number, max: number): number {
 }
 
 /**
+ * The narrowest an outline is ever allowed to be, in **bake px**.
+ *
+ * `strokeWidthFactor × size` is 0.13 × 79.30 = 10.31 bake px at the shipped fit, so this floor is inert
+ * there — it exists for the small end: `baseSizeMin` 34 would put the outline at 4.4 px, and a 1-px
+ * `lineWidth` at a hand-made tiny bake would vanish into the fill.
+ *
+ * **One constant, two readers.** `measureInk` (what the layout reserves) and `drawPlate` (what actually
+ * paints) both need the same number: if they drifted, the ink box the placement reasons about would be
+ * narrower or wider than the ink on screen and the plate would either clip its rim or float in its
+ * padding. That is why this is not a literal in either place.
+ */
+export const ANGER_PLATE_MIN_STROKE_PX = 1.1;
+
+/**
  * Union of every glyph's painted ink after its own rotation and the string's lean: the em box grown
  * by half the outline (a stroked glyph is `strokeWidth` wider on every side) plus the extrusion's
  * reach down-right — `extrudeSteps × extrudeStepFactor`, which round 21 derives from the fitted base
@@ -853,7 +895,7 @@ function measureInk(
     const rad = (g.rot * Math.PI) / 180;
     const cos = Math.cos(rad);
     const sin = Math.sin(rad);
-    const halfStroke = Math.max(1.1, params.strokeWidthFactor * g.size) / 2;
+    const halfStroke = Math.max(ANGER_PLATE_MIN_STROKE_PX, params.strokeWidthFactor * g.size) / 2;
     const hx = g.w / 2 + halfStroke + extrude * g.size;
     const hy = g.size / 2 + halfStroke + extrude * g.size;
     for (const sx of [-1, 1]) {
@@ -950,7 +992,7 @@ export function drawPlate(
 
   for (const g of layout.glyphs) {
     const size = g.size;
-    const strokeW = Math.max(1.1, params.strokeWidthFactor * size);
+    const strokeW = Math.max(ANGER_PLATE_MIN_STROKE_PX, params.strokeWidthFactor * size);
     const step = params.extrudeStepFactor * size;
     const jitterPx = params.strokeJitterFactor * size;
 
@@ -1285,6 +1327,8 @@ export function plateNdcRect(
   aspect: number,
   policy = ANGER_PLATE_POLICY,
   params: AngerPlateBakeParams = ANGER_PLATE_BAKE,
+  /** Reused by the mount (a visible plate must not allocate); omitted, a fresh rect comes back. */
+  out?: NdcRect,
 ): NdcRect {
   const kbWidth = Math.max(0.0001, board.right - board.left);
   const width = kbWidth * policy.widthFactor;
@@ -1310,7 +1354,14 @@ export function plateNdcRect(
     left -= dx;
     right -= dx;
   }
-  return { left, right, top, bottom, width, height };
+  const rect = out ?? ({} as NdcRect);
+  rect.left = left;
+  rect.right = right;
+  rect.top = top;
+  rect.bottom = bottom;
+  rect.width = width;
+  rect.height = height;
+  return rect;
 }
 
 /**
@@ -1348,6 +1399,14 @@ export function plateInkHeightCss(
  * All three are honest limits on the same growth, so the answer is the `min` of the four and never
  * below 1: this function can only ever make the plate bigger, never smaller, which is what keeps
  * round 22's placement intact at `settings.scale` 1.0 (ink 43.9 px there, so the floor never fires).
+ *
+ * **Shipped state: this always returns 1.** `ANGER_PLATE_POLICY.minInkHeightCssPx` is **0** since round
+ * 24 (the owner refused the bigger plate), and the first guard below is where that switch is read — the
+ * whole body after it is unreachable until somebody raises that constant again. It is kept rather than
+ * deleted for exactly that reason: the growth, its two caps and its right/bottom pinning were paid for
+ * once, and re-buying them from scratch (with the cat's-eyelid measurement that made the caps what they
+ * are) is more work than reading one comment. **A plain `return 1` would not make the code faster or
+ * clearer — it would make the switch untraceable.** The three call sites say so in their own comments.
  */
 export function plateFitScale(
   rect: NdcRect,
@@ -1356,9 +1415,13 @@ export function plateFitScale(
   viewportCssHeight: number,
   policy = ANGER_PLATE_POLICY,
 ): number {
-  const ink = plateInkFraction(layout);
+  // The guard comes **first**: `plateInkFraction` builds a `{ w, h }` object, and this function is on
+  // the per-frame path twice over (`placeMount` and `plateBakeStale`). Reading the switch before any of
+  // the arithmetic is what makes a visible frame allocate nothing at all — 2 objects per frame bought
+  // nothing while the floor was 0, which it has been since round 24.
   const target = policy.minInkHeightCssPx;
   if (!(target > 0) || !(viewportCssHeight > 0) || !(keyboardWidthNdc > 0)) return 1;
+  const ink = plateInkFraction(layout);
   const inkCss = plateInkHeightCss(rect, layout, viewportCssHeight);
   if (!(inkCss > 0)) return 1;
   const wanted = target / inkCss;
@@ -1433,10 +1496,20 @@ export function inkRectPx(
 export interface PlateScratch {
   box: THREE.Box3;
   corners: THREE.Vector3[];
+  /**
+   * The eight-corner loop's `[min, max]` pair, reused across the three axes and across frames. It used
+   * to be three array literals built per frame (`[box.min.x, box.max.x]` and friends) — three short
+   * lived allocations per visible frame for nothing.
+   */
+  axis: [number, number];
 }
 
 export function createPlateScratch(THREE_: ThreeNamespace): PlateScratch {
-  return { box: new THREE_.Box3(), corners: Array.from({ length: 8 }, () => new THREE_.Vector3()) };
+  return {
+    box: new THREE_.Box3(),
+    corners: Array.from({ length: 8 }, () => new THREE_.Vector3()),
+    axis: [0, 0],
+  };
 }
 
 interface PlateMount {
@@ -1454,6 +1527,14 @@ interface PlateMount {
   scratch: PlateScratch;
   quaternion: THREE.Quaternion;
   scaleOut: THREE.Vector3;
+  /**
+   * The three rect/quad objects a visible frame would otherwise allocate. `board` is the keyboard's
+   * projection, `base` the plate's un-fitted NDC rect, `quad` its camera-local size — all written in
+   * place by `boardNdcRect` / `plateNdcRect` / `plateLocalQuad` via their optional `out` argument.
+   */
+  boardNdc: PlateBox;
+  baseNdc: NdcRect;
+  quad: PlateLocalQuad;
 }
 
 const MOUNTS = new WeakMap<object, PlateMount>();
@@ -1471,6 +1552,8 @@ export function boardNdcRect(
   camera: THREE.PerspectiveCamera,
   boardGroup: THREE.Object3D,
   scratch: PlateScratch,
+  /** Reused by the mount; omitted, a fresh `PlateBox` comes back (what the tests and the report want). */
+  out?: PlateBox,
 ): PlateBox {
   camera.updateMatrixWorld();
   const box = scratch.box.makeEmpty();
@@ -1487,12 +1570,15 @@ export function boardNdcRect(
   let top = Number.NEGATIVE_INFINITY;
   let bottom = Number.POSITIVE_INFINITY;
   let i = 0;
-  for (const x of [box.min.x, box.max.x]) {
-    for (const y of [box.min.y, box.max.y]) {
-      for (const z of [box.min.z, box.max.z]) {
+  const axis = scratch.axis;
+  for (let a = 0; a < 2; a += 1) {
+    axis[0] = a === 0 ? box.min.x : box.max.x;
+    for (let b = 0; b < 2; b += 1) {
+      axis[1] = b === 0 ? box.min.y : box.max.y;
+      for (let c = 0; c < 2; c += 1) {
         const v = scratch.corners[i];
         i += 1;
-        v.set(x, y, z).project(camera);
+        v.set(axis[0], axis[1], c === 0 ? box.min.z : box.max.z).project(camera);
         left = Math.min(left, v.x);
         right = Math.max(right, v.x);
         top = Math.max(top, v.y);
@@ -1500,7 +1586,12 @@ export function boardNdcRect(
       }
     }
   }
-  return { left, right, top, bottom };
+  const rect = out ?? { left: 0, right: 0, top: 0, bottom: 0 };
+  rect.left = left;
+  rect.right = right;
+  rect.top = top;
+  rect.bottom = bottom;
+  return rect;
 }
 
 function hideMount(mount: PlateMount): void {
@@ -1535,6 +1626,12 @@ function readViewportCss(out: { width: number; height: number }): void {
  * hard edge keeps its weight instead of being anti-aliased *again* by the texture sample. Cost is one
  * extra canvas and one scaled blit per bake — the bake happens once, on the first outburst, and never
  * again unless the placement grows (see `plateBakeStale`).
+ *
+ * The transient canvas is **released before this returns** (round 26). Dropping the local reference is
+ * not enough on its own: the backing store is 8.2 MB at the owner's `settings.scale` 0.47 and 15.6 MB
+ * at 1.0, and a WebView is free to keep a canvas that big alive until its next GC — which for a plate
+ * that shows up once per outburst means megabytes held for no reason. Setting both dimensions to 0 is
+ * the one portable way to hand the memory back deterministically.
  */
 export function paintBake(
   ctx: CanvasRenderingContext2D,
@@ -1569,14 +1666,11 @@ export function paintBake(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(hi, 0, 0, plan.canvasW, plan.canvasH);
+  // Hand the supersample canvas's backing store back now: `drawImage` has copied everything the
+  // texture needs, and this is the only reference anywhere. 0 × 0 is specified to drop the buffer.
+  hi.width = 0;
+  hi.height = 0;
 }
-
-/**
- * `null` until the first bake has asked, then the probe's verdict (true = the stack fell back to
- * Hiragino). Module-scope on purpose: the answer is a property of the machine, not of a mount, and
- * the warning above must not repeat every time a re-bake happens.
- */
-let plateFontProbeResult: boolean | null = null;
 
 /**
  * Bake the plate — the first outburst only, at the resolution this placement actually needs.
@@ -1603,9 +1697,10 @@ function bakeMount(
   base: NdcRect,
   keyboardWidthNdc: number,
 ): void {
+  // No `canvasW`/`canvasH` here on purpose: the texture size is not known until the projection has
+  // been read below, and sizing the canvas twice (640 × 200, then the real size, which clears it) is a
+  // wasted allocation. `measureText` does not depend on the canvas's size, only on `ctx.font`.
   const canvas = document.createElement('canvas');
-  canvas.width = ANGER_PLATE_BAKE.canvasW;
-  canvas.height = ANGER_PLATE_BAKE.canvasH;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const measure = (ch: string, size: number): number => {
@@ -1614,25 +1709,17 @@ function bakeMount(
     return Number.isFinite(w) && w > 0 ? w : size * 0.5;
   };
 
-  // Font availability, **once ever** — not per frame, not even per bake (a re-bake when the window
-  // grows reuses the first answer, because installed fonts do not change under a running app). The
-  // two families do not have identical metrics, so a silent fallback would mean every number in the
-  // report was measured on Hiragino while the code says Toppan; one `console.warn`, once, is how the
-  // owner finds out. No file writes, no dialog: this is a log line or nothing.
-  if (plateFontProbeResult === null) {
-    plateFontProbeResult = plateFontFellBack((font, text) => {
-      ctx.font = font;
-      return ctx.measureText(text).width;
-    });
-    if (plateFontProbeResult) {
-      console.warn('angerPlate: "Toppan Bunkyu Midashi Gothic" 不可用，已回退 Hiragino Sans');
-    }
-  }
+  // The font-availability probe is **not** called here (round 26): it used to print one
+  // `console.warn` per app run whenever the stack fell through, and with a family that WKWebView can
+  // never see that was every run. `plateFontFellBack` is still exported and unit-tested — see the
+  // comment on it — so re-enabling the detector is a call, not a rewrite.
 
   // 1) probe at the reference size, purely to learn how big the ink is.
   const probe = layoutPlate(text, measure, ANGER_PLATE_BAKE);
   // 2) the quad the plate will really occupy, display CSS px: the floor from `plateFitScale`, then
-  //    NDC → CSS (2 NDC units span the viewport).
+  //    NDC → CSS (2 NDC units span the viewport). `fit` is **always 1** in the shipped table —
+  //    `minInkHeightCssPx` is 0 (round 24) — so this is `base.width` × half the viewport width; the
+  //    multiplication stays so switching the floor back on needs no edit here.
   const fit = plateFitScale(base, probe, keyboardWidthNdc, mount.viewport.height);
   const displayCssWidth = ((base.width * fit) / 2) * mount.viewport.width;
   // 3) the texture's size (round 23's rule, unchanged) plus the painting multiplier (round 24).
@@ -1688,11 +1775,33 @@ function bakeMount(
  * the pet window, or turned `settings.scale` up, since the shout was baked. Only *growth* counts: a
  * bake that is now over-sampled than asked is still sharp, and re-baking it would only cost a frame.
  * The 1.2 slack keeps a window drag from re-baking on every pixel.
+ *
+ * **What this does and does not cover (measured for round 26).** The plate's *geometry* — where it sits
+ * and how big it is on screen — is recomputed every visible frame from the live projection
+ * (`boardNdcRect` → `plateNdcRect` → `plateLocalQuad`), so changing the keyboard layout (65 ↔ 98 ↔ 108),
+ * `settings.scale`, the window size or the DPR **can never leave a wrongly-sized plate on screen**. Only
+ * the *texture's resolution* is cached, and it is cached deliberately:
+ *
+ *   - **DPR cannot stale it at all**: `ANGER_PLATE_BAKE_SIZE.devicesPerCss` is the constant 1.25 that
+ *     `catEngine3d` caps its own pixel ratio at, and that cap is read once in the engine's constructor,
+ *     so a DPR change does not move the renderer either — the two agree by construction;
+ *   - **a layout or scale change does not re-bake while the plate is under ~205 CSS px wide**, because
+ *     `plateBakeSize` clamps to `minW` 640 and this test needs `want > 768`. Above that it re-bakes
+ *     once per crossing, which is the case round 23 wrote it for;
+ *   - **shrinking never re-bakes**, by design: a 640-px texture on a now-100-px quad is sharper than
+ *     asked, not blurrier.
+ *
+ * The cost of that clamp is the only honest gap: at the owner's 0.47 the quad is 104.7 CSS px, so the
+ * texture is pinned at 640 and gives 640 / (104.7 × 1.25) = **4.89 texels per device pixel** — well over
+ * the 3 the rule asks for. Only between roughly 171 and 205 CSS px could the ratio sag toward 2.5 before
+ * this test fires, and no layout/scale combination the owner can pick lands there.
  */
 function plateBakeStale(mount: PlateMount, base: NdcRect, keyboardWidthNdc: number): boolean {
   if (!mount.layout) return true;
+  // `plateFitScale` is 1 in the shipped table (see its comment); kept so the floor, if switched back on,
+  // also invalidates a bake that was sized without it.
   const fit = plateFitScale(base, mount.layout, keyboardWidthNdc, mount.viewport.height);
-  const want = plateBakeSize(((base.width * fit) / 2) * mount.viewport.width).canvasW;
+  const want = plateBakeWidth(((base.width * fit) / 2) * mount.viewport.width);
   return want > mount.canvasW * 1.2;
 }
 
@@ -1715,14 +1824,16 @@ export function plateLocalQuad(
   camera: THREE.PerspectiveCamera,
   rect: NdcRect,
   distance: number = ANGER_PLATE_POLICY.distance,
+  /** Reused by the mount (a visible plate must not allocate); omitted, a fresh quad comes back. */
+  out?: PlateLocalQuad,
 ): PlateLocalQuad {
   const e = camera.projectionMatrix.elements;
-  return {
-    x: (((rect.left + rect.right) / 2 + e[8]) * distance) / e[0],
-    y: (((rect.top + rect.bottom) / 2 + e[9]) * distance) / e[5],
-    widthUnits: (rect.width * distance) / e[0],
-    heightUnits: (rect.height * distance) / e[5],
-  };
+  const quad = out ?? ({} as PlateLocalQuad);
+  quad.x = (((rect.left + rect.right) / 2 + e[8]) * distance) / e[0];
+  quad.y = (((rect.top + rect.bottom) / 2 + e[9]) * distance) / e[5];
+  quad.widthUnits = (rect.width * distance) / e[0];
+  quad.heightUnits = (rect.height * distance) / e[5];
+  return quad;
 }
 
 function placeMount(
@@ -1735,9 +1846,12 @@ function placeMount(
   const mesh = mount.mesh;
   if (!mesh || !mount.layout) return;
   // The min-size floor from round 23: right and bottom pinned, so the plate only ever grows left and
-  // up. At `settings.scale` 1.0 the floor never fires and this is exactly round 22's rect.
+  // up. **Inert in the shipped table** — `minInkHeightCssPx` is 0 since round 24, so `plateFitRect`
+  // hits `plateFitScale`'s first guard (`!(target > 0)` → 1) and hands this same `base` rect back
+  // without building anything. It stays because it is the switch, not a code path: raise the constant
+  // and the growth comes back, caps and all. See `ANGER_PLATE_POLICY.minInkHeightCssPx`.
   const rect = plateFitRect(base, mount.layout, keyboardWidthNdc, mount.viewport.height);
-  const quad = plateLocalQuad(camera, rect);
+  const quad = plateLocalQuad(camera, rect, ANGER_PLATE_POLICY.distance, mount.quad);
   const d = ANGER_PLATE_POLICY.distance;
 
   camera.matrixWorld.decompose(mesh.position, mount.quaternion, mount.scaleOut);
@@ -1793,6 +1907,9 @@ export function stepAngerPlate(
       scratch: createPlateScratch(THREE_),
       quaternion: new THREE_.Quaternion(),
       scaleOut: new THREE_.Vector3(),
+      boardNdc: { left: 0, right: 0, top: 0, bottom: 0 },
+      baseNdc: { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
+      quad: { x: 0, y: 0, widthUnits: 0, heightUnits: 0 },
     };
     MOUNTS.set(camera, mount);
   }
@@ -1805,10 +1922,11 @@ export function stepAngerPlate(
     return;
   }
 
-  // Project once: the bake size, the min-size floor and the shake amplitude all come off it.
+  // Project once: the bake size, the min-size floor and the shake amplitude all come off it. Every
+  // buffer below belongs to the mount, so a visible frame allocates nothing (see `PlateMount`).
   readViewportCss(mount.viewport);
-  const board = boardNdcRect(camera, boardGroup, mount.scratch);
-  const base = plateNdcRect(board, camera.aspect);
+  const board = boardNdcRect(camera, boardGroup, mount.scratch, mount.boardNdc);
+  const base = plateNdcRect(board, camera.aspect, ANGER_PLATE_POLICY, ANGER_PLATE_BAKE, mount.baseNdc);
   const keyboardWidthNdc = Math.max(1e-6, board.right - board.left);
 
   if (!mount.mesh || mount.text !== text || plateBakeStale(mount, base, keyboardWidthNdc)) {

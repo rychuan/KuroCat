@@ -45,6 +45,7 @@ const {
   ndcRectToPx,
   plateBakePlan,
   plateBakeSize,
+  plateBakeWidth,
   plateExtrudeSteps,
   plateFitRect,
   plateFitScale,
@@ -430,35 +431,48 @@ test('anger plate: the fill is flat #FFFFFF — no gradient is built at all', ()
 });
 
 /**
- * Round 25's typography: the owner picked **Toppan Bunkyu Midashi Gothic** out of a real-size
- * side-by-side, so it now leads the stack — but it is a **commercially licensed** face and may not be
- * shipped with the app, and most machines will not have it. So three things have to stay true, and
- * each one is a test rather than a comment:
+ * The typeface, round 26: **Hiragino Sans** leads the stack.
  *
- *   1. the stack names Toppan first and still carries the Hiragino / PingFang / `sans-serif` fallbacks;
- *   2. `plateFont` remains the **only** place a font string is built (the bake and the measure share it);
- *   3. nothing in the source embeds a font file — no `@font-face`, no `data:font/...`, no `.otf`/`.ttf`.
+ * Round 25 put Toppan Bunkyu Midashi Gothic in front of it and the app never painted it — WKWebView cannot
+ * resolve fonts that live under `/System/Library/AssetsV2`, which is where Toppan ships — so the owner
+ * settled on Hiragino and the experiment is over. What still has to stay true, each as a test rather than
+ * a comment:
+ *
+ *   1. the stack names Hiragino Sans first and carries the `Hiragino Kaku Gothic ProN` / `PingFang SC` /
+ *      `sans-serif` fallbacks behind it;
+ *   2. `plateFont` remains the **only** place a font string is built (the bake and the measure share it),
+ *      and the family name appears **once**, in `ANGER_PLATE_FONT_FAMILY`;
+ *   3. nothing in the source embeds a font file — no `@font-face`, no `data:font/...`, no `.otf`/`.ttf`;
+ *   4. the bake path does **not** run the fallback probe: it used to log one `console.warn` per app run,
+ *      which with Toppan first was every run — a permanent line of noise in the user's log.
  */
-test('anger plate: font stack leads with Toppan Bunkyu Midashi Gothic, Hiragino still behind it', () => {
-  assert.equal(ANGER_PLATE_FONT_FAMILY, 'Toppan Bunkyu Midashi Gothic');
-  assert.equal(ANGER_PLATE_FONT_STACK.startsWith('"Toppan Bunkyu Midashi Gothic"'), true, 'Toppan 不是字族表的第一个');
+test('anger plate: font stack leads with Hiragino Sans, PingFang and sans-serif behind it', () => {
+  assert.equal(ANGER_PLATE_FONT_FAMILY, 'Hiragino Sans');
+  assert.equal(ANGER_PLATE_FONT_STACK.startsWith('"Hiragino Sans"'), true, 'Hiragino Sans 不是字族表的第一个');
   assert.equal(
     ANGER_PLATE_FONT_STACK.startsWith(`"${ANGER_PLATE_FONT_FAMILY}"`),
     true,
     '字族表没有以 ANGER_PLATE_FONT_FAMILY 开头',
   );
-  // The fallback chain, in order: a machine without Toppan must still get macOS's own Japanese face.
-  const order = ['"Toppan Bunkyu Midashi Gothic"', '"Hiragino Sans"', '"Hiragino Kaku Gothic ProN"', '"PingFang SC"', 'sans-serif'];
+  // The fallback chain, in order. No family may appear twice: Hiragino Sans is first, so it must not
+  // also sit in the tail where round 25 left a copy of it.
+  const order = ['"Hiragino Sans"', '"Hiragino Kaku Gothic ProN"', '"PingFang SC"', 'sans-serif'];
   let at = -1;
   for (const family of order) {
     const next = ANGER_PLATE_FONT_STACK.indexOf(family, at + 1);
     assert.ok(next > at, `回退链里 ${family} 没了或顺序变了：${ANGER_PLATE_FONT_STACK}`);
     at = next;
   }
+  assert.equal(
+    ANGER_PLATE_FONT_STACK.indexOf('"Hiragino Sans"', ANGER_PLATE_FONT_STACK.indexOf('"Hiragino Kaku')),
+    -1,
+    'Hiragino Sans 在回退链里重复了一次',
+  );
+  assert.equal(ANGER_PLATE_FONT_STACK.includes('Toppan'), false, '字族表里又出现了 Toppan');
 
-  // `italic 900` — the family's heaviest face *is* Extrabold, and 900 is what asks for it.
+  // `italic 900` — W8/W9 is the family's heaviest cut, and 900 is what asks for it.
   assert.equal(plateFont(92), `italic 900 92px ${ANGER_PLATE_FONT_STACK}`);
-  assert.equal(plateFont(92).startsWith('italic 900 92px "Toppan Bunkyu Midashi Gothic"'), true);
+  assert.equal(plateFont(92).startsWith('italic 900 92px "Hiragino Sans"'), true);
 });
 
 test('anger plate: plateFont is the one font string — the painter and the measurer share it', () => {
@@ -493,17 +507,17 @@ test('anger plate: plateFont is the one font string — the painter and the meas
   // …and the family is declared once, in the constant the stack is built from.
   const source = read('src/local/angerPlate.ts');
   assert.equal(
-    source.includes("export const ANGER_PLATE_FONT_FAMILY = 'Toppan Bunkyu Midashi Gothic';"),
+    source.includes("export const ANGER_PLATE_FONT_FAMILY = 'Hiragino Sans';"),
     true,
     'ANGER_PLATE_FONT_FAMILY 不再是唯一那一处字族声明',
   );
   assert.equal(
-    source.includes('`"${ANGER_PLATE_FONT_FAMILY}", "Hiragino Sans"'),
+    source.includes('`"${ANGER_PLATE_FONT_FAMILY}", "Hiragino Kaku Gothic ProN"'),
     true,
     '字族表不再由 ANGER_PLATE_FONT_FAMILY 拼出来（有人在旁边又手写了一遍全串）',
   );
-  // No font file is embedded or referenced: Toppan is licensed per machine, not per app. Checked on
-  // the code with the comments stripped — the header docs talk *about* font files on purpose.
+  // No font file is embedded or referenced. Checked on the code with the comments stripped — the header
+  // docs talk *about* font files on purpose.
   const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
   for (const forbidden of ['@font-face', 'data:font', 'data:application/font', '.woff', '.ttf', '.otf']) {
     assert.equal(code.includes(forbidden), false, `angerPlate.ts 的代码里出现了 ${forbidden}`);
@@ -533,9 +547,40 @@ test('anger plate: the fallback probe compares the target against an impossible 
   assert.equal(first.font, `italic 900 64px "${ANGER_PLATE_FONT_FAMILY}"`);
   assert.equal(second.font, `italic 900 64px "${ANGER_PLATE_FONT_PROBE_SENTINEL}"`);
   assert.equal(first.text, second.text);
-  assert.equal(first.font.includes('Hiragino'), false, '探测又带上了回退链——那样就测不出东西了');
+  // Each side is ONE family, never the fallback chain: the cascade walks past a missing family to the
+  // next entry in the same list, so `"<missing>", "<real>"` and `"<real>"` measure identical whether or
+  // not the real family exists — a probe carrying the chain carries no signal at all.
+  assert.equal(first.font.includes(','), false, '探测又带上了回退链——那样就测不出东西了');
+  assert.equal(first.font.match(/"/g)?.length, 2, '探测串里不止一个字族');
   // A context that measured nothing is not evidence of a fallback.
   assert.equal(plateFontFellBack(record(() => 0)), false);
+});
+
+/**
+ * The bake must not run the probe. It did until round 26, and the `console.warn` it printed fired on
+ * every single app run (with Toppan first the family never resolved in WKWebView), which is why the
+ * owner called it noise. `plateFontFellBack` stays exported and tested above — as a tool you reach for
+ * when you change the family constant, not as a watchdog on every bake.
+ */
+test('anger plate: the bake path does not probe (or warn about) the font on every run', () => {
+  const source = read('src/local/angerPlate.ts');
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  assert.equal(code.includes('console.warn'), false, '烘焙路径又打日志了（每次启动一行）');
+  assert.equal(code.includes('console.error'), false, '烘焙路径又打日志了');
+  // `plateFontFellBack` is defined in this file and must stay defined — it is the detector you reach
+  // for when the family constant changes. What it must not have is a **caller**: the definition line is
+  // the only place its name may appear.
+  const mentions = code.split('plateFontFellBack').length - 1;
+  assert.equal(mentions, 1, `plateFontFellBack 出现了 ${mentions} 次（应只有那处定义），探针又被挂回烘焙路径了`);
+  assert.equal(
+    /export function plateFontFellBack\(/.test(code),
+    true,
+    'plateFontFellBack 的定义不见了（它是改字体常量时的探测器）',
+  );
+  // The mount itself: no probe, no warn, and no module-scope font verdict cache left behind.
+  const mount = code.slice(code.indexOf('function bakeMount'));
+  assert.equal(mount.includes('plateFontFellBack'), false, 'bakeMount 里又出现了探针调用');
+  assert.equal(code.includes('plateFontProbeResult'), false, '那个模块级探针缓存（`plateFontProbeResult`）又回来了');
 });
 
 // ------------------------------------------------------------------------------------------------
@@ -723,11 +768,12 @@ test('anger plate: overlap 0.05, stroke 0.13, extrusion steps derived from the f
     assert.ok(Number.isInteger(steps));
   }
   // The two bakes this project actually performs both land on 5 — the prototype's ≈5, not the old 9.
-  // 79.30 px is round 24's real Hiragino fit on the 640-px canvas, 81.58 px round 25's real Toppan
-  // fit (a wider face advances less per em, so the fit loop lands 2.9 % higher), 89.19 px the test's
-  // arithmetic stub. All three are 5: the extrusion count is not sensitive to which face won.
+  // **79.30 px is the real Hiragino fit on the 640-px canvas** (measured with a real Chrome canvas in
+  // rounds 24 and 26 — see the report), 89.19 px the test's arithmetic stub. Both are 5: the extrusion
+  // count is not sensitive to which face wins. (Round 25's 81.58 px Toppan fit is kept as a third point
+  // so a future face that advances much wider still cannot silently drop the shadow to 4 steps.)
   assert.equal(plateExtrudeSteps(79.3), 5, '0.47 下 Hiragino 烘焙的步数变了');
-  assert.equal(plateExtrudeSteps(81.58), 5, '0.47 下 Toppan 烘焙的步数变了');
+  assert.equal(plateExtrudeSteps(81.58), 5, '更宽字面的烘焙步数变了');
   assert.equal(plateExtrudeSteps(89.19), 5, 'stub 烘焙的步数变了');
   assert.equal(plateExtrudeSteps(1), 4, '下限没夹住');
   assert.equal(plateExtrudeSteps(1000), 10, '上限没夹住');
@@ -942,6 +988,16 @@ test('anger plate: the bake is 3 device pixels per displayed pixel, capped at 16
   assert.equal(plateBakeSize(500).canvasW, ANGER_PLATE_BAKE_SIZE.maxW);
   assert.equal(plateBakeSize(1000).canvasW, 1600);
   assert.equal(plateBakeSize(1).canvasW, ANGER_PLATE_BAKE_SIZE.minW, '下限没夹住');
+  // `plateBakeWidth` is the same rule as a bare number — the per-frame staleness check uses it so a
+  // visible frame allocates no `{ canvasW, canvasH }` object. The two may never disagree.
+  for (const css of [0, 1, 104.7, 160, 200, 234.9, 300, 420, 500, 900, Number.NaN]) {
+    assert.equal(
+      plateBakeWidth(css),
+      plateBakeSize(css).canvasW,
+      `${css}: plateBakeWidth 与 plateBakeSize 的宽度不一致`,
+    );
+  }
+  assert.equal(plateBakeWidth(104.7), 640, '0.47 下的纹理宽度不是 640');
   // No viewport (nothing projected yet) → the reference bake, i.e. exactly round 22's behaviour.
   assert.deepEqual(plateBakeSize(0), { canvasW: BAKE.canvasW, canvasH: BAKE.canvasH });
   assert.deepEqual(plateBakeSize(Number.NaN), { canvasW: BAKE.canvasW, canvasH: BAKE.canvasH });
@@ -1008,11 +1064,15 @@ test('anger plate: the bake paints at 4× and filters down to the texture size',
     assert.equal(ctx.imageSmoothingEnabled, true, '降采样关掉了平滑');
     assert.equal(ctx.imageSmoothingQuality, 'high', '降采样质量不是 high');
 
-    // …and the canvas it blitted from is 4× wide, was told to scale 4× once, and carries the **same**
+    // …and the canvas it blitted from was 4× wide, was told to scale 4× once, and carries the **same**
     // layout — the point is more samples per texel, not a second fit of the string.
     const hi = blit[1];
-    assert.equal(hi.width, plan.canvasW * 4, '内部画布不是 4× 宽');
-    assert.equal(hi.height, plan.canvasH * 4, '内部画布不是 4× 高');
+    const atBlit = blit[6];
+    assert.equal(atBlit.w, plan.canvasW * 4, '内部画布不是 4× 宽');
+    assert.equal(atBlit.h, plan.canvasH * 4, '内部画布不是 4× 高');
+    // …and it is handed back immediately instead of waiting for a GC to drop 8.2 MB of backing store.
+    assert.equal(hi.width, 0, '超采样画布烘焙完没有释放（width 应归 0）');
+    assert.equal(hi.height, 0, '超采样画布烘焙完没有释放（height 应归 0）');
     const hiCalls = hi.getContext('2d').calls;
     const scales = hiCalls.filter((c) => c[0] === 'scale');
     assert.equal(scales.length, 1, `内部画布设置了 ${scales.length} 次缩放`);
@@ -1269,7 +1329,11 @@ function makeFakeCanvas2DContext() {
     strokeText: (t, x, y) => calls.push(['strokeText', t, x, y, target.strokeStyle, target.lineWidth, target.shadowBlur, target.font]),
     fillText: (t, x, y) => calls.push(['fillText', t, x, y, target.fillStyle, target.globalAlpha]),
     clearRect: (...a) => calls.push(['clearRect', ...a]),
-    drawImage: (img, ...a) => calls.push(['drawImage', img, ...a]),
+    drawImage: (img, ...a) =>
+      // Snapshot the source canvas's size **at blit time**: since round 26 `paintBake` releases the
+      // supersample canvas (`width = height = 0`) right after this call, so reading `img.width`
+      // afterwards measures the release, not the drawing.
+      calls.push(['drawImage', img, ...a, { w: img?.width, h: img?.height }]),
     scale: (...a) => calls.push(['scale', ...a]),
   };
   return new Proxy(target, { get: (obj, prop) => (prop in obj ? obj[prop] : () => {}) });
