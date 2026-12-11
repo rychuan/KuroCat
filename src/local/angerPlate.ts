@@ -30,6 +30,30 @@
  * 0.62 → 0.70 to match, the glyphs land **1.7 px taller** on the pet (ink 45.5 px vs 43.9 px) while
  * the drawn outline is still *thinner* in absolute terms (3.78 px vs 4.61 px at real size).
  *
+ * Round `local/5.2.4-24` is the owner's 「现在字太大了，尺寸要回到原来那版」 plus 「清晰度另想办法」, and it
+ * takes round 23 apart into its two halves:
+ *
+ *   1. **The size floor is off** (`policy.minInkHeightCssPx` 34 → **0**). Round 23 grew the quad 1.678×
+ *      at `settings.scale` 0.47 to buy pixels; the owner does not want the bigger plate, so the floor
+ *      is back to 0 and the quad is round 22's again — measured at the engine's default camera,
+ *      420 × 440 window, 65 % layout, `settings.scale` 0.47: **104.7 × 32.7 CSS px** quad and
+ *      **89.1 × 19.6 CSS px** of ink (the stub-metric numbers `scripts/test-local-anger-plate.mjs`
+ *      locks; real Hiragino is ~2 px shorter, see the report). The whole `plateFitScale` /
+ *      `plateFitRect` machinery stays — the floor is a number, not a code path, so the growth is one
+ *      constant away if it is ever wanted back. `maxInkWidthVsKeyboard` 1.0 stays as the **upper
+ *      bound** it always was, never as a magnifier;
+ *   2. **Clarity comes from the painting instead of the pixels.** At `scale` 0.47 the bake is 640 px
+ *      wide for a 104.7 px quad = **6.11 texels per CSS px** (4.89 per *device* px: the scene caps
+ *      its pixel ratio at 1.25), so resolution was never the problem — a `shadowBlur = 0.08 × size`
+ *      halo on 17-odd px of ink was: a Gaussian of radius 0.08 × 79.3 bake px = 6.3 texels ≈ 1.3
+ *      CSS px smears the outline outward by 1–2 px on every side, which is exactly the 「糊」. So the
+ *      halo becomes a **hard `#D946EF` band** (`shadowBlur` **0**, visible thickness `glowBandFactor`
+ *      **0.10 × size**), the `#7C3AED` step between white and navy thickens `0.012 → 0.040 × size`,
+ *      the lean/rotation/wave that the downscale has to re-sample drop `−8° → −4°`, `±4° → ±2°` and
+ *      `0.07 → 0.04`, and the bake itself now paints at **4× and box-filters down**
+ *      (`ANGER_PLATE_BAKE_SIZE.supersample`), which is the one change that costs milliseconds instead
+ *      of pixels.
+ *
  * Note on the owner's diagnosis: on its own `widthFactor` cannot shrink the baked type — the fit
  * loop measures against the canvas, not the screen — but it *does* set how far the finished bake is
  * scaled down, so both levers are needed and both are locked in
@@ -90,7 +114,23 @@ type ThreeNamespace = typeof import('three');
 
 /** Colours, straight out of the prototype. */
 export const ANGER_PLATE_PALETTE = {
+  /**
+   * The outer band (round 24: a **solid** stroke, not a blurred glow).
+   *
+   * Round 23 painted this colour as `shadowBlur = 0.08 × size`; at the plate's real 17-odd px of ink
+   * that halo is ~1.3 CSS px of Gaussian on every side of a 0.13 × size outline, so the boundary
+   * stops being a boundary and becomes a gradient — the owner read it as 「模糊」 for two rounds
+   * running. It is now stroked with zero blur and zero transparency, which keeps the same purple at
+   * the same place but gives it an edge.
+   */
   glow: '#D946EF',
+  /**
+   * Optional second band, *outside* `glow` — darker on purpose so two bands read as one rim light
+   * rather than a wider ring. **Off since round 24** (`outerHazeBandFactor: 0`): two hard bands 0.5
+   * CSS px apart do not read as depth at this size, they read as a dirty edge. Kept so the two-band
+   * rim of the prototype is one constant away.
+   */
+  glowOuter: '#86198F',
   edge: '#1B0833',
   /**
    * Round 23's hard edge, stroked **between** the dark outline and the white fill.
@@ -180,19 +220,47 @@ export interface AngerPlateBakeParams {
   extrudeStepsMax: number;
   extrudeStepFactor: number;
   /**
-   * The hard `#7C3AED` edge, as a fraction of the **glyph size**, and the one number round 23 added
-   * to the stack. `max(1, 0.012 × size)` at the real 79.3 px bake is exactly 1 bake px: a hairline
-   * just outside the white fill, inside the 0.13 × size dark outline, which gives the boundary an
-   * intermediate saturated step instead of one antialiased white→navy jump.
+   * The hard `#7C3AED` edge, as a fraction of the **glyph size**. `max(1, factor × size)` bake px,
+   * stroked a hair outside the white fill and inside the `0.13 × size` dark outline.
+   *
+   * Round 23 used 0.012, which at that round's enlarged plate (bake 3.75 texels per CSS px) came to
+   * **0.29 CSS px** — sub-pixel, i.e. a saturated *transition* rather than a step: the fill, the hard
+   * edge and the navy outline all landed inside the same device pixel. Round 24 raises it to **0.040
+   * × size**, which is 3.2 bake px at the 79.3 px bake: with round 23's growth removed that is 0.52
+   * CSS px / 0.65 device px, and with 4× supersampling it resolves as a clean partial-coverage step
+   * instead of a smear (see `ANGER_PLATE_BAKE_SIZE.supersample`).
    *
    * 0 skips the pass entirely (the guard in `drawPlate`), which is how round 22's stack is still
    * reachable from this one table.
    */
   hardEdgeFactor: number;
   /**
+   * The outer `#D946EF` band's **visible thickness**, as a fraction of the glyph size (round 24).
+   *
+   * A band and not a width, because a stroke is centred on the glyph's edge: the dark outline is
+   * `strokeWidthFactor` wide, so it already covers `strokeWidthFactor / 2` on the outside. What is
+   * left of a band stroked `b + strokeWidthFactor / 2` wide is exactly `b` — so `drawPlate` strokes
+   * `2 × (glowBandFactor + strokeWidthFactor / 2) × size` and the visible purple rim is
+   * `glowBandFactor × size` = **0.10 × 79.3 ≈ 7.9 bake px ≈ 1.3 CSS px ≈ 1.6 device px** at the
+   * owner's 0.47. One solid purple pixel and a half is what makes the letter edge read as deliberate
+   * against any wallpaper; a blurred one of the same weight reads as softness.
+   */
+  glowBandFactor: number;
+  /**
+   * A second, darker band outside `glowBandFactor`, same units. 0 = one band only, which is round 24
+   * (see `ANGER_PLATE_PALETTE.glowOuter`); still zero blur either way.
+   */
+  outerHazeBandFactor: number;
+  /**
    * Outer glow blur, as a fraction of the glyph size. Round 22 had 0.2 (the prototype's 18 px at
-   * 92 px); round 23 cuts it to **0.08** — a glow that wide, on a plate that small, is a grey halo
-   * around every glyph, which is a large part of what the owner read as 「模糊」.
+   * 92 px); round 23 cut it to 0.08; round 24 turns it **off**.
+   *
+   * Why zero and not small: at the owner's 0.47 the ink is ~19 CSS px tall, and a Gaussian of radius
+   * 0.08 × 79.3 = 6.3 bake px spreads the outline's outer edge over roughly ±2σ ≈ 12.6 bake px ≈ 2
+   * CSS px ≈ 2.5 device px. On strokes that are themselves ~1 CSS px wide, that is not a glow, it is
+   * everything the owner has been calling 「模糊」 since round 23. `drawPlate` still applies it when
+   * this is > 0 (so round 23's look is one number away), and the unit test asserts a bake never sets
+   * `shadowBlur` while the shipped table ships 0.
    */
   glowBlurFactor: number;
   /** White top highlight: alpha, and how far up-left it sits (× glyph size). */
@@ -220,19 +288,29 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
   // Variant 5 "收敛", opened up twice: round 21 took the advances from 80 % to 87 %, round 22 to
   // **95 %** (overlap 0.05) because 「重叠还是太多」 — neighbouring strokes now stand clear of each
   // other at pet size. The outline is one hard pass, twice thinned (0.23 → 0.17 → **0.13** ≈ 10 px at
-  // this bake's 79.3 px base size) followed since round 23 by a 1-px hard `#7C3AED` edge
-  // (**0.012 × size**) instead of round 22's 0.05 × size inner purple line. The extrusion count is
+  // this bake's 79.3 px base size), ringed since round 24 by a solid **0.10 × size** `#D946EF` band
+  // instead of round 23's 0.08 × size blur (and round 22's 0.2 × size one), and stepped by a
+  // **0.040 × size** `#7C3AED` edge inside it (round 23: 0.012, sub-pixel). The extrusion count is
   // derived from the font size (5 steps in the real bake) rather than pinned at 9, the size wobble is
-  // ±8 %, the baseline wave is gentle, the rotation is small, the lean is shallow, the fill is flat
-  // white and the glow is **0.08 × size** (round 22: 0.2), painted once.
+  // ±8 %, the baseline wave is gentle, the rotation is small, the lean is shallow and the fill is flat
+  // white.
+  //
+  // Round 24 halves the two motions that cost the most at 17 px: the string's lean (−8° → **−4°**) and
+  // the per-glyph roll (±4° → **±2°**), and halves the baseline wave (0.07 → **0.04**). Rotation and
+  // shear are what make a downscale *re-sample* rather than *average*: at 6.11 texels per CSS px a
+  // 4° roll displaces the glyph's corners by ~0.07 × size ≈ 5.5 bake px across the height, so the
+  // horizontal and vertical stroke edges stop aligning with the texel grid over the whole glyph and
+  // every one of them is interpolated from four texels instead of one. At 2° that displacement is
+  // ~2.8 bake px, i.e. a fifth of a CSS px over a whole glyph. `waveFreq` stays 1.4 — the wave is
+  // still there, it just travels less.
   sizeJitter: 0.08,
   smallChars: '・!ッン',
   smallFactor: 0.82,
-  waveAmp: 0.07,
+  waveAmp: 0.04,
   waveFreq: 1.4,
   overlap: 0.05,
-  charRotDeg: 4,
-  skewDeg: -8,
+  charRotDeg: 2,
+  skewDeg: -4,
   strokeWidthFactor: 0.13,
   strokePasses: 1,
   strokeJitterFactor: 0,
@@ -240,8 +318,10 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
   extrudeStepsMin: 4,
   extrudeStepsMax: 10,
   extrudeStepFactor: 0.006,
-  hardEdgeFactor: 0.012,
-  glowBlurFactor: 0.08,
+  hardEdgeFactor: 0.04,
+  glowBandFactor: 0.1,
+  outerHazeBandFactor: 0,
+  glowBlurFactor: 0,
   highlightAlpha: 0.28,
   highlightDxFactor: 0.012,
   highlightDyFactor: 0.05,
@@ -266,10 +346,38 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
  * `minW` 640 is round 22's proven canvas (below that the fit loop starts shrinking the type, and
  * `baseSizeMin` eventually clips it); `maxW` 1600 is the memory ceiling — 1600 × 500 RGBA is 3.2 MB,
  * which is a lot of texture for one shout but still trivial next to the scene.
+ *
+ * Round 24 adds `supersample` to the same table: the texture keeps this rule, and the *painting* is
+ * done on a `supersample ×` canvas that is then filtered down to it. The two are independent — the
+ * texture is sized against the device pixels the quad will be drawn into, the supersample is how many
+ * samples per texel the painter gets to average before that.
  */
 export const ANGER_PLATE_BAKE_SIZE = {
   devicesPerCss: 1.25,
   oversample: 3,
+  /**
+   * Internal drawing multiplier (round 24). The bake is painted at `supersample × canvasW` and then
+   * box-filtered down to `canvasW` with `drawImage` + `imageSmoothingQuality: 'high'`.
+   *
+   * Why: at the owner's 0.47 the texture is already 6.11 texels per CSS px, so there are plenty of
+   * *texels* — but every texel gets squashed into 1.25-device-px quad pixels, and each of those is
+   * then sampled bilinearly by the GPU. Painting at 4× and averaging down turns the GPU's bilinear
+   * guess into a real area average: the outline's edge lands on 4 sub-texels that are then summed, so
+   * a 0.52-CSS-px hard edge survives the reduction at the right *weight* instead of being softened by
+   * the filter. It is one extra canvas per bake, i.e. milliseconds. 4 is the shipped value; 3 is the
+   * fallback if a slow machine ever measures > 300 ms (the bake happens once, on the first outburst).
+   *
+   * Capped by `maxDrawW` below: four times a 1600-px texture is 51 MB of RGBA, which is too much to
+   * allocate for one shout, so a bake that wide drops to whatever whole multiple still fits.
+   */
+  supersample: 4,
+  /**
+   * Ceiling for the **drawing** canvas, px (round 24). The texture's own ceiling is `maxW` 1600; this
+   * bounds the transient canvas the supersample allocates: 4096 wide × 1280 tall RGBA is 21 MB, which
+   * is the most this file is willing to hold for a frame. At the owner's 0.47 the drawing canvas is
+   * 2560 × 800 (8.2 MB); at `settings.scale` 1.0 it is 3524 × 1100 (15.5 MB).
+   */
+  maxDrawW: 4096,
   minW: 640,
   maxW: 1600,
 } as const;
@@ -293,6 +401,38 @@ export function plateBakeSize(
   return { canvasW, canvasH };
 }
 
+/** A whole bake, planned before anything is allocated: the texture it ends up as, and the canvas it is painted on. */
+export interface PlateBakePlan {
+  /** The texture's width and height — what the quad samples. */
+  canvasW: number;
+  canvasH: number;
+  /** The canvas `drawPlate` actually receives: `supersample ×` the texture. */
+  drawW: number;
+  drawH: number;
+  supersample: number;
+}
+
+/**
+ * `plateBakeSize` plus the supersampling factor — one place that knows both, so the mount, the tests
+ * and the report cannot disagree about what "4×" means.
+ *
+ * The *texture* is always `plateBakeSize`'s answer (round 23's device-pixel rule, unchanged), and the
+ * drawing canvas is a whole multiple of it — the table's `supersample`, or less when `maxDrawW` says
+ * the transient canvas would get too big. The shape is preserved exactly because the multiplier is an
+ * integer on both axes: `drawW / drawH === canvasW / canvasH`.
+ */
+export function plateBakePlan(
+  displayCssWidth: number,
+  size = ANGER_PLATE_BAKE_SIZE,
+  params: AngerPlateBakeParams = ANGER_PLATE_BAKE,
+): PlateBakePlan {
+  const { canvasW, canvasH } = plateBakeSize(displayCssWidth, size, params);
+  // Never allocate more than `maxDrawW` of drawing canvas; below that the multiplier is the table's.
+  const room = Math.floor(size.maxDrawW / Math.max(1, canvasW));
+  const supersample = Math.max(1, Math.min(Math.round(size.supersample), room));
+  return { canvasW, canvasH, drawW: canvasW * supersample, drawH: canvasH * supersample, supersample };
+}
+
 /** Where the plate hangs and how big it is, in screen terms. */
 export const ANGER_PLATE_POLICY = {
   /**
@@ -311,27 +451,35 @@ export const ANGER_PLATE_POLICY = {
   /** Camera-local distance in front of the camera. Everything in the scene is ≥4 units away. */
   distance: 1.2,
   /**
-   * The floor under the on-screen size, in **CSS px of ink height** (round 23).
+   * The floor under the on-screen size, in **CSS px of ink height**. **0 since round 24** — off, and
+   * the plate is round 22's size again.
+   *
+   * Round 23 set this to 34 to buy pixels at the owner's `settings.scale` 0.47 (the ink there is
+   * ~19.6 CSS px tall, under 25 render pixels for a whole line of 900-weight kabuki type), and it
+   * worked — but the fixed price was a plate **1.678× larger**, which the owner rejects: 「现在字太大
+   * 了，尺寸要回到原来那版」. So the growth goes and the sharpness has to come from the painting (see
+   * the round-24 notes at the top of the file), which it can, because 19.6 CSS px of ink at 0.47 is
+   * still 6.11 texels per CSS px — the resolution was never the shortage, the halo was.
    *
    * Why a height and not a width: the plate is a line of text, and what makes text illegible is the
-   * *stroke* thinning out, which tracks the glyph height. At the owner's `settings.scale` 0.47 the
-   * plate's ink measured ~19.6 CSS px tall — under 25 render pixels for a whole line of 900-weight
-   * kabuki type, which is the blur the owner keeps seeing. 34 px puts it back in the range where a
-   * 0.13 × size outline is still ~3 render pixels wide.
-   *
-   * When the projected ink is shorter than this, `plateFitScale` grows the quad about its right and
-   * bottom edges until it is 34 px tall — or until it hits one of the caps in
-   * `maxInkWidthVsKeyboard` / `viewportInset`, whichever comes first. The floor is a *target*, not a
-   * promise: a 420-px-wide window at 0.47 cannot show 34 px of ink without a plate wider than the
-   * keyboard it hangs off, and this file would rather report the shortfall than cover the cat.
+   * *stroke* thinning out, which tracks the glyph height. When this is > 0, `plateFitScale` grows the
+   * quad about its right and bottom edges until the ink is this tall — or until it hits one of the caps
+   * in `maxInkWidthVsKeyboard` / `viewportInset`, whichever comes first. At `settings.scale` 1.0 the
+   * floor never fires even at 34 (the ink is 43.9 px there), so 0 is byte-identical to round 22 at
+   * every scale the owner can set, and the machinery is one constant away from coming back.
    */
-  minInkHeightCssPx: 34,
+  minInkHeightCssPx: 0,
   /**
-   * …and the cap that decides the shortfall: the ink may not get wider than the keyboard it hangs
-   * off (`1.0` = exactly as wide). A plate wider than the board stops reading as a shout pinned to
-   * the keys and starts reading as a banner over the whole scene — and, measured at the owner's
-   * window, it is also what would push the ink's top edge into the cat's lower eyelid (see
-   * `scripts/test-local-anger-plate.mjs` for the px). 0 disables the cap (the window still applies).
+   * …and the cap that decides the shortfall if the floor above is ever switched back on: the ink may
+   * not get wider than the keyboard it hangs off (`1.0` = exactly as wide). A plate wider than the
+   * board stops reading as a shout pinned to the keys and starts reading as a banner over the whole
+   * scene — and, measured at the owner's window, it is also what would push the ink's top edge into the
+   * cat's lower eyelid (see `scripts/test-local-anger-plate.mjs` for the px). 0 disables the cap (the
+   * window still applies).
+   *
+   * Since round 24 (`minInkHeightCssPx: 0`) this is only ever an **upper bound**, never a magnifier:
+   * with the floor off, `plateFitScale` returns 1 by its first guard and neither this nor
+   * `viewportInset` can move the quad.
    */
   maxInkWidthVsKeyboard: 1.0,
   /** Above every renderOrder the engine uses (paws 20/21, anger sprite 45, click marker 150). */
@@ -564,8 +712,9 @@ function clampSize(value: number, min: number, max: number): number {
  * Union of every glyph's painted ink after its own rotation and the string's lean: the em box grown
  * by half the outline (a stroked glyph is `strokeWidth` wider on every side) plus the extrusion's
  * reach down-right — `extrudeSteps × extrudeStepFactor`, which round 21 derives from the fitted base
- * size instead of pinning at 9. The glow is deliberately left out — it is a soft 0.2 × size blur
- * whose last few percent are invisible, so counting it would shrink the type for no visible gain.
+ * size instead of pinning at 9. The outer band is deliberately left out (as the glow was before it):
+ * it sits entirely inside `padFactor × baseSize` of transparent canvas padding, and counting it here
+ * would make 「the ink」 mean 「the ink plus its rim」 and shrink the type for no visible gain.
  */
 function measureInk(
   glyphs: PlateGlyph[],
@@ -648,16 +797,19 @@ export function mixHex(from: string, to: string, t: number): string {
 }
 
 /**
- * Paint the plate. Layer order per glyph is the prototype's, and it matters:
+ * Paint the plate. Round 24's layer order per glyph, and it matters:
  *
- *     glow → extrusion → dark outline → hard purple edge → flat white fill → highlight
+ *     extrusion → solid #D946EF band → dark outline → hard #7C3AED edge → flat white fill → highlight
  *
- * so the boundary a pixel travels is 「白 → #7C3AED → #1B0833 → 光晕」 — two saturated steps and then
- * a narrow halo, instead of round 22's
+ * so the boundary a pixel travels is 「白 → #7C3AED → #1B0833 → #D946EF」: three *hard* steps on the way
+ * out, and then nothing. Round 23 had the same four colours but painted the outermost one as a
+ * `shadowBlur = 0.08 × size` halo, and round 22 as 0.2 with two passes — both of which turn the last
+ * step into a ramp, which at 17-odd px of ink reads as 「糊」. A band with `shadowBlur: 0` costs nothing
+ * and survives 6:1 downscaling; a Gaussian loses to it at every size.
  *
- *     white → soft purple line → navy → wide double-painted glow
- *
- * which at 20-odd screen px is one continuous lilac-to-grey gradient, i.e. blur.
+ * The band is stroked with `2 × (glowBandFactor + strokeWidthFactor / 2) × size` so that the part
+ * sticking out past the dark outline is exactly `glowBandFactor × size` (a stroke is centred on the
+ * glyph's edge, so half of the dark outline already covers half of the band's inward half).
  *
  * Variant 5 dropped the two extra outline passes and their per-pass jitter, so the outline loop below
  * has no random branch at all in the shipped configuration (`strokeJitterFactor: 0`); the jittered
@@ -679,7 +831,6 @@ export function drawPlate(
   for (const g of layout.glyphs) {
     const size = g.size;
     const strokeW = Math.max(1.1, params.strokeWidthFactor * size);
-    const glowBlur = params.glowBlurFactor * size;
     const step = params.extrudeStepFactor * size;
     const jitterPx = params.strokeJitterFactor * size;
 
@@ -693,18 +844,8 @@ export function drawPlate(
     ctx.lineJoin = 'round';
     ctx.miterLimit = 2;
 
-    // 1) outer glow — stroke only, so the fill stays crisp, and **one** pass: the same stroke painted
-    //    twice stacks two 8 %-opacity haloes into a 15 %-opacity grey ring, which is half of what the
-    //    owner was calling blur.
-    ctx.save();
-    ctx.shadowColor = palette.glow;
-    ctx.shadowBlur = glowBlur;
-    ctx.lineWidth = strokeW;
-    ctx.strokeStyle = palette.glow;
-    ctx.strokeText(g.ch, 0, 0);
-    ctx.restore();
-
-    // 2) extrusion — `steps` copies drifting down-right, dark plum into mid purple.
+    // 1) extrusion — `steps` copies drifting down-right, dark plum into mid purple. Painted first:
+    //    everything below is the glyph's own edge and has to sit on top of the shadow.
     for (let i = steps; i >= 1; i -= 1) {
       const t = i / steps;
       const colour = mixHex(palette.extrudeFrom, palette.extrudeTo, 1 - t);
@@ -714,6 +855,34 @@ export function drawPlate(
       ctx.strokeText(g.ch, i * step, i * step);
       ctx.fillText(g.ch, i * step, i * step);
     }
+
+    // 2) the outer band(s) — **solid** strokes, and the one place a blur could still enter the bake.
+    //    `glowBlurFactor` is 0 since round 24, so `shadowBlur` is never set above 0 (the unit test
+    //    records the context and asserts exactly that); a non-zero value here restores round 23's
+    //    halo. The optional second band is stroked first because it sits further out.
+    ctx.save();
+    if (params.glowBlurFactor > 0) {
+      ctx.shadowColor = palette.glow;
+      ctx.shadowBlur = params.glowBlurFactor * size;
+    } else {
+      ctx.shadowBlur = 0;
+      ctx.shadowColor = 'transparent';
+    }
+    const bandHalf = params.glowBandFactor + params.strokeWidthFactor / 2;
+    // A rim is painted when there is a band to paint **or** a blur to paint (round 22/23's look, kept
+    // reachable: `glowBandFactor: 0, glowBlurFactor: 0.2` is exactly their one-pass soft glow).
+    const wantRim = params.glowBandFactor > 0 || params.glowBlurFactor > 0;
+    if (params.outerHazeBandFactor > 0) {
+      ctx.lineWidth = Math.max(1, 2 * (bandHalf + params.outerHazeBandFactor) * size);
+      ctx.strokeStyle = palette.glowOuter;
+      ctx.strokeText(g.ch, 0, 0);
+    }
+    if (wantRim) {
+      ctx.lineWidth = Math.max(1, 2 * bandHalf * size);
+      ctx.strokeStyle = palette.glow;
+      ctx.strokeText(g.ch, 0, 0);
+    }
+    ctx.restore();
 
     // 3) the outline. One pass, one width, painted at the glyph's own origin: no offset, no width
     //    wobble, no PRNG. `strokeJitterFactor: 0` is what makes this the "hard edge" variant.
@@ -729,11 +898,11 @@ export function drawPlate(
       }
     }
 
-    // 4) the hard purple edge: a hairline stroked *inside* the navy outline and *outside* the white
-    //    fill, so the fill's own edge meets a saturated colour before it meets the dark ring. Drawn
-    //    after the outline (it has to cover the outline's inner half) and before the fill (which
-    //    covers its inner half). `hardEdgeFactor: 0` skips it, which is how round 22's stack is still
-    //    reachable from this table.
+    // 4) the hard purple edge: a saturated step stroked *inside* the navy outline and *outside* the
+    //    white fill, so the fill's own edge meets a colour before it meets the dark ring. Drawn after
+    //    the outline (it has to cover the outline's inner half) and before the fill (which covers its
+    //    inner half). `hardEdgeFactor: 0` skips it, which is how round 22's stack is still reachable
+    //    from this table.
     if (params.hardEdgeFactor > 0) {
       ctx.lineWidth = Math.max(1, params.hardEdgeFactor * size);
       ctx.strokeStyle = palette.hardEdge;
@@ -1238,13 +1407,66 @@ function readViewportCss(out: { width: number; height: number }): void {
 }
 
 /**
+ * Paint one bake into `ctx` at `plan.supersample ×` and filter it down, or straight into it when the
+ * multiplier is 1 (the tests' and any future "no supersample" path).
+ *
+ * `drawImage(hi, 0, 0, canvasW, canvasH)` with `imageSmoothingQuality: 'high'` is the box filter: the
+ * browser averages the 4 × 4 block of painted texels behind every destination texel, so a 3.2-texel
+ * hard edge keeps its weight instead of being anti-aliased *again* by the texture sample. Cost is one
+ * extra canvas and one scaled blit per bake — the bake happens once, on the first outburst, and never
+ * again unless the placement grows (see `plateBakeStale`).
+ */
+export function paintBake(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  measure: (ch: string, size: number) => number,
+  params: AngerPlateBakeParams,
+  plan: PlateBakePlan,
+  palette = ANGER_PLATE_PALETTE,
+): void {
+  const layout = layoutPlate(text, measure, params);
+  if (!(plan.supersample > 1)) {
+    drawPlate(ctx, layout, params, palette);
+    return;
+  }
+  const hi = document.createElement('canvas');
+  hi.width = plan.drawW;
+  hi.height = plan.drawH;
+  const hiCtx = hi.getContext('2d');
+  if (!hiCtx) return;
+  // **The same layout, drawn 4× larger** — via the context transform, not via a re-layout.
+  //
+  // This is the whole trick: `hiCtx.scale(s, s)` then `drawPlate` renders every glyph outline and
+  // every stroke width in vector form at s times the sample rate, so the big canvas is a genuine
+  // supersampled version of the texture rather than a second fit of the same string (a second
+  // `layoutPlate` would have hit `baseSizeMax` / `extrudeStepsMax` and produced different type at a
+  // different extrusion reach). The one thing the transform does not scale is `shadowBlur`, which the
+  // spec applies in device space — irrelevant while `glowBlurFactor` is 0 (round 24's solid rim), and
+  // a `shadowBlur / s` would be the fix if a soft glow ever came back.
+  hiCtx.scale(plan.supersample, plan.supersample);
+  drawPlate(hiCtx, layout, params, palette);
+  ctx.clearRect(0, 0, plan.canvasW, plan.canvasH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(hi, 0, 0, plan.canvasW, plan.canvasH);
+}
+
+/**
  * Bake the plate — the first outburst only, at the resolution this placement actually needs.
  *
- * Two passes over the same canvas, and the first one never paints: `layoutPlate` is cheap (it only
- * measures) and it is the only way to learn the ink's share of the canvas, which is what turns
- * 「ink must be ≥ 34 CSS px tall」 into a displayed width, which is in turn what `plateBakeSize`
- * wants. The ratio is size-invariant — the fit loop scales the whole layout with the canvas — so the
- * probe's answer is the final layout's answer to within the fit loop's rounding.
+ * Three steps, and only the last two paint:
+ *
+ *   1. `layoutPlate` at the reference size, purely to learn the ink's share of the canvas. The ratio is
+ *      size-invariant — the fit loop scales the whole layout with the canvas — so the probe's answer
+ *      is the final layout's answer to within the fit loop's rounding. It is what turns 「ink must be
+ *      ≥ minInkHeightCssPx tall」 (0 since round 24, so this collapses to "whatever the projection
+ *      gives") into a displayed width, which is what `plateBakeSize` wants;
+ *   2. `plateBakePlan` → the **texture** size (round 23's device-pixel rule) and the **drawing** size
+ *      (`supersample ×` the texture, round 24);
+ *   3. paint the drawing canvas, then `drawImage` it down onto the texture with high-quality smoothing.
+ *      That final reduction is a real area average, which is what stops the GPU's bilinear read from
+ *      slurring the outline; the stored `mount.layout` is still the **texture-sized** one, because
+ *      every fraction the placement uses is relative to the canvas it was laid out for.
  */
 function bakeMount(
   THREE_: ThreeNamespace,
@@ -1271,8 +1493,9 @@ function bakeMount(
   //    NDC → CSS (2 NDC units span the viewport).
   const fit = plateFitScale(base, probe, keyboardWidthNdc, mount.viewport.height);
   const displayCssWidth = ((base.width * fit) / 2) * mount.viewport.width;
-  // 3) three device pixels per displayed pixel, capped at 1600 wide.
-  const { canvasW, canvasH } = plateBakeSize(displayCssWidth);
+  // 3) the texture's size (round 23's rule, unchanged) plus the painting multiplier (round 24).
+  const plan = plateBakePlan(displayCssWidth);
+  const { canvasW, canvasH } = plan;
   canvas.width = canvasW;
   canvas.height = canvasH;
   const params =
@@ -1280,7 +1503,7 @@ function bakeMount(
       ? ANGER_PLATE_BAKE
       : { ...ANGER_PLATE_BAKE, canvasW, canvasH };
   const layout = layoutPlate(text, measure, params);
-  drawPlate(ctx, layout, params, ANGER_PLATE_PALETTE);
+  paintBake(ctx, text, measure, params, plan);
 
   const texture = new THREE_.CanvasTexture(canvas);
   texture.colorSpace = THREE_.SRGBColorSpace;
