@@ -65,3 +65,67 @@ test('an outburst ends at the cap or when anger fades, then the cooldown applies
   assert.equal(outburstOver(p.outburstEarlySec + 0.1, p.outburstEarlyBelow + 0.01, p), false);
   assert.equal(p.cooldownSec, 5);
 });
+
+// ------------------------------------------------------------------------------------------------
+// Round 31: the anger plate owns the outburst's length
+//
+// The owner's words: 「让生气表情和字牌的时间一致」. `stepAngerPlate` hands the engine `popMs + holdMs +
+// fadeMs` of the run that is on screen (0 when the plate is off), and these tests pin the rule that
+// number drives. The three plate lifetimes are the menu's 「持续」 tiers, total = 2.48 / 3.48 / 5.48 s.
+// ------------------------------------------------------------------------------------------------
+
+const PLATE_SECS = [2.48, 3.48, 5.48];
+
+test('with a plate up, the outburst lasts exactly as long as the plate', () => {
+  const p = grumpyParams();
+  for (const sec of PLATE_SECS) {
+    assert.equal(outburstOver(sec - 1e-6, 0.99, p, sec), false, `${sec}s 的字牌还挂着，生气却结束了`);
+    assert.equal(outburstOver(sec, 0.99, p, sec), true, `${sec}s 的字牌结束了，生气还留着`);
+  }
+  // Both directions, not just the cap: the 3.5 s `sensitive` cap must not outlive a 2.48 s plate…
+  assert.equal(outburstOver(PLATE_SECS[0], 0.99, p), false, '没有字牌时 2.48 s 当然没到 3.5 s 上限');
+  assert.equal(outburstOver(PLATE_SECS[0], 0.99, p, PLATE_SECS[0]), true, '字牌结束了还在等 3.5 s 的上限');
+  // …and the anger that has faded long ago must not take the plate down with it.
+  assert.equal(
+    outburstOver(p.outburstEarlySec + 0.1, p.outburstEarlyBelow - 0.01, p),
+    true,
+    '没有字牌时照旧提前结束'
+  );
+  assert.equal(
+    outburstOver(p.outburstEarlySec + 0.1, p.outburstEarlyBelow - 0.01, p, 3.48),
+    false,
+    '字牌还挂着，「提前结束」把生气掐掉了'
+  );
+});
+
+test('a cap shorter than the plate cannot cut the plate short', () => {
+  const p = grumpyParams();
+  // A constructed preset whose cap is far below the longest plate (1 s vs 5.48 s).
+  const shortCap = { ...p, outburstCapSec: 1 };
+  assert.equal(outburstOver(1, 0.99, shortCap), true, '没有字牌时 1 s 上限照旧生效');
+  assert.equal(outburstOver(1, 0.99, shortCap, PLATE_SECS[2]), false, '上限比字牌短，却把字牌掐掉了');
+  assert.equal(outburstOver(PLATE_SECS[2] - 1e-6, 0.99, shortCap, PLATE_SECS[2]), false);
+  assert.equal(outburstOver(PLATE_SECS[2], 0.99, shortCap, PLATE_SECS[2]), true);
+  // The shipped cap is *also* irrelevant once a plate is up — the shorter direction of the same rule.
+  assert.ok(p.outburstCapSec > PLATE_SECS[0] && p.outburstCapSec < PLATE_SECS[2]);
+  assert.equal(outburstOver(p.outburstCapSec, 0.99, p, PLATE_SECS[2]), false, '5.48 s 的字牌被 3.5 s 上限掐掉');
+});
+
+test('switching the plate off leaves the outburst rule bit-for-bit as it was', () => {
+  // The pre-plate rule, written out: this is what `outburstOver` did before round 31.
+  const before = (ageSec, anger, p) =>
+    ageSec >= p.outburstCapSec || (ageSec > p.outburstEarlySec && anger < p.outburstEarlyBelow);
+  let compared = 0;
+  for (const preset of Object.keys(GRUMPY_PRESETS)) {
+    const p = GRUMPY_PRESETS[preset];
+    for (let age = 0; age <= 12; age += 0.05) {
+      for (const anger of [0, 0.05, p.outburstEarlyBelow - 0.01, p.outburstEarlyBelow, 0.5, 1]) {
+        const want = before(age, anger, p);
+        assert.equal(outburstOver(age, anger, p, 0), want, `${preset} 关了字牌在 ${age.toFixed(2)}s/${anger} 变了`);
+        assert.equal(outburstOver(age, anger, p), want, `${preset} 的默认第四参数不再是「没有字牌」`);
+        compared += 1;
+      }
+    }
+  }
+  assert.ok(compared > 700, `只对了 ${compared} 组`);
+});

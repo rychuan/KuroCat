@@ -2577,6 +2577,17 @@ function placeMount(
  * Called once per frame from the grumpy block in `catEngine3d`. When the cat is calm this is a few
  * comparisons and no allocation; the first outburst bakes the texture, and every later one reuses it
  * unless the placement outgrew the canvas it was baked at.
+ *
+ * **The return value is the plate's half of the anger contract (round 31):** how many seconds the run
+ * this frame belongs to stays on screen — `popMs + holdMs + fadeMs`, from the **locked**
+ * `PlateClock.timing` of the run, not from the setting in force right now — or **0** when no plate is in
+ * play, i.e. the switch is off or the plate was never built. The caller hands it straight to
+ * `outburstOver(…, plateSec)`, which is what makes the cat stop being angry on the very frame the plate
+ * finishes its fade instead of on a cap of its own.
+ *
+ * One number, one source: the engine never re-adds the three durations, and this function is the only
+ * place that knows which table a run is walking (a 「持续」 changed mid-shout keeps the old value, so
+ * the anger keeps it too — see `PlateClock.timing`).
  */
 export function stepAngerPlate(
   THREE_: ThreeNamespace,
@@ -2586,7 +2597,7 @@ export function stepAngerPlate(
   crossSince: number,
   dt: number,
   text: string,
-): void {
+): number {
   // The switch is read **before** the mount is looked up, let alone created: with the plate off there
   // is no mount, no texture, no bake and no projection — the whole feature is this branch, plus one
   // `hideMount` if it was switched off while a plate was still on screen (LOCAL_FORK.md #23).
@@ -2594,7 +2605,9 @@ export function stepAngerPlate(
   const existing = MOUNTS.get(camera);
   if (!settings.enabled) {
     if (existing && existing.mesh && existing.mesh.visible) hideMount(existing);
-    return;
+    // `0` = "the plate has no say": `outburstOver` runs its own cap/early rules, which are exactly the
+    // pre-plate rules, so switching the plate off leaves the outburst length untouched.
+    return 0;
   }
 
   let mount = existing;
@@ -2621,21 +2634,32 @@ export function stepAngerPlate(
     MOUNTS.set(camera, mount);
   }
   // Calm: nothing started, nothing running. This is the whole per-frame cost of the feature.
-  if (mount.clock.primed && mount.clock.age < 0 && crossSince === mount.clock.seen) return;
+  if (mount.clock.primed && mount.clock.age < 0 && crossSince === mount.clock.seen) return 0;
 
   // 「强度」 picks the timing table and 「持续」 its hold; index 1 is `ANGER_PLATE_TIMING` itself at the
   // default 3 s, so the shipped look is byte-identical to rounds 22–28 and the lookup allocates
   // nothing (the (tier, hold) matrix is built once at module load).
   const timing = angerPlateTiming(settings.shake, settings.hold);
+  // Read *before* `advancePlate` primes the clock: the very first call for this mount only remembers
+  // `crossSince` (so a shout that was already running when the plate was switched on does not graft a
+  // plate onto itself), and that frame must answer `0` — no plate is on screen and none is coming for
+  // this outburst.
+  const firstCall = !mount.clock.primed;
   const advance = advancePlate(mount.clock, dt, crossSince, timing, mount.advance);
-  if (!advance.phase.visible) {
-    if (mount.mesh && mount.mesh.visible) hideMount(mount);
-    return;
-  }
   // The run's own table, not the one just read: a hold changed while this plate is on screen must
   // not stretch or cut this appearance, and the entrance and the placement are part of that
-  // appearance (`PlateClock.timing`).
+  // appearance (`PlateClock.timing`). It is also what this frame answers with, so the anger and the
+  // plate are cut to the same length even when the setting moved mid-shout.
   const runTiming = advance.timing;
+  const runSec = (runTiming.popMs + runTiming.holdMs + runTiming.fadeMs) / 1000;
+  if (!advance.phase.visible) {
+    if (mount.mesh && mount.mesh.visible) hideMount(mount);
+    // Two ways in. The frame the fade ends: the mount is gone, but the caller still needs this run's
+    // length to close the outburst on this very frame (`runSec`, not 0 — 0 would hand the ending back
+    // to the cap and leave the cat angry with nothing on screen). Or the priming call, which has no
+    // run at all and therefore has no say (`0`).
+    return firstCall ? 0 : runSec;
+  }
 
   // Project once: the bake size, the min-size floor, the owner's multiplier and the shake amplitude
   // all come off it. Every buffer below belongs to the mount, so a visible frame allocates nothing
@@ -2677,9 +2701,11 @@ export function stepAngerPlate(
       mount.texture = null;
     }
     bakeMount(THREE_, scene, mount, text, rect);
-    if (!mount.mesh) return;
+    // No mesh means no plate on screen (no 2d context) — the outburst is not held hostage to it.
+    if (!mount.mesh) return 0;
   }
 
   mount.lastStepMs = nowMs();
   placeMount(camera, mount, advance.phase, rect, keyboardWidthNdc, runTiming);
+  return runSec;
 }

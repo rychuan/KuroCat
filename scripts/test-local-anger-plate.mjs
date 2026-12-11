@@ -2532,3 +2532,302 @@ test('anger plate: at every tier and every multiplier the peak frame stays in fr
     );
   }
 });
+
+// ------------------------------------------------------------------------------------------------
+// 12. round 31: one length decides both — the plate's lifetime is the outburst's lifetime
+// ------------------------------------------------------------------------------------------------
+
+/**
+ * A miniature of `catEngine3d`'s angry branch, in the engine's own order:
+ *
+ *   frame 0   the trigger frame. The plate driver is still called with the **previous**
+ *             `crossSince` (`stepAngerPlate` runs at the top of the block, the engine only writes the
+ *             new `crossSince` further down, in the calm branch that just noticed the threshold), and
+ *             `outburstOver` is not consulted on that frame.
+ *   frame i   `plateSec = stepAngerPlate(…, cross, dt, …)` — the run's own `pop + hold + fade` — and
+ *             then `outburstOver(crossAge, annoy, params, plateSec)`.
+ *
+ * `crossAge` and the plate's own age are both `i × dt` afterwards, which is why the two endings land
+ * on the same frame rather than one frame apart: the plate's clock is started on frame 1 and its first
+ * step already adds one `dt`.
+ */
+async function outburstRun(THREE, scene, camera, board, { cross, frames = 700, dt = 1 / 60, onFrame } = {}) {
+  const { grumpyParams, outburstOver } = await import('../src/local/grumpy.ts');
+  const params = grumpyParams();
+  const plateOf = () => scene.children.find((o) => o.isMesh && o.material?.map);
+  const previousCross = outburstRun.previousCross ?? -100;
+  stepAngerPlate(THREE, scene, camera, board, previousCross, dt, TEXT);
+  outburstRun.previousCross = cross;
+
+  const annoy = 0.9; // above `outburstEarlyBelow`, so only the cap / the plate can end it
+  let isCross = true;
+  let crossAge = 0;
+  let plateFrames = 0;
+  let plateEndedAt = null;
+  let angerEndedAt = null;
+  let plateSecAtEnd = null;
+  let plateSecWhileUp = null;
+  let anyPlateSec = 0;
+  let sawVisibleWhileCalm = false;
+  for (let i = 1; i <= frames; i += 1) {
+    crossAge += dt;
+    const plateSec = stepAngerPlate(THREE, scene, camera, board, cross, dt, TEXT);
+    if (onFrame) onFrame(i);
+    if (isCross && plateSec > anyPlateSec) anyPlateSec = plateSec;
+    const visible = plateOf()?.visible === true;
+    if (visible) {
+      plateFrames += 1;
+      if (!isCross) sawVisibleWhileCalm = true;
+      if (plateSecWhileUp === null) plateSecWhileUp = plateSec;
+    } else if (plateEndedAt === null && plateFrames > 0) {
+      plateEndedAt = i;
+    }
+    if (isCross && outburstOver(crossAge, annoy, params, plateSec)) {
+      isCross = false;
+      angerEndedAt = i;
+      plateSecAtEnd = plateSec;
+    }
+  }
+  return {
+    params,
+    plateFrames,
+    plateEndedAt,
+    angerEndedAt,
+    plateSecAtEnd,
+    plateSecWhileUp,
+    anyPlateSec,
+    sawVisibleWhileCalm,
+  };
+}
+
+/** The plate `stepAngerPlate` reports for a hold tier, in seconds — `popMs + holdMs + fadeMs`. */
+const plateSecFor = (holdSec) => (TIMING.popMs + holdSec * 1000 + TIMING.fadeMs) / 1000;
+
+test('anger plate: the plate decides when the outburst ends — at all three holds, to the frame', async () => {
+  const THREE = await import('three');
+  const restoreDom = installFakeCanvasDom();
+  setAngerPlateSettings(null);
+  try {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(22, CANVAS_W / CANVAS_H, 0.1, 100);
+    camera.position.set(0.06, 4.31, 8.01);
+    camera.lookAt(new THREE.Vector3(0.06, 0.82, 0.36));
+    const board = new THREE.Group();
+    const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
+    [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+      keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
+    });
+    keys.instanceMatrix.needsUpdate = true;
+    board.add(keys);
+    scene.add(board);
+    scene.updateMatrixWorld(true);
+
+    stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT); // prime, as on the app's first frame
+    const rows = [];
+    let cross = 100;
+    for (const holdSec of HOLD_RANGE.tiers) {
+      setAngerPlateSettings({ angerPlateHoldSec: holdSec });
+      cross += 100;
+      const run = await outburstRun(THREE, scene, camera, board, { cross });
+      const want = plateSecFor(holdSec);
+      assert.equal(run.plateSecWhileUp, want, `${holdSec}s 档：驱动回答的字牌时长不是 ${want}s`);
+      assert.equal(run.plateSecAtEnd, want, `${holdSec}s 档：收尾那一帧字牌时长已经变了`);
+      assert.ok(run.plateEndedAt !== null && run.angerEndedAt !== null, `${holdSec}s 档：字牌或生气没有结束`);
+      assert.ok(
+        Math.abs(run.angerEndedAt - run.plateEndedAt) <= 1,
+        `${holdSec}s 档：生气在第 ${run.angerEndedAt} 帧结束、字牌在 ${run.plateEndedAt} 帧（差超过 1 帧）`,
+      );
+      assert.equal(run.sawVisibleWhileCalm, false, `${holdSec}s 档：字牌还挂着，猫已经不生气了`);
+      // The angry stretch is the plate's own lifetime, not `sensitive`'s 3.5 s cap.
+      assert.ok(
+        Math.abs(run.angerEndedAt / 60 - want) <= 1 / 60 + 1e-9,
+        `${holdSec}s 档：生气实际 ${(run.angerEndedAt / 60).toFixed(3)}s（应 ${want}s）`,
+      );
+      rows.push({
+        holdSec,
+        want,
+        params: run.params,
+        angerSec: run.angerEndedAt / 60,
+        plateSec: run.plateEndedAt / 60,
+        frames: run.plateFrames,
+      });
+    }
+
+    // The 5 s hold is the case the cap used to cut: `sensitive`'s 3.5 s must not end it, and the
+    // 3.48 s plate of the 3 s hold must not be stretched to the cap either.
+    assert.ok(
+      rows[2].angerSec > rows[0].params.outburstCapSec + 1,
+      `5 s 档在 ${rows[2].angerSec.toFixed(2)}s 就结束了（3.5 s 的上限把字牌掐掉了？）`,
+    );
+    assert.ok(
+      rows[0].angerSec < rows[0].params.outburstCapSec,
+      `2 s 档在 ${rows[0].angerSec.toFixed(2)}s 才结束（还在等 3.5 s 的上限）`,
+    );
+
+    for (const row of rows) {
+      console.log(
+        `[持续=${row.holdSec}s] 字牌 ${row.plateSec.toFixed(3)}s / ${row.frames} 帧，` +
+          `生气 ${row.angerSec.toFixed(3)}s —— 差 ${((row.angerSec - row.plateSec) * 1000).toFixed(1)} ms`,
+      );
+    }
+  } finally {
+    setAngerPlateSettings(null);
+    restoreDom();
+  }
+});
+
+test('anger plate: a shorter hold picked while it is up cuts the anger to the same old length', async () => {
+  // Round 29 already locks the *plate* to the run's old table. Round 31 owes the other half: the anger
+  // walks the same table, so the one thing the owner can see — the two ending together — survives a
+  // settings change mid-shout.
+  const THREE = await import('three');
+  const restoreDom = installFakeCanvasDom();
+  setAngerPlateSettings(null);
+  try {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(22, CANVAS_W / CANVAS_H, 0.1, 100);
+    camera.position.set(0.06, 4.31, 8.01);
+    camera.lookAt(new THREE.Vector3(0.06, 0.82, 0.36));
+    const board = new THREE.Group();
+    const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
+    [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+      keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
+    });
+    keys.instanceMatrix.needsUpdate = true;
+    board.add(keys);
+    scene.add(board);
+    scene.updateMatrixWorld(true);
+    stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
+
+    // 5 s → run starts on 5 s, then the owner picks 2 s half a second in. This run must finish on
+    // 5.48 s for **both** the plate and the anger; the next one gets 2.48 s for both.
+    setAngerPlateSettings({ angerPlateHoldSec: 5 });
+    let changed = false;
+    const run = await outburstRun(THREE, scene, camera, board, {
+      cross: 500,
+      onFrame: (i) => {
+        if (i === 30) {
+          setAngerPlateSettings({ angerPlateHoldSec: 2 });
+          changed = angerPlateSettings().hold === 2;
+        }
+      },
+    });
+    assert.equal(changed, true, '设置没真的改成 2 秒');
+    assert.equal(run.plateSecWhileUp, plateSecFor(5), '显示中改小「持续」，这一次的字牌被改短了');
+    assert.ok(
+      Math.abs(run.angerEndedAt - run.plateEndedAt) <= 1,
+      `改小之后生气与字牌对不上：生气 ${run.angerEndedAt} 帧 / 字牌 ${run.plateEndedAt} 帧`,
+    );
+    assert.ok(
+      Math.abs(run.angerEndedAt / 60 - plateSecFor(5)) <= 1 / 60 + 1e-9,
+      `当前这次生气 ${(run.angerEndedAt / 60).toFixed(3)}s，没有按旧的 5 s 档走完`,
+    );
+
+    // …and the next outburst is the new, shorter one — again for both.
+    const next = await outburstRun(THREE, scene, camera, board, { cross: 600 });
+    assert.equal(next.plateSecWhileUp, plateSecFor(2), '下一次没有用新的 2 秒档');
+    assert.ok(Math.abs(next.angerEndedAt - next.plateEndedAt) <= 1, '下一次生气与字牌也对不上');
+    assert.ok(
+      Math.abs(next.angerEndedAt / 60 - plateSecFor(2)) <= 1 / 60 + 1e-9,
+      `下一次生气 ${(next.angerEndedAt / 60).toFixed(3)}s（应 ${plateSecFor(2)}s）`,
+    );
+  } finally {
+    setAngerPlateSettings(null);
+    restoreDom();
+  }
+});
+
+test('anger plate: switched off, the drive answers 0 and the outburst keeps its old length', async () => {
+  const THREE = await import('three');
+  const restoreDom = installFakeCanvasDom();
+  setAngerPlateSettings(null);
+  try {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(22, CANVAS_W / CANVAS_H, 0.1, 100);
+    camera.position.set(0.06, 4.31, 8.01);
+    camera.lookAt(new THREE.Vector3(0.06, 0.82, 0.36));
+    const board = new THREE.Group();
+    const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
+    [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+      keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
+    });
+    keys.instanceMatrix.needsUpdate = true;
+    board.add(keys);
+    scene.add(board);
+    scene.updateMatrixWorld(true);
+
+    setAngerPlateSettings({ angerPlateEnabled: false });
+    const run = await outburstRun(THREE, scene, camera, board, { cross: 900 });
+    assert.equal(run.plateFrames, 0, '关了开关还是出了字牌');
+    assert.equal(run.plateSecWhileUp, null, '关了开关，驱动还在回答字牌时长');
+    // The pre-round-31 rule: `sensitive`'s 3.5 s hard cap (the anger here never drops below the early
+    // threshold, so the early exit cannot fire either).
+    // The old rule's own frame count, summed the same way the engine sums `t`: 210 × 1/60 lands a hair
+    // *under* 3.5 s, so "3.5 s" is frame 211, not 210.
+    let capFrames = 0;
+    let age = 0;
+    while (age < run.params.outburstCapSec) {
+      age += 1 / 60;
+      capFrames += 1;
+    }
+    assert.equal(run.angerEndedAt, capFrames, `关了开关，生气在 ${run.angerEndedAt} 帧结束（应为 ${capFrames}）`);
+    assert.ok(
+      !scene.children.some((o) => o.isMesh && o.material?.map),
+      '关了开关还建出了字牌的 mesh',
+    );
+  } finally {
+    setAngerPlateSettings(null);
+    restoreDom();
+  }
+});
+
+test('anger plate: switching the plate on mid-shout does not graft a plate onto it', async () => {
+  // The one path where a plate and an outburst could still disagree: the owner opens the menu and
+  // switches the plate on *while the cat is already angry*. The plate primes on the next frame and only
+  // speaks for shouts that start after it (`PlateClock` has always worked that way), so this shout must
+  // stay a plain `outburstOver` shout: no plate on screen, no length asked for, cap as before. The next
+  // shout gets the plate — and with it the plate's length.
+  const THREE = await import('three');
+  const restoreDom = installFakeCanvasDom();
+  setAngerPlateSettings({ angerPlateEnabled: false });
+  try {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(22, CANVAS_W / CANVAS_H, 0.1, 100);
+    camera.position.set(0.06, 4.31, 8.01);
+    camera.lookAt(new THREE.Vector3(0.06, 0.82, 0.36));
+    const board = new THREE.Group();
+    const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
+    [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+      keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
+    });
+    keys.instanceMatrix.needsUpdate = true;
+    board.add(keys);
+    scene.add(board);
+    scene.updateMatrixWorld(true);
+
+    const run = await outburstRun(THREE, scene, camera, board, {
+      cross: 1200,
+      onFrame: (i) => {
+        if (i === 60) setAngerPlateSettings({ angerPlateEnabled: true });
+      },
+    });
+    assert.equal(run.plateFrames, 0, '中途打开开关，正在进行的这次生气被硬塞了一块字牌');
+    assert.equal(run.anyPlateSec, 0, `中途打开开关，驱动给出了 ${run.anyPlateSec}s 的字牌时长`);
+    let capFrames = 0;
+    let age = 0;
+    while (age < run.params.outburstCapSec) {
+      age += 1 / 60;
+      capFrames += 1;
+    }
+    assert.equal(run.angerEndedAt, capFrames, `中途打开开关，这次生气在 ${run.angerEndedAt} 帧结束（应为 ${capFrames}）`);
+
+    // …and the shout after that one is a normal, plate-length shout again.
+    const next = await outburstRun(THREE, scene, camera, board, { cross: 1300 });
+    assert.ok(next.plateFrames > 100, `开关打开后的下一次生气只有 ${next.plateFrames} 帧字牌`);
+    assert.equal(next.anyPlateSec, plateSecFor(ANGER_PLATE_DEFAULT_SETTINGS.hold));
+    assert.ok(Math.abs(next.angerEndedAt - next.plateEndedAt) <= 1, '开关打开后两者又对不上了');
+  } finally {
+    setAngerPlateSettings(null);
+    restoreDom();
+  }
+});

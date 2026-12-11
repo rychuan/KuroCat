@@ -37,7 +37,7 @@
 | 12 | 锁定文件 | `package-lock.json`、`src-tauri/Cargo.lock` | **theirs 后重生成**（`npm install` / `cargo build`），永远不要手合 | #5（版本一致性间接覆盖） | 上游每版改 |
 | 13 | 本地签名身份：`macOS.signingIdentity` = `Apple Development: 283957594@qq.com (CZW2ZSC4ZM)`，让辅助功能/输入监控授权在每次重装后仍然有效 | `src-tauri/tauri.conf.json` | **ours**（上游删了这行就补回） | — （`codesign -d -r-` 人工核对） | 上游可能重写 `bundle.macOS` 这一节 |
 | 14 | Fork 说明文档 | `README.md`（Orca 一节）、本文件、`orca-plugin/kurocat-bridge/README.md` | **两边都留**：`git checkout --merge -- README.md` 后保留双方章节；仅当上游把我们的 Orca 一节重排到无法共存时，才取 `theirs` 再把该节按新结构补回 | — | 上游天天改 README |
-| 15 | 猫的脾气体感：打字变快多少才翻脸、生气多久、多久后能再气 —— 三档预设（mellow / standard / sensitive），当前跑 **sensitive**（门槛 5 键/秒、阈值 0.45、连击 3 键、冷却 5 秒） | `src/local/grumpy.ts`（新文件，整份归我们）+ `src/catEngine.ts`、`src/catEngine3D.ts` 各两处 `LOCAL-FORK:` 取值调用 | **ours**（两个引擎里那两块怒气逻辑整体保留我们的；上游若重写这块，按标记位置重放） | `scripts/test-local-grumpy-policy.mjs`、`test-local-customizations.mjs` #8 | 上游把 8.5 CPS / 0.62 阈值 / 8 秒冷却写死在两个引擎里 |
+| 15 | 猫的脾气体感：打字变快多少才翻脸、生气多久、多久后能再气 —— 三档预设（mellow / standard / sensitive），当前跑 **sensitive**（门槛 5 键/秒、阈值 0.45、连击 3 键、冷却 5 秒）；**字牌开着时「生气多久」由字牌时长决定**，`outburstCapSec` / `outburstEarlySec` 只在字牌关掉时生效（第 31 轮，见第 23 项末节） | `src/local/grumpy.ts`（新文件，整份归我们）+ `src/catEngine.ts`、`src/catEngine3D.ts` 各两处 `LOCAL-FORK:` 取值调用 | **ours**（两个引擎里那两块怒气逻辑整体保留我们的；上游若重写这块，按标记位置重放） | `scripts/test-local-grumpy-policy.mjs`、`test-local-customizations.mjs` #8 | 上游把 8.5 CPS / 0.62 阈值 / 8 秒冷却写死在两个引擎里 |
 | 16 | 耳机 `auto` 改语义：不是「打游戏才戴」，而是**有音频在播就戴**。按「播放器进程是否在出声」判定：CoreAudio 进程列表 + `kAudioProcessPropertyIsRunningOutput`，配合 `PLAYER_PATHS` 白名单（Music/Spotify/网易云/QQ音乐/VLC/IINA/主流浏览器），1.5s 轮询、只在变化时发 `kuro-media-active`；前端 2 秒去抖才戴、6 秒静默才摘；游戏/手柄仍然算。**不要用设备级 `DeviceIsRunningSomewhere`**（本机 Lark Helper 与 FineTune 常驻占着设备，该值恒为 1）；也不要指望私有 MediaRemote（只答 Apple 签名调用方）。新增播放器只需在白名单加一行路径 | `src-tauri/src/local/media_activity.rs`（新文件）+ `src/local/media.ts`（新文件，去抖规则）+ `src/local/mediaWiring.ts`（新文件：订阅 `kuro-media-active` + 启动拉一次 + 去抖闸门合成一个 `attachMediaHeadphones`）+ `src/local/strings.ts` 的 `媒体自动` 标签；调用点：`lib.rs`、`main.ts`、`menuMain.ts` 各一处标记 | **ours** | `scripts/test-local-media-policy.mjs`、`test-local-customizations.mjs` #10 | 上游 `auto` 只判断 `gameActive \|\| gamepadActive`；标签写死「🎮 游戏自动」 |
 | 17 | 更新检查：本地比官方多一个补丁号不能被判成「有新版」 | `src-tauri/src/updater.rs`（断言） | **手合** | `cargo test --lib` | 上游每版改 `updater.rs` |
 | 18 | 生成物/构建卫生：`src-tauri/gen/schemas/macOS-schema.json` 等 | `src-tauri/gen/…` | **theirs / 重生成**（`cargo build` 会重写） | — | 上游每次 schema 变更 |
@@ -83,6 +83,31 @@
   现在规则是**一份 local 样式只准有一个入口**：气泡/OBS 在 `overrides.css` ← `main.ts`，菜单这两条在
   `menu-overrides.css` ← `menuMain.ts`。合并要点因此是这一行 `import './local/menu-overrides.css';`
   （`scripts/test-local-customizations.mjs` #2 会盯着入口矩阵，改回共享导入立刻变红）。
+
+### 第 31 轮：一个字牌时长同时决定字牌和生气
+
+owner 的原话：「让生气表情和字牌的时间一致」。改动前字牌 2.48 / 3.48 / 5.48 秒，生气却由
+`outburstOver()` 自己算（`sensitive` 档最早 2.6 秒提前结束、上限 3.5 秒），两边对不上。现在：
+
+- **`stepAngerPlate(...)` 的返回值就是这一次字牌的时长**（`popMs + holdMs + fadeMs`，取自
+  `PlateClock.timing` 里这一趟锁定的表；开关关掉时返回 **0**）。这是 angerPlate 模块对外的**唯一**
+  查询：`catEngine3d.ts` 里那行调用只多了 `const plateSec = `，**不新增标记**，引擎里也不重算任何时长。
+- **`outburstOver(age, anger, params, plateSec)`**：`plateSec > 0` 时**字牌优先级最高**——生气结束时刻
+  就是 `plateSec` 那一刻，既不提前（提前结束判定被推迟），也不延后（cap 让位，**不是** `max(cap, 字牌)`：
+  2 秒档下那样会留下整整一秒「没字牌还在生气」）。`plateSec = 0`（默认值）时逐字等于改动前的
+  `cap || (early && 低怒气)`，`scripts/test-local-grumpy-policy.mjs` 用固定的 age/anger 网格对拍。
+- 收尾动作没变（`isCross = false`、`annoy = 0`、`crossCooldownUntil = t + cooldownSec`），只是时间点
+  跟着字牌。隐私 / 睡觉 / 被拎起来 / naiwa 那条守卫照旧——那段根本不跑，`isCross` 在 else 里清掉，
+  stale 兜底（400 ms）照旧摘牌，摘掉后生气按原逻辑收尾。
+- **冷却没动**：`sensitive` 5 秒。所以「持续 = 5 秒」时一次生气 5.48 秒 + 5 秒冷却 ⇒ 最早约 10.5 秒
+  才有第二条生气。
+
+- **中途打开开关**：那一次的生气照旧按 `outburstCapSec` / `outburstEarlySec` 结束，字牌不上场——第一次调用
+  只记住 `crossSince`（`PlateClock` 从第 22 轮就是这个规矩），所以返回 `0`，下一次生气起两者才一致。
+
+锁定测试：`test-local-grumpy-policy.mjs` 的「plate up」三条 + 关开关对拍；
+`test-local-anger-plate.mjs` 第 12 节四条（三档逐帧对齐 / 显示中改小「持续」/ 关开关 / 中途打开开关），
+用的是**真的** `stepAngerPlate` 加一个按 `catEngine3d` 顺序写的小循环。
 
 ### 第 23 项的四个设置字段（`src-tauri/src/config.rs`）
 

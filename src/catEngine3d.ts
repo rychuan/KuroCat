@@ -8221,12 +8221,14 @@ export class KuroCatEngine3D {
     if (!isNaiwa && !this.privacyMode && !this.asleep && !scruffWanted) {
       // LOCAL-FORK: every number below comes from src/local/grumpy.ts.
       const grumpy = grumpyParams();
-      stepAngerPlate(THREE, this.scene, this.camera, this.desk.boardGroup, this.crossSince, dt, angerPlateText());
+      const plateSec = stepAngerPlate(THREE, this.scene, this.camera, this.desk.boardGroup, this.crossSince, dt, angerPlateText());
       if (this.isCross) {
         // Always cool down even while the user keeps typing so the cat never stays stuck angry (#188).
         this.annoy = Math.max(0, this.annoy - 0.18 * dt);
         const crossAge = t - this.crossSince;
-        if (outburstOver(crossAge, this.annoy, grumpy)) {
+        // `plateSec` is the plate's own length (0 with the plate switched off), so the shout and the
+        // anger end on the same frame; with the plate off this is the original cap/early rule.
+        if (outburstOver(crossAge, this.annoy, grumpy, plateSec)) {
           this.isCross = false;
           this.annoy = 0;
           this.crossCooldownUntil = t + grumpy.cooldownSec;

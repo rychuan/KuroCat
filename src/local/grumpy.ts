@@ -105,11 +105,32 @@ export function isMashingBurst(burstCount: number, p: GrumpyParams = grumpyParam
   return burstCount >= p.burstKeys
 }
 
-/** Whether an outburst has run its course (hard cap, or early exit once anger has faded). */
+/**
+ * Whether an outburst has run its course.
+ *
+ * Two rules, and `plateSec` decides which one runs:
+ *
+ *   1. **`plateSec` is 0 — no plate in play** (the switch is off, or privacy/sleep/scruff stopped the
+ *      driver). This is the pre-plate rule, bit for bit: the hard cap (`outburstCapSec`) or the early
+ *      exit once anger has faded (`outburstEarlySec` + `outburstEarlyBelow`). Nothing about it moves.
+ *   2. **`plateSec` is the run's length** — `src/local/angerPlate.ts` handed us `popMs + holdMs +
+ *      fadeMs` for the plate that is up right now. Then the plate owns the ending: the outburst lasts
+ *      **exactly** as long as the plate is on screen, so 「字牌结束那一帧，猫也停止生气」 is true by
+ *      construction rather than by two clocks that happen to agree.
+ *
+ * Why rule 2 is not `max(outburstCapSec, plateSec)` (the other way to keep the cap from cutting the
+ * plate short): at the shipped `sensitive` preset the cap is 3.5 s and the 2 s hold's plate lasts
+ * 2.48 s, so a lifted cap would leave the cat angry for a full second with no plate — the opposite of
+ * what the owner asked for. The plate is the visible thing; **it wins**, and it wins in both
+ * directions: it also replaces the early exit, since anger that has faded below `outburstEarlyBelow`
+ * while the plate is still up must not take the plate down (round 31).
+ */
 export function outburstOver(
   ageSec: number,
   anger: number,
-  p: GrumpyParams = grumpyParams()
+  p: GrumpyParams = grumpyParams(),
+  plateSec: number = 0
 ): boolean {
+  if (plateSec > 0) return ageSec >= plateSec
   return ageSec >= p.outburstCapSec || (ageSec > p.outburstEarlySec && anger < p.outburstEarlyBelow)
 }
