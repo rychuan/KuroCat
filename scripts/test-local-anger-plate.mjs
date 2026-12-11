@@ -27,6 +27,10 @@ const module_ = await import('../src/local/angerPlate.ts');
 const {
   ANGER_PLATE_BAKE: BAKE,
   ANGER_PLATE_BAKE_SIZE,
+  ANGER_PLATE_FONT_FAMILY,
+  ANGER_PLATE_FONT_PROBE_SENTINEL,
+  ANGER_PLATE_FONT_PROBE_TEXT,
+  ANGER_PLATE_FONT_STACK,
   ANGER_PLATE_PALETTE: PALETTE,
   ANGER_PLATE_POLICY: POLICY,
   ANGER_PLATE_TIMING: TIMING,
@@ -45,6 +49,7 @@ const {
   plateFitRect,
   plateFitScale,
   plateFont,
+  plateFontFellBack,
   plateInkHeightCss,
   plateLocalQuad,
   plateNdcRect,
@@ -424,9 +429,113 @@ test('anger plate: the fill is flat #FFFFFF — no gradient is built at all', ()
   }
 });
 
-test('anger plate: font string is the chosen Hiragino stack', () => {
-  assert.equal(plateFont(92).startsWith('italic 900 92px "Hiragino Sans"'), true);
-  assert.equal(plateFont(92).includes('"PingFang SC"'), true);
+/**
+ * Round 25's typography: the owner picked **Toppan Bunkyu Midashi Gothic** out of a real-size
+ * side-by-side, so it now leads the stack — but it is a **commercially licensed** face and may not be
+ * shipped with the app, and most machines will not have it. So three things have to stay true, and
+ * each one is a test rather than a comment:
+ *
+ *   1. the stack names Toppan first and still carries the Hiragino / PingFang / `sans-serif` fallbacks;
+ *   2. `plateFont` remains the **only** place a font string is built (the bake and the measure share it);
+ *   3. nothing in the source embeds a font file — no `@font-face`, no `data:font/...`, no `.otf`/`.ttf`.
+ */
+test('anger plate: font stack leads with Toppan Bunkyu Midashi Gothic, Hiragino still behind it', () => {
+  assert.equal(ANGER_PLATE_FONT_FAMILY, 'Toppan Bunkyu Midashi Gothic');
+  assert.equal(ANGER_PLATE_FONT_STACK.startsWith('"Toppan Bunkyu Midashi Gothic"'), true, 'Toppan 不是字族表的第一个');
+  assert.equal(
+    ANGER_PLATE_FONT_STACK.startsWith(`"${ANGER_PLATE_FONT_FAMILY}"`),
+    true,
+    '字族表没有以 ANGER_PLATE_FONT_FAMILY 开头',
+  );
+  // The fallback chain, in order: a machine without Toppan must still get macOS's own Japanese face.
+  const order = ['"Toppan Bunkyu Midashi Gothic"', '"Hiragino Sans"', '"Hiragino Kaku Gothic ProN"', '"PingFang SC"', 'sans-serif'];
+  let at = -1;
+  for (const family of order) {
+    const next = ANGER_PLATE_FONT_STACK.indexOf(family, at + 1);
+    assert.ok(next > at, `回退链里 ${family} 没了或顺序变了：${ANGER_PLATE_FONT_STACK}`);
+    at = next;
+  }
+
+  // `italic 900` — the family's heaviest face *is* Extrabold, and 900 is what asks for it.
+  assert.equal(plateFont(92), `italic 900 92px ${ANGER_PLATE_FONT_STACK}`);
+  assert.equal(plateFont(92).startsWith('italic 900 92px "Toppan Bunkyu Midashi Gothic"'), true);
+});
+
+test('anger plate: plateFont is the one font string — the painter and the measurer share it', () => {
+  // A context that records every `font` string it is handed, from both sides of the bake.
+  const fonts = [];
+  const ctx = recordingContext();
+  Object.defineProperty(ctx, 'font', {
+    configurable: true,
+    get: () => '',
+    set: (value) => fonts.push(value),
+  });
+
+  // Measuring side: every font string the layout ever asks for (it retries at several base sizes).
+  const layout = layoutPlate(TEXT, (ch, size) => {
+    ctx.font = plateFont(size);
+    return stubMeasure(ch, size);
+  });
+  const measured = new Set(fonts);
+  assert.ok(measured.size > 0);
+  for (const font of measured) {
+    assert.ok(font.startsWith('italic 900 '), `测量用的字体串样式/字重变了：${font}`);
+    assert.ok(font.endsWith(ANGER_PLATE_FONT_STACK), `测量用的字体串后面不是那张字族表：${font}`);
+  }
+
+  // Painting side: exactly the final layout's per-glyph strings, nothing else.
+  fonts.length = 0;
+  drawPlate(ctx, layout, BAKE, PALETTE);
+  const painted = new Set(fonts);
+  const expected = new Set(layout.glyphs.map((g) => plateFont(g.size)));
+  assert.deepEqual([...painted].sort(), [...expected].sort(), '画的时候用的不是 layoutPlate 量出来的那批字体串');
+
+  // …and the family is declared once, in the constant the stack is built from.
+  const source = read('src/local/angerPlate.ts');
+  assert.equal(
+    source.includes("export const ANGER_PLATE_FONT_FAMILY = 'Toppan Bunkyu Midashi Gothic';"),
+    true,
+    'ANGER_PLATE_FONT_FAMILY 不再是唯一那一处字族声明',
+  );
+  assert.equal(
+    source.includes('`"${ANGER_PLATE_FONT_FAMILY}", "Hiragino Sans"'),
+    true,
+    '字族表不再由 ANGER_PLATE_FONT_FAMILY 拼出来（有人在旁边又手写了一遍全串）',
+  );
+  // No font file is embedded or referenced: Toppan is licensed per machine, not per app. Checked on
+  // the code with the comments stripped — the header docs talk *about* font files on purpose.
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  for (const forbidden of ['@font-face', 'data:font', 'data:application/font', '.woff', '.ttf', '.otf']) {
+    assert.equal(code.includes(forbidden), false, `angerPlate.ts 的代码里出现了 ${forbidden}`);
+  }
+  assert.equal(plateFont(92).includes('data:'), false, '字体串里塞了 data: URI');
+});
+
+test('anger plate: the fallback probe compares the target against an impossible family', () => {
+  // The probe string must exercise kanji (a Latin-only probe can measure equal across two faces that
+  // disagree completely on CJK, which is the whole point here).
+  assert.ok(/[\u4e00-\u9fff]/.test(ANGER_PLATE_FONT_PROBE_TEXT), '探测串里没有汉字');
+  assert.ok(/[!-~]/.test(ANGER_PLATE_FONT_PROBE_TEXT), '探测串里没有拉丁字符');
+  assert.equal(ANGER_PLATE_FONT_PROBE_SENTINEL.includes('anger_plate'), true);
+
+  const seen = [];
+  const record = (widths) => (font, text) => {
+    seen.push({ font, text });
+    return widths(font);
+  };
+
+  // Installed: the target measures differently from a family that cannot exist.
+  assert.equal(plateFontFellBack(record((font) => (font.includes('missing_font') ? 500 : 536))), false);
+  // Missing: both strings fall through to the same default face and measure exactly equal.
+  assert.equal(plateFontFellBack(record(() => 500)), true);
+  // Both sides really were asked for, in the same style/weight/size, and with the same probe text.
+  const [first, second] = seen;
+  assert.equal(first.font, `italic 900 64px "${ANGER_PLATE_FONT_FAMILY}"`);
+  assert.equal(second.font, `italic 900 64px "${ANGER_PLATE_FONT_PROBE_SENTINEL}"`);
+  assert.equal(first.text, second.text);
+  assert.equal(first.font.includes('Hiragino'), false, '探测又带上了回退链——那样就测不出东西了');
+  // A context that measured nothing is not evidence of a fallback.
+  assert.equal(plateFontFellBack(record(() => 0)), false);
 });
 
 // ------------------------------------------------------------------------------------------------
@@ -614,8 +723,11 @@ test('anger plate: overlap 0.05, stroke 0.13, extrusion steps derived from the f
     assert.ok(Number.isInteger(steps));
   }
   // The two bakes this project actually performs both land on 5 — the prototype's ≈5, not the old 9.
-  // 79.30 px is the real Hiragino fit on the 640-px canvas, 89.19 px the test's arithmetic stub.
-  assert.equal(plateExtrudeSteps(79.3), 5, '真 Hiragino 烘焙的步数变了');
+  // 79.30 px is round 24's real Hiragino fit on the 640-px canvas, 81.58 px round 25's real Toppan
+  // fit (a wider face advances less per em, so the fit loop lands 2.9 % higher), 89.19 px the test's
+  // arithmetic stub. All three are 5: the extrusion count is not sensitive to which face won.
+  assert.equal(plateExtrudeSteps(79.3), 5, '0.47 下 Hiragino 烘焙的步数变了');
+  assert.equal(plateExtrudeSteps(81.58), 5, '0.47 下 Toppan 烘焙的步数变了');
   assert.equal(plateExtrudeSteps(89.19), 5, 'stub 烘焙的步数变了');
   assert.equal(plateExtrudeSteps(1), 4, '下限没夹住');
   assert.equal(plateExtrudeSteps(1000), 10, '上限没夹住');

@@ -38,7 +38,8 @@
  *      is back to 0 and the quad is round 22's again — measured at the engine's default camera,
  *      420 × 440 window, 65 % layout, `settings.scale` 0.47: **104.7 × 32.7 CSS px** quad and
  *      **89.1 × 19.6 CSS px** of ink (the stub-metric numbers `scripts/test-local-anger-plate.mjs`
- *      locks; real Hiragino is ~2 px shorter, see the report). The whole `plateFitScale` /
+ *      locks; the real Hiragino bake measures **88.995 × 17.985 CSS px**, see round 25 below and the
+ *      report). The whole `plateFitScale` /
  *      `plateFitRect` machinery stays — the floor is a number, not a code path, so the growth is one
  *      constant away if it is ever wanted back. `maxInkWidthVsKeyboard` 1.0 stays as the **upper
  *      bound** it always was, never as a magnifier;
@@ -53,6 +54,70 @@
  *      `0.07 → 0.04`, and the bake itself now paints at **4× and box-filters down**
  *      (`ANGER_PLATE_BAKE_SIZE.supersample`), which is the one change that costs milliseconds instead
  *      of pixels.
+ *
+ * Round `local/5.2.4-25` changes **one thing**: the typeface. `ANGER_PLATE_FONT_STACK` now leads with
+ * **Toppan Bunkyu Midashi Gothic**, which the owner picked in a real-size side-by-side against round
+ * 24's Hiragino Sans W9. Nothing else moved — the same table (`overlap` 0.05, `strokeWidthFactor` 0.13,
+ * `hardEdgeFactor` 0.040, `glowBandFactor` 0.10 with zero blur, `sizeJitter` 0.08, `waveAmp` 0.04,
+ * `waveFreq` 1.4, `charRotDeg` 2, `skewDeg` −4, `fillMode` solid), the same 220 + 3000 + 260 ms life,
+ * the same 0.022 × keyboard-width shiver, the same 4× supersampled bake, the same device-pixel bake size
+ * formula, the same placement and the same `renderOrder` 200.
+ *
+ * Two rules come with that swap, and both are load-bearing:
+ *
+ *   1. **Referenced by name, never shipped.** Toppan is a commercially licensed face; an `.otf` in the
+ *      bundle (or a base64 copy of one) would be a licence violation, so the app asks the OS for the
+ *      family and keeps the old fallback chain behind it. On a machine without it the plate renders in
+ *      Hiragino exactly as round 24 did;
+ *   2. **The fallback is visible.** `plateFontFellBack` measures our family against a family name that
+ *      cannot exist — a missing family is skipped by the cascade, so both strings fall through to the
+ *      same default face and measure *identical*. `bakeMount` runs that probe **once ever** (not per
+ *      frame, not per bake) and logs a single `console.warn` when it says fallback. No file, no dialog.
+ *
+ * What the swap actually did to the numbers (real system fonts, real Chrome canvas, the shipped bake
+ * path, 0.47 / 65 % — measured, not estimated):
+ *
+ *   - **the quad did not move**: still **104.7 × 32.7 CSS px**, because its size is the placement's
+ *     (`widthFactor` × the keyboard's projection, height from the reference canvas's aspect) and no
+ *     part of it is derived from font metrics;
+ *   - **the fitted base size rose 79.30 → 81.58 px** (+2.9 %): Toppan's advances are ~7.7 % narrower per
+ *     em than Hiragino W9's, so the fit loop — which sizes the string to the canvas, not to a number —
+ *     lands higher in the same 640-px budget;
+ *   - **the ink went 88.995 × 17.985 → 88.995 × 18.639 CSS px**: width identical (the fit loop is what
+ *     sets it), height **+0.65 px (+3.6 %)**. Round 22's 89.0 × 18.0 is therefore still the number;
+ *   - **nothing is clipped**: on the 640 × 200 texture the painted ink keeps 55 / 41 / 46 / 40 bake px
+ *     of margin on the left / right / top / bottom (≈ 9.0 / 6.7 / 7.5 / 6.5 CSS px), and `padFactor`
+ *     0.7 is what buys that;
+ *   - **the face itself is lighter, and that is the actual visual change**: at the same fitted size the
+ *     glyph area of 極 drops 5497 → 4959 bake px and its median horizontal stroke 21 → 14 px, so Toppan
+ *     separates neighbouring strokes (the counters of 極 / 界 stay open at 18 px of ink) where W9's fat
+ *     strokes merge into one white blob. The trade-off is a slightly fainter fill: white is 43.7 % of the
+ *     ink in round 24 and **36.6 %** here, the rest being the rim and the outline.
+ *
+ * The tests lock the parts that a later round could silently break: the stack's order (Toppan first,
+ * Hiragino / PingFang / `sans-serif` behind it), `plateFont` as the only font string in the file, no
+ * embedded font data, and the probe's own arithmetic (equal widths = fallback).
+ *
+ * **What the app's own engine says — the one thing to know about this round.** Tauri renders this
+ * WebView with **WKWebView**, not Blink, and the two engines disagree about this font. In Blink (a real
+ * Chrome canvas) the family resolves and every number above is what you get. In WKWebView on this
+ * machine **no spelling of the family resolves at all**: `"Toppan Bunkyu Midashi Gothic"`, its
+ * `… Extrabold` full name, its PostScript name, the Japanese 「凸版文久見出しゴシック」, and even a
+ * `@font-face { src: local(…) }` alias all measure the *default* face (725.344 px for the probe string,
+ * identical to a family that cannot exist; Hiragino W9 answers 828.16 px in the same context). Toppan
+ * ships as a **downloadable system font asset**
+ * (`/System/Library/AssetsV2/com_apple_MobileAsset_Font8/…`), and WebKit's WebContent process does not
+ * see fonts that live under `AssetsV2` — every face in `/System/Library/Fonts` is fine. So in the app
+ * **the plate falls back to Hiragino Sans and the probe logs its one warning**, which is exactly the
+ * case the probe was added for. Painting Toppan for real needs the `.otf` copied into `/Library/Fonts`
+ * or `~/Library/Fonts` (a per-machine install the owner does once, not something the app ships).
+ *
+ * Whichever engine wins, the fallback is invisible to the *layout*: both faces get the same fit loop,
+ * the same canvas and the same placement, so the quad is 104.7 × 32.7 either way and only the ink's
+ * height and stroke weight move.
+ *
+ * (`document.fonts.check` is deliberately *not* the probe: both engines answer `true` for
+ * `"__anger_plate_missing_font__"`, so it cannot tell the two states apart.)
  *
  * Note on the owner's diagnosis: on its own `widthFactor` cannot shrink the baked type — the fit
  * loop measures against the canvas, not the screen — but it *does* set how far the finished bake is
@@ -150,13 +215,65 @@ export const ANGER_PLATE_PALETTE = {
   fillBottom: '#A855F7',
 } as const;
 
-/** Style + stack. Hiragino Sans has no italic; the renderer synthesises the slant. */
-export const ANGER_PLATE_FONT_STACK =
-  '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "PingFang SC", sans-serif';
+/**
+ * Style + stack. **Toppan Bunkyu Midashi Gothic** since round 25 (the owner picked it in a real-size
+ * side-by-side against round 24's Hiragino): a display gothic whose kanji carry visibly thicker
+ * strokes and much less internal white (内白) at the same nominal size, which is exactly what a 900
+ * weight line of 「極・限界突破!!」 needs at ~17 px of ink. Weight `900` maps to the family's heaviest
+ * face — its **Extrabold**; there is no separate italic, so the renderer synthesises the slant the
+ * same way it did for Hiragino.
+ *
+ * **Referenced by name only, deliberately.** Toppan is a commercially licensed face; shipping an
+ * `.otf`/`.ttf` (or a base64 copy of one) inside the app would be a licence violation. So the stack
+ * asks the OS for the family and the fallbacks behind it carry the feature on any machine that does
+ * not have it: Hiragino Sans (every macOS), Hiragino Kaku Gothic ProN, PingFang SC, `sans-serif`.
+ * `plateFontFellBack` below makes that degradation **visible** instead of silent — see the probe in
+ * `bakeMount`.
+ */
+export const ANGER_PLATE_FONT_FAMILY = 'Toppan Bunkyu Midashi Gothic';
 
-/** `italic 900 92px "Hiragino Sans", …` — the one font string the bake and the measure share. */
+export const ANGER_PLATE_FONT_STACK =
+  `"${ANGER_PLATE_FONT_FAMILY}", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "PingFang SC", sans-serif`;
+
+/** `italic 900 92px "Toppan Bunkyu Midashi Gothic", …` — the one font string the bake and the measure share. */
 export function plateFont(size: number): string {
   return `italic 900 ${size}px ${ANGER_PLATE_FONT_STACK}`;
+}
+
+/**
+ * Does `ANGER_PLATE_FONT_STACK` actually reach the family we asked for, or is the bake silently
+ * running on the fallback?
+ *
+ * The test is the old CSS trick, and it needs no `document.fonts` support: measure the same string
+ * twice, once asking for **our family alone** and once for a family that cannot exist. A missing
+ * family is skipped by the cascade, so both strings resolve through the *same* default face and
+ * produce **exactly equal** widths; if the target is installed, its own metrics win and the two
+ * differ. (`document.fonts.check` is deliberately not used: on macOS it answers `true` for families
+ * that are not there at all, which is exactly the silent fallback this probe exists to catch.)
+ *
+ * **Each side is one family, no fallback chain.** Prepending the sentinel to the *full* stack — the
+ * obvious-looking variant — carries no signal at all: the cascade just walks past a missing family
+ * to the next one in the same list, so `"<missing>", "<real>"` and `"<real>"` measure identical
+ * whether or not the real family exists.
+ *
+ * The probe string mixes CJK and Latin (`WMwm@0`) on purpose: a Latin-only string can measure equal
+ * across two faces that disagree wildly on kanji, which is the only script that matters here.
+ *
+ * `measure(font, text)` is the caller's 2D context, so this stays pure and unit-testable in Node.
+ */
+export const ANGER_PLATE_FONT_PROBE_TEXT = '極・限界突破!!WMwm@0';
+
+/** The impossible family used as the control: no font does (or ever will) ship under this name. */
+export const ANGER_PLATE_FONT_PROBE_SENTINEL = '__anger_plate_missing_font__';
+
+export function plateFontFellBack(measure: (font: string, text: string) => number, size = 64): boolean {
+  const real = measure(`italic 900 ${size}px "${ANGER_PLATE_FONT_FAMILY}"`, ANGER_PLATE_FONT_PROBE_TEXT);
+  const sentinel = measure(
+    `italic 900 ${size}px "${ANGER_PLATE_FONT_PROBE_SENTINEL}"`,
+    ANGER_PLATE_FONT_PROBE_TEXT,
+  );
+  if (!(real > 0) || !(sentinel > 0)) return false;
+  return real === sentinel;
 }
 
 export interface AngerPlateBakeParams {
@@ -194,8 +311,9 @@ export interface AngerPlateBakeParams {
   charRotDeg: number;
   /** Whole-string lean, degrees. Negative leans right-hand-side up. */
   skewDeg: number;
-  /** Outline width, as a fraction of the glyph size (0.13 ≈ 10 px at this bake's 79.3 px base
-   * size; the prototype's 21 px at 92 px thinned twice, rounds 21 and 22). */
+  /** Outline width, as a fraction of the glyph size (0.13 ≈ 10.3 px at round 24's 79.3 px base size,
+   * 10.6 px at round 25's 81.58 px Toppan fit; the prototype's 21 px at 92 px thinned twice, rounds 21
+   * and 22). */
   strokeWidthFactor: number;
   /**
    * How many outline passes. 1 since variant 5: the same outline painted twice or three times at
@@ -226,8 +344,9 @@ export interface AngerPlateBakeParams {
    * Round 23 used 0.012, which at that round's enlarged plate (bake 3.75 texels per CSS px) came to
    * **0.29 CSS px** — sub-pixel, i.e. a saturated *transition* rather than a step: the fill, the hard
    * edge and the navy outline all landed inside the same device pixel. Round 24 raises it to **0.040
-   * × size**, which is 3.2 bake px at the 79.3 px bake: with round 23's growth removed that is 0.52
-   * CSS px / 0.65 device px, and with 4× supersampling it resolves as a clean partial-coverage step
+   * × size**, which is 3.2 bake px at round 24's 79.3 px bake and 3.3 px at round 25's 81.58 px one:
+   * with round 23's growth removed that is 0.53 CSS px / 0.66 device px, and with 4× supersampling it
+   * resolves as a clean partial-coverage step
    * instead of a smear (see `ANGER_PLATE_BAKE_SIZE.supersample`).
    *
    * 0 skips the pass entirely (the guard in `drawPlate`), which is how round 22's stack is still
@@ -241,7 +360,7 @@ export interface AngerPlateBakeParams {
    * `strokeWidthFactor` wide, so it already covers `strokeWidthFactor / 2` on the outside. What is
    * left of a band stroked `b + strokeWidthFactor / 2` wide is exactly `b` — so `drawPlate` strokes
    * `2 × (glowBandFactor + strokeWidthFactor / 2) × size` and the visible purple rim is
-   * `glowBandFactor × size` = **0.10 × 79.3 ≈ 7.9 bake px ≈ 1.3 CSS px ≈ 1.6 device px** at the
+   * `glowBandFactor × size` = **0.10 × 81.58 ≈ 8.2 bake px ≈ 1.3 CSS px ≈ 1.7 device px** at the
    * owner's 0.47. One solid purple pixel and a half is what makes the letter edge read as deliberate
    * against any wallpaper; a blurred one of the same weight reads as softness.
    */
@@ -256,7 +375,7 @@ export interface AngerPlateBakeParams {
    * 92 px); round 23 cut it to 0.08; round 24 turns it **off**.
    *
    * Why zero and not small: at the owner's 0.47 the ink is ~19 CSS px tall, and a Gaussian of radius
-   * 0.08 × 79.3 = 6.3 bake px spreads the outline's outer edge over roughly ±2σ ≈ 12.6 bake px ≈ 2
+   * 0.08 × 81.58 = 6.5 bake px spreads the outline's outer edge over roughly ±2σ ≈ 13 bake px ≈ 2
    * CSS px ≈ 2.5 device px. On strokes that are themselves ~1 CSS px wide, that is not a glow, it is
    * everything the owner has been calling 「模糊」 since round 23. `drawPlate` still applies it when
    * this is > 0 (so round 23's look is one number away), and the unit test asserts a bake never sets
@@ -288,7 +407,8 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
   // Variant 5 "收敛", opened up twice: round 21 took the advances from 80 % to 87 %, round 22 to
   // **95 %** (overlap 0.05) because 「重叠还是太多」 — neighbouring strokes now stand clear of each
   // other at pet size. The outline is one hard pass, twice thinned (0.23 → 0.17 → **0.13** ≈ 10 px at
-  // this bake's 79.3 px base size), ringed since round 24 by a solid **0.10 × size** `#D946EF` band
+  // the fitted base size: 79.3 px with round 24's Hiragino, 81.58 px with round 25's Toppan), ringed
+  // since round 24 by a solid **0.10 × size** `#D946EF` band
   // instead of round 23's 0.08 × size blur (and round 22's 0.2 × size one), and stepped by a
   // **0.040 × size** `#7C3AED` edge inside it (round 23: 0.012, sub-pixel). The extrusion count is
   // derived from the font size (5 steps in the real bake) rather than pinned at 9, the size wobble is
@@ -596,10 +716,10 @@ export interface PlateLayout {
  *
  * 0.006 × size is how far one step travels, so the shadow's total reach is
  * `steps × 0.006 × size` — ~3.5 % of the glyph at 5 steps. The real Hiragino bake fits
- * 「極・限界突破!!」 to 79.30 px (round 22's 640-px canvas), so the formula gives 4.76 → **5** steps
- * here (6 for the test's arithmetic stub, which fits to ~92 px); the clamp only bites at the
- * extremes (a tiny bake keeps 4 so the shadow is still a shadow, a huge one stops at 10 so it
- * cannot grow a long tail).
+ * 「極・限界突破!!」 to 79.30 px with round 24's Hiragino and 81.58 px with round 25's Toppan (both on
+ * the 640-px canvas), so the formula gives 4.76 → **5** and 4.89 → **5** steps here (6 for the test's
+ * arithmetic stub, which fits to ~92 px); the clamp only bites at the extremes (a tiny bake keeps 4 so
+ * the shadow is still a shadow, a huge one stops at 10 so it cannot grow a long tail).
  */
 export function plateExtrudeSteps(size: number, params: AngerPlateBakeParams = ANGER_PLATE_BAKE): number {
   const raw = Math.round(params.extrudeStepFactor * size * 10);
@@ -1452,6 +1572,13 @@ export function paintBake(
 }
 
 /**
+ * `null` until the first bake has asked, then the probe's verdict (true = the stack fell back to
+ * Hiragino). Module-scope on purpose: the answer is a property of the machine, not of a mount, and
+ * the warning above must not repeat every time a re-bake happens.
+ */
+let plateFontProbeResult: boolean | null = null;
+
+/**
  * Bake the plate — the first outburst only, at the resolution this placement actually needs.
  *
  * Three steps, and only the last two paint:
@@ -1486,6 +1613,21 @@ function bakeMount(
     const w = ctx.measureText(ch).width;
     return Number.isFinite(w) && w > 0 ? w : size * 0.5;
   };
+
+  // Font availability, **once ever** — not per frame, not even per bake (a re-bake when the window
+  // grows reuses the first answer, because installed fonts do not change under a running app). The
+  // two families do not have identical metrics, so a silent fallback would mean every number in the
+  // report was measured on Hiragino while the code says Toppan; one `console.warn`, once, is how the
+  // owner finds out. No file writes, no dialog: this is a log line or nothing.
+  if (plateFontProbeResult === null) {
+    plateFontProbeResult = plateFontFellBack((font, text) => {
+      ctx.font = font;
+      return ctx.measureText(text).width;
+    });
+    if (plateFontProbeResult) {
+      console.warn('angerPlate: "Toppan Bunkyu Midashi Gothic" 不可用，已回退 Hiragino Sans');
+    }
+  }
 
   // 1) probe at the reference size, purely to learn how big the ink is.
   const probe = layoutPlate(text, measure, ANGER_PLATE_BAKE);
