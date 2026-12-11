@@ -47,7 +47,38 @@ export { createMediaGate, MEDIA_OFF_DELAY_MS, MEDIA_ON_DELAY_MS } from './media'
 export type { MediaGate } from './media';
 
 // Strings this fork adds on top of `locales/*.json`.
-export { headphoneAutoLabel, orcaBridgeLabel } from './strings';
+export { angerPlateText, headphoneAutoLabel, orcaBridgeLabel } from './strings';
+
+// The anger plate: per-glyph typography, its lifecycle, and the lazy billboard mount.
+export {
+  advancePlate,
+  ANGER_PLATE_BAKE,
+  ANGER_PLATE_PALETTE,
+  ANGER_PLATE_POLICY,
+  ANGER_PLATE_TIMING,
+  createPlateClock,
+  drawPlate,
+  inkRectPx,
+  layoutPlate,
+  mixHex,
+  ndcRectToPx,
+  plateFont,
+  plateNdcRect,
+  platePhase,
+  plateStale,
+  stepAngerPlate,
+} from './angerPlate';
+export type {
+  AngerPlateBakeParams,
+  NdcRect,
+  PlateAdvance,
+  PlateBox,
+  PlateClock,
+  PlateGlyph,
+  PlateLayout,
+  PlatePaintContext,
+  PlatePhase,
+} from './angerPlate';
 
 // Anger tuning for both cat engines.
 export { angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './grumpy';

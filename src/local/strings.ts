@@ -65,3 +65,20 @@ export function headphoneAutoLabel(locale: string = getActiveLocale()): string {
 export function orcaBridgeLabel(locale: string = getActiveLocale()): string {
   return pick(ORCA_BRIDGE_LABEL, locale);
 }
+
+/**
+ * The shout baked into the anger plate. The owner picked the Japanese lettering for the design
+ * itself, so every CJK catalog keeps it; the rest of the world gets a Latin line in the same
+ * font stack (Hiragino/PingFang carry it fine) instead of kanji they cannot read.
+ */
+const ANGER_PLATE_TEXT: Record<string, string> = {
+  'zh-CN': '極・限界突破!!',
+  'zh-TW': '極・限界突破!!',
+  'ja-JP': '極・限界突破!!',
+  'en-US': 'LIMIT BREAK!!',
+};
+
+/** The plate's lettering, keyed by the resolved locale. */
+export function angerPlateText(locale: string = getActiveLocale()): string {
+  return pick(ANGER_PLATE_TEXT, locale);
+}

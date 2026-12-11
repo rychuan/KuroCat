@@ -1,0 +1,913 @@
+/**
+ * LOCAL FORK CUSTOMIZATIONS — this file is OURS, not upstream's.
+ *
+ * The plate the cat slaps up over the right-hand end of the keyboard the moment it loses its
+ * temper: per-glyph jittered lettering with a 3-pass ink outline, a 9-step extrusion and a 6-stop
+ * paint job. The owner picked this look out of the prototype (variant B of `plate-text-v2.html`,
+ * "手绘抖动版"); the numbers below are that prototype's, re-expressed relative to the font size so
+ * one bake is correct at any resolution.
+ *
+ * Two halves on purpose:
+ *
+ *   1. everything above the mount is pure — no DOM, no THREE, no clock — so
+ *      `scripts/test-local-anger-plate.mjs` can assert the typography and the lifecycle in plain
+ *      Node;
+ *   2. the mount at the bottom bakes once (on the first outburst, never at startup) and then
+ *      projects the keyboard's top-right corner every frame while the plate is on screen.
+ *
+ * `three` is only ever `import type`d. The menus and the OBS overlay import the `./local` barrel,
+ * and a top-level `import * as THREE` here would drag the whole engine into those bundles.
+ *
+ * Honest limitation: these glyphs are *procedural* jitter — a seeded PRNG offsetting each pass of
+ * each stroke. It gets close to the prototype's ink-line feel, but it is not hand lettering: at
+ * 100 % zoom the three outline passes are reproducible noise, not a drawn line.
+ */
+
+import type * as THREE from 'three';
+
+type ThreeNamespace = typeof import('three');
+
+/** Colours, straight out of the prototype. */
+export const ANGER_PLATE_PALETTE = {
+  glow: '#D946EF',
+  edge: '#1B0833',
+  edgeInner: '#4C1D95',
+  extrudeFrom: '#160628',
+  extrudeTo: '#3B0764',
+  fillTop: '#F5EAFF',
+  fillMid: '#FFFFFF',
+  fillLower: '#DDD6FE',
+  fillBottom: '#A855F7',
+} as const;
+
+/** Style + stack. Hiragino Sans has no italic; the renderer synthesises the slant. */
+export const ANGER_PLATE_FONT_STACK =
+  '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "PingFang SC", sans-serif';
+
+/** `italic 900 92px "Hiragino Sans", …` — the one font string the bake and the measure share. */
+export function plateFont(size: number): string {
+  return `italic 900 ${size}px ${ANGER_PLATE_FONT_STACK}`;
+}
+
+export interface AngerPlateBakeParams {
+  /** Bake canvas, px. 200 tall is 2.8× the ~71 px the plate is drawn at, so no mips are needed. */
+  canvasW: number;
+  canvasH: number;
+  /** Prototype's own base size, and the floor the fit loop may shrink to. */
+  baseSizeMax: number;
+  baseSizeMin: number;
+  /** Per-glyph size wobble: size = base × small × (1 ± sizeJitter). */
+  sizeJitter: number;
+  /** Glyphs that ride smaller than the rest. */
+  smallChars: string;
+  smallFactor: number;
+  /** dy = sin(i·waveFreq·π)·size·waveAmp/2 + cos(i·waveFreq·π·0.62 + 1.1)·size·waveAmp·0.22. */
+  waveAmp: number;
+  waveFreq: number;
+  /** Each advance keeps (1 − overlap) of its width, so neighbours overlap. */
+  overlap: number;
+  /** Per-glyph rotation: ±charRotDeg, plus sin(phase/2)·charRotDeg·0.35. */
+  charRotDeg: number;
+  /** Whole-string lean, degrees. Negative leans right-hand-side up. */
+  skewDeg: number;
+  /** Outline width, as a fraction of the glyph size (0.163 = the prototype's 15 px at 92 px). */
+  strokeWidthFactor: number;
+  /** How many jittered outline passes. 3 is what makes it look inked rather than printed. */
+  strokePasses: number;
+  /** Outline jitter, as a fraction of the glyph size (0.0163 = ±1.5 px at 92 px). */
+  strokeJitterFactor: number;
+  /** Line width wobble per pass, as a fraction of the outline width (±15 %). */
+  strokeWidthJitter: number;
+  /** Extrusion drop-shadow: how many steps, and how far each one moves (× glyph size). */
+  extrudeSteps: number;
+  extrudeStepFactor: number;
+  /** The thin purple line inside the dark outline, as a fraction of the outline width. */
+  innerLineFactor: number;
+  /** Outer glow blur, as a fraction of the glyph size (0.239 = the prototype's 22 px at 92 px). */
+  glowBlurFactor: number;
+  /** White top highlight: alpha, and how far up-left it sits (× glyph size). */
+  highlightAlpha: number;
+  highlightDxFactor: number;
+  highlightDyFactor: number;
+  /** Air around the glyphs for the glow and the extrusion, × base size. */
+  padFactor: number;
+}
+
+/**
+ * The bake parameters. Every geometric number is relative to the font size, so the same table is
+ * correct at 92 px (the prototype) and at 200 px (this bake).
+ */
+export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
+  canvasW: 560,
+  canvasH: 200,
+  baseSizeMax: 92,
+  baseSizeMin: 34,
+  sizeJitter: 0.18,
+  smallChars: '・!ッン',
+  smallFactor: 0.82,
+  waveAmp: 0.14,
+  waveFreq: 1.5,
+  overlap: 0.16,
+  charRotDeg: 6,
+  skewDeg: -9,
+  strokeWidthFactor: 0.163,
+  strokePasses: 3,
+  strokeJitterFactor: 0.0163,
+  strokeWidthJitter: 0.3,
+  extrudeSteps: 9,
+  extrudeStepFactor: 0.0076,
+  innerLineFactor: 0.32,
+  glowBlurFactor: 0.239,
+  highlightAlpha: 0.32,
+  highlightDxFactor: 0.012,
+  highlightDyFactor: 0.05,
+  padFactor: 0.7,
+};
+
+/** Where the plate hangs and how big it is, in screen terms. */
+export const ANGER_PLATE_POLICY = {
+  /** Plate width = widthFactor × the keyboard's projected width. */
+  widthFactor: 0.62,
+  /** The plate's TOP edge sits upFactor × the keyboard's projected width above the keyboard's top edge. */
+  upFactor: 0.28,
+  /** Gap past the keyboard's right edge, in NDC (≈1 px on the 420 px pet window). */
+  rightMarginNdc: 0.005,
+  /** Nothing may cross this NDC bound, so the plate is always fully on screen. */
+  viewportInset: 0.99,
+  /** Camera-local distance in front of the camera. Everything in the scene is ≥4 units away. */
+  distance: 1.2,
+  /** Above every renderOrder the engine uses (paws 20/21, anger sprite 45, click marker 150). */
+  renderOrder: 200,
+  /**
+   * No step for this long while visible → hide. Privacy / sleep / being scruffed stop the driver
+   * inside `catEngine3d`, and this is the backstop that takes the plate off screen instead of
+   * leaving it frozen. 400 ms is ~24 frames at 60 Hz: long enough to ride out a compile hitch,
+   * short enough to vanish before the privacy paws finish closing.
+   */
+  staleMs: 400,
+};
+
+/** Pop in → hold → fade out. */
+export const ANGER_PLATE_TIMING = {
+  popMs: 180,
+  holdMs: 1400,
+  fadeMs: 260,
+  popFrom: 0.6,
+  popPeak: 1.06,
+};
+
+// ---------------------------------------------------------------------------------------------
+// Typography (pure)
+// ---------------------------------------------------------------------------------------------
+
+export interface PlateGlyph {
+  ch: string;
+  /** Font size for this glyph, bake px. */
+  size: number;
+  /** Baseline wobble, bake px. */
+  dy: number;
+  /** Rotation for this glyph, degrees. */
+  rot: number;
+  /** Centre of the glyph on the baseline, bake px from the start of the string. */
+  x: number;
+  /** Measured advance width, bake px. */
+  w: number;
+}
+
+export interface PlateBox {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+export interface PlateLayout {
+  text: string;
+  /** Seed of the bake-time PRNG; the same seed always yields the same drawing. */
+  seed: number;
+  baseSize: number;
+  canvasW: number;
+  canvasH: number;
+  glyphs: PlateGlyph[];
+  /** Width after the overlap is taken out of the advances. */
+  totalW: number;
+  /** Width if nothing overlapped. */
+  naturalW: number;
+  /** Left edge of the string inside the canvas. */
+  startX: number;
+  /** Baseline centre inside the canvas. */
+  centerY: number;
+  skewDeg: number;
+  /** Bounding box of the laid-out glyph boxes (em boxes, rotated + sheared), bake px. */
+  ink: PlateBox;
+}
+
+function hashText(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/** Deterministic 32-bit PRNG — the prototype's, so a bake is reproducible frame to frame. */
+export function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Lay the shout out glyph by glyph: each one gets its own size, baseline offset and rotation, and
+ * the advances are tightened so neighbours press into each other. This is what separates it from
+ * "one canvas fillText of the whole string", which never looks hand-made.
+ *
+ * `measure(ch, size)` must return the advance width of one glyph at one font size — the bake passes
+ * the real 2D context, the tests pass an arithmetic stub.
+ */
+export function layoutPlate(
+  text: string,
+  measure: (ch: string, size: number) => number,
+  params: AngerPlateBakeParams = ANGER_PLATE_BAKE,
+  seed: number = hashText(text),
+): PlateLayout {
+  const chars = Array.from(text || ' ');
+  const { canvasW, canvasH } = params;
+
+  const build = (baseSize: number): PlateLayout => {
+    const rnd = mulberry32(seed);
+    const glyphs: PlateGlyph[] = [];
+    let naturalW = 0;
+    let totalW = 0;
+    for (let i = 0; i < chars.length; i += 1) {
+      const ch = chars[i];
+      const small = params.smallChars.includes(ch) ? params.smallFactor : 1;
+      const jitter = 1 + (rnd() * 2 - 1) * params.sizeJitter;
+      const size = baseSize * small * jitter;
+      const phase = i * params.waveFreq * Math.PI;
+      const dy =
+        Math.sin(phase) * size * params.waveAmp * 0.5 +
+        Math.cos(phase * 0.62 + 1.1) * size * params.waveAmp * 0.22;
+      const rot = (rnd() * 2 - 1) * params.charRotDeg + Math.sin(phase * 0.5) * params.charRotDeg * 0.35;
+      const w = Math.max(1, measure(ch, size));
+      glyphs.push({ ch, size, dy, rot, x: totalW + w / 2, w });
+      naturalW += w;
+      totalW += w * (1 - params.overlap);
+    }
+
+    const startX = canvasW / 2 - totalW / 2;
+    const centerY = canvasH / 2 + baseSize * 0.04;
+    const ink = measureInk(glyphs, startX, centerY, params.skewDeg);
+
+    return {
+      text,
+      seed,
+      baseSize,
+      canvasW,
+      canvasH,
+      glyphs,
+      totalW,
+      naturalW,
+      startX,
+      centerY,
+      skewDeg: params.skewDeg,
+      ink,
+    };
+  };
+
+  // Fit the string into the canvas: shrink the base size until the glyphs plus the glow/extrusion
+  // margin fit, exactly like the prototype does (it just does a single pass; four is cheap).
+  let baseSize = params.baseSizeMax;
+  let layout = build(baseSize);
+  for (let pass = 0; pass < 4; pass += 1) {
+    const pad = params.padFactor * baseSize;
+    if (layout.totalW + pad * 2 <= canvasW) break;
+    const usable = Math.max(1, canvasW - pad * 2);
+    const next = clampSize(baseSize * (usable / layout.totalW) * 0.995, params.baseSizeMin, params.baseSizeMax);
+    if (!(next < baseSize - 0.01)) break;
+    baseSize = next;
+    layout = build(baseSize);
+  }
+  return layout;
+}
+
+function clampSize(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+/** Union of every glyph's em box after its own rotation and the string's lean. */
+function measureInk(glyphs: PlateGlyph[], startX: number, centerY: number, skewDeg: number): PlateBox {
+  const skewTan = Math.tan((skewDeg * Math.PI) / 180);
+  let left = Number.POSITIVE_INFINITY;
+  let right = Number.NEGATIVE_INFINITY;
+  let top = Number.POSITIVE_INFINITY;
+  let bottom = Number.NEGATIVE_INFINITY;
+  for (const g of glyphs) {
+    const rad = (g.rot * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    for (const sx of [-0.5, 0.5]) {
+      for (const sy of [-0.5, 0.5]) {
+        const lx = sx * g.w;
+        const ly = sy * g.size;
+        const shearedX = lx + skewTan * ly;
+        const px = startX + g.x + shearedX * cos - ly * sin;
+        const py = centerY + g.dy + shearedX * sin + ly * cos;
+        left = Math.min(left, px);
+        right = Math.max(right, px);
+        top = Math.min(top, py);
+        bottom = Math.max(bottom, py);
+      }
+    }
+  }
+  return { left, right, top, bottom };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Painting (pure: any object with a 2D-context-shaped API works)
+// ---------------------------------------------------------------------------------------------
+
+/** The slice of `CanvasRenderingContext2D` the bake touches. */
+export interface PlatePaintContext {
+  clearRect(x: number, y: number, w: number, h: number): void;
+  save(): void;
+  restore(): void;
+  translate(x: number, y: number): void;
+  rotate(angle: number): void;
+  transform(a: number, b: number, c: number, d: number, e: number, f: number): void;
+  measureText(text: string): { width: number };
+  createLinearGradient(x0: number, y0: number, x1: number, y1: number): { addColorStop(stop: number, color: string): void };
+  fillText(text: string, x: number, y: number): void;
+  strokeText(text: string, x: number, y: number): void;
+  font: string;
+  textAlign: string;
+  textBaseline: string;
+  lineJoin: string;
+  miterLimit: number;
+  lineWidth: number;
+  strokeStyle: unknown;
+  fillStyle: unknown;
+  shadowColor: string;
+  shadowBlur: number;
+  globalAlpha: number;
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+/** `mix('#160628', '#3B0764', t)` — the prototype's little colour ramp. */
+export function mixHex(from: string, to: string, t: number): string {
+  const a = hexToRgb(from);
+  const b = hexToRgb(to);
+  const k = Math.min(1, Math.max(0, t));
+  const c = (i: number) => Math.round(a[i] + (b[i] - a[i]) * k);
+  return `rgb(${c(0)},${c(1)},${c(2)})`;
+}
+
+/**
+ * Paint the plate. Layer order per glyph is the prototype's, and it matters:
+ * glow → extrusion → three jittered outline passes → inner purple line → gradient fill → highlight.
+ */
+export function drawPlate(
+  ctx: PlatePaintContext,
+  layout: PlateLayout,
+  params: AngerPlateBakeParams = ANGER_PLATE_BAKE,
+  palette = ANGER_PLATE_PALETTE,
+  seed: number = layout.seed ^ 0x9e3779b9,
+): void {
+  const rnd = mulberry32(seed);
+  const skewTan = Math.tan((layout.skewDeg * Math.PI) / 180);
+  ctx.clearRect(0, 0, layout.canvasW, layout.canvasH);
+
+  for (const g of layout.glyphs) {
+    const size = g.size;
+    const strokeW = params.strokeWidthFactor * size;
+    const glowBlur = params.glowBlurFactor * size;
+    const step = params.extrudeStepFactor * size;
+    const jitterPx = params.strokeJitterFactor * size;
+
+    ctx.save();
+    ctx.translate(layout.startX + g.x, layout.centerY + g.dy);
+    ctx.rotate((g.rot * Math.PI) / 180);
+    ctx.transform(1, 0, skewTan, 1, 0, 0);
+    ctx.font = plateFont(size);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+
+    // 1) outer glow — stroke only, so the fill stays crisp.
+    ctx.save();
+    ctx.shadowColor = palette.glow;
+    ctx.shadowBlur = glowBlur;
+    ctx.lineWidth = strokeW;
+    ctx.strokeStyle = palette.glow;
+    ctx.strokeText(g.ch, 0, 0);
+    ctx.strokeText(g.ch, 0, 0);
+    ctx.restore();
+
+    // 2) extrusion — 9 copies drifting down-right, dark plum into mid purple.
+    for (let i = params.extrudeSteps; i >= 1; i -= 1) {
+      const t = i / params.extrudeSteps;
+      const colour = mixHex(palette.extrudeFrom, palette.extrudeTo, 1 - t);
+      ctx.lineWidth = strokeW;
+      ctx.strokeStyle = colour;
+      ctx.fillStyle = colour;
+      ctx.strokeText(g.ch, i * step, i * step);
+      ctx.fillText(g.ch, i * step, i * step);
+    }
+
+    // 3) the outline, three passes with a fresh offset and a fresh width each time — this is the
+    //    whole "inked by hand" trick.
+    for (let p = 0; p < params.strokePasses; p += 1) {
+      ctx.lineWidth = strokeW + (rnd() - 0.5) * strokeW * params.strokeWidthJitter;
+      ctx.strokeStyle = palette.edge;
+      const jx = (rnd() - 0.5) * jitterPx * 2;
+      const jy = (rnd() - 0.5) * jitterPx * 2;
+      ctx.strokeText(g.ch, jx, jy);
+    }
+
+    // 4) inner purple line.
+    ctx.lineWidth = Math.max(0.5, strokeW * params.innerLineFactor);
+    ctx.strokeStyle = palette.edgeInner;
+    ctx.strokeText(g.ch, 0, 0);
+
+    // 5) gradient fill: lilac → white → pale violet → purple, top to bottom of the glyph box.
+    const grad = ctx.createLinearGradient(0, -size * 0.82, 0, size * 0.62);
+    grad.addColorStop(0, palette.fillTop);
+    grad.addColorStop(0.42, palette.fillMid);
+    grad.addColorStop(0.78, palette.fillLower);
+    grad.addColorStop(1, palette.fillBottom);
+    ctx.fillStyle = grad;
+    ctx.fillText(g.ch, 0, 0);
+
+    // 6) white top highlight.
+    ctx.save();
+    ctx.globalAlpha = params.highlightAlpha;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(g.ch, -size * params.highlightDxFactor, -size * params.highlightDyFactor);
+    ctx.restore();
+
+    ctx.restore();
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lifecycle (pure)
+// ---------------------------------------------------------------------------------------------
+
+export interface PlatePhase {
+  visible: boolean;
+  scale: number;
+  opacity: number;
+}
+
+const HIDDEN: PlatePhase = { visible: false, scale: 0, opacity: 0 };
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function easeOutCubic(t: number): number {
+  return 1 - Math.pow(1 - t, 3);
+}
+
+function easeInOutQuad(t: number): number {
+  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
+
+/**
+ * Where the plate is in its life at `ageSec`: 0.6 → 1.06 → 1 over 180 ms, hold for 1.4 s, fade over
+ * 260 ms, then gone.
+ */
+export function platePhase(
+  ageSec: number,
+  timing = ANGER_PLATE_TIMING,
+  out: PlatePhase = { visible: false, scale: 0, opacity: 0 },
+): PlatePhase {
+  const ms = ageSec * 1000;
+  const popEnd = timing.popMs;
+  const holdEnd = popEnd + timing.holdMs;
+  const end = holdEnd + timing.fadeMs;
+  if (ageSec < 0 || ms >= end) {
+    out.visible = false;
+    out.scale = 0;
+    out.opacity = 0;
+    return out;
+  }
+  if (ms < popEnd) {
+    // 0 → 70 % of the pop overshoots to popPeak, the last 30 % settles back onto 1.
+    const split = 0.7;
+    const u = ms / popEnd;
+    out.visible = true;
+    out.scale =
+      u < split
+        ? lerp(timing.popFrom, timing.popPeak, easeOutCubic(u / split))
+        : lerp(timing.popPeak, 1, easeInOutQuad((u - split) / (1 - split)));
+    out.opacity = Math.min(1, u / 0.5);
+    return out;
+  }
+  if (ms < holdEnd) {
+    out.visible = true;
+    out.scale = 1;
+    out.opacity = 1;
+    return out;
+  }
+  const k = (ms - holdEnd) / timing.fadeMs;
+  out.visible = true;
+  out.scale = 1 - 0.02 * k;
+  out.opacity = 1 - k;
+  return out;
+}
+
+/**
+ * The trigger rule: `crossSince` only moves when a fresh outburst starts, so comparing it is what
+ * keeps the plate to one appearance per outburst. The very first call only remembers the value, so
+ * starting the app mid-outburst (or with `crossSince` at its `-100` default) cannot fire it.
+ */
+export interface PlateClock {
+  primed: boolean;
+  seen: number;
+  age: number;
+}
+
+export interface PlateAdvance {
+  phase: PlatePhase;
+  started: boolean;
+  age: number;
+}
+
+export function createPlateClock(): PlateClock {
+  return { primed: false, seen: Number.NaN, age: -1 };
+}
+
+export function advancePlate(
+  clock: PlateClock,
+  dt: number,
+  crossSince: number,
+  timing = ANGER_PLATE_TIMING,
+  out: PlateAdvance = { phase: { visible: false, scale: 0, opacity: 0 }, started: false, age: -1 },
+): PlateAdvance {
+  if (!clock.primed) {
+    clock.primed = true;
+    clock.seen = crossSince;
+    out.started = false;
+    out.age = -1;
+    out.phase.visible = false;
+    out.phase.scale = 0;
+    out.phase.opacity = 0;
+    return out;
+  }
+  let started = false;
+  if (crossSince !== clock.seen) {
+    clock.seen = crossSince;
+    clock.age = 0;
+    started = true;
+  }
+  if (clock.age < 0) {
+    out.started = started;
+    out.age = -1;
+    out.phase.visible = false;
+    out.phase.scale = 0;
+    out.phase.opacity = 0;
+    return out;
+  }
+  clock.age += Math.max(0, dt);
+  const phase = platePhase(clock.age, timing, out.phase);
+  if (!phase.visible) clock.age = -1;
+  out.started = started;
+  out.age = clock.age;
+  return out;
+}
+
+/** True once the driver stopped feeding us (privacy, sleep, being scruffed) while still visible. */
+export function plateStale(age: number, lastStepMs: number, nowMs: number, staleMs = ANGER_PLATE_POLICY.staleMs): boolean {
+  return age >= 0 && nowMs - lastStepMs > staleMs;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Placement (pure arithmetic; the projection itself lives in the mount)
+// ---------------------------------------------------------------------------------------------
+
+export interface NdcRect {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Where the plate goes, in NDC. It hangs off the keyboard's top-right corner: right edge a hair past
+ * the keyboard's, top edge `upFactor` × the keyboard's width above the keyboard's top edge, width a
+ * fixed fraction of the keyboard's.
+ *
+ * `upFactor` is applied to the plate's TOP edge rather than its centre — at 0.28 on the centre the
+ * 108 %-layout corner makes the plate's top edge climb into the cat's right eye.
+ */
+export function plateNdcRect(
+  board: { left: number; right: number; top: number; bottom: number },
+  aspect: number,
+  policy = ANGER_PLATE_POLICY,
+  params: AngerPlateBakeParams = ANGER_PLATE_BAKE,
+): NdcRect {
+  const kbWidth = Math.max(0.0001, board.right - board.left);
+  const width = kbWidth * policy.widthFactor;
+  const height = (width * Math.max(0.1, aspect) * params.canvasH) / params.canvasW;
+  let right = Math.min(policy.viewportInset, board.right + policy.rightMarginNdc);
+  let top = Math.min(policy.viewportInset, board.top + kbWidth * policy.upFactor);
+  let left = right - width;
+  let bottom = top - height;
+
+  const inset = policy.viewportInset;
+  if (bottom < -inset) {
+    const dy = -inset - bottom;
+    bottom += dy;
+    top += dy;
+  }
+  if (left < -inset) {
+    const dx = -inset - left;
+    left += dx;
+    right += dx;
+  }
+  if (right > inset) {
+    const dx = right - inset;
+    left -= dx;
+    right -= dx;
+  }
+  return { left, right, top, bottom, width, height };
+}
+
+/** NDC (y up) → window px (y down), for the report and the projection tests. */
+export function ndcRectToPx(
+  rect: NdcRect,
+  viewportW: number,
+  viewportH: number,
+): PlateBox & { width: number; height: number } {
+  const left = (rect.left * 0.5 + 0.5) * viewportW;
+  const right = (rect.right * 0.5 + 0.5) * viewportW;
+  const top = (0.5 - rect.top * 0.5) * viewportH;
+  const bottom = (0.5 - rect.bottom * 0.5) * viewportH;
+  return { left, right, top, bottom, width: right - left, height: bottom - top };
+}
+
+/** The glyph ink box (not the transparent padding) inside a placed quad, in window px. */
+export function inkRectPx(
+  layout: PlateLayout,
+  quad: PlateBox & { width: number; height: number },
+): PlateBox & { width: number; height: number } {
+  const sx = quad.width / layout.canvasW;
+  const sy = quad.height / layout.canvasH;
+  const left = quad.left + layout.ink.left * sx;
+  const right = quad.left + layout.ink.right * sx;
+  const top = quad.top + layout.ink.top * sy;
+  const bottom = quad.top + layout.ink.bottom * sy;
+  return { left, right, top, bottom, width: right - left, height: bottom - top };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The mount: lazy bake, then a per-frame billboard
+// ---------------------------------------------------------------------------------------------
+
+/** Reusable objects for the keyboard projection, so a visible plate allocates nothing per frame. */
+export interface PlateScratch {
+  box: THREE.Box3;
+  corners: THREE.Vector3[];
+}
+
+export function createPlateScratch(THREE_: ThreeNamespace): PlateScratch {
+  return { box: new THREE_.Box3(), corners: Array.from({ length: 8 }, () => new THREE_.Vector3()) };
+}
+
+interface PlateMount {
+  clock: PlateClock;
+  advance: PlateAdvance;
+  lastStepMs: number;
+  text: string;
+  mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null;
+  texture: THREE.CanvasTexture | null;
+  layout: PlateLayout | null;
+  scratch: PlateScratch;
+  quaternion: THREE.Quaternion;
+  scaleOut: THREE.Vector3;
+}
+
+const MOUNTS = new WeakMap<object, PlateMount>();
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
+}
+
+/**
+ * Project the keyboard's keyed area and hand back its NDC bounds. The keys (the two instanced
+ * meshes) rather than the chassis: they are what the eye reads as "the keyboard", and they are what
+ * the plate is meant to hang off.
+ */
+export function boardNdcRect(
+  camera: THREE.PerspectiveCamera,
+  boardGroup: THREE.Object3D,
+  scratch: PlateScratch,
+): PlateBox {
+  camera.updateMatrixWorld();
+  const box = scratch.box.makeEmpty();
+  boardGroup.updateWorldMatrix(true, true);
+  for (const child of boardGroup.children) {
+    if ((child as THREE.Object3D & { isInstancedMesh?: boolean }).isInstancedMesh) {
+      box.expandByObject(child as THREE.Object3D);
+    }
+  }
+  if (box.isEmpty()) box.setFromObject(boardGroup);
+
+  let left = Number.POSITIVE_INFINITY;
+  let right = Number.NEGATIVE_INFINITY;
+  let top = Number.NEGATIVE_INFINITY;
+  let bottom = Number.POSITIVE_INFINITY;
+  let i = 0;
+  for (const x of [box.min.x, box.max.x]) {
+    for (const y of [box.min.y, box.max.y]) {
+      for (const z of [box.min.z, box.max.z]) {
+        const v = scratch.corners[i];
+        i += 1;
+        v.set(x, y, z).project(camera);
+        left = Math.min(left, v.x);
+        right = Math.max(right, v.x);
+        top = Math.max(top, v.y);
+        bottom = Math.min(bottom, v.y);
+      }
+    }
+  }
+  return { left, right, top, bottom };
+}
+
+function hideMount(mount: PlateMount): void {
+  mount.clock.age = -1;
+  if (mount.mesh) {
+    mount.mesh.visible = false;
+    mount.mesh.material.opacity = 0;
+  }
+}
+
+function bakeMount(THREE_: ThreeNamespace, scene: THREE.Scene, mount: PlateMount, text: string): void {
+  const params = ANGER_PLATE_BAKE;
+  const canvas = document.createElement('canvas');
+  canvas.width = params.canvasW;
+  canvas.height = params.canvasH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const measure = (ch: string, size: number): number => {
+    ctx.font = plateFont(size);
+    const w = ctx.measureText(ch).width;
+    return Number.isFinite(w) && w > 0 ? w : size * 0.5;
+  };
+  const layout = layoutPlate(text, measure, params);
+  drawPlate(ctx, layout, params, ANGER_PLATE_PALETTE);
+
+  const texture = new THREE_.CanvasTexture(canvas);
+  texture.colorSpace = THREE_.SRGBColorSpace;
+  texture.minFilter = THREE_.LinearFilter;
+  texture.magFilter = THREE_.LinearFilter;
+  texture.generateMipmaps = false;
+
+  const material = new THREE_.MeshBasicMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+    opacity: 0,
+  });
+  const mesh = new THREE_.Mesh(new THREE_.PlaneGeometry(1, 1), material);
+  mesh.frustumCulled = false;
+  // Topmost thing in the scene. The cat is not opaque: paws/toes are alpha-blended at renderOrder
+  // 20/21, the anger sprite 45, the dizzy stars 46, the keyboard's click marker 150 — anything at or
+  // below those paints straight over the plate, and the plate hangs in front of the camera, so it
+  // has to come last.
+  mesh.renderOrder = ANGER_PLATE_POLICY.renderOrder;
+  mesh.visible = false;
+  // Privacy, sleep and being scruffed all stop the driver inside `catEngine3d`; this is the
+  // backstop that takes a frozen plate off screen instead of leaving it hanging there.
+  mesh.onBeforeRender = () => {
+    if (plateStale(mount.clock.age, mount.lastStepMs, nowMs())) hideMount(mount);
+  };
+
+  scene.add(mesh);
+  mount.mesh = mesh;
+  mount.texture = texture;
+  mount.layout = layout;
+  mount.text = text;
+}
+
+export interface PlateLocalQuad {
+  /** Centre of the quad in camera-local units. */
+  x: number;
+  y: number;
+  /** Size of the quad in camera-local units at `distance` in front of the camera. */
+  widthUnits: number;
+  heightUnits: number;
+}
+
+/**
+ * Turn the NDC rect into a camera-local quad. Derived from the projection itself rather than from
+ * fov/aspect, so the Magic Trackpad's `setViewOffset` frustum and any future zoom keep working:
+ * clip.x = e[0]·X + e[8]·Z with Z = −d and a w divide of exactly `d`, hence
+ * X = (ndc + e[8])·d / e[0] and ΔX = Δndc·d / e[0] (same for y).
+ */
+export function plateLocalQuad(
+  camera: THREE.PerspectiveCamera,
+  rect: NdcRect,
+  distance: number = ANGER_PLATE_POLICY.distance,
+): PlateLocalQuad {
+  const e = camera.projectionMatrix.elements;
+  return {
+    x: (((rect.left + rect.right) / 2 + e[8]) * distance) / e[0],
+    y: (((rect.top + rect.bottom) / 2 + e[9]) * distance) / e[5],
+    widthUnits: (rect.width * distance) / e[0],
+    heightUnits: (rect.height * distance) / e[5],
+  };
+}
+
+function placeMount(
+  camera: THREE.PerspectiveCamera,
+  boardGroup: THREE.Object3D,
+  mount: PlateMount,
+  phase: PlatePhase,
+): void {
+  const mesh = mount.mesh;
+  if (!mesh) return;
+  const board = boardNdcRect(camera, boardGroup, mount.scratch);
+  const rect = plateNdcRect(board, camera.aspect);
+  const quad = plateLocalQuad(camera, rect);
+  const d = ANGER_PLATE_POLICY.distance;
+
+  camera.matrixWorld.decompose(mesh.position, mount.quaternion, mount.scaleOut);
+  mesh.quaternion.copy(mount.quaternion);
+  mesh.translateX(quad.x);
+  mesh.translateY(quad.y);
+  mesh.translateZ(-d);
+  mesh.scale.set(quad.widthUnits * phase.scale, quad.heightUnits * phase.scale, 1);
+  mesh.material.opacity = phase.opacity;
+  mesh.visible = true;
+}
+
+/**
+ * Called once per frame from the grumpy block in `catEngine3d`. When the cat is calm this is a few
+ * comparisons and no allocation; the first outburst bakes the texture, and every later one reuses it.
+ */
+export function stepAngerPlate(
+  THREE_: ThreeNamespace,
+  scene: THREE.Scene,
+  camera: THREE.PerspectiveCamera,
+  boardGroup: THREE.Object3D,
+  crossSince: number,
+  dt: number,
+  text: string,
+): void {
+  let mount = MOUNTS.get(camera);
+  if (!mount) {
+    mount = {
+      clock: createPlateClock(),
+      advance: { phase: { visible: false, scale: 0, opacity: 0 }, started: false, age: -1 },
+      lastStepMs: 0,
+      text: '',
+      mesh: null,
+      texture: null,
+      layout: null,
+      scratch: createPlateScratch(THREE_),
+      quaternion: new THREE_.Quaternion(),
+      scaleOut: new THREE_.Vector3(),
+    };
+    MOUNTS.set(camera, mount);
+  }
+  // Calm: nothing started, nothing running. This is the whole per-frame cost of the feature.
+  if (mount.clock.primed && mount.clock.age < 0 && crossSince === mount.clock.seen) return;
+
+  const advance = advancePlate(mount.clock, dt, crossSince, ANGER_PLATE_TIMING, mount.advance);
+  if (!advance.phase.visible) {
+    if (mount.mesh && mount.mesh.visible) hideMount(mount);
+    return;
+  }
+
+  if (!mount.mesh || mount.text !== text) {
+    if (mount.mesh) {
+      scene.remove(mount.mesh);
+      mount.mesh.geometry.dispose();
+      mount.mesh.material.dispose();
+      mount.texture?.dispose();
+      mount.mesh = null;
+      mount.texture = null;
+    }
+    bakeMount(THREE_, scene, mount, text);
+    if (!mount.mesh) return;
+  }
+
+  mount.lastStepMs = nowMs();
+  placeMount(camera, boardGroup, mount, advance.phase);
+}
