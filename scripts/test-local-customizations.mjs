@@ -600,7 +600,8 @@ test('the anger plate is configurable from the menu, and the settings survive an
  * Three things can silently disappear here, so all three are locked:
  *
  *   1. the `#anger-plate-block .setting-label` rule in our own stylesheet — the only place the fix
- *      is allowed to live (`src/style.css`, `src/pet.css` stay byte-for-byte upstream's),
+ *      is allowed to live (`src/style.css`, `src/pet.css` stay byte-for-byte upstream's). Since round
+ *      30 that stylesheet is `src/local/menu-overrides.css`, not `src/local/overrides.css`.
  *   2. `menuMain.ts`'s import of that stylesheet: the menu window loads `style.css` through
  *      `menuMain.ts`, so without the import the rule exists but never reaches the window,
  *   3. the two `title` tooltips, whose copy has to come from `src/local/strings.ts` and never from
@@ -610,46 +611,46 @@ test('the anger plate is configurable from the menu, and the settings survive an
  * test goes red (verified by deleting the `#anger-plate-block .setting-label` block and re-running).
  */
 test('the anger plate menu rows keep their labels readable in the menu window', () => {
-  const overrides = stripComments(read('src/local/overrides.css'));
+  const overrides = stripComments(read('src/local/menu-overrides.css'));
 
   // 1) The rule that stops the collapse. `#anger-plate-block .setting-label` is (1,1,0) — one id
   //    plus one class — against upstream's (0,1,0), so the id is what wins, not the source order.
   const labelRules = ruleBodies(overrides, '#anger-plate-block .setting-label');
   assert.ok(
     labelRules.length > 0,
-    lost('src/local/overrides.css 里没有 #anger-plate-block .setting-label 规则（「尺寸」又会被压成「尺..」）'),
+    lost('src/local/menu-overrides.css 里没有 #anger-plate-block .setting-label 规则（「尺寸」又会被压成「尺..」）'),
   );
   assert.match(
     labelRules[0],
     /flex:\s*0\s+0\s+auto|flex-shrink:\s*0/,
-    lost('src/local/overrides.css 的 #anger-plate-block .setting-label 不再是不可收缩（flex: 0 0 auto）'),
+    lost('src/local/menu-overrides.css 的 #anger-plate-block .setting-label 不再是不可收缩（flex: 0 0 auto）'),
   );
   assert.match(
     labelRules[0],
     /text-overflow:\s*clip/,
-    lost('src/local/overrides.css 的 #anger-plate-block .setting-label 还留着省略号'),
+    lost('src/local/menu-overrides.css 的 #anger-plate-block .setting-label 还留着省略号'),
   );
   // …and the rows' controls take the freed space instead of the label.
   assert.match(
     overrides,
     /#anger-plate-block\s+\.setting-row\s*>\s*input\[type="range"\][^{]*\{[^}]*flex:\s*1\s+1\s+auto/,
-    lost('src/local/overrides.css 里尺寸滑杆不再吃下剩余的宽度（flex: 1 1 auto）'),
+    lost('src/local/menu-overrides.css 里尺寸滑杆不再吃下剩余的宽度（flex: 1 1 auto）'),
   );
   assert.match(
     overrides,
     /#anger-plate-block\s+\.setting-row\s*>\s*\.seg-control[^{]*\{[^}]*flex:\s*1\s+1\s+auto/,
-    lost('src/local/overrides.css 里强度那一组按钮不再吃下剩余的宽度（flex: 1 1 auto）'),
+    lost('src/local/menu-overrides.css 里强度那一组按钮不再吃下剩余的宽度（flex: 1 1 auto）'),
   );
 
   // 2) The rule only helps if the menu window loads the file — and it is upstream's `style.css`,
   //    not `pet.css`, that this window gets, so the order check is against that import.
   const menuMain = read('src/menuMain.ts');
   const styleIdx = menuMain.indexOf(`import './style.css';`);
-  const overrideIdx = menuMain.indexOf(`import './local/overrides.css';`);
+  const overrideIdx = menuMain.indexOf(`import './local/menu-overrides.css';`);
   assert.ok(styleIdx >= 0, lost('src/menuMain.ts 不再引入 style.css（菜单窗口的样式没了）'));
   assert.ok(
     overrideIdx > styleIdx,
-    lost('src/menuMain.ts 里 src/local/overrides.css 必须在 style.css 之后导入（菜单窗口里这条覆盖到不了）'),
+    lost('src/menuMain.ts 里 src/local/menu-overrides.css 必须在 style.css 之后导入（菜单窗口里这条覆盖到不了）'),
   );
 
   // 3) All three rows' explanations are `title`s filled from our own strings module.
@@ -803,4 +804,105 @@ test('files upstream ships with CRLF keep them (LF-only rewrites make merges who
     if (!current.includes('\r\n')) broken.push(rel);
   }
   assert.deepEqual(broken, [], lost(`这些文件被改成了纯 LF，合上游会整文件冲突：${broken.join(', ')}`));
+});
+
+/**
+ * Round 30 regression, owner report: the bubble above the pet grew from 8.5px to 11.5px on its own.
+ *
+ * Nothing in our CSS had changed. What changed in round 29 was that `src/local/overrides.css`
+ * became reachable from TWO entry points (`src/main.ts` and `src/menuMain.ts`, the latter so the
+ * menu window could get the anger plate's rules). Rollup answers "one stylesheet, two entries" by
+ * hoisting it into a shared chunk, and the emitted `dist/index.html` then read
+ *
+ *   <link href="/assets/fishingTypes-<hash>.css">   ← our 8.5px / 2px 6px / 1.18
+ *   <link href="/assets/main-<hash>.css">           ← upstream pet.css's 11.5px / 4px 10px / 1.3
+ *
+ * Equal specificity (`.agent-bubble` both sides) means source order decides, so upstream won and
+ * every sizing rule in our file went dead — silently, because the file was still correct.
+ *
+ * The cause is the *number of entry points*, not the CSS, so that is what this test counts. A build
+ * artifact would say the same thing louder, but this file's contract is "read files as text, no
+ * build, no probe tooling", and the import graph is what the build reads anyway.
+ *
+ * Reversible, verified: pointing `menuMain.ts` back at `'./local/overrides.css'` turns this red.
+ */
+test('every src/local stylesheet is reached from exactly one entry point', () => {
+  const entries = ['src/main.ts', 'src/menuMain.ts', 'src/obsMain.ts'];
+  // Assembled from parts on purpose: written as literals these would read as path mentions to the
+  // spelling guard below, which only accepts paths that exist in `git ls-files`.
+  const rel = (...parts) => ['src', 'local', ...parts].join('/');
+  /** Each stylesheet under `src/local` → the entry files that import it (static `import` only). */
+  const importers = new Map();
+
+  for (const entry of entries) {
+    const body = read(entry);
+    for (const match of body.matchAll(/import\s+['"]\.\/local\/([^'"]+\.css)['"]/g)) {
+      const file = rel(match[1]);
+      importers.set(file, [...(importers.get(file) ?? []), entry]);
+    }
+  }
+
+  const localCss = readdirSync(path.join(ROOT, rel())).filter((name) => name.endsWith('.css'));
+  assert.ok(localCss.length >= 2, lost(`src/local/ 里只有 ${localCss.length} 份样式，入口矩阵守不住`));
+
+  // 1) The rule itself: one stylesheet, one entry point. A CSS file reached twice becomes a shared
+  //    chunk, and a shared chunk lands in `<head>` at a position we do not choose.
+  for (const name of localCss) {
+    const file = rel(name);
+    const who = importers.get(file) ?? [];
+    assert.ok(who.length > 0, lost(`${file} 没有任何入口导入（样式写了但不生效）`));
+    assert.equal(
+      who.length,
+      1,
+      lost(
+        `${file} 被 ${who.join(' 与 ')} 同时导入——Rollup 会抽出共享 CSS chunk，` +
+          'chunk 的 <link> 位置会把我们的规则排在上游之后（第 30 次气泡变大就是这个原因）',
+      ),
+    );
+  }
+
+  // 2) Which entry owns which file, pinned. The menu window must not get the pet/OBS stylesheet and
+  //    vice versa: that is the whole split, and swapping them would be caught here.
+  assert.deepEqual(
+    importers.get(rel('overrides.css')),
+    ['src/main.ts'],
+    lost(`${rel('overrides.css')} 只能由 src/main.ts 导入（入口矩阵被改动了）`),
+  );
+  assert.deepEqual(
+    importers.get(rel('menu-overrides.css')),
+    ['src/menuMain.ts'],
+    lost(`${rel('menu-overrides.css')} 只能由 src/menuMain.ts 导入（入口矩阵被改动了）`),
+  );
+
+  // 3) The split may not be undone by duplication: the menu file exists to carry the menu's two
+  //    rules, not a second copy of the bubble. A copy would drift the day the owner retunes the
+  //    bubble, which is the same class of bug in a slower form.
+  const menuCss = stripComments(read(rel('menu-overrides.css')));
+  for (const copied of [
+    /\.agent-bubble/, // the pet window's business
+    /font-size:\s*[\d.]+px/, // the menu has no font-size of its own to set
+    /white-space:\s*nowrap/, // ditto
+  ]) {
+    assert.ok(
+      !copied.test(menuCss),
+      lost(`${rel('menu-overrides.css')} 里出现了气泡/字号规则（${copied}）——菜单那份不许复制气泡样式`),
+    );
+  }
+  assert.ok(
+    ruleBodies(menuCss, '#anger-plate-block .setting-label').length > 0,
+    lost(`${rel('menu-overrides.css')} 里没有 #anger-plate-block .setting-label（它就是为了这条存在的）`),
+  );
+
+  // …and the bubble rules stay in exactly the one file that owns them, so the split did not turn
+  // into "the 8.5px rule quietly moved out of overrides.css".
+  assert.match(
+    stripComments(read(rel('overrides.css'))),
+    /\.agent-bubble\s*\{[^}]*font-size:\s*8\.5px/,
+    lost(`${rel('overrides.css')} 的 .agent-bubble 字号不再是 8.5px（拆分时把规则搬错了文件）`),
+  );
+  assert.equal(
+    readdirSync(path.join(ROOT, rel())).filter((name) => /-overrides\.css$/.test(name)).length,
+    1,
+    lost('src/local/ 里出现了不止一份 *-overrides.css，入口矩阵开始长草'),
+  );
 });

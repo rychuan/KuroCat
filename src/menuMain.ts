@@ -1,8 +1,14 @@
 import './style.css';
-// LOCAL_FORK.md #23: the anger plate's two rows need `#anger-plate-block .setting-label` from our
-// own stylesheet, and the menu window loads style.css here — not pet.css or main.ts — so this import
-// is what puts our rules on top of upstream's in this window (see src/local/overrides.css).
-import './local/overrides.css';
+// LOCAL_FORK.md #23: the anger plate's rows need `#anger-plate-block .setting-label` from our own
+// stylesheet, and the menu window loads style.css here — not pet.css or main.ts — so this import is
+// what puts our rule on top of upstream's in this window.
+//
+// Round 30: this is `menu-overrides.css`, NOT `local/overrides.css`. The two used to be one file,
+// imported by both this entry and `src/main.ts`, which made Rollup hoist it into a shared chunk
+// emitted *before* main.css — upstream's 11.5px `.agent-bubble` then beat our 8.5px one in the pet
+// window. One entry point per local stylesheet is what keeps that from coming back
+// (`scripts/test-local-customizations.mjs` fails if any src/local/*.css is imported twice).
+import './local/menu-overrides.css';
 import {
   angerPlateHint,
   angerPlateLabel,

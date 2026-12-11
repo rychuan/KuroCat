@@ -1,0 +1,66 @@
+/* ============================================================================
+ * LOCAL FORK CUSTOMIZATIONS — MENU WINDOW ONLY. This file is OURS, not upstream's.
+ *
+ * Imported from exactly one place: `src/menuMain.ts`, immediately after
+ * `import './style.css';` (the menu window's own stylesheet). Nothing else may
+ * import it — and `src/local/overrides.css` must never be imported from here.
+ *
+ * WHY THIS IS A SEPARATE FILE (round 30, do not merge it back):
+ *   `src/local/overrides.css` used to be imported by both `src/main.ts` (pet +
+ *   OBS windows) and `src/menuMain.ts` (this window). Rollup sees one stylesheet
+ *   reached from two entry points, hoists it into a shared chunk, and emits it as
+ *   its own `<link>` — which landed BEFORE the window's own stylesheet:
+ *
+ *     /assets/fishingTypes-<hash>.css   ← our overrides (8.5px bubble)
+ *     /assets/main-<hash>.css           ← upstream pet.css (11.5px bubble)
+ *
+ *   Equal specificity (`.agent-bubble` vs `.agent-bubble`) then means the LAST
+ *   file wins, so upstream's 11.5px / 4px 10px / 1.3 beat our 8.5px / 2px 6px /
+ *   1.18 and the bubble grew a size without a single pixel of our CSS changing.
+ *   One entry point per local stylesheet ⇒ no shared chunk ⇒ `main.css` keeps our
+ *   rules after pet.css, exactly like `src/main.ts` asks for.
+ *
+ * WHAT LIVES HERE: only the menu window's own two rules — the anger plate's
+ * 「尺寸」/「强度」/「持续」 rows (LOCAL_FORK.md #23, round 28). Do NOT copy the
+ * rest of `overrides.css` in here: duplicating the bubble rules would plant the
+ * next "the two copies disagree" bug the day the owner retunes the bubble.
+ *
+ * WHEN MERGING UPSTREAM: keep these two rules. They are scoped by
+ * `#anger-plate-block` (an id we own in `menu.html`), so an upstream rename of
+ * `.setting-row` / `.setting-label` is the only thing worth a manual look.
+ * `scripts/test-local-customizations.mjs` fails loudly if this file stops being
+ * imported by `menuMain.ts` or if any `src/local/*.css` is imported twice.
+ * ==========================================================================*/
+
+/* ---- anger plate: the menu rows' labels must not collapse ------------------ */
+
+/*
+ * Round 28, owner report: inside the 「表情互动」 card the anger plate's two rows read `尺..` and
+ * `强..` instead of 尺寸 / 强度.
+ *
+ * Upstream's `.setting-label` (`src/style.css`) is `white-space: nowrap; overflow: hidden;
+ * text-overflow: ellipsis; min-width: 0; flex-shrink: 1`. That is right for upstream's own rows,
+ * but this one holds `<input type="range" class="scale-slider">`, whose upstream `width: 100%`
+ * makes its flex base size the whole row — so the label is the only item that may shrink and it
+ * collapsed to `尺..`. The 「强度」 row is squeezed by `.seg-control.seg-3 { width: 160px }` the
+ * same way. (Round 29's 「持续」 row reuses that same `seg-control seg-3` group, so it is covered.)
+ *
+ * Fix, on our side only: the label keeps its content width, and every pixel that frees up goes to
+ * the control. Nothing in `src/style.css` changes.
+ *
+ * Why this beats upstream without relying on source order: `#anger-plate-block .setting-label` is
+ * (1,1,0) — one id plus one class — while upstream's `.setting-label` is (0,1,0). Ids outrank
+ * classes, so our rule wins wherever the two files are loaded. The `#anger-plate-block` scope also
+ * keeps the change inside this one group; every other menu row keeps upstream's ellipsis.
+ */
+#anger-plate-block .setting-label {
+  flex: 0 0 auto;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+#anger-plate-block .setting-row > input[type="range"],
+#anger-plate-block .setting-row > .seg-control {
+  flex: 1 1 auto;
+  min-width: 0;
+}

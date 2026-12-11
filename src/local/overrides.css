@@ -1,13 +1,23 @@
 /* ============================================================================
- * LOCAL FORK CUSTOMIZATIONS — this file is OURS, not upstream's.
+ * LOCAL FORK CUSTOMIZATIONS — PET / OBS WINDOWS ONLY. This file is OURS, not upstream's.
  *
- * Loaded from src/main.ts immediately after './pet.css' (the pet/OBS windows)
- * and from src/menuMain.ts immediately after './style.css' (the menu window),
- * so that at equal specificity our rules win by source order. Never use
- * @import here (an @import at the end of a stylesheet is invalid and is
- * silently dropped); the import must live in those two entry files. Anything
- * here that targets the menu has to be reachable from menuMain.ts — the menu
- * window does not load pet.css or main.ts.
+ * Imported from exactly one place: `src/main.ts`, immediately after `import './pet.css';` — that is
+ * the pet window (`index.html`). Nothing else may import it: not `src/menuMain.ts`, not
+ * `src/obsMain.ts`. The menu window's rules live in the sibling `src/local/menu-overrides.css`.
+ * (The OBS browser source `obs.html` carries upstream's own inline copy of the bubble CSS and boots
+ * `obsMain.ts`, which imports no stylesheet at all — it never saw this file.)
+ *
+ * WHY ONE ENTRY POINT PER LOCAL STYLESHEET (round 30, do not merge the two back):
+ *   While this file was also imported by `src/menuMain.ts`, Rollup hoisted it into a shared
+ *   chunk and emitted `<link href="/assets/fishingTypes-<hash>.css">` BEFORE the window's own
+ *   `/assets/main-<hash>.css`. Same selector specificity (`.agent-bubble`) ⇒ last file wins, so
+ *   upstream pet.css's 11.5px / 4px 10px / 1.3 silently beat our 8.5px / 2px 6px / 1.18 and the
+ *   owner saw the bubble grow a size. `scripts/test-local-customizations.mjs` now fails if any
+ *   `src/local/*.css` is reached from two entry points.
+ *
+ * Never use @import here (an @import at the end of a stylesheet is invalid and is silently
+ * dropped); the import must live in the entry file (`src/main.ts`), after `pet.css`, so that at
+ * equal specificity our rules win by source order.
  *
  * What and why:
  *   Upstream Issue #150 "Plan A" deliberately keeps the AI task pill at a
@@ -107,35 +117,13 @@
   box-shadow: 0 0 0 2px rgba(114, 196, 255, 0.75);
 }
 
-/* ---- anger plate: the menu rows' labels must not collapse (LOCAL_FORK.md #23) ------------ */
+/* ---- menu window rules do NOT live here ---------------------------------- */
 
 /*
- * Round 28, owner report: inside the 「表情互动」 card the anger plate's two rows read `尺..` and
- * `强..` instead of 尺寸 / 强度.
- *
- * Upstream's `.setting-label` (`src/style.css`) is `white-space: nowrap; overflow: hidden;
- * text-overflow: ellipsis; min-width: 0; flex-shrink: 1`. That is right for upstream's own rows,
- * but this one holds `<input type="range" class="scale-slider">`, whose upstream `width: 100%`
- * makes its flex base size the whole row — so the label is the only item that may shrink and it
- * collapsed to `尺..`. The 「强度」 row is squeezed by `.seg-control.seg-3 { width: 160px }` the
- * same way.
- *
- * Fix, on our side only: the label keeps its content width, and every pixel that frees up goes to
- * the control. Nothing in `src/style.css` changes.
- *
- * Why this beats upstream without relying on source order: `#anger-plate-block .setting-label` is
- * (1,1,0) — one id plus one class — while upstream's `.setting-label` is (0,1,0). Ids outrank
- * classes, so our rule wins wherever the two files are loaded. The `#anger-plate-block` scope also
- * keeps the change inside this one group; every other menu row keeps upstream's ellipsis.
+ * The anger plate's menu rows (`#anger-plate-block .setting-label` / the row's slider and
+ * `seg-control`) sit in `src/local/menu-overrides.css`, imported by `src/menuMain.ts` alone.
+ * They used to be the last block of this file, and that import is exactly what made Rollup
+ * hoist this stylesheet into a shared chunk ahead of `main.css` in both windows (round 30
+ * regression: every bubble rule above went dead). If you are here to add a menu rule, add it
+ * there — this file must stay reachable from `src/main.ts` only.
  */
-#anger-plate-block .setting-label {
-  flex: 0 0 auto;
-  overflow: visible;
-  text-overflow: clip;
-}
-
-#anger-plate-block .setting-row > input[type="range"],
-#anger-plate-block .setting-row > .seg-control {
-  flex: 1 1 auto;
-  min-width: 0;
-}

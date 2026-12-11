@@ -23,8 +23,8 @@
 
 | # | 本地定制点 | 文件 | 上游撞车时 | 锁定测试 | 上游对应改动 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | 气泡更小更矮：`.agent-bubble` 9.5px / `padding: 2px 7px` / `line-height: 1.2`，`.agent-bubble-stack` `gap: 3px`，三个断点（基础、≤340px、≤220px）都单行不换行、不走 `line-clamp` | `src/local/overrides.css`（新文件，整份归我们）+ `src/main.ts` 里唯一一行 `import './local/overrides.css';`（必须在 `import './pet.css';` 之后） | **ours** | `test-local-customizations.mjs` #1 | 上游 Issue #150「Plan A」：`pet.css` 里 11.5px + 2~3 行 `-webkit-line-clamp`，并为窄窗口扩出透明气泡围裙。方向相反，保留我们的 |
-| 2 | `pet.css` 保持上游原样（不许残留我们的 9.5px / 2px 7px / line-height 1.2） | `src/pet.css` | **theirs**（`git checkout <upstream> -- src/pet.css`） | #2 | 同上（Issue #150） |
+| 1 | 气泡更小更矮：`.agent-bubble` 8.5px / `padding: 2px 6px` / `line-height: 1.18`（≤220px 再降到 8px / `2px 5px` / 1.15），`.agent-bubble-stack` `gap: 3px`，三个断点（基础、≤340px、≤220px）都单行不换行、不走 `line-clamp` | `src/local/overrides.css`（新文件，整份归我们）+ `src/main.ts` 里**唯一一行** `import './local/overrides.css';`（必须在 `import './pet.css';` 之后）。**这份样式只许 `src/main.ts` 一个入口导入**（见下面 1.1 与第 30 轮说明）：再被 `src/menuMain.ts` 之类导入一次，Rollup 就会抽出共享 CSS chunk，chunk 的 `<link>` 排到 `main.css` 之前，上游的 11.5px 反过来盖掉我们 | **ours** | `test-local-customizations.mjs` #1、#17 | 上游 Issue #150「Plan A」：`pet.css` 里 11.5px + 2~3 行 `-webkit-line-clamp`，并为窄窗口扩出透明气泡围裙。方向相反，保留我们的 |
+| 2 | `pet.css` 保持上游原样（不许残留我们的 8.5px / `2px 6px` / `line-height: 1.18`，更早的 9.5px / `2px 7px` 同样不许回流） | `src/pet.css` | **theirs**（`git checkout <upstream> -- src/pet.css`） | #2 | 同上（Issue #150） |
 | 3 | Orca 适配器：`parse_orca_agent_event`、`is_orca_agent_payload`、状态映射、TTL、默认文案、来源标签、会话 key、`ORCA_*_MAX_CHARS` 常量，以及它们的单元测试 | `src-tauri/src/orca.rs`（新文件，整份归我们）+ `src-tauri/src/lib.rs` 一行 `mod orca;` | **ours**（整份保留；`lib.rs` 只留 `mod orca;`） | #3 | 无对应——上游没有 Orca 适配器，但 `mcp.rs` 每版都要大改（5.2.2 单版 +908 行），所以这段代码必须离开 `mcp.rs` |
 | 4 | `mcp.rs` 只剩挂接点：判断 payload 是不是 Orca 的 + 调 `orca::parse_orca_agent_event`（一个 `use`、一个 `if`、一个调用） | `src-tauri/src/mcp.rs` | **手合**（上游改写 `/agent/event` 那一段后，把这三行重新插回） | #3（`mcp.rs` 里 Orca 生产代码非注释行 ≤ 30） | 无对应（新功能） |
 | 5 | 让位逻辑：`has_orca_agent_marker` / `in_orca_agent_environment`——在 Orca 里启动的 agent，KuroCat 自己的 `--hook` CLI 和 `--mcp` 入口静默让位给桥插件，避免双气泡 | `src-tauri/src/mcp.rs` | **手合**（故意不搬：它挂在 `run_hook_cli` / `handle_jsonrpc` 流程里，搬走反而扩大冲突面） | #3 | 无对应 |
@@ -45,7 +45,7 @@
 | 18 | 长任务耗时 `Bash 中… · 2m`、主/子 agent 文案 `主 agent 等待子 agent…`、同 workspace 折叠成 `+N`（每个 workspace 3 个） | `src/local/bubblePolicy.ts`（`PhaseClock`、`bubbleText`、`phaseHint`、`selectVisiblePills`、`BUBBLE_TONE_PRIORITY`、钉住气泡的兜底上限 `PINNED_TTL_MS`：30 分钟且随每次重报续期，与桥端 `PINNED_SAFETY_TTL_MS` 是同一个数，`test-local-bubble-features.mjs` #2b 锁住）；调用点：`agentCompanion.ts`（`bubbleText`、`phaseHintText`、`selectVisiblePills`、`createPhaseTicker` 与两个聚合钩子 `localGuardEvent` / `localAfterBubbleShown`，见下面第 20 项的标记预算；`phaseClock.enter` 等规则本体在 `src/local/companionWiring.ts`）、`mcp.rs` 的 `main_agent_state` 字段、`orca.rs` 的 `orca_main_agent_state`、桥插件 `kurocat.ts` 转发 `mainAgentState` | **手合**（`main_agent_state` 是 `AgentCompanionEvent` 尾部的一个字段，上游改了结构就把它补回） | `test-local-bubble-features.mjs` #2–#4 | 无对应（新功能） |
 | 19 | OBS `agentEvent` 合帧：100ms 窗口只发最后一条，OBS 关着时零开销 | `src-tauri/src/local/obs_gate.rs`（新文件，整份归我们）+ `src-tauri/src/obs.rs` 里唯一的 `has_clients()` 探针；调用点：`lib.rs` 一行 `local::obs_gate::emit_agent_event(&raw)` | **手合** | `test-local-bubble-features.mjs` #5 | 上游每次改 `start_http_mcp_server` 的事件回调，把那行重新插回 |
 | 20 | `LOCAL-FORK:` 标记预算（合并时的重放清单）：总数 **22**（曾经 32），`agentCompanion.ts` ≤ 4、`main.ts` ≤ 6、`lib.rs` ≤ 5、`catEngine.ts` ≤ 2、`catEngine3d.ts` ≤ 2、`menuMain.ts` ≤ 1、`mcp.rs` ≤ 1、`obs.rs` ≤ 1、`obsMain.ts` ≤ 2（当前 0） | 上游热文件里的注释；我们自己的目录里一个都没有 | **手合**（超预算说明新逻辑该搬进我们自己的文件，不是继续往上堆；掉到 0 说明调用点被上游吃掉了）。**22 只数 `src/` 与 `src-tauri/src/` 里那 9 个上游热文件**：`menu.html` 里第 27 轮新增的那 1 个块不在预算内，`grep -rn 'LOCAL-FORK:' src src-tauri/src \| wc -l` 仍然是 22 | `test-local-customizations.mjs` #7 | — |
-| 21 | 只用我们自己的样式：气泡的悬停/点击回执不新增上游选择器，全在 `src/local/overrides.css` | `src/local/overrides.css` | **ours** | #1、`test-local-bubble-features.mjs` #1 | — |
+| 21 | 只用我们自己的样式：气泡的悬停/点击回执不新增上游选择器，全在 `src/local/overrides.css`（菜单窗口那一份是独立的 `src/local/menu-overrides.css`，只由 `src/menuMain.ts` 导入，里面**不复制**气泡规则） | `src/local/overrides.css`、`src/local/menu-overrides.css` | **ours** | #1、#17、`test-local-bubble-features.mjs` #1 | — |
 | 22 | **locale 语义分歧**（MERGE_PLAYBOOK 指出的账本缺口）：`locale_base` / `is_locale_unset` / `LocaleProbe` 三个判定 + 重构后的 `resolve_locale_tag`——显式 env 优先、剥掉 `.UTF-8`/`@euro` 后缀、macOS 上回落 `AppleLocale`，只为修「`C.UTF-8` 被当成英文」（9ce1bf0） | `src-tauri/src/i18n.rs`（**上游也会改的共享文件**，不是我们的目录） | **手合**（保留 `locale_base` / `is_locale_unset` / `LocaleProbe` 语义；上游若重构 `resolve_locale_tag`，用 shim 把新接口映射到这三个判定，别丢它们） | `scripts/test-compat-surface.mjs`「i18n semantics」 | 上游每版整片重写 `locales/*.json`；`i18n.rs` 偶发改动（本轮 #275 未碰） |
 | 23 | **生气字牌**：猫翻脸时在键盘右上角掸出「極・限界突破!!」——逐字抖动+单遍硬描边+4× 超采样的 `CanvasTexture`，贴在相机前 1.2 单位的公告牌上。外观参数（`overlap` 0.05、`strokeWidthFactor` 0.13、`hardEdgeFactor` 0.040、`glowBandFactor` 0.10 零模糊、`waveAmp`/`charRotDeg`/`skewDeg`、220+3000+260 ms、抖动 0.022×/0.60 s、过冲 1.20、`renderOrder` 200）全在 `ANGER_PLATE_*` 常量表里，**字体是 Hiragino Sans**（`ANGER_PLATE_FONT_FAMILY` 一处改完；Toppan 第 25 轮试过、WKWebView 看不见 `AssetsV2` 里的下载字体，已评估并搁置）。烘焙一次、之后只改 `position/scale/rotation/opacity`。**第 27 轮起可在菜单里配**：开关 / 尺寸倍率（0.8–1.4，1.0 = 跟随宠物缩放）/ 强度三档（低/中/高）；**第 29 轮起还有「持续」三档**（停留段 2 / 3 / 5 秒，默认 3 秒 = 原来的样子；总时长 2.48 / 3.48 / 5.48 秒，弹入 220 ms 与淡出 260 ms 是手感、不是设置项），四项都是 `AppSettings` 字段（见下） | `src/local/angerPlate.ts`（新文件，整份归我们）+ `src/local/angerPlateWiring.ts`（新文件：`kuro-settings` 订阅 + 启动拉一次）+ `src/local/strings.ts` 的 `angerPlateText`（9 语言，CJK 一律「極・限界突破!!」）与 `angerPlateLabel`（「生气字牌/尺寸/强度/低中高」，9 语言）+ `src/local/index.ts` 的 re-export 块；调用点：`src/catEngine3d.ts` 里**复用第 15 项那个** `LOCAL-FORK: every number below comes from src/local/grumpy.ts.` 块内的 `stepAngerPlate(...)`（**仍然是同一行，不加参数**：设置走模块状态，不扩这个调用点）+ `src/main.ts` 启动那个已标记的 `Promise.all` 里一行 `attachAngerPlateSettings(),` + `src/obsMain.ts` 一行同名调用（**无标记**，因为标记总数必须保持 22；合并后 `grep -rn attachAngerPlateSettings src` 应为 2 处，`test-local-customizations.mjs` 第 12 条盯着它） | **ours**（字牌整份保留；合并后只要那**一行调用**还在生气块里，功能就完整——所以 `catEngine3d.ts` **不新增标记**，总数仍是 22） | `scripts/test-local-anger-plate.mjs`（43 项：排版/图层顺序/生命周期/三档持续的总时长与钳制/显示中改设置/提示文案/投影表/不重烘焙/开关/倍率映射/钳制/三档/位移）、`test-local-customizations.mjs` #11（调用点还在标记块里、只出现一次、落在隐私守卫内）与 #12（菜单插入点 + 四个设置字段 + 持续三档按钮 + `menuMain.ts` 标记数仍为 1 + 两个挂接点 + 文案不在语言包里） | 无对应（新功能）。上游每版重写 `catEngine3d.ts` 的生气块，`grumpyParams()` 那一行和这一行要一起补回 |
 
@@ -75,7 +75,14 @@
   `text-overflow: ellipsis`，而这一行的滑杆是 `width: 100%`，于是「尺寸」被压成「尺..」。修法在
   `src/local/overrides.css` 里（`#anger-plate-block .setting-label { flex: 0 0 auto }`，id 选择器压过上游的
   单类选择器），并且**由 `src/menuMain.ts` 引入这份样式**——菜单窗口只加载 `style.css`，不加载 `pet.css`/`main.ts`，
-  所以这一行 `import './local/overrides.css';` 是第 28 轮的合并要点（丢了就等于没修）。
+  所以这一行 import 是第 28 轮的合并要点（丢了就等于没修）。
+
+  **第 30 轮把这条例外搬到 `src/local/menu-overrides.css`**：它原先住在 `src/local/overrides.css`，而那份样式同时被
+  `src/menuMain.ts` 和 `src/main.ts` 导入 → Rollup 抽出共享 chunk → `dist/index.html` 里我们的样式排在
+  `main-*.css`（上游 `pet.css`）**之前**，于是 8.5px 的气泡被上游 11.5px 盖掉（owner 报的「气泡字变大了一档」）。
+  现在规则是**一份 local 样式只准有一个入口**：气泡/OBS 在 `overrides.css` ← `main.ts`，菜单这两条在
+  `menu-overrides.css` ← `menuMain.ts`。合并要点因此是这一行 `import './local/menu-overrides.css';`
+  （`scripts/test-local-customizations.mjs` #2 会盯着入口矩阵，改回共享导入立刻变红）。
 
 ### 第 23 项的四个设置字段（`src-tauri/src/config.rs`）
 
@@ -197,8 +204,15 @@ node scripts/test-local-customizations.mjs
 
 失败时打印 `上游覆盖了本地定制：<哪一项>`。它逐条检查：
 
-1. 气泡定制住在 `src/local/overrides.css`（9.5px + `white-space: nowrap`，三个断点都在，没有
+1. 气泡定制住在 `src/local/overrides.css`（8.5px + `white-space: nowrap`，三个断点都在，没有
    `line-clamp`），并且在 `main.ts` 里排在 `pet.css` 之后导入；
+1.1 **每个 `src/local/*.css` 只能被一个入口导入**（第 30 轮新增，正是那次回归的原因）：扫
+   `src/main.ts` / `src/menuMain.ts` / `src/obsMain.ts` 里的 `import './local/*.css'`，同一份出现两次就红；
+   `overrides.css` 必须**只有** `src/main.ts`、`menu-overrides.css` 必须**只有** `src/menuMain.ts`；
+   `menu-overrides.css` 里不许出现 `.agent-bubble` / `font-size` / `white-space: nowrap`（菜单那份不许
+   复制气泡样式，复制就等于给下次「两份不一致」埋坑）；反向验证：把 `menuMain.ts` 改回
+   `import './local/overrides.css';` → #17（入口矩阵）与 #13（第 28 轮那条菜单 import）同时红；改成两份都导入 → 红的是
+   「`src/local/overrides.css` 被 `src/main.ts` 与 `src/menuMain.ts` 同时导入」那一条；
 2. `pet.css` 里没有我们的数值回流，且仍然是上游的 11.5px + 3 行 clamp；
 3. `src-tauri/src/orca.rs` 存在、`lib.rs` 声明 `mod orca;`、`mcp.rs` 只有挂接点
    （Orca 生产代码非注释行 ≤ 30 行，且不存在第二份 `parse_orca_agent_event`）；
@@ -237,7 +251,7 @@ node scripts/test-local-customizations.mjs
     `angerPlateHoldSec:` 写回、往 `menuMain.ts` 加第二个 `LOCAL-FORK:` 标记——各自都会让第 11/12 条变红；
     删掉 `obsMain.ts` 那一行挂接也一样红（它就是那一行的唯一锁）。
 
-每一条都做过反向验证：把 9.5px 改回 11.5px、删掉 `mod orca;`、往 `zh-CN.json` 加回
+每一条都做过反向验证：把 8.5px 改回 11.5px、删掉 `mod orca;`、往 `zh-CN.json` 加回
 `copy_orca`、往 `main.ts` 多塞两个 `LOCAL-FORK:` 标记、把 `selectVisiblePills` 改名，
 对应测试都会红。
 

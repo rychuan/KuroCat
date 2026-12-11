@@ -1,6 +1,10 @@
 import './pet.css';
 // LOCAL-FORK: our stylesheet (after pet.css, so our bubble sizing wins) plus every other
 // local customization — all of it lives in src/local/ (see LOCAL_FORK.md).
+// One entry point per local stylesheet (round 30): this file is imported here and nowhere else,
+// so Rollup cannot hoist it into a shared chunk that would land before main.css and hand the
+// `.agent-bubble` rules back to upstream's pet.css. The menu window's rules live in
+// src/local/menu-overrides.css, imported by src/menuMain.ts.
 import './local/overrides.css';
 import { attachAngerPlateSettings, attachBubbleStack, attachMediaHeadphones, headphoneAutoLabel, orcaBridgeLabel, reportBubbleHitRect } from './local';
 import type { PadPoint } from './trackpad';
