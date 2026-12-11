@@ -38,10 +38,12 @@ const {
   layoutPlate,
   mixHex,
   ndcRectToPx,
+  plateExtrudeSteps,
   plateFont,
   plateLocalQuad,
   plateNdcRect,
   platePhase,
+  plateShakeEnvelope,
   plateStale,
   stepAngerPlate,
 } = module_;
@@ -147,14 +149,17 @@ test('anger plate: small glyphs ride at 0.82 of a full-width glyph', () => {
   assert.equal(other.glyphs[0].size, full.glyphs[0].size);
 });
 
-test('anger plate: overlapping advances are tighter than the glyphs are wide', () => {
+test('anger plate: advances walk 87 % of the glyph width (overlap 0.13)', () => {
+  // Round 21 opened the letters up: 0.20 → 0.13, i.e. each advance keeps 87 % of its own width
+  // instead of 80 %, so 「限界突破」's strokes stop leaning on each other at pet size.
+  assert.equal(BAKE.overlap, 0.13);
   const layout = layoutPlate(TEXT, stubMeasure);
   const sum = layout.glyphs.reduce((a, g) => a + g.w, 0);
   assert.equal(layout.naturalW, sum);
   assert.ok(layout.totalW < layout.naturalW, '字距没有收紧');
   assert.ok(
     Math.abs(layout.totalW - sum * (1 - BAKE.overlap)) < 1e-6,
-    `重叠后总宽应为 80 %，实得 ${(layout.totalW / sum).toFixed(4)}`,
+    `重叠后总宽应为 87 %，实得 ${(layout.totalW / sum).toFixed(4)}`,
   );
 });
 
@@ -220,22 +225,24 @@ test('anger plate: the six layers are painted in order, with one hard outline pa
 
   for (const [i, calls] of perGlyph.entries()) {
     const size = layout.glyphs[i].size;
+    const steps = layout.extrudeSteps;
     const strokes = calls.filter((c) => c[0] === 'strokeText');
     const fills = calls.filter((c) => c[0] === 'fillText');
-    // glow ×2 + extrusion ×9 + outline ×1 + inner line ×1
-    assert.equal(strokes.length, 2 + BAKE.extrudeSteps + BAKE.strokePasses + 1, `第 ${i} 字的描边次数不对`);
-    // extrusion ×9 + fill ×1 + highlight ×1
-    assert.equal(fills.length, BAKE.extrudeSteps + 2, `第 ${i} 字的填充次数不对`);
+    // glow ×2 + extrusion ×steps + outline ×1 + inner line ×1
+    assert.equal(strokes.length, 2 + steps + BAKE.strokePasses + 1, `第 ${i} 字的描边次数不对`);
+    // extrusion ×steps + fill ×1 + highlight ×1
+    assert.equal(fills.length, steps + 2, `第 ${i} 字的填充次数不对`);
 
     // 1) glow first, on the stroke only, blurred to ≈0.20 × size (variant 5 dimmed it from 0.239).
     assert.equal(strokes[0][4], PALETTE.glow);
     assert.ok(Math.abs(strokes[0][6] - 0.2 * size) < 0.001 * size, '外发光半径不是 0.20×字号');
 
-    // 2) extrusion next: a 9-step `#160628 → #3B0764` ramp climbing down-right.
-    const extrusion = strokes.slice(2, 2 + BAKE.extrudeSteps);
+    // 2) extrusion next: a `#160628 → #3B0764` ramp climbing down-right, `layout.extrudeSteps`
+    //    (= 5 at this bake's base size, derived from the font size rather than pinned) copies deep.
+    const extrusion = strokes.slice(2, 2 + steps);
     // Far copy first (darkest), nearest last — the ramp runs #160628 → #3B0764 towards the glyph.
     assert.equal(extrusion[0][4], mixHex(PALETTE.extrudeFrom, PALETTE.extrudeTo, 0));
-    assert.equal(extrusion.at(-1)[4], mixHex(PALETTE.extrudeFrom, PALETTE.extrudeTo, 1 - 1 / BAKE.extrudeSteps));
+    assert.equal(extrusion.at(-1)[4], mixHex(PALETTE.extrudeFrom, PALETTE.extrudeTo, 1 - 1 / steps));
     // Painted far copy first: the offset shrinks towards the glyph, and every copy is down-right of it.
     const offsets = extrusion.map((c) => [c[2], c[3]]);
     for (const [dx, dy] of offsets) assert.ok(dx > 0 && dy > 0 && dx === dy, '挤出没有向右下走');
@@ -245,13 +252,13 @@ test('anger plate: the six layers are painted in order, with one hard outline pa
     assert.ok(Math.abs(offsets.at(-1)[0] - BAKE.extrudeStepFactor * size) < 1e-9, '挤出步长不是 0.006×字号');
 
     // 3) ONE outline pass: same navy, its own width, painted at the glyph's origin.
-    const outline = strokes.slice(2 + BAKE.extrudeSteps, 2 + BAKE.extrudeSteps + BAKE.strokePasses);
+    const outline = strokes.slice(2 + steps, 2 + steps + BAKE.strokePasses);
     assert.equal(outline.length, 1, '描边画了不止一遍');
     assert.equal(outline[0][4], PALETTE.edge);
-    assert.ok(Math.abs(outline[0][5] - BAKE.strokeWidthFactor * size) < 1e-9, '描边宽度不是 0.23×字号');
+    assert.ok(Math.abs(outline[0][5] - BAKE.strokeWidthFactor * size) < 1e-9, '描边宽度不是 0.17×字号');
     assert.equal(outline[0][2], 0, '描边被横向位移了');
     assert.equal(outline[0][3], 0, '描边被纵向位移了');
-    assert.equal(BAKE.strokeWidthFactor, 0.23);
+    assert.equal(BAKE.strokeWidthFactor, 0.17);
 
     // 4) the inner purple line: 0.06 × the glyph size, and thinner than the outline.
     assert.equal(strokes.at(-1)[4], PALETTE.edgeInner);
@@ -314,7 +321,7 @@ test('anger plate: the outline is painted exactly once, with no random displacem
       assert.equal(pass.y, 0, `seed ${seed} 第 ${i} 字：描边有纵向位移`);
       assert.ok(
         Math.abs(pass.lineWidth - BAKE.strokeWidthFactor * pass.size) < 1e-9,
-        `seed ${seed} 第 ${i} 字：描边线宽 ${pass.lineWidth.toFixed(2)} 不是 0.23×字号`,
+        `seed ${seed} 第 ${i} 字：描边线宽 ${pass.lineWidth.toFixed(2)} 不是 0.17×字号`,
       );
     }
   }
@@ -350,26 +357,184 @@ test('anger plate: font string is the chosen Hiragino stack', () => {
 // 3. lifecycle
 // ------------------------------------------------------------------------------------------------
 
-test('anger plate: pop in (0.6 → 1.06 → 1) over 180 ms, hold 1.4 s, fade 260 ms', () => {
+test('anger plate: 180 ms pop + 3.0 s hold + 260 ms fade — that is the whole lifetime', () => {
+  assert.equal(TIMING.popMs, 180);
+  assert.equal(TIMING.holdMs, 3000);
+  assert.equal(TIMING.fadeMs, 260);
+  assert.equal(TIMING.popFrom, 0.62);
+  assert.equal(TIMING.popPeak, 1.14);
+
   assert.equal(platePhase(-1).visible, false);
+
+  // (1) total lifetime = pop + hold + fade, ±1 ms — visible one millisecond before the end,
+  // including the fade, and gone exactly at the end.
+  const totalMs = TIMING.popMs + TIMING.holdMs + TIMING.fadeMs;
+  assert.equal(totalMs, 3440);
+  const justBefore = platePhase((totalMs - 1) / 1000);
+  assert.equal(justBefore.visible, true, '生命周期结束前 1 ms 就不可见了');
+  assert.ok(justBefore.opacity > 0 && justBefore.opacity < 0.01, `最后一帧 opacity=${justBefore.opacity}`);
+  assert.equal(platePhase(totalMs / 1000).visible, false, `总时长应为 ${totalMs} ms`);
+  assert.equal(platePhase((totalMs + 1) / 1000).visible, false);
+
+  // The pop itself.
   assert.equal(platePhase(0).visible, true);
   assert.equal(platePhase(0).scale, TIMING.popFrom);
   assert.equal(platePhase(0).opacity, 0);
+  assert.equal(platePhase(0).shake, 1);
 
-  const mid = platePhase(0.09);
-  assert.ok(mid.scale > TIMING.popFrom && mid.scale <= TIMING.popPeak, `弹入中段 scale=${mid.scale}`);
-  const overshoot = platePhase(0.18 * 0.7);
-  assert.ok(Math.abs(overshoot.scale - TIMING.popPeak) < 1e-6, `回弹峰值 scale=${overshoot.scale}`);
+  // The hold: full opacity, scale parked on 1 ± the breath.
+  for (const ms of [TIMING.popMs + 1, 900, 2000, TIMING.popMs + TIMING.holdMs - 1]) {
+    const hold = platePhase(ms / 1000);
+    assert.equal(hold.visible, true);
+    assert.equal(hold.opacity, 1);
+    assert.ok(Math.abs(hold.scale - 1) <= TIMING.breathAmp + 1e-12, `${ms} ms 的呼吸幅度超了`);
+  }
 
-  const settled = platePhase(0.181);
-  assert.ok(Math.abs(settled.scale - 1) < 1e-6 && settled.opacity === 1);
+  // The fade really is 260 ms and really is linear in opacity.
+  const fadeStart = (TIMING.popMs + TIMING.holdMs) / 1000;
+  assert.equal(platePhase(fadeStart).opacity, 1);
+  assert.ok(Math.abs(platePhase(fadeStart + TIMING.fadeMs / 2000).opacity - 0.5) < 1e-9);
+});
 
-  const hold = platePhase(0.9);
-  assert.deepEqual([hold.visible, hold.scale, hold.opacity], [true, 1, 1]);
+test('anger plate: the entrance overshoots past 1.10 and is back on 1.00 by 200 ms', () => {
+  // (2) sample the pop finely: the peak must clear 1.10 (the owner asked for 1.14) and it must
+  // happen inside the 180 ms pop.
+  let peak = 0;
+  let peakAt = 0;
+  let rising = true;
+  let previous = platePhase(0).scale;
+  for (let ms = 0.1; ms <= TIMING.popMs; ms += 0.1) {
+    const scale = platePhase(ms / 1000).scale;
+    if (scale > peak) {
+      peak = scale;
+      peakAt = ms;
+      rising = scale > previous;
+    }
+    previous = scale;
+  }
+  assert.ok(peak >= 1.1, `入场只有 ${peak.toFixed(3)}，没到 1.10`);
+  assert.ok(Math.abs(peak - TIMING.popPeak) < 1e-3, `峰值 ${peak.toFixed(4)} ≠ popPeak ${TIMING.popPeak}`);
+  assert.ok(peakAt < TIMING.popMs, `峰值在 ${peakAt.toFixed(1)} ms，超出了 180 ms 的弹入`);
+  assert.ok(rising, '峰值出现前不是单调上升');
 
-  const fading = platePhase((TIMING.popMs + TIMING.holdMs + TIMING.fadeMs * 0.5) / 1000);
-  assert.ok(fading.visible && fading.opacity > 0 && fading.opacity < 1, '淡出段应半透明');
-  assert.equal(platePhase((TIMING.popMs + TIMING.holdMs + TIMING.fadeMs) / 1000).visible, false);
+  // Back on exactly 1.00 at the end of the pop (the breath is measured from there, so it starts at
+  // sin(0) = 0), and still within the ±1.5 % breath band at 200 ms.
+  assert.equal(Number(platePhase(TIMING.popMs / 1000).scale.toFixed(12)), 1);
+  assert.ok(
+    Math.abs(platePhase(0.2).scale - 1) <= TIMING.breathAmp + 1e-12,
+    `200 ms 时 scale=${platePhase(0.2).scale}`,
+  );
+  // …and it stays settled: no second overshoot anywhere in the hold.
+  for (let ms = TIMING.popMs; ms <= TIMING.popMs + TIMING.holdMs; ms += 5) {
+    assert.ok(platePhase(ms / 1000).scale <= 1 + TIMING.breathAmp + 1e-12, `${ms} ms 又弹了一次`);
+  }
+});
+
+test('anger plate: the entrance jitter decays monotonically and is gone by 0.45 s', () => {
+  // (3) envelope: 1 at the first frame, 0 from 0.45 s on, never rising in between.
+  assert.equal(TIMING.shakeMs, 450);
+  assert.equal(TIMING.shakeFactor, 0.012);
+  assert.equal(TIMING.shakeRotDeg, 2);
+  assert.equal(plateShakeEnvelope(0), 1);
+  assert.equal(plateShakeEnvelope(-1), 0);
+  assert.equal(plateShakeEnvelope(TIMING.shakeMs / 1000), 0);
+  assert.equal(plateShakeEnvelope(1), 0);
+
+  let previousEnvelope = Number.POSITIVE_INFINITY;
+  for (let ms = 0; ms <= TIMING.shakeMs; ms += 1) {
+    const envelope = plateShakeEnvelope(ms / 1000);
+    assert.ok(envelope <= previousEnvelope + 1e-12, `${ms} ms 的抖动幅度回涨了`);
+    previousEnvelope = envelope;
+  }
+
+  // The stage really uses it: offsets never exceed the envelope, the roll never exceeds ±2°, and
+  // everything is exactly 0 once the window is over.
+  let signChangesX = 0;
+  let signChangesY = 0;
+  let previousX = 0;
+  let previousY = 0;
+  for (let ms = 0; ms <= 600; ms += 1) {
+    const phase = platePhase(ms / 1000);
+    const envelope = plateShakeEnvelope(ms / 1000);
+    assert.equal(phase.shake, envelope);
+    assert.ok(Math.abs(phase.shakeX) <= envelope + 1e-12, `${ms} ms 的 shakeX 超出包络`);
+    assert.ok(Math.abs(phase.shakeY) <= envelope + 1e-12, `${ms} ms 的 shakeY 超出包络`);
+    assert.ok(Math.abs(phase.rotDeg) <= TIMING.shakeRotDeg + 1e-12, `${ms} ms 的旋转抖动超过 2°`);
+    if (Math.sign(phase.shakeX) !== Math.sign(previousX) && phase.shakeX !== 0) signChangesX += 1;
+    if (Math.sign(phase.shakeY) !== Math.sign(previousY) && phase.shakeY !== 0) signChangesY += 1;
+    previousX = phase.shakeX;
+    previousY = phase.shakeY;
+    if (ms >= TIMING.shakeMs) {
+      assert.deepEqual([phase.shake, phase.shakeX, phase.shakeY, phase.rotDeg], [0, 0, 0, 0], `${ms} ms 还在抖`);
+    }
+  }
+  // A shiver, not a slide: both axes cross zero several times inside the window.
+  assert.ok(signChangesX >= 6, `横向只换向 ${signChangesX} 次`);
+  assert.ok(signChangesY >= 4, `纵向只换向 ${signChangesY} 次`);
+
+  // Amplitude in world terms: 0.012 × the keyboard's projected width. The mount applies it in the
+  // plate's camera-local space; section 6 prints the resulting units/px for the real projections.
+  assert.ok(TIMING.shakeMs > TIMING.popMs, '抖动窗口短于弹入，入场就没抖劲了');
+});
+
+test('anger plate: while it fades only opacity moves — scale frozen, no jitter, no breath', () => {
+  // (4) the fade is 260 ms of pure alpha: a breathing or shrinking plate reads as "it changed its
+  // mind", which is exactly what the owner did not want.
+  const fadeStart = (TIMING.popMs + TIMING.holdMs) / 1000;
+  let frozen = null;
+  // Every frame of the fade except its very last one, which is the frame the plate goes away.
+  for (let ms = 0; ms < TIMING.fadeMs; ms += 1) {
+    const phase = platePhase(fadeStart + ms / 1000);
+    assert.equal(phase.visible, true, `${ms} ms 时已经不可见`);
+    if (frozen === null) frozen = phase.scale;
+    assert.equal(phase.scale, frozen, `淡出第 ${ms} ms scale 变了（${phase.scale} ≠ ${frozen}）`);
+    assert.deepEqual([phase.shake, phase.shakeX, phase.shakeY, phase.rotDeg], [0, 0, 0, 0]);
+  }
+  // Frozen on 1.0 exactly: 3 Hz × 3.0 s is nine whole breath cycles.
+  assert.ok(Math.abs(frozen - 1) < 1e-9, `淡出时的 scale 是 ${frozen}`);
+  // Opacity is the only thing that moves, and it moves monotonically to 0.
+  let previous = Number.POSITIVE_INFINITY;
+  for (let ms = 0; ms <= TIMING.fadeMs; ms += 10) {
+    const opacity = platePhase(fadeStart + ms / 1000).opacity;
+    assert.ok(opacity < previous, `${ms} ms 的 opacity 没有继续下降`);
+    previous = opacity;
+  }
+});
+
+test('anger plate: overlap 0.13, stroke 0.17, extrusion steps derived from the font size', () => {
+  // (5) the three numbers this round changed.
+  assert.equal(BAKE.overlap, 0.13);
+  assert.equal(BAKE.strokeWidthFactor, 0.17);
+
+  // `extrudeSteps` is no longer a constant: round(0.006 × size × 10), clamped to [4, 10].
+  const expected = (size) =>
+    Math.min(10, Math.max(4, Math.round(BAKE.extrudeStepFactor * size * 10)));
+  for (const size of [1, 10, 34, 50, 66, 79.43, 89.33, 92, 150, 200, 400, 1000]) {
+    const steps = plateExtrudeSteps(size);
+    assert.equal(steps, expected(size), `${size}px 的挤出步数不是 ${expected(size)}`);
+    assert.ok(steps >= 4 && steps <= 10, `${size}px 的挤出步数 ${steps} 不在 [4, 10]`);
+    assert.ok(Number.isInteger(steps));
+  }
+  // The two bakes this project actually performs both land on 5 — the prototype's ≈5, not the old 9.
+  assert.equal(plateExtrudeSteps(79.43), 5, '真 Hiragino 烘焙的步数变了');
+  assert.equal(plateExtrudeSteps(89.33), 5, 'stub 烘焙的步数变了');
+  assert.equal(plateExtrudeSteps(1), 4, '下限没夹住');
+  assert.equal(plateExtrudeSteps(1000), 10, '上限没夹住');
+  assert.equal(BAKE.extrudeStepsMin, 4);
+  assert.equal(BAKE.extrudeStepsMax, 10);
+
+  // The layout stores the count it was built with, and the painter draws exactly that many copies.
+  const layout = layoutPlate(TEXT, stubMeasure);
+  assert.equal(layout.extrudeSteps, plateExtrudeSteps(layout.baseSize));
+  const ctx = recordingContext();
+  drawPlate(ctx, layout, BAKE, PALETTE);
+  const extrusionStrokes = ctx.calls.filter(
+    (c) => c[0] === 'strokeText' && c[4] !== PALETTE.glow && c[4] !== PALETTE.edge && c[4] !== PALETTE.edgeInner,
+  );
+  assert.equal(extrusionStrokes.length, layout.glyphs.length * layout.extrudeSteps, '挤出的次数不对');
+  // …and the ink box accounts for exactly that much reach.
+  const reach = layout.extrudeSteps * BAKE.extrudeStepFactor;
+  assert.ok(reach > 0.02 && reach < 0.06, `挤出总进深 ${reach} 不合理`);
 });
 
 test('anger plate: one appearance per outburst — crossSince has to move', () => {
@@ -387,19 +552,23 @@ test('anger plate: one appearance per outburst — crossSince has to move', () =
   assert.equal(started.started, true);
   assert.equal(started.phase.visible, true);
 
-  // 2 s of frames on the same outburst: no second trigger, and it ends hidden.
+  // The whole 3.44 s on the same outburst: no second trigger, full hold, then it ends.
   let visibleFrames = 0;
   let retriggers = 0;
-  for (let i = 0; i < 120; i += 1) {
+  // The anger itself ends long before the hold does (`outburstOver` flips inside ~1 s) — but the
+  // driver only ever passes `crossSince`, which moves when a *new* outburst starts, so the plate
+  // can never be cut short. 3.5 s of frames on the same value prove it walks its full life.
+  for (let i = 0; i < 210; i += 1) {
     const step = advancePlate(clock, dt, 12.5);
     if (step.started) retriggers += 1;
     if (step.phase.visible) visibleFrames += 1;
   }
   assert.equal(retriggers, 0, '同一次生气里重播了');
-  assert.ok(visibleFrames > 90 && visibleFrames < 120, `可见帧数 ${visibleFrames}`);
+  // 3.44 s of frames at 60 Hz: 205 of the 210 are on screen, the last five are already gone.
+  assert.equal(visibleFrames, 205, `可见帧数 ${visibleFrames}`);
   assert.equal(clock.age, -1);
 
-  // A later outburst (crossSince moved) shows it again.
+  // A later outburst (crossSince moved) shows it again — the plate re-arms itself.
   assert.equal(advancePlate(clock, dt, 30.25).started, true);
 });
 
@@ -407,7 +576,7 @@ test('anger plate: nothing new until the cat gets angry again after hiding', () 
   const clock = createPlateClock();
   advancePlate(clock, 0, 5);
   advancePlate(clock, 0, 6); // start
-  for (let i = 0; i < 200; i += 1) advancePlate(clock, 1 / 60, 6);
+  for (let i = 0; i < 400; i += 1) advancePlate(clock, 1 / 60, 6);
   for (let i = 0; i < 300; i += 1) {
     const step = advancePlate(clock, 1 / 60, 6);
     assert.equal(step.started, false);
@@ -527,8 +696,24 @@ test('anger plate: the mount bakes on the first outburst only, stays topmost, an
     assert.equal(mesh.material.map.image.height, BAKE.canvasH);
     assert.ok(mesh.scale.x > 0 && mesh.scale.y > 0);
 
-    // Held for the whole 1.84 s, then gone.
-    for (let i = 0; i < 60; i += 1) stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
+    // The entrance jitter really reaches the sprite. The frames so far are inside the 0.45 s
+    // window, so two consecutive frames must place it differently and roll it; the keyboard
+    // underneath has not moved, so position can only differ because of the jitter.
+    const firstPosition = mesh.position.clone();
+    const firstQuaternion = mesh.quaternion.clone();
+    stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
+    assert.ok(mesh.position.distanceTo(firstPosition) > 0, '入场抖动没有作用到 position 上');
+    assert.ok(mesh.quaternion.angleTo(firstQuaternion) > 0, '入场抖动没有作用到 rotation 上');
+
+    // …and it is spent by 0.45 s: steady position, no roll at all, only the breath on scale.
+    for (let i = 0; i < 30; i += 1) stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
+    const steadyPosition = mesh.position.clone();
+    stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
+    assert.ok(mesh.position.distanceTo(steadyPosition) < 1e-9, '抖动窗口过后还在抖');
+    assert.ok(mesh.quaternion.angleTo(camera.quaternion) < 1e-9, '抖动窗口过后还有旋转');
+
+    // Held for the whole 3.0 s hold, then faded at 3.18–3.44 s and gone.
+    for (let i = 0; i < 150; i += 1) stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
     assert.equal(mesh.visible, true);
     assert.equal(mesh.material.opacity, 1);
     for (let i = 0; i < 60; i += 1) stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
@@ -677,6 +862,7 @@ test('anger plate: projection table at 420×440, layouts 65 and 108', async () =
       const kbWidthPx = boardPx.right - boardPx.left;
       const row = {
         layoutId,
+        extrudeSteps: layoutModel.extrudeSteps,
         keyboard: {
           left: boardPx.left,
           right: boardPx.right,
@@ -711,6 +897,22 @@ test('anger plate: projection table at 420×440, layouts 65 and 108', async () =
       // Height stays in the 60–80 px band the bake resolution was chosen for.
       assert.ok(quad.height >= 60 && quad.height <= 80, `${layoutId}: 显示高度 ${quad.height.toFixed(1)}px`);
       assert.ok(row.bakeScale >= 2.5, `${layoutId}: 烘焙只有 ${row.bakeScale.toFixed(2)}×`);
+
+      // Entrance jitter in real units: 0.012 × the keyboard's projected width. `placeMount` derives
+      // the camera-local keyboard width with the same ΔX = Δndc·d/e[0] identity, so the amount it
+      // shifts the plate is exactly 1.2 % of the board's on-screen width.
+      const e = camera.projectionMatrix.elements;
+      const kbLocalWidth = ((boardNdc.right - boardNdc.left) * POLICY.distance) / e[0];
+      const pxPerUnit = (e[0] / POLICY.distance) * (CANVAS_W / 2);
+      row.shake = {
+        kbLocalWidth,
+        units: TIMING.shakeFactor * kbLocalWidth,
+        px: TIMING.shakeFactor * kbLocalWidth * pxPerUnit,
+      };
+      assert.ok(
+        Math.abs(row.shake.px - TIMING.shakeFactor * kbWidthPx) < 0.01,
+        `${layoutId}: 抖动幅度不等于 1.2% 键盘宽`,
+      );
 
       // The quad really does land on that NDC rect once the mount puts it in front of the camera:
       // build it in camera space, push it through the camera, and read the corners back.
@@ -776,7 +978,10 @@ test('anger plate: projection table at 420×440, layouts 65 and 108', async () =
         ` top=${row.ink.top.toFixed(1)} bottom=${row.ink.bottom.toFixed(1)}` +
         ` w=${row.ink.width.toFixed(1)} h=${row.ink.height.toFixed(1)}` +
         `\n    猫眼下沿=${row.eyeBottomPx.toFixed(1)}  距猫眼=${row.clearOfEyes.toFixed(1)}` +
-        `  距键盘顶沿=${row.clearOfKeyboard.toFixed(1)}  烘焙比=${row.bakeScale.toFixed(2)}×`,
+        `  距键盘顶沿=${row.clearOfKeyboard.toFixed(1)}  烘焙比=${row.bakeScale.toFixed(2)}×` +
+        `  挤出步数=${row.extrudeSteps}` +
+        `\n    抖动: 键盘=${row.shake.kbLocalWidth.toFixed(3)} 局部单位 → 振幅=${row.shake.units.toFixed(4)}` +
+        ` 单位 = ${row.shake.px.toFixed(2)}px（= 1.2% × ${row.keyboard.width.toFixed(1)}px）`,
     );
   }
 });

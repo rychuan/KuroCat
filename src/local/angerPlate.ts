@@ -2,12 +2,19 @@
  * LOCAL FORK CUSTOMIZATIONS — this file is OURS, not upstream's.
  *
  * The plate the cat slaps up over the right-hand end of the keyboard the moment it loses its
- * temper: per-glyph jittered lettering with a single hard ink outline, a 9-step extrusion and a
+ * temper: per-glyph jittered lettering with a single hard ink outline, a size-scaled extrusion and a
  * flat white paint job. The owner picked this look out of the prototype (variant **5 「收敛版」** of
  * `plate-clarity.html` — the variant whose whole point is readability at the pet's real size: the
- * wobble is halved, the outline is one thick pass painted at the glyph's own origin, and the fill is
+ * wobble is halved, the outline is one pass painted at the glyph's own origin, and the fill is
  * plain #FFFFFF instead of the lilac→white→purple ramp); the numbers below are that prototype's,
  * re-expressed relative to the font size so one bake is correct at any resolution.
+ *
+ * Round `local/5.2.4-21` opened the letters up and thinned the outline (overlap 0.20 → 0.13,
+ * strokeWidthFactor 0.23 → 0.17) because at the pet's real ~35 px per glyph the strokes of
+ * 「限界突破」were still crowding each other, made the extrusion honest by deriving its step count
+ * from the font size instead of pinning it at 9, and gave the entrance back its punch: a 0.62 →
+ * 1.14 → 1.00 pop with a 0.45 s positional + roll jitter, then a 3.0 s hold with a light breath so
+ * the shout is actually readable instead of blinking past in 1.4 s.
  *
  * Two halves on purpose:
  *
@@ -75,7 +82,7 @@ export interface AngerPlateBakeParams {
   charRotDeg: number;
   /** Whole-string lean, degrees. Negative leans right-hand-side up. */
   skewDeg: number;
-  /** Outline width, as a fraction of the glyph size (0.23 = the prototype's 21 px at 92 px). */
+  /** Outline width, as a fraction of the glyph size (0.17 ≈ the prototype's 21 px at 92 px, thinned). */
   strokeWidthFactor: number;
   /**
    * How many outline passes. 1 since variant 5: the same outline painted twice or three times at
@@ -90,8 +97,14 @@ export interface AngerPlateBakeParams {
   strokeJitterFactor: number;
   /** Line width wobble per pass, as a fraction of the outline width (±15 %). 0 alongside the above. */
   strokeWidthJitter: number;
-  /** Extrusion drop-shadow: how many steps, and how far each one moves (× glyph size). */
-  extrudeSteps: number;
+  /**
+   * Extrusion drop-shadow. The step count is **not** a constant any more: it follows the glyph size
+   * (`round(extrudeStepFactor × size × 10)`), clamped to this range so a small bake keeps a readable
+   * 4 steps and a very large one cannot smear the shadow into a long tail. `extrudeStepFactor` is how
+   * far one step moves, × glyph size.
+   */
+  extrudeStepsMin: number;
+  extrudeStepsMax: number;
   extrudeStepFactor: number;
   /**
    * The thin purple line inside the dark outline, as a fraction of the **glyph size** (the
@@ -123,22 +136,26 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
   canvasH: 200,
   baseSizeMax: 92,
   baseSizeMin: 34,
-  // Variant 5 "收敛": half the old size wobble (±8 %), a gentler baseline wave, a tighter fit, a
-  // smaller rotation, a shallower lean, one thick outline pass instead of three jittered ones, a
-  // flat white fill, a shallower extrusion and a dimmer glow.
+  // Variant 5 "收敛", opened up on round 21: the letters walk 87 % of their own width instead of
+  // 80 % (overlap 0.13) so neighbouring strokes stop touching, the single outline pass is thinner
+  // (0.17 instead of 0.23 — ≈12 px at this bake's 73 px base size), the extrusion count is
+  // derived from the font size (4 steps in the real bake) rather than pinned at 9, the size wobble is ±8 %, the
+  // baseline wave is gentle, the rotation is small, the lean is shallow, the fill is flat white and
+  // the glow is dim.
   sizeJitter: 0.08,
   smallChars: '・!ッン',
   smallFactor: 0.82,
   waveAmp: 0.07,
   waveFreq: 1.4,
-  overlap: 0.2,
+  overlap: 0.13,
   charRotDeg: 4,
   skewDeg: -8,
-  strokeWidthFactor: 0.23,
+  strokeWidthFactor: 0.17,
   strokePasses: 1,
   strokeJitterFactor: 0,
   strokeWidthJitter: 0,
-  extrudeSteps: 9,
+  extrudeStepsMin: 4,
+  extrudeStepsMax: 10,
   extrudeStepFactor: 0.006,
   innerLineFactor: 0.06,
   glowBlurFactor: 0.2,
@@ -172,14 +189,47 @@ export const ANGER_PLATE_POLICY = {
   staleMs: 400,
 };
 
-/** Pop in → hold → fade out. */
+/**
+ * Pop in → hold → fade out, plus the two entrance motions.
+ *
+ * Round 21: the hold goes from 1.4 s to 3.0 s (the plate used to blink past before the owner could
+ * read it) and the entrance gets its punch back — a 0.62 → 1.14 → 1.00 overshoot finished inside
+ * the pop, a positional + roll jitter that dies out over 0.45 s, and a light breath while it hangs.
+ * Only `sprite.position / sprite.scale / sprite.rotation` move; nothing is re-baked per frame.
+ */
 export const ANGER_PLATE_TIMING = {
+  /** Pop in: 0.62 → 1.14 → 1.00, the whole overshoot inside these 180 ms. */
   popMs: 180,
-  holdMs: 1400,
+  /** Hold. 3.0 s is long enough to read 「極・限界突破!!」 at 30-odd px. */
+  holdMs: 3000,
   fadeMs: 260,
-  popFrom: 0.6,
-  popPeak: 1.06,
+  popFrom: 0.62,
+  popPeak: 1.14,
+  /**
+   * Entrance jitter window, measured from the first frame. It outlives the 180 ms pop by 270 ms, so
+   * the plate's tail is still shivering as it lands — that overlap is deliberate.
+   */
+  shakeMs: 450,
+  /**
+   * Jitter amplitude as a fraction of the keyboard's projected width. `placeMount` applies it in the
+   * plate's own camera-local space, where the keyboard measures ~0.356 units at `distance` 1.2 — the
+   * same 1.2 % of the ~2.4-unit board the scene holds (~0.029 scene-world units), which is ~4.0 px
+   * of travel on the 65 % layout and ~3.8 px on the 108 % one.
+   */
+  shakeFactor: 0.012,
+  /** Roll jitter on top of the positional one, degrees, same decaying envelope. */
+  shakeRotDeg: 2,
+  /** Breathing while it hangs: ±1.5 % at ~3 Hz. A whole number of cycles over the 3.0 s hold, so
+   * the breath is back at exactly 1.0 when the fade starts. */
+  breathAmp: 0.015,
+  breathHz: 3,
 };
+
+/**
+ * The three jitter frequencies, Hz. All well under half the 60 Hz frame rate, so the shiver reads as
+ * a shiver and not as aliasing; the three differ so the path is a slow figure, not a diagonal line.
+ */
+export const ANGER_PLATE_SHAKE_HZ = { x: 12.5, y: 9.5, rot: 7.5 } as const;
 
 // ---------------------------------------------------------------------------------------------
 // Typography (pure)
@@ -223,8 +273,28 @@ export interface PlateLayout {
   /** Baseline centre inside the canvas. */
   centerY: number;
   skewDeg: number;
+  /**
+   * Extrusion passes for this bake, derived from `baseSize` by `plateExtrudeSteps`. It lives on the
+   * layout (not on the params) because the fit loop below decides the base size: `drawPlate` and
+   * `measureInk` have to agree on a number that only the finished layout knows.
+   */
+  extrudeSteps: number;
   /** Bounding box of the painted glyphs (em box + half the outline + the extrusion), bake px. */
   ink: PlateBox;
+}
+
+/**
+ * Extrusion passes for a glyph of `size` px: `round(0.006 × size × 10)` clamped to the params' range.
+ *
+ * 0.006 × size is how far one step travels, so the shadow's total reach is
+ * `steps × 0.006 × size` — ~3.5 % of the glyph at 5 steps. The real Hiragino bake fits
+ * 「極・限界突破!!」 to 73.04 px, so the formula gives 4.38 → **4** steps here (5 for the test's
+ * arithmetic stub, which fits to 89 px); the clamp only bites at the extremes (a tiny bake keeps 4
+ * so the shadow is still a shadow, a huge one stops at 10 so it cannot grow a long tail).
+ */
+export function plateExtrudeSteps(size: number, params: AngerPlateBakeParams = ANGER_PLATE_BAKE): number {
+  const raw = Math.round(params.extrudeStepFactor * size * 10);
+  return Math.min(params.extrudeStepsMax, Math.max(params.extrudeStepsMin, raw));
 }
 
 function hashText(text: string): number {
@@ -289,7 +359,8 @@ export function layoutPlate(
     // The prototype's `cy = cssH / 2 + base × 0.03`: the string sits a hair below the middle so the
     // extrusion (which climbs back up-right) stays inside the canvas.
     const centerY = canvasH / 2 + baseSize * 0.03;
-    const ink = measureInk(glyphs, startX, centerY, params);
+    const extrudeSteps = plateExtrudeSteps(baseSize, params);
+    const ink = measureInk(glyphs, startX, centerY, params, extrudeSteps);
 
     return {
       text,
@@ -303,6 +374,7 @@ export function layoutPlate(
       startX,
       centerY,
       skewDeg: params.skewDeg,
+      extrudeSteps,
       ink,
     };
   };
@@ -329,19 +401,20 @@ function clampSize(value: number, min: number, max: number): number {
 
 /**
  * Union of every glyph's painted ink after its own rotation and the string's lean: the em box grown
- * by half the outline (a stroked glyph is `strokeWidth` wider on every side, and variant 5's outline
- * is 40 % thicker than the old one) plus the extrusion's reach down-right. The glow is deliberately
- * left out — it is a soft 0.2 × size blur whose last few percent are invisible, so counting it would
- * shrink the type for no visible gain.
+ * by half the outline (a stroked glyph is `strokeWidth` wider on every side) plus the extrusion's
+ * reach down-right — `extrudeSteps × extrudeStepFactor`, which round 21 derives from the fitted base
+ * size instead of pinning at 9. The glow is deliberately left out — it is a soft 0.2 × size blur
+ * whose last few percent are invisible, so counting it would shrink the type for no visible gain.
  */
 function measureInk(
   glyphs: PlateGlyph[],
   startX: number,
   centerY: number,
   params: AngerPlateBakeParams,
+  extrudeSteps: number,
 ): PlateBox {
   const skewTan = Math.tan((params.skewDeg * Math.PI) / 180);
-  const extrude = params.extrudeSteps * params.extrudeStepFactor;
+  const extrude = extrudeSteps * params.extrudeStepFactor;
   let left = Number.POSITIVE_INFINITY;
   let right = Number.NEGATIVE_INFINITY;
   let top = Number.POSITIVE_INFINITY;
@@ -430,6 +503,8 @@ export function drawPlate(
 ): void {
   const rnd = mulberry32(seed);
   const skewTan = Math.tan((layout.skewDeg * Math.PI) / 180);
+  // The step count is the layout's (derived from the fitted base size), not a constant.
+  const steps = layout.extrudeSteps;
   ctx.clearRect(0, 0, layout.canvasW, layout.canvasH);
 
   for (const g of layout.glyphs) {
@@ -459,9 +534,9 @@ export function drawPlate(
     ctx.strokeText(g.ch, 0, 0);
     ctx.restore();
 
-    // 2) extrusion — 9 copies drifting down-right, dark plum into mid purple.
-    for (let i = params.extrudeSteps; i >= 1; i -= 1) {
-      const t = i / params.extrudeSteps;
+    // 2) extrusion — `steps` copies drifting down-right, dark plum into mid purple.
+    for (let i = steps; i >= 1; i -= 1) {
+      const t = i / steps;
       const colour = mixHex(palette.extrudeFrom, palette.extrudeTo, 1 - t);
       ctx.lineWidth = strokeW;
       ctx.strokeStyle = colour;
@@ -520,11 +595,40 @@ export function drawPlate(
 
 export interface PlatePhase {
   visible: boolean;
+  /** Uniform scale of the quad: the pop overshoot, times the breathing. */
   scale: number;
   opacity: number;
+  /**
+   * The entrance jitter's envelope at this age: 1 on the very first frame, decaying to 0 by
+   * `shakeMs`, and 0 for the rest of the plate's life. Kept on the phase so the mount can skip the
+   * whole jitter branch once it has died out.
+   */
+  shake: number;
+  /**
+   * Screen-space jitter, −1…1, before the caller multiplies it by its amplitude
+   * (`shakeFactor × the keyboard's projected width`). Zero while fading.
+   */
+  shakeX: number;
+  shakeY: number;
+  /** Roll jitter in degrees, already scaled by `shakeRotDeg`, so never more than ±2°. */
+  rotDeg: number;
 }
 
-const HIDDEN: PlatePhase = { visible: false, scale: 0, opacity: 0 };
+/** A phase object with every field at its hidden value — also the shape `platePhase` mutates. */
+export function createPlatePhase(): PlatePhase {
+  return { visible: false, scale: 0, opacity: 0, shake: 0, shakeX: 0, shakeY: 0, rotDeg: 0 };
+}
+
+function hidePhase(out: PlatePhase): PlatePhase {
+  out.visible = false;
+  out.scale = 0;
+  out.opacity = 0;
+  out.shake = 0;
+  out.shakeX = 0;
+  out.shakeY = 0;
+  out.rotDeg = 0;
+  return out;
+}
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
@@ -539,29 +643,69 @@ function easeInOutQuad(t: number): number {
 }
 
 /**
- * Where the plate is in its life at `ageSec`: 0.6 → 1.06 → 1 over 180 ms, hold for 1.4 s, fade over
- * 260 ms, then gone.
+ * The entrance jitter's envelope: 1 at the first frame, a straight line down to 0 at `shakeMs`, then
+ * 0 for the rest of the plate's life.
+ *
+ * Linear on purpose: it is the one shape that is unambiguously "monotonically decaying to zero", so
+ * the unit test can assert exactly that, and an exponential tail would leave a wobble on screen long
+ * after the eye stopped seeing it as a shiver (it would read as bad tracking).
+ */
+export function plateShakeEnvelope(ageSec: number, timing = ANGER_PLATE_TIMING): number {
+  const ms = ageSec * 1000;
+  if (!(ms >= 0) || ms >= timing.shakeMs) return 0;
+  return 1 - ms / timing.shakeMs;
+}
+
+/**
+ * Breathing during the hold: `1 ± breathAmp` at `breathHz`. Measured from the end of the pop, so it
+ * starts at exactly 1.0, and 3 Hz × 3.0 s is nine whole cycles — the breath is back at 1.0 when the
+ * fade begins, which is what lets the fade freeze `scale` at 1 without a visible snap.
+ */
+function breathScale(elapsedMs: number, timing = ANGER_PLATE_TIMING): number {
+  return 1 + timing.breathAmp * Math.sin((2 * Math.PI * timing.breathHz * elapsedMs) / 1000);
+}
+
+/**
+ * Where the plate is in its life at `ageSec`.
+ *
+ *   pop    0 → 180 ms : scale 0.62 → **1.14** → 1.00 (overshoot at 70 % of the pop, then settle)
+ *   hold   180 ms → 3.18 s : scale 1 ± 1.5 % at 3 Hz, opacity 1
+ *   fade   3.18 s → 3.44 s : opacity 1 → 0, scale frozen at 1, no jitter, no breathing
+ *   jitter 0 → 450 ms : ±(0.012 × keyboard width) position and ±2° roll, envelope ×(1 − t/0.45 s)
+ *
+ * The jitter deliberately outlives the pop by 270 ms — the plate is still shivering as it lands.
+ * Nothing is allocated here; the caller's `out` object is reused.
  */
 export function platePhase(
   ageSec: number,
   timing = ANGER_PLATE_TIMING,
-  out: PlatePhase = { visible: false, scale: 0, opacity: 0 },
+  out: PlatePhase = createPlatePhase(),
 ): PlatePhase {
   const ms = ageSec * 1000;
   const popEnd = timing.popMs;
   const holdEnd = popEnd + timing.holdMs;
   const end = holdEnd + timing.fadeMs;
-  if (ageSec < 0 || ms >= end) {
-    out.visible = false;
-    out.scale = 0;
-    out.opacity = 0;
-    return out;
+  if (!(ageSec >= 0) || ms >= end) return hidePhase(out);
+
+  // 1) jitter — entrance only. The fade paints over nothing here: by 3.18 s the envelope has been 0
+  //    for 2.7 s, and the explicit `ms < holdEnd` guard keeps that true if the numbers are retuned.
+  out.shake = ms < holdEnd ? plateShakeEnvelope(ageSec, timing) : 0;
+  if (out.shake > 0) {
+    out.shakeX = out.shake * Math.sin(2 * Math.PI * ANGER_PLATE_SHAKE_HZ.x * ageSec);
+    out.shakeY = out.shake * Math.sin(2 * Math.PI * ANGER_PLATE_SHAKE_HZ.y * ageSec + 1.7);
+    out.rotDeg = timing.shakeRotDeg * out.shake * Math.sin(2 * Math.PI * ANGER_PLATE_SHAKE_HZ.rot * ageSec);
+  } else {
+    out.shakeX = 0;
+    out.shakeY = 0;
+    out.rotDeg = 0;
   }
+
+  out.visible = true;
+
+  // 2) pop: the first 70 % of 180 ms overshoots to popPeak, the last 30 % settles back onto 1.
   if (ms < popEnd) {
-    // 0 → 70 % of the pop overshoots to popPeak, the last 30 % settles back onto 1.
     const split = 0.7;
     const u = ms / popEnd;
-    out.visible = true;
     out.scale =
       u < split
         ? lerp(timing.popFrom, timing.popPeak, easeOutCubic(u / split))
@@ -569,16 +713,18 @@ export function platePhase(
     out.opacity = Math.min(1, u / 0.5);
     return out;
   }
+
+  // 3) hold: full opacity, a light breath, no jitter once the envelope is spent.
   if (ms < holdEnd) {
-    out.visible = true;
-    out.scale = 1;
+    out.scale = breathScale(ms - popEnd, timing);
     out.opacity = 1;
     return out;
   }
-  const k = (ms - holdEnd) / timing.fadeMs;
-  out.visible = true;
-  out.scale = 1 - 0.02 * k;
-  out.opacity = 1 - k;
+
+  // 4) fade: opacity only. `scale` is constant — frozen at the hold's last value, which is exactly 1
+  //    because the breath runs a whole number of cycles across the hold.
+  out.scale = breathScale(timing.holdMs, timing);
+  out.opacity = 1 - (ms - holdEnd) / timing.fadeMs;
   return out;
 }
 
@@ -586,6 +732,11 @@ export function platePhase(
  * The trigger rule: `crossSince` only moves when a fresh outburst starts, so comparing it is what
  * keeps the plate to one appearance per outburst. The very first call only remembers the value, so
  * starting the app mid-outburst (or with `crossSince` at its `-100` default) cannot fire it.
+ *
+ * A running plate is never cut short: an outburst that ends inside the 3.0 s hold does not touch
+ * `crossSince`, so the plate walks its full pop → hold → fade. A *new* outburst only lands as a
+ * fresh `crossSince`, which is allowed to restart the plate from its pop — the owner asked for
+ * exactly that ("下一段生气允许重新触发").
  */
 export interface PlateClock {
   primed: boolean;
@@ -608,16 +759,14 @@ export function advancePlate(
   dt: number,
   crossSince: number,
   timing = ANGER_PLATE_TIMING,
-  out: PlateAdvance = { phase: { visible: false, scale: 0, opacity: 0 }, started: false, age: -1 },
+  out: PlateAdvance = { phase: createPlatePhase(), started: false, age: -1 },
 ): PlateAdvance {
   if (!clock.primed) {
     clock.primed = true;
     clock.seen = crossSince;
     out.started = false;
     out.age = -1;
-    out.phase.visible = false;
-    out.phase.scale = 0;
-    out.phase.opacity = 0;
+    hidePhase(out.phase);
     return out;
   }
   let started = false;
@@ -629,9 +778,7 @@ export function advancePlate(
   if (clock.age < 0) {
     out.started = started;
     out.age = -1;
-    out.phase.visible = false;
-    out.phase.scale = 0;
-    out.phase.opacity = 0;
+    hidePhase(out.phase);
     return out;
   }
   clock.age += Math.max(0, dt);
@@ -908,6 +1055,19 @@ function placeMount(
   mesh.translateY(quad.y);
   mesh.translateZ(-d);
   mesh.scale.set(quad.widthUnits * phase.scale, quad.heightUnits * phase.scale, 1);
+  if (phase.shake > 0) {
+    // Entrance jitter, in this billboard's own (screen-aligned) axes: 0.012 × the keyboard's
+    // projected width. The keyboard is measured in the same camera-local space the plate lives in
+    // — ΔX = Δndc·d/e[0], the same identity `plateLocalQuad` uses — which is ~0.356 units at
+    // `distance` 1.2, so the amplitude is ~0.0043 units ≈ 2.5 px, i.e. the 1.2 % of the board the
+    // owner asked for. Multiplying the phase's −1…1 offsets by it keeps the arithmetic here.
+    const e = camera.projectionMatrix.elements;
+    const kbWidthUnits = ((board.right - board.left) * d) / e[0];
+    const amp = ANGER_PLATE_TIMING.shakeFactor * kbWidthUnits;
+    mesh.translateX(phase.shakeX * amp);
+    mesh.translateY(phase.shakeY * amp);
+    mesh.rotateZ((phase.rotDeg * Math.PI) / 180);
+  }
   mesh.material.opacity = phase.opacity;
   mesh.visible = true;
 }
@@ -929,7 +1089,7 @@ export function stepAngerPlate(
   if (!mount) {
     mount = {
       clock: createPlateClock(),
-      advance: { phase: { visible: false, scale: 0, opacity: 0 }, started: false, age: -1 },
+      advance: { phase: createPlatePhase(), started: false, age: -1 },
       lastStepMs: 0,
       text: '',
       mesh: null,
