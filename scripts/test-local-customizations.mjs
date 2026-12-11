@@ -417,6 +417,107 @@ test('the anger plate is driven from a marker block in the engine, not from a bl
   );
 });
 
+/**
+ * The anger plate's three menu settings (`LOCAL_FORK.md` #23, round 27). Three things can get lost in
+ * an upstream merge, and each of them fails *silently*:
+ *
+ *   1. the controls in `menu.html` (an upstream rewrite of the emotions card),
+ *   2. the three `settings.json` fields — without them the menu writes nothing and the plate stays at
+ *      1.0/mid while the sliders move,
+ *   3. `menuMain.ts`'s single marker budget: the plate's wiring rides an existing `LOCAL-FORK:` block,
+ *      so a second marker there means something moved out of `src/local/`.
+ *
+ * Each assertion below is reversible: delete one of the three and this test goes red (verified).
+ */
+test('the anger plate is configurable from the menu, and the settings survive an upstream merge', () => {
+  const menu = read('menu.html');
+  const config = read('src-tauri/src/config.rs');
+  const menuMain = read('src/menuMain.ts');
+
+  // 1) The controls exist, in the emotions card, between the six expression buttons and the
+  //    expression-hotkey switch — the insertion point `LOCAL_FORK.md` picks out.
+  const emojiCard = menu.indexOf('data-collapse-card="emotions"');
+  // The anchor is the switch's `id`, not its `data-action`: the `LOCAL-FORK:` comment above the block
+  // names the attribute, and `indexOf` would find that mention first.
+  const emotionGridEnd = menu.indexOf('id="sw-emotion-hotkeys"', emojiCard);
+  const plateSwitch = menu.indexOf('data-action="toggle-anger-plate"');
+  const plateScale = menu.indexOf('id="anger-plate-scale"');
+  const plateShake = menu.indexOf('data-angershake="1"');
+  assert.ok(plateSwitch >= 0, lost('menu.html 里没有 data-action="toggle-anger-plate"（开关没了）'));
+  assert.ok(plateScale >= 0, lost('menu.html 里没有 id="anger-plate-scale"（尺寸滑杆没了）'));
+  assert.ok(plateShake >= 0, lost('menu.html 里没有 data-angershake="1"（三档强度没了）'));
+  assert.ok(emojiCard >= 0 && emojiCard < plateSwitch, lost('字牌控件不在「表情互动」那张卡里'));
+  assert.ok(plateSwitch < emotionGridEnd, lost('字牌控件被插到了「表情快捷键」开关后面（插入点变了）'));
+  assert.ok(
+    menu.indexOf('.emotion-grid') < plateSwitch,
+    lost('字牌控件不在 .emotion-grid 之后'),
+  );
+  // The slider's domain is the setting's own contract: 0.8–1.4 in 0.05 steps, and it ships at 1.0.
+  assert.match(menu, /id="anger-plate-scale"\s+min="0\.8"\s+max="1\.4"\s+step="0\.05"/, lost('尺寸滑杆的范围/步长变了'));
+  // …and it is a real switch, like every other row in the menu.
+  assert.match(
+    menu,
+    /data-action="toggle-anger-plate" type="button" role="switch" aria-checked="true"/,
+    lost('字牌开关不再是 role="switch" 的行'),
+  );
+
+  // 2) The three settings fields, each with its own serde default so an old settings.json loads.
+  for (const [field, ty] of [
+    ['anger_plate_enabled', 'bool'],
+    ['anger_plate_scale', 'f32'],
+    ['anger_plate_shake', 'u8'],
+  ]) {
+    assert.match(
+      config,
+      new RegExp(`#\\[serde\\(default = "default_${field}"\\)\\]\\s*\\n\\s*pub ${field}: ${ty},`),
+      lost(`config.rs 的 ${field} 没有 serde 默认值（旧的 settings.json 会加载失败）`),
+    );
+  }
+  assert.match(config, /fn default_anger_plate_enabled\(\) -> bool \{\s*true\s*\}/, lost('字牌默认不是开着的'));
+  assert.match(config, /fn default_anger_plate_scale\(\) -> f32 \{\s*1\.0\s*\}/, lost('尺寸默认不是 1.0'));
+  assert.match(config, /fn default_anger_plate_shake\(\) -> u8 \{\s*1\s*\}/, lost('强度默认不是中档'));
+  assert.match(config, /anger_plate_enabled: default_anger_plate_enabled\(\)/, lost('Default::default 没填字牌的开关'));
+  assert.match(config, /anger_plate_scale: default_anger_plate_scale\(\)/, lost('Default::default 没填字牌的尺寸'));
+  assert.match(config, /anger_plate_shake: default_anger_plate_shake\(\)/, lost('Default::default 没填字牌的强度'));
+
+  // 3) The menu side: one marker in `menuMain.ts`, and the handlers it is budgeted for.
+  const menuMainMarkers = (menuMain.match(/LOCAL-FORK:/g) ?? []).length;
+  assert.equal(menuMainMarkers, 1, lost(`src/menuMain.ts 的 LOCAL-FORK: 标记变成了 ${menuMainMarkers} 处（应为 1）`));
+  assert.ok(menuMain.includes("case 'toggle-anger-plate':"), lost('menuMain.ts 没有处理字牌开关'));
+  assert.ok(menuMain.includes('angerPlateScale:'), lost('menuMain.ts 不再写回尺寸'));
+  assert.ok(menuMain.includes('angerPlateShake:'), lost('menuMain.ts 不再写回强度'));
+  assert.ok(menuMain.includes('angerPlateLabel('), lost('menuMain.ts 不再用 src/local/strings.ts 的文案'));
+  assert.deepEqual(
+    [...menuMain.matchAll(/from '\.\/local\/[^']+'/g)].map((m) => m[0]),
+    [],
+    lost('src/menuMain.ts 绕过了 src/local/index.ts 去深引我们的模块'),
+  );
+
+  // 4) The wiring: one hook in our own file, attached by the pet window and by the OBS overlay (two
+  //    separate JS contexts, so each has to be told). Neither attach point needs a marker of its own —
+  //    main.ts rides its existing media block — which is why these two greps are the lock instead.
+  assert.ok(exists('src/local/angerPlateWiring.ts'), lost('src/local/angerPlateWiring.ts 不见了'));
+  const wiring = read('src/local/angerPlateWiring.ts');
+  assert.ok(wiring.includes("'kuro-settings'"), lost('字牌设置不再监听 kuro-settings'));
+  assert.ok(wiring.includes("'get_settings'"), lost('启动时不再主动拉一次设置'));
+  assert.ok(wiring.includes('setAngerPlateSettings('), lost('取到的设置没有交给字牌模块'));
+  for (const rel of ['src/main.ts', 'src/obsMain.ts']) {
+    assert.ok(read(rel).includes('attachAngerPlateSettings('), lost(`${rel} 不再挂上字牌的设置（菜单改了也不生效）`));
+  }
+
+  // 5) The copy lives in `src/local/strings.ts`, never in a locale catalog.
+  const strings = read('src/local/strings.ts');
+  for (const key of ['title', 'scale', 'shake', 'low', 'mid', 'high']) {
+    assert.match(strings, new RegExp(`\\b${key}:`), lost(`src/local/strings.ts 里没有字牌文案的 ${key}`));
+  }
+  assert.match(strings, /export function angerPlateLabel\(/, lost('src/local/strings.ts 里没有 angerPlateLabel'));
+  for (const name of readdirSync(path.join(ROOT, 'locales'))) {
+    const raw = read(path.join('locales', name));
+    const bad = [...raw.matchAll(/"([^"\n]*anger[^"\n]*)"\s*:/gi)].map((m) => m[1]);
+    assert.deepEqual(bad, [], lost(`locales/${name} 里出现了字牌的 key：${bad.join(', ')}`));
+  }
+});
+
 /** Every path this file names has to be spelled exactly like the tracked file. */
 test('every repo path this file names is spelled exactly like the tracked file', () => {
   // macOS ships case-insensitive APFS, so a `read()` naming the engine module with a capital D opens

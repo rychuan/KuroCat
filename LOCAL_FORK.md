@@ -44,10 +44,42 @@
 | 17 | 气泡悬停全文 + 点击跳转：8.5px 单行必被截断，`title` 承载全文；点击用 `orca terminal switch` 拉起终端会话，聊天气泡（CLI 还不能切）退化为复制标签。只为气泡本身恢复 `pointer-events: auto`，猫身上仍是穿透 | `src/local/bubbleUi.ts`（新文件，整份归我们）+ `src-tauri/src/local/bubble_hit.rs`（新文件：气泡堆的命中框）+ `src-tauri/src/local/orca_jump.rs`（新文件：跳转命令）+ `src/local/overrides.css`（`pointer-events: auto` / `cursor` / 点击回执环）；调用点：`main.ts` 两处标记（`attachBubbleStack`、`reportBubbleHitRect`）+ import 行、`lib.rs` 两处标记（穿透判定里的 `cursor_over`、`invoke_handler`）+ `mod local;`、`agentCompanion.ts` 渲染循环里写 `title` + `dataset.jumpKey` | **手合**（上游重写 `renderGroupedBubbles` 后把这两行重新插回） | `test-local-bubble-features.mjs` #1 | 无对应（新功能） |
 | 18 | 长任务耗时 `Bash 中… · 2m`、主/子 agent 文案 `主 agent 等待子 agent…`、同 workspace 折叠成 `+N`（每个 workspace 3 个） | `src/local/bubblePolicy.ts`（`PhaseClock`、`bubbleText`、`phaseHint`、`selectVisiblePills`、`BUBBLE_TONE_PRIORITY`、钉住气泡的兜底上限 `PINNED_TTL_MS`：30 分钟且随每次重报续期，与桥端 `PINNED_SAFETY_TTL_MS` 是同一个数，`test-local-bubble-features.mjs` #2b 锁住）；调用点：`agentCompanion.ts`（`bubbleText`、`phaseHintText`、`selectVisiblePills`、`createPhaseTicker` 与两个聚合钩子 `localGuardEvent` / `localAfterBubbleShown`，见下面第 20 项的标记预算；`phaseClock.enter` 等规则本体在 `src/local/companionWiring.ts`）、`mcp.rs` 的 `main_agent_state` 字段、`orca.rs` 的 `orca_main_agent_state`、桥插件 `kurocat.ts` 转发 `mainAgentState` | **手合**（`main_agent_state` 是 `AgentCompanionEvent` 尾部的一个字段，上游改了结构就把它补回） | `test-local-bubble-features.mjs` #2–#4 | 无对应（新功能） |
 | 19 | OBS `agentEvent` 合帧：100ms 窗口只发最后一条，OBS 关着时零开销 | `src-tauri/src/local/obs_gate.rs`（新文件，整份归我们）+ `src-tauri/src/obs.rs` 里唯一的 `has_clients()` 探针；调用点：`lib.rs` 一行 `local::obs_gate::emit_agent_event(&raw)` | **手合** | `test-local-bubble-features.mjs` #5 | 上游每次改 `start_http_mcp_server` 的事件回调，把那行重新插回 |
-| 20 | `LOCAL-FORK:` 标记预算（合并时的重放清单）：总数 **22**（曾经 32），`agentCompanion.ts` ≤ 4、`main.ts` ≤ 6、`lib.rs` ≤ 5、`catEngine.ts` ≤ 2、`catEngine3d.ts` ≤ 2、`menuMain.ts` ≤ 1、`mcp.rs` ≤ 1、`obs.rs` ≤ 1、`obsMain.ts` ≤ 2（当前 0） | 上游热文件里的注释；我们自己的目录里一个都没有 | **手合**（超预算说明新逻辑该搬进我们自己的文件，不是继续往上堆；掉到 0 说明调用点被上游吃掉了） | `test-local-customizations.mjs` #7 | — |
+| 20 | `LOCAL-FORK:` 标记预算（合并时的重放清单）：总数 **22**（曾经 32），`agentCompanion.ts` ≤ 4、`main.ts` ≤ 6、`lib.rs` ≤ 5、`catEngine.ts` ≤ 2、`catEngine3d.ts` ≤ 2、`menuMain.ts` ≤ 1、`mcp.rs` ≤ 1、`obs.rs` ≤ 1、`obsMain.ts` ≤ 2（当前 0） | 上游热文件里的注释；我们自己的目录里一个都没有 | **手合**（超预算说明新逻辑该搬进我们自己的文件，不是继续往上堆；掉到 0 说明调用点被上游吃掉了）。**22 只数 `src/` 与 `src-tauri/src/` 里那 9 个上游热文件**：`menu.html` 里第 27 轮新增的那 1 个块不在预算内，`grep -rn 'LOCAL-FORK:' src src-tauri/src \| wc -l` 仍然是 22 | `test-local-customizations.mjs` #7 | — |
 | 21 | 只用我们自己的样式：气泡的悬停/点击回执不新增上游选择器，全在 `src/local/overrides.css` | `src/local/overrides.css` | **ours** | #1、`test-local-bubble-features.mjs` #1 | — |
 | 22 | **locale 语义分歧**（MERGE_PLAYBOOK 指出的账本缺口）：`locale_base` / `is_locale_unset` / `LocaleProbe` 三个判定 + 重构后的 `resolve_locale_tag`——显式 env 优先、剥掉 `.UTF-8`/`@euro` 后缀、macOS 上回落 `AppleLocale`，只为修「`C.UTF-8` 被当成英文」（9ce1bf0） | `src-tauri/src/i18n.rs`（**上游也会改的共享文件**，不是我们的目录） | **手合**（保留 `locale_base` / `is_locale_unset` / `LocaleProbe` 语义；上游若重构 `resolve_locale_tag`，用 shim 把新接口映射到这三个判定，别丢它们） | `scripts/test-compat-surface.mjs`「i18n semantics」 | 上游每版整片重写 `locales/*.json`；`i18n.rs` 偶发改动（本轮 #275 未碰） |
-| 23 | **生气字牌**：猫翻脸时在键盘右上角掸出「極・限界突破!!」——逐字抖动+单遍硬描边+4× 超采样的 `CanvasTexture`，贴在相机前 1.2 单位的公告牌上。外观参数（`overlap` 0.05、`strokeWidthFactor` 0.13、`hardEdgeFactor` 0.040、`glowBandFactor` 0.10 零模糊、`waveAmp`/`charRotDeg`/`skewDeg`、220+3000+260 ms、抖动 0.022×/0.60 s、过冲 1.20、`renderOrder` 200）全在 `ANGER_PLATE_*` 常量表里，**字体是 Hiragino Sans**（`ANGER_PLATE_FONT_FAMILY` 一处改完；Toppan 第 25 轮试过、WKWebView 看不见 `AssetsV2` 里的下载字体，已评估并搁置）。烘焙一次、之后只改 `position/scale/rotation/opacity` | `src/local/angerPlate.ts`（新文件，整份归我们）+ `src/local/strings.ts` 的 `angerPlateText`（9 语言，CJK 一律「極・限界突破!!」）+ `src/local/index.ts` 的 re-export 块；调用点只有一行：`src/catEngine3d.ts` 里**复用第 15 项那个** `LOCAL-FORK: every number below comes from src/local/grumpy.ts.` 块内的 `stepAngerPlate(...)` | **ours**（字牌整份保留；合并后只要那**一行调用**还在生气块里，功能就完整——所以 `catEngine3d.ts` **不新增标记**，总数仍是 22） | `scripts/test-local-anger-plate.mjs`（31 项：排版/图层顺序/生命周期/投影表/不重烘焙）、`test-local-customizations.mjs` #11（调用点还在标记块里、只出现一次、落在隐私守卫内） | 无对应（新功能）。上游每版重写 `catEngine3d.ts` 的生气块，`grumpyParams()` 那一行和这一行要一起补回 |
+| 23 | **生气字牌**：猫翻脸时在键盘右上角掸出「極・限界突破!!」——逐字抖动+单遍硬描边+4× 超采样的 `CanvasTexture`，贴在相机前 1.2 单位的公告牌上。外观参数（`overlap` 0.05、`strokeWidthFactor` 0.13、`hardEdgeFactor` 0.040、`glowBandFactor` 0.10 零模糊、`waveAmp`/`charRotDeg`/`skewDeg`、220+3000+260 ms、抖动 0.022×/0.60 s、过冲 1.20、`renderOrder` 200）全在 `ANGER_PLATE_*` 常量表里，**字体是 Hiragino Sans**（`ANGER_PLATE_FONT_FAMILY` 一处改完；Toppan 第 25 轮试过、WKWebView 看不见 `AssetsV2` 里的下载字体，已评估并搁置）。烘焙一次、之后只改 `position/scale/rotation/opacity`。**第 27 轮起可在菜单里配**：开关 / 尺寸倍率（0.8–1.4，1.0 = 跟随宠物缩放）/ 强度三档（低/中/高），三项都是 `AppSettings` 字段（见下） | `src/local/angerPlate.ts`（新文件，整份归我们）+ `src/local/angerPlateWiring.ts`（新文件：`kuro-settings` 订阅 + 启动拉一次）+ `src/local/strings.ts` 的 `angerPlateText`（9 语言，CJK 一律「極・限界突破!!」）与 `angerPlateLabel`（「生气字牌/尺寸/强度/低中高」，9 语言）+ `src/local/index.ts` 的 re-export 块；调用点：`src/catEngine3d.ts` 里**复用第 15 项那个** `LOCAL-FORK: every number below comes from src/local/grumpy.ts.` 块内的 `stepAngerPlate(...)`（**仍然是同一行，不加参数**：设置走模块状态，不扩这个调用点）+ `src/main.ts` 启动那个已标记的 `Promise.all` 里一行 `attachAngerPlateSettings(),` + `src/obsMain.ts` 一行同名调用（**无标记**，因为标记总数必须保持 22；合并后 `grep -rn attachAngerPlateSettings src` 应为 2 处，`test-local-customizations.mjs` 第 12 条盯着它） | **ours**（字牌整份保留；合并后只要那**一行调用**还在生气块里，功能就完整——所以 `catEngine3d.ts` **不新增标记**，总数仍是 22） | `scripts/test-local-anger-plate.mjs`（38 项：排版/图层顺序/生命周期/投影表/不重烘焙/开关/倍率映射/钳制/三档/位移）、`test-local-customizations.mjs` #11（调用点还在标记块里、只出现一次、落在隐私守卫内）与 #12（菜单插入点 + 三个设置字段 + `menuMain.ts` 标记数仍为 1 + 两个挂接点 + 文案不在语言包里） | 无对应（新功能）。上游每版重写 `catEngine3d.ts` 的生气块，`grumpyParams()` 那一行和这一行要一起补回 |
+
+### 第 23 项的菜单插入点与合并规则（第 27 轮补）
+
+`menu.html` **是上游热文件**，字牌那组控件是整段插入的，合并时**取上游 + 把这一段重新插回**：
+
+- **位置**：`data-collapse-card="emotions"`（标题「表情互动」）那张卡里，`.emotion-grid` 六宫格之后、
+  `id="sw-emotion-hotkeys"`（表情快捷键开关）之前；`menu.html` 里只有一处 `LOCAL-FORK:` 注释块标了这一段
+  （`grep -n 'LOCAL-FORK' menu.html` → 1 处）。
+- **为什么是这张卡**：它本来就在演示 `data-emotion="angry"`（生气），字牌就是生气的表现形式；点一下
+  「生气」当场就能看到字牌，不必真去猛敲键盘。
+- **DOM**（`toggle-row sub-toggle-row` + `setting-row` + `scale-slider` + `seg-control seg-3` 全是**现有**
+  class，**没有新增一行 CSS**）：开关 `data-action="toggle-anger-plate"` / 滑杆 `#anger-plate-scale`（0.8–1.4，
+  step 0.05）/ 三档 `data-angershake="0|1|2"`。
+- **文案不进语言包**：`menu.html` 里只有 `data-anger-plate-text="title|scale|shake|low|mid|high"` 空占位，
+  `src/menuMain.ts` 用 `src/local/strings.ts` 的 `angerPlateLabel()` 填（和「Orca 桥」那个 span 同一个做法）。
+
+### 第 23 项的三个设置字段（`src-tauri/src/config.rs`）
+
+三个字段都在 `AppSettings` 里，**各自带 `#[serde(default = "…")]`**，所以没有这些键的旧 `settings.json`
+照常加载（`cargo test --lib` 里 `anger_plate_defaults_load_from_legacy_settings_and_round_trip` 就是这条）：
+
+| 字段（JSON / camelCase） | Rust 类型 | 默认 | 含义 |
+| --- | --- | --- | --- |
+| `anger_plate_enabled` / `angerPlateEnabled` | `bool` | `true` | 关掉就完全不创建 mount：不烘纹理、不投影、生气的空闲路径只多一个分支 |
+| `anger_plate_scale` / `angerPlateScale` | `f32` | `1.0` | **相对倍率**（0.8–1.4，滑块 0.05 一格），乘在最终 quad 尺寸上；锚点仍是「右沿贴键盘右沿、上沿 upFactor」，放大只往左/往上长 |
+| `anger_plate_shake` / `angerPlateShake` | `u8` | `1` | 强度档：`0` 低 / `1` 中（= 原来的样子）/ `2` 高。只动 `shakeFactor`(0.011/0.022/0.034)、`shakeRotDeg`(1.8/3.5/5)、`popPeak`(1.12/1.20/1.28)，**不动字号、不动 220+3000+260 ms 生命周期** |
+
+尺寸倍率**会被钳制**（`plateScaleFit`）：按当前强度档的**入场峰值帧**（过冲 + 抖动 + 旋转）量窗口四沿和
+「猫眼下沿」（`ANGER_PLATE_POLICY.eyelidClearanceVsKeyboardWidth = 0.36` 个键盘宽，实测猫眼在 0.369–0.468），
+放不下的部分自动降回去；owner 的窗口里这张表是 **1.0/1.2 原样生效、1.4 在 108% 布局和「高」档降到 ~1.29**。
+`低/中` 两档另外量出一个**位移**（`shiftX`，实测 0；`高` 档在最紧的 65%/1.0 布局里约 2 px），只平移不改尺寸，
+这样「峰值帧墨迹不出框」对三档都成立。设置改大/改小时**不重烘纹理**（`plateBakeStale` 只在分辨率不够时才重烘）。
 
 
 **当前仍然重叠的上游热文件**（`git diff --name-only <merge-base> HEAD -- .` ∩ 上游 v5.2.3 改过的文件）= 17 个：
@@ -175,6 +207,17 @@ node scripts/test-local-customizations.mjs
     时不能喊），`catEngine3d.ts` 的标记数仍 ≤ 2。这一条存在的原因：上游重写生气块时把那一行调用
     删掉，猫就再也不喊了，而字牌自己的 31 项测试测的是模块、不是挂接点，全绿也发现不了。
     反向验证：把那一行上面的 `LOCAL-FORK:` 注释删掉，「标记预算」那条和这一条同时变红。
+11. 生气字牌（第 23 项）的**三项菜单设置**：`menu.html` 里 `data-action="toggle-anger-plate"` /
+    `#anger-plate-scale`（0.8–1.4，step 0.05）/ `data-angershake="1"` 都在 `data-collapse-card="emotions"`
+    那张卡里、`.emotion-grid` 之后、`id="sw-emotion-hotkeys"` 之前；`config.rs` 的
+    `anger_plate_enabled`/`anger_plate_scale`/`anger_plate_shake` 都带各自的 `#[serde(default = "…")]`
+    且 `Default` 里也填了；`menuMain.ts` 的 `LOCAL-FORK:` 计数仍是 1，且开关/滑杆/三档三个 handler 与
+    `angerPlateScale:`/`angerPlateShake:` 写回都在；`src/local/angerPlateWiring.ts` 监听 `kuro-settings`
+    并在启动时拉一次，`main.ts` 与 `obsMain.ts` 各有一处 `attachAngerPlateSettings(`；文案只在
+    `src/local/strings.ts`（`angerPlateLabel`），`locales/*.json` 里不含任何含 `anger` 的 key。
+    反向验证（三条都试过）：删掉 `menu.html` 的 `data-action="toggle-anger-plate"`、删掉 `config.rs` 的
+    `anger_plate_scale` 字段、往 `menuMain.ts` 加第二个 `LOCAL-FORK:` 标记——各自都会让第 11/12 条变红；
+    删掉 `obsMain.ts` 那一行挂接也一样红（它就是那一行的唯一锁）。
 
 每一条都做过反向验证：把 9.5px 改回 11.5px、删掉 `mod orca;`、往 `zh-CN.json` 加回
 `copy_orca`、往 `main.ts` 多塞两个 `LOCAL-FORK:` 标记、把 `selectVisiblePills` 改名，

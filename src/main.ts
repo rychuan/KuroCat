@@ -2,7 +2,7 @@ import './pet.css';
 // LOCAL-FORK: our stylesheet (after pet.css, so our bubble sizing wins) plus every other
 // local customization — all of it lives in src/local/ (see LOCAL_FORK.md).
 import './local/overrides.css';
-import { attachBubbleStack, attachMediaHeadphones, headphoneAutoLabel, orcaBridgeLabel, reportBubbleHitRect } from './local';
+import { attachAngerPlateSettings, attachBubbleStack, attachMediaHeadphones, headphoneAutoLabel, orcaBridgeLabel, reportBubbleHitRect } from './local';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
@@ -146,6 +146,10 @@ interface AppSettings {
   keyboardLayout: KeyboardLayoutId;
   trackpadEnabled?: boolean;
   whiteKeyboard?: boolean;
+  /** The anger plate's three settings (LOCAL_FORK.md #23); absent = on / 1.0x / medium. */
+  angerPlateEnabled?: boolean;
+  angerPlateScale?: number;
+  angerPlateShake?: number;
   keyboardOrientation: KeyboardOrientation;
   privacyPasswordGuard: boolean;
   tailKeyMode: TailKeyMode;
@@ -5772,7 +5776,9 @@ async function bootstrap(): Promise<void> {
       handleKuroGamepad(ev.payload);
     }),
     // LOCAL-FORK: subscribe + the startup pull + the 2 s/6 s debounce for "audio is playing",
-    // all of it in src/local/mediaWiring.ts.
+    // all of it in src/local/mediaWiring.ts. The anger plate's three menu settings ride the same
+    // boot list — one `kuro-settings` subscription plus one startup pull in
+    // src/local/angerPlateWiring.ts (LOCAL_FORK.md #23).
     attachMediaHeadphones({
       getAuto: shouldWearHeadphonesNow,
       apply: (wear) => {
@@ -5784,6 +5790,7 @@ async function bootstrap(): Promise<void> {
         mediaActive = active;
       },
     }),
+    attachAngerPlateSettings(),
   ]);
 
   try {

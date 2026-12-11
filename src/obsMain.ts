@@ -69,6 +69,9 @@ import {
   parseObsEyeAnchor,
   type ObsEyeAnchor,
 } from './obsEyeAnchor';
+// The OBS overlay renders its own 3D scene, so it needs the anger plate's three settings just like
+// the pet window does (`LOCAL_FORK.md` #23): one subscription + one startup pull, in our own file.
+import { attachAngerPlateSettings } from './local';
 
 type ObsRenderMode = '2d' | '3d';
 type ObsHeadphoneMode = 'auto' | 'on' | 'off';
@@ -1425,6 +1428,7 @@ async function connectTauriLive(): Promise<void> {
       listen<InputEvent>('kuro-input', (ev) => {
         if (ev.payload) handleInput(ev.payload);
       }),
+      attachAngerPlateSettings(),
       listen<ObsAppSettings & Record<string, unknown>>('kuro-settings', (ev) => {
         if (!ev.payload || typeof ev.payload !== 'object') return;
         fullSettings = { ...ev.payload };

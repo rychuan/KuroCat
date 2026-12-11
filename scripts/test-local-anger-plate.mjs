@@ -27,15 +27,22 @@ const module_ = await import('../src/local/angerPlate.ts');
 const {
   ANGER_PLATE_BAKE: BAKE,
   ANGER_PLATE_BAKE_SIZE,
+  ANGER_PLATE_DEFAULT_SETTINGS,
   ANGER_PLATE_FONT_FAMILY,
   ANGER_PLATE_FONT_PROBE_SENTINEL,
   ANGER_PLATE_FONT_PROBE_TEXT,
   ANGER_PLATE_FONT_STACK,
   ANGER_PLATE_PALETTE: PALETTE,
   ANGER_PLATE_POLICY: POLICY,
+  ANGER_PLATE_SCALE_RANGE: SCALE_RANGE,
+  ANGER_PLATE_SHAKE_TIERS: SHAKE_TIERS,
   ANGER_PLATE_TIMING: TIMING,
   advancePlate,
+  angerPlateSettings,
+  angerPlateTiming,
   boardNdcRect,
+  clampAngerPlateScale,
+  clampAngerPlateShake,
   createPlateClock,
   createPlateScratch,
   drawPlate,
@@ -43,6 +50,7 @@ const {
   layoutPlate,
   mixHex,
   ndcRectToPx,
+  normalizeAngerPlateSettings,
   plateBakePlan,
   plateBakeSize,
   plateBakeWidth,
@@ -55,9 +63,13 @@ const {
   plateLocalQuad,
   plateNdcRect,
   platePhase,
+  plateScaleFit,
+  plateScaleRect,
+  plateShiftRect,
   paintBake,
   plateShakeEnvelope,
   plateStale,
+  setAngerPlateSettings,
   stepAngerPlate,
 } = module_;
 
@@ -1425,7 +1437,9 @@ function peakInkWindow(row, timing = TIMING) {
   ];
   let worst = null;
   for (let ms = 0; ms <= timing.shakeMs; ms += 0.5) {
-    const phase = platePhase(ms / 1000);
+    // The tier matters: its overshoot and its roll both move the extent, so a peak-frame check that
+    // took the amplitude but not the phase from the tier would be measuring a different entrance.
+    const phase = platePhase(ms / 1000, timing);
     const rad = (phase.rotDeg * Math.PI) / 180;
     const cos = Math.cos(rad);
     const sin = Math.sin(rad);
@@ -1770,6 +1784,417 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
         `roll=${row.peak.rotDeg.toFixed(2)}°）墨迹四边余量: 左=${row.peak.left.toFixed(1)}` +
         ` 右=${row.peak.right.toFixed(1)} 上=${row.peak.top.toFixed(1)} 下=${row.peak.bottom.toFixed(1)} px` +
         `（外圈 blur=${row.glowPx.toFixed(1)}px）`,
+    );
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 7. the menu's three settings (round 27): on/off, the relative size multiplier, the three tiers
+// ------------------------------------------------------------------------------------------------
+
+/** Reset the module's settings, whatever a test did to them. */
+function withSettings(raw, fn) {
+  setAngerPlateSettings(raw);
+  try {
+    return fn();
+  } finally {
+    setAngerPlateSettings(null);
+  }
+}
+
+test('anger plate: an old settings.json (no angerPlate keys) means on / 1.0× / 中', () => {
+  // What `serde(default = …)` on the three `AppSettings` fields produces, and what the frontend must
+  // do with a payload that simply does not carry them (the OBS overlay's own settings object is one).
+  assert.deepEqual(normalizeAngerPlateSettings(null), ANGER_PLATE_DEFAULT_SETTINGS);
+  assert.deepEqual(normalizeAngerPlateSettings({}), ANGER_PLATE_DEFAULT_SETTINGS);
+  assert.deepEqual(normalizeAngerPlateSettings({ other: 1 }), ANGER_PLATE_DEFAULT_SETTINGS);
+  assert.deepEqual(ANGER_PLATE_DEFAULT_SETTINGS, { enabled: true, scale: 1, shake: 1 });
+
+  // A hand-edited / stale value cannot put the plate somewhere the slider cannot express.
+  assert.equal(clampAngerPlateScale(9), SCALE_RANGE.max);
+  assert.equal(clampAngerPlateScale(0), SCALE_RANGE.min);
+  assert.equal(clampAngerPlateScale('1.25'), 1.25);
+  assert.equal(clampAngerPlateScale(Number.NaN), 1);
+  assert.equal(clampAngerPlateScale(1.234567), 1.23);
+  assert.equal(clampAngerPlateShake(7), 1);
+  assert.equal(clampAngerPlateShake(-1), 1);
+  assert.equal(clampAngerPlateShake(2), 2);
+  assert.equal(clampAngerPlateShake('0'), 0);
+
+  const off = normalizeAngerPlateSettings({ angerPlateEnabled: false });
+  assert.equal(off.enabled, false, '关了开关还被当成开着');
+  const on = normalizeAngerPlateSettings({ angerPlateEnabled: 'no' });
+  assert.equal(on.enabled, true, '只有明确的 false 才算关（旧数据和 OBS 的窄设置对象都没有这个键）');
+
+  // The slider's own domain: 0.8…1.4 in 0.05 steps, and 1.0 is the middle of the middle.
+  assert.equal(SCALE_RANGE.min, 0.8);
+  assert.equal(SCALE_RANGE.max, 1.4);
+  assert.equal(SCALE_RANGE.step, 0.05);
+  assert.equal(Math.round((SCALE_RANGE.min + SCALE_RANGE.step) * 100) / 100, 0.85);
+});
+
+test('anger plate: the size multiplier scales the quad proportionally, about its right/bottom edges', () => {
+  // A synthetic placement with room to spare in every direction, so nothing clamps and the slider's
+  // wish is what comes out: `plateScaleRect` is then the whole mapping.
+  const board = { left: -0.5, right: 0.5, top: -0.55, bottom: -0.85 };
+  const base = plateNdcRect(board, CANVAS_W / CANVAS_H);
+  const layoutModel = layoutPlate(TEXT, stubMeasure);
+  const viewport = { width: CANVAS_W, height: CANVAS_H };
+  const baseQuad = ndcRectToPx(base, CANVAS_W, CANVAS_H);
+
+  for (const multiplier of [0.8, 1.0, 1.2, 1.4]) {
+    const fit = plateScaleFit(base, layoutModel, board, viewport, multiplier, TIMING);
+    assert.equal(fit.requested, multiplier);
+    assert.equal(fit.clamped, false, `${multiplier}× 在空地上被钳制了`);
+    assert.equal(fit.scale, multiplier);
+
+    const rect = plateScaleRect(base, fit.scale);
+    const quad = ndcRectToPx(rect, CANVAS_W, CANVAS_H);
+    assert.ok(
+      Math.abs(quad.width - baseQuad.width * multiplier) < baseQuad.width * multiplier * 0.01,
+      `${multiplier}×: 宽度 ${quad.width.toFixed(2)} 不等于 ${(baseQuad.width * multiplier).toFixed(2)}`,
+    );
+    assert.ok(
+      Math.abs(quad.height - baseQuad.height * multiplier) < baseQuad.height * multiplier * 0.01,
+      `${multiplier}×: 高度 ${quad.height.toFixed(2)} 不等于 ${(baseQuad.height * multiplier).toFixed(2)}`,
+    );
+    // Growing only to the left and upwards: the two anchored edges do not move by a hair.
+    assert.ok(Math.abs(quad.right - baseQuad.right) < 1e-9, `${multiplier}×: 右沿被挪动了`);
+    assert.ok(Math.abs(quad.bottom - baseQuad.bottom) < 1e-9, `${multiplier}×: 下沿被挪动了`);
+    if (multiplier > 1) {
+      assert.ok(quad.left < baseQuad.left && quad.top < baseQuad.top, `${multiplier}×: 没有往左/往上长`);
+    } else if (multiplier < 1) {
+      assert.ok(quad.left > baseQuad.left && quad.top > baseQuad.top, `${multiplier}×: 缩小时没有往右/往下收`);
+    }
+  }
+});
+
+test('anger plate: three intensity tiers move only jitter, roll and overshoot', () => {
+  // The table the menu's 低/中/高 row selects, digit for digit.
+  const table = SHAKE_TIERS.map((t) => [t.shakeFactor, t.shakeRotDeg, t.popPeak]);
+  assert.deepEqual(table, [
+    [0.011, 1.8, 1.12],
+    [0.022, 3.5, 1.2],
+    [0.034, 5, 1.28],
+  ]);
+  // 「中」 *is* the shipped table — not a copy of it, so the two cannot drift.
+  assert.equal(angerPlateTiming(1), TIMING);
+  assert.equal(angerPlateTiming(9), TIMING, '越界的档位应该回到中档');
+
+  // Nothing else in the lifetime moves: same glyphs, same canvas, same three durations.
+  for (const tier of [0, 1, 2]) {
+    const t = angerPlateTiming(tier);
+    for (const key of ['popMs', 'holdMs', 'fadeMs', 'popFrom', 'shakeMs', 'breathAmp', 'breathHz']) {
+      assert.equal(t[key], TIMING[key], `${tier} 档动了 ${key}（只允许抖动/旋转/过冲）`);
+    }
+    // The bake is untouched by the tier: same type, same canvas, same extrusion.
+    const layout = layoutPlate(TEXT, stubMeasure);
+    assert.equal(layout.baseSize, layoutPlate(TEXT, stubMeasure).baseSize);
+    // …and the pop really reaches this tier's overshoot at the top of the entrance.
+    let peak = 0;
+    for (let ms = 0; ms <= t.popMs; ms += 0.5) peak = Math.max(peak, platePhase(ms / 1000, t).scale);
+    assert.ok(Math.abs(peak - t.popPeak) < 1e-6, `${tier} 档的过冲峰值 ${peak} ≠ ${t.popPeak}`);
+    // The roll stays inside the tier's own limit (the phase already scales it by the envelope).
+    let worstRot = 0;
+    for (let ms = 0; ms <= t.shakeMs; ms += 0.5) {
+      worstRot = Math.max(worstRot, Math.abs(platePhase(ms / 1000, t).rotDeg));
+    }
+    assert.ok(worstRot <= t.shakeRotDeg + 1e-9, `${tier} 档的旋转 ${worstRot}° 超过 ±${t.shakeRotDeg}°`);
+  }
+});
+
+test('anger plate: a 1.4× plate that would leave the frame is clamped to what fits', () => {
+  // A deliberately hostile layout: the keyboard fills the window horizontally and the plate hangs
+  // off its right end near the top, which is where the eyelid is. 1.2× still fits; 1.4× does not,
+  // and `plateScaleFit` has to answer the largest multiplier that does.
+  const board = { left: -0.6, right: 0.6, top: 0.1, bottom: -0.1 };
+  const viewport = { width: 420, height: 300 };
+  const base = plateNdcRect(board, viewport.width / viewport.height);
+  const layoutModel = layoutPlate(TEXT, stubMeasure);
+  const kbWidthPx = (board.right - board.left) * (viewport.width / 2);
+  /** The eyelid, as this file's policy draws it — the same number `plateScaleFit` clamps against. */
+  const lidPx =
+    (0.5 - (board.top + POLICY.eyelidClearanceVsKeyboardWidth * (board.right - board.left)) * 0.5) *
+    viewport.height;
+
+  const measure = (multiplier) => {
+    const fit = plateScaleFit(base, layoutModel, board, viewport, multiplier, TIMING);
+    const placed = plateShiftRect(plateScaleRect(base, fit.scale), fit.shiftX, fit.shiftY);
+    const quad = ndcRectToPx(placed, viewport.width, viewport.height);
+    const ink = inkRectPx(layoutModel, quad);
+    const peak = peakInkWindow({ quad, ink, shake: { px: TIMING.shakeFactor * kbWidthPx } }, TIMING);
+    return {
+      fit,
+      quad,
+      peak,
+      worstFrame: Math.min(peak.left, peak.right, peak.top, peak.bottom),
+      lid: peak.box.top - lidPx,
+    };
+  };
+
+  const wild = measure(1.4);
+  assert.equal(wild.fit.requested, 1.4);
+  assert.ok(wild.fit.clamped, '明明放不下却说没被钳制');
+  assert.ok(
+    wild.fit.scale < 1.4 && wild.fit.scale >= SCALE_RANGE.min,
+    `钳制后的倍率 ${wild.fit.scale} 不在 0.8…1.4`,
+  );
+
+  // What that answer justifies: on screen at the worst frame, and clear of the cat's eyelid.
+  assert.ok(
+    wild.worstFrame > -1e-9,
+    `钳制到 ${wild.fit.scale}× 之后，峰值时墨迹离窗口只剩 ${wild.worstFrame.toFixed(2)}px`,
+  );
+  assert.ok(
+    wild.lid > 0,
+    `钳制到 ${wild.fit.scale}× 之后，峰值时墨迹顶到猫眼下沿 ${(-wild.lid).toFixed(2)}px`,
+  );
+  // …and it is still bigger than the untouched 1.0 plate: a clamp is a ceiling, not a refusal.
+  assert.ok(wild.quad.width > measure(1).quad.width + 1, '钳制把字牌缩回去了');
+
+  // A request below the ceiling is honoured exactly — the clamp never shrinks a request that fits.
+  const modest = measure(1.2);
+  assert.equal(modest.fit.clamped, false);
+  assert.equal(modest.fit.scale, 1.2);
+
+  // The ceiling is really the room: one slider step above it, the plate does leave the frame or
+  // climb into the eyelid — which is what makes the clamp worth having.
+  const over = measure(wild.fit.scale + SCALE_RANGE.step);
+  assert.ok(
+    over.worstFrame < 1 || over.lid < 1,
+    `再大一档（${(wild.fit.scale + SCALE_RANGE.step).toFixed(2)}×）居然也没出框、没顶到猫眼`,
+  );
+});
+
+test('anger plate: switched off, the plate builds no mount and bakes nothing', async () => {
+  const THREE = await import('three');
+  const restoreDom = installFakeCanvasDom();
+  const realCreateElement = globalThis.document.createElement;
+  globalThis.document.createElement = (tag) => {
+    created.canvases += 1;
+    return realCreateElement(tag);
+  };
+  const created = { canvases: 0 };
+  setAngerPlateSettings({ angerPlateEnabled: false });
+  try {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(22, CANVAS_W / CANVAS_H, 0.1, 100);
+    camera.position.set(0.06, 4.31, 8.01);
+    camera.lookAt(new THREE.Vector3(0.06, 0.82, 0.36));
+    const board = new THREE.Group();
+    const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
+    [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+      keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
+    });
+    keys.instanceMatrix.needsUpdate = true;
+    board.add(keys);
+    scene.add(board);
+    scene.updateMatrixWorld(true);
+
+    // An outburst that would otherwise shout, for a whole outburst's worth of frames.
+    for (let i = 0; i < 240; i += 1) stepAngerPlate(THREE, scene, camera, board, 7.5, 1 / 60, TEXT);
+
+    assert.equal(created.canvases, 0, '关了开关还在烘纹理');
+    assert.equal(scene.children.length, 1, `关了开关还往场景里加了东西（${scene.children.length} 个对象）`);
+    assert.ok(
+      !scene.children.some((o) => o.isMesh && o.material?.map),
+      '关了开关还是建出了字牌的 mesh',
+    );
+  } finally {
+    globalThis.document.createElement = realCreateElement;
+    setAngerPlateSettings(null);
+    restoreDom();
+  }
+});
+
+test('anger plate: a settings change re-places the quad and does not re-bake the texture', async () => {
+  const THREE = await import('three');
+  const restoreDom = installFakeCanvasDom();
+  const realCreateElement = globalThis.document.createElement;
+  const created = { canvases: 0 };
+  globalThis.document.createElement = (tag) => {
+    created.canvases += 1;
+    return realCreateElement(tag);
+  };
+  setAngerPlateSettings(null);
+  // The mount reads its viewport off `window`, and the texture's resolution comes from it: without
+  // one every bake is pinned at the 640 floor and no size change could ever exceed it.
+  const realWindow = globalThis.window;
+  globalThis.window = { innerWidth: CANVAS_W, innerHeight: CANVAS_H };
+  try {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(22, CANVAS_W / CANVAS_H, 0.1, 100);
+    camera.position.set(0.06, 4.31, 8.01);
+    camera.lookAt(new THREE.Vector3(0.06, 0.82, 0.36));
+    const board = new THREE.Group();
+    const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
+    [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+      keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
+    });
+    keys.instanceMatrix.needsUpdate = true;
+    board.add(keys);
+    scene.add(board);
+    scene.updateMatrixWorld(true);
+
+    const plateOf = () =>
+      scene.children.find((o) => o.isMesh && o.material && o.material.map && o.material.map.image?.width);
+
+    /**
+     * One outburst, stopped in the hold (where the scale is just the breath, so two runs at the same
+     * age are directly comparable). `crossSince` changes every time, which is what restarts the plate.
+     */
+    // Prime the clock first: the very first call only *remembers* `crossSince` (that is what keeps
+    // the plate from firing on an outburst that was already running at launch).
+    stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
+    let cross = 0;
+    const runToHold = () => {
+      cross += 3.5;
+      for (let i = 0; i < 40; i += 1) stepAngerPlate(THREE, scene, camera, board, cross, 1 / 60, TEXT);
+      return plateOf();
+    };
+
+    const mesh = runToHold();
+    const texture = mesh.material.map;
+    const canvasW = texture.image.width;
+    const scaleAtOne = mesh.scale.x;
+    const bakesAtOne = created.canvases;
+    assert.ok(canvasW > BAKE.canvasW, `这个视口下纹理本该大于 640（实际 ${canvasW}）`);
+
+    // 1.15×: the quad follows the multiplier and the texture is left alone — 1.15 is inside the 1.2
+    // slack `plateBakeStale` keeps, so the baked resolution is still enough and re-baking would only
+    // cost a frame.
+    setAngerPlateSettings({ angerPlateScale: 1.15 });
+    const wider = runToHold();
+    assert.equal(wider.material.map, texture, '改尺寸把纹理重烘了一遍');
+    assert.equal(created.canvases, bakesAtOne, '改尺寸又去建画布了');
+    assert.ok(
+      Math.abs(wider.scale.x / scaleAtOne - 1.15) < 0.012,
+      `1.15× 时 quad 宽度变成 ${(wider.scale.x / scaleAtOne).toFixed(3)}×（应为 1.15）`,
+    );
+
+    // The intensity tier does not touch the geometry at all, only the entrance's own amplitudes.
+    setAngerPlateSettings({ angerPlateScale: 1.15, angerPlateShake: 2 });
+    const high = runToHold();
+    assert.equal(high.material.map, texture, '改强度把纹理重烘了一遍');
+    assert.ok(Math.abs(high.scale.x - wider.scale.x) < 1e-9, '改强度动了 quad 尺寸');
+
+    // …whereas a setting that really does need more pixels re-bakes, exactly once.
+    setAngerPlateSettings({ angerPlateScale: 1.4, angerPlateShake: 2 });
+    const biggest = runToHold();
+    assert.ok(created.canvases > bakesAtOne, '放大到上限之后纹理分辨率不够了，却没有重烘');
+    assert.ok(
+      biggest.material.map.image.width > canvasW,
+      `重烘后的纹理 ${biggest.material.map.image.width} 没有比原来 ${canvasW} 大`,
+    );
+    assert.ok(biggest.scale.x > wider.scale.x, '放大没有生效');
+  } finally {
+    globalThis.window = realWindow;
+    globalThis.document.createElement = realCreateElement;
+    setAngerPlateSettings(null);
+    restoreDom();
+  }
+});
+
+test('anger plate: at every tier and every multiplier the peak frame stays in frame and below the eyelid', async () => {
+  const THREE = await import('three');
+  const { createServer } = await import('vite');
+  const restoreDom = installFakeCanvasDom();
+  setAngerPlateSettings(null);
+  const vite = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false },
+  });
+  const rows = [];
+  try {
+    const { KeyboardAndMouse3D } = await vite.ssrLoadModule('/src/keyboard3d.ts');
+    const scene = new THREE.Scene();
+    const desk = new KeyboardAndMouse3D(scene);
+    const scratch = createPlateScratch(THREE);
+    const layoutModel = layoutPlate(TEXT, stubMeasure);
+
+    for (const layoutId of ['65', '108']) {
+      for (const renderScale of [1.0, 0.47]) {
+        desk.rebuildBoard(layoutId, 'cat', false);
+        scene.updateMatrixWorld(true);
+        const camera = engineDefaultCamera(THREE, layoutId, renderScale);
+        const boardNdc = boardNdcRect(camera, desk.boardGroup, scratch);
+        const base = plateNdcRect(boardNdc, camera.aspect);
+        const baseQuad = ndcRectToPx(base, CANVAS_W, CANVAS_H);
+        const kbWidthPx = (boardNdc.right - boardNdc.left) * (CANVAS_W / 2);
+        const eye = eyeLowerLidWorld(THREE).project(camera);
+        const eyeBottomPx = (0.5 - eye.y * 0.5) * CANVAS_H;
+
+        for (const shake of [0, 1, 2]) {
+          const timing = angerPlateTiming(shake);
+          for (const requested of [0.8, 1.0, 1.2, 1.4]) {
+            const fit = plateScaleFit(base, layoutModel, boardNdc, { width: CANVAS_W, height: CANVAS_H }, requested, timing);
+            // The mount applies both halves: the multiplier, then the (tiny, usually zero) nudge that
+            // keeps the entrance's worst frame inside the window.
+            const placed = plateShiftRect(plateScaleRect(base, fit.scale), fit.shiftX, fit.shiftY);
+            const quad = ndcRectToPx(placed, CANVAS_W, CANVAS_H);
+            const ink = inkRectPx(layoutModel, quad);
+            const peak = peakInkWindow({ quad, ink, shake: { px: timing.shakeFactor * kbWidthPx } }, timing);
+            const row = { layoutId, renderScale, shake, timing, requested, fit, quad, ink, peak, eyeBottomPx, kbWidthPx };
+            rows.push(row);
+
+            // The multiplier really is the ratio of the drawn quad (or the clamp's own answer).
+            assert.ok(
+              Math.abs(quad.width - baseQuad.width * fit.scale) < 1e-6,
+              `${layoutId}/${renderScale}/${shake}/${requested}: quad 宽度与生效倍率对不上`,
+            );
+            // Nothing may leave the window, at the worst frame of the entrance.
+            for (const side of ['left', 'right', 'top', 'bottom']) {
+              assert.ok(
+                peak[side] > -1e-9,
+                `${layoutId}/${renderScale}/档${shake}/${requested}×: 抖动峰值时墨迹 ${side} 出框 ${(-peak[side]).toFixed(2)}px`,
+              );
+            }
+            // …and the ink may not climb into the cat's eyelid either.
+            assert.ok(
+              peak.box.top - eyeBottomPx > 0,
+              `${layoutId}/${renderScale}/档${shake}/${requested}×: 峰值帧墨迹顶到猫眼下沿 ${(peak.box.top - eyeBottomPx).toFixed(2)}px`,
+            );
+            // 1.0 must not be clamped anywhere: that is the whole "the shipped look did not move" claim.
+            if (requested === 1) {
+              assert.equal(fit.clamped, false, `${layoutId}/${renderScale}/档${shake}: 1.0× 居然被钳制`);
+              assert.equal(fit.scale, 1);
+            }
+            // …and the shipped tier does not get nudged either, in any regime and at any size: 低/中
+            // come out of the measurement with a shift of exactly zero, so the anchor (right edge on
+            // the keyboard's, top edge upFactor above it) is untouched wherever the old look lived.
+            if (shake <= 1) {
+              assert.equal(fit.shiftX, 0, `${layoutId}/${renderScale}/档${shake}/${requested}×: 被平移了`);
+              assert.equal(fit.shiftY, 0, `${layoutId}/${renderScale}/档${shake}/${requested}×: 被上下平移了`);
+            } else {
+              // The high tier may need a nudge — measured, at most a few pixels, and never vertical.
+              assert.equal(fit.shiftY, 0, `${layoutId}/${renderScale}/档高: 需要上下平移（会压到键盘）`);
+              assert.ok(
+                Math.abs((fit.shiftX * CANVAS_W) / 2) < 6,
+                `${layoutId}/${renderScale}/档高/${requested}×: 平移 ${((fit.shiftX * CANVAS_W) / 2).toFixed(2)}px 太大了`,
+              );
+            }
+          }
+        }
+      }
+    }
+  } finally {
+    await vite.close();
+    restoreDom();
+    setAngerPlateSettings(null);
+  }
+
+  // The report reads this straight off the test output.
+  for (const row of rows) {
+    console.log(
+      `[${row.layoutId}] scale=${row.renderScale} 档=${['低', '中', '高'][row.shake]}` +
+        ` 请求=${row.requested}× → 生效=${row.fit.scale}×${row.fit.clamped ? '（被钳制）' : ''}` +
+        ` quad=${row.quad.width.toFixed(1)}×${row.quad.height.toFixed(1)}` +
+        ` ink=${row.ink.width.toFixed(1)}×${row.ink.height.toFixed(1)}` +
+        ` 位移=${row.fit.shiftX.toFixed(4)},${row.fit.shiftY.toFixed(4)}` +
+        ` 峰值余量 左=${row.peak.left.toFixed(1)} 右=${row.peak.right.toFixed(1)}` +
+        ` 上=${row.peak.top.toFixed(1)} 下=${row.peak.bottom.toFixed(1)}` +
+        ` 距猫眼=${(row.peak.box.top - row.eyeBottomPx).toFixed(1)}px`,
     );
   }
 });

@@ -47,29 +47,44 @@ export { createMediaGate, MEDIA_OFF_DELAY_MS, MEDIA_ON_DELAY_MS } from './media'
 export type { MediaGate } from './media';
 
 // Strings this fork adds on top of `locales/*.json`.
-export { angerPlateText, headphoneAutoLabel, orcaBridgeLabel } from './strings';
+export { angerPlateLabel, angerPlateText, headphoneAutoLabel, orcaBridgeLabel } from './strings';
+export type { AngerPlateLabelKey } from './strings';
 
 // The anger plate: per-glyph typography, its lifecycle, and the lazy billboard mount.
 export {
   advancePlate,
   ANGER_PLATE_BAKE,
+  ANGER_PLATE_DEFAULT_SETTINGS,
   ANGER_PLATE_PALETTE,
   ANGER_PLATE_POLICY,
+  ANGER_PLATE_SCALE_RANGE,
+  ANGER_PLATE_SHAKE_TIERS,
   ANGER_PLATE_TIMING,
+  angerPlateSettings,
+  angerPlateTiming,
+  clampAngerPlateScale,
+  clampAngerPlateShake,
   createPlateClock,
   drawPlate,
   inkRectPx,
   layoutPlate,
   mixHex,
   ndcRectToPx,
+  normalizeAngerPlateSettings,
   plateFont,
   plateNdcRect,
   platePhase,
+  plateScaleFit,
+  plateScaleRect,
+  plateShiftRect,
   plateStale,
+  setAngerPlateSettings,
   stepAngerPlate,
 } from './angerPlate';
 export type {
   AngerPlateBakeParams,
+  AngerPlateSettings,
+  AngerPlateTiming,
   NdcRect,
   PlateAdvance,
   PlateBox,
@@ -78,6 +93,7 @@ export type {
   PlateLayout,
   PlatePaintContext,
   PlatePhase,
+  PlateScaleFit,
 } from './angerPlate';
 
 // Anger tuning for both cat engines.
@@ -88,3 +104,5 @@ export { localAfterBubbleShown, localGuardEvent } from './companionWiring';
 export type { LocalBubbleEntry, LocalBubbleShownHost } from './companionWiring';
 export { attachMediaHeadphones } from './mediaWiring';
 export type { MediaHeadphonesHandle, MediaHeadphonesOptions } from './mediaWiring';
+export { attachAngerPlateSettings } from './angerPlateWiring';
+export type { AngerPlateSettingsHandle, AngerPlateSettingsPayload } from './angerPlateWiring';

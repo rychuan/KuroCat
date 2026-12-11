@@ -1,0 +1,79 @@
+/**
+ * LOCAL FORK CUSTOMIZATIONS — this file is OURS, not upstream's.
+ *
+ * One hook for the anger plate's three menu settings, so every window that owns a 3D scene keeps
+ * **one line** and the plate module keeps its own state:
+ *
+ *   subscribe to `kuro-settings`  →  pull the current settings once  →  `setAngerPlateSettings`
+ *
+ * Why a hook and not a setter on the engine: `stepAngerPlate` is called from inside the grumpy block
+ * of `catEngine3d.ts`, one line that is deliberately the plate's *only* footprint in an upstream hot
+ * file (`LOCAL_FORK.md` #23). Threading three settings through that call would mean a new argument,
+ * a new public setter on the engine and a new marker block; instead the plate reads
+ * `angerPlateSettings()` and this module is what fills it in.
+ *
+ * Why it has to be attached twice: the pet window and the OBS overlay are separate JS contexts, each
+ * with its own copy of this module and its own `KuroCatEngine3D`. `main.ts` attaches it inside its
+ * existing boot list; `obsMain.ts` attaches it next to its own `kuro-settings` listener.
+ *
+ * The subscribe-then-pull order is the same one `mediaWiring.ts` uses and for the same reason: the
+ * event only fires on a change, so a plate setting saved in a previous run would otherwise never
+ * reach this context.
+ *
+ * `@tauri-apps/api` is imported lazily inside the function, so importing `src/local` never pulls the
+ * Tauri bridge into a Node test or the OBS browser source.
+ */
+
+import { setAngerPlateSettings, type AngerPlateSettings } from './angerPlate'
+
+/** The `kuro-settings` payload's three fields, in the camelCase the Rust side serializes. */
+export interface AngerPlateSettingsPayload {
+  angerPlateEnabled?: unknown
+  angerPlateScale?: unknown
+  angerPlateShake?: unknown
+}
+
+export interface AngerPlateSettingsHandle {
+  /** Drops the event listener. The settings already applied stay applied. */
+  dispose(): void
+}
+
+/** The event the settings live on (the same one every window already listens to). */
+const SETTINGS_EVENT = 'kuro-settings'
+
+/**
+ * Wires the three `angerPlate*` settings into `src/local/angerPlate.ts`.
+ *
+ * Resolves once the listener is in place and the startup pull has been answered, so the caller can
+ * `await` it inside its boot `Promise.all` exactly where a raw `listen(...)` would have sat.
+ */
+export async function attachAngerPlateSettings(): Promise<AngerPlateSettingsHandle> {
+  const apply = (raw: unknown): AngerPlateSettings =>
+    setAngerPlateSettings((raw ?? {}) as AngerPlateSettingsPayload)
+
+  let unlisten: (() => void) | null = null
+  try {
+    const { listen } = await import('@tauri-apps/api/event')
+    unlisten = await listen<unknown>(SETTINGS_EVENT, (ev) => {
+      apply(ev.payload)
+    })
+  } catch {
+    // No Tauri bridge (or an older backend): the plate keeps its defaults.
+  }
+
+  // The event only carries *changes*, so pull the current answer once: a size the owner set in a
+  // previous run would otherwise never reach this window.
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    apply(await invoke<unknown>('get_settings'))
+  } catch {
+    // older backend or non-Tauri
+  }
+
+  return {
+    dispose(): void {
+      unlisten?.()
+      unlisten = null
+    },
+  }
+}

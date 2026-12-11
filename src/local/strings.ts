@@ -33,10 +33,17 @@ const ORCA_BRIDGE_LABEL: Record<string, string> = {
 };
 
 function pick(table: Record<string, string>, locale: string): string {
+  return pickValue(table, locale)
+}
+
+/**
+ * The same fallback as `pick`, for a table whose values are objects: an unsupported tag still
+ * resolves to something readable (Chinese for any `zh-*` variant we do not ship, English for
+ * everything else) rather than to `undefined`.
+ */
+function pickValue<T>(table: Record<string, T>, locale: string): T {
   const hit = table[locale];
   if (hit) return hit;
-  // An unsupported locale tag still resolves to something readable: Chinese for
-  // any `zh-*` variant we do not ship, English for everything else.
   return locale.toLowerCase().startsWith('zh') ? table['zh-CN'] : table['en-US'];
 }
 
@@ -81,4 +88,33 @@ const ANGER_PLATE_TEXT: Record<string, string> = {
 /** The plate's lettering, keyed by the resolved locale. */
 export function angerPlateText(locale: string = getActiveLocale()): string {
   return pick(ANGER_PLATE_TEXT, locale);
+}
+
+/**
+ * The anger plate's menu copy (`menu.html`, the 「表情互动」 card): the switch's label, the two rows'
+ * labels and the intensity tiers' three names.
+ *
+ * `angerPlateLabel` instead of `data-i18n` on purpose — a `data-i18n` key would have to exist in all
+ * nine `locales/*.json`, which upstream rewrites wholesale every release. `menu.html` therefore ships
+ * empty `<span data-anger-plate-text="…">` placeholders and `menuMain.ts` fills them from here, the
+ * same way the 「Orca 桥」 button's hint is filled.
+ */
+export type AngerPlateLabelKey = 'title' | 'scale' | 'shake' | 'low' | 'mid' | 'high';
+
+const ANGER_PLATE_LABELS: Record<string, Record<AngerPlateLabelKey, string>> = {
+  'zh-CN': { title: '生气字牌', scale: '尺寸', shake: '强度', low: '低', mid: '中', high: '高' },
+  'zh-TW': { title: '生氣字牌', scale: '尺寸', shake: '強度', low: '低', mid: '中', high: '高' },
+  'en-US': { title: 'Anger sign', scale: 'Size', shake: 'Intensity', low: 'Low', mid: 'Mid', high: 'High' },
+  'ja-JP': { title: '怒りの看板', scale: 'サイズ', shake: '強さ', low: '弱', mid: '中', high: '強' },
+  'ko-KR': { title: '화남 팻말', scale: '크기', shake: '강도', low: '약', mid: '중', high: '강' },
+  'de-DE': { title: 'Wut-Schild', scale: 'Größe', shake: 'Stärke', low: 'Niedrig', mid: 'Mittel', high: 'Hoch' },
+  'es-ES': { title: 'Cartel de enfado', scale: 'Tamaño', shake: 'Intensidad', low: 'Baja', mid: 'Media', high: 'Alta' },
+  'pt-BR': { title: 'Placa de raiva', scale: 'Tamanho', shake: 'Intensidade', low: 'Baixa', mid: 'Média', high: 'Alta' },
+  'ru-RU': { title: 'Табличка злости', scale: 'Размер', shake: 'Сила', low: 'Низкая', mid: 'Средняя', high: 'Высокая' },
+};
+
+/** One of the plate's six menu labels, keyed by the resolved locale. */
+export function angerPlateLabel(key: AngerPlateLabelKey, locale: string = getActiveLocale()): string {
+  const table = pickValue(ANGER_PLATE_LABELS, locale);
+  return table[key] ?? ANGER_PLATE_LABELS['en-US'][key];
 }

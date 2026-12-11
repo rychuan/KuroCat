@@ -104,7 +104,37 @@
  * (`document.fonts.check` is deliberately *not* the probe: both engines answer `true` for
  * `"__anger_plate_missing_font__"`, so it cannot tell the two states apart.)
  *
- * Also from this round, all engineering — none of it moves a pixel:
+ * Round `local/5.2.4-27` is the one that makes the plate **configurable**, and it changes no pixel of
+ * the shipped look (every default below reproduces round 26 exactly):
+ *
+ *   1. **A switch** (`anger_plate_enabled`). Off means no mount, no texture, no bake and no projection
+ *      — `stepAngerPlate` returns before it even looks a mount up, so the feature costs one branch.
+ *      The menu draws it in the 「表情互动」 card, next to the `data-emotion="angry"` button whose
+ *      expression is what the plate illustrates;
+ *   2. **A relative size multiplier** (`anger_plate_scale`, 0.8–1.4, 1.0 = follow the pet). It is
+ *      applied to the **final quad** (`plateScaleRect`), about the same right and bottom edges
+ *      round 23's floor used, so the plate only ever grows leftwards and upwards. The multiplier is
+ *      **clamped to the room there actually is** (`plateScaleFit`): it measures the worst frame of
+ *      the entrance — the pop's overshoot and the shake's travel, at whichever tier is selected —
+ *      against the window's four edges and against the cat's lower eyelid
+ *      (`ANGER_PLATE_POLICY.eyelidClearanceVsKeyboardWidth`), and answers the largest multiplier
+ *      that still clears both. At the owner's window that ceiling is ≈1.25, so the top of the slider
+ *      is honest about being a ceiling rather than pretending to work;
+ *   3. **Three intensity tiers** (`anger_plate_shake` 0/1/2). `ANGER_PLATE_SHAKE_TIERS` moves exactly
+ *      three numbers — `shakeFactor`, `shakeRotDeg`, `popPeak` — and index 1 is the `ANGER_PLATE_TIMING`
+ *      table above, so 「中」 *is* rounds 22–26 and cannot drift from them. The glyphs and the
+ *      220 + 3000 + 260 ms lifetime are the same at all three.
+ *
+ * None of the three re-bakes the texture when nothing about the resolution changed: the bake is still
+ * sized from the quad's **displayed CSS width** (`plateBakePlan`) and still only re-runs when
+ * `plateBakeStale` decides the texture became too coarse, so changing the size (or the tier, which
+ * does not touch the texture at all) re-places the quad and nothing else.
+ *
+ * The settings themselves arrive through `angerPlateWiring.ts` (one `kuro-settings` subscription plus
+ * one startup pull per window); this file only owns the state and the arithmetic, which is why every
+ * number above stays unit-testable in plain Node.
+ *
+ * Also from round 26, all engineering — none of it moves a pixel:
  *
  *   - the 4× supersample canvas is now **released explicitly** (`width = height = 0`) right after the
  *     downscale, instead of waiting for a GC to drop a 8.2 MB (0.47) / 15.6 MB (`settings.scale` 1.0)
@@ -633,6 +663,25 @@ export const ANGER_PLATE_POLICY = {
   /** Above every renderOrder the engine uses (paws 20/21, anger sprite 45, click marker 150). */
   renderOrder: 200,
   /**
+   * How far the plate's ink may rise **above the keyboard's top edge**, as a fraction of the
+   * keyboard's projected width — the cat's lower eyelid, expressed as a number this file can check
+   * without a reference to the cat.
+   *
+   * Measured at the owner's window (420 × 440, engine's default camera, both layouts, `settings.scale`
+   * 1.0 and 0.47) the eyelid sits **0.369 … 0.468** of the keyboard's width above that edge, in the
+   * same NDC units `plateNdcRect` works in (the tightest is the 108 % layout at `scale` 1.0; the
+   * 65 % layout at 0.47 is the loosest). Both numbers are projections of the same camera, so the
+   * ratio survives a window resize, a layout switch and a `settings.scale` change — only the aspect
+   * ratio sliding the keyboard's width in NDC changes it, which is why the budget is a ratio and not
+   * a pixel value.
+   *
+   * **0.36 rather than 0.369**: it leaves ~9 px of air at the tightest measured regime, which is what
+   * absorbs the difference between the discrete worst frame `plateScaleFit` measures and the
+   * continuous worst frame (the scan steps 10 ms apart). The plate's own size at 1.0 uses 0.278 of
+   * it, so the whole margin is spent on the owner's size slider, not on the shipped look.
+   */
+  eyelidClearanceVsKeyboardWidth: 0.36,
+  /**
    * No step for this long while visible → hide. Privacy / sleep / being scruffed stop the driver
    * inside `catEngine3d`, and this is the backstop that takes the plate off screen instead of
    * leaving it frozen. 400 ms is ~24 frames at 60 Hz: long enough to ride out a compile hitch,
@@ -642,7 +691,7 @@ export const ANGER_PLATE_POLICY = {
 };
 
 /**
- * Pop in → hold → fade out, plus the two entrance motions.
+ * One plate's lifetime: pop in → hold → fade out, plus the two entrance motions.
  *
  * Round 21 took the hold from 1.4 s to 3.0 s (the plate used to blink past before the owner could
  * read it) and gave the entrance its punch back. Round 22 turns that punch up: the pop overshoots
@@ -652,8 +701,28 @@ export const ANGER_PLATE_POLICY = {
  *
  * Total lifetime is now pop 220 + hold 3000 + fade 260 = **3480 ms**; the hold and the fade are
  * untouched (round 21's 180 + 3000 + 260 = 3440 only had the shorter 180 ms pop).
+ *
+ * Round `local/5.2.4-27` makes three of these numbers selectable from the menu (the owner's
+ * 「强度」 row): `popPeak`, `shakeFactor` and `shakeRotDeg`. The table below stays **medium**, which
+ * is byte-identical to round 22's look, and `ANGER_PLATE_SHAKE_TIERS` holds the two other tiers as
+ * copies of it. Nothing else in the lifetime moves with the tier — not the glyphs, not the three
+ * durations — because the owner asked for 「只改抖动与过冲幅度」.
  */
-export const ANGER_PLATE_TIMING = {
+export interface AngerPlateTiming {
+  popMs: number;
+  holdMs: number;
+  fadeMs: number;
+  popFrom: number;
+  /** The entrance's overshoot, 1.20 at the shipped (medium) tier. */
+  popPeak: number;
+  shakeMs: number;
+  shakeFactor: number;
+  shakeRotDeg: number;
+  breathAmp: number;
+  breathHz: number;
+}
+
+export const ANGER_PLATE_TIMING: AngerPlateTiming = {
   /** Pop in: 0.62 → 1.20 → 1.00, the whole overshoot inside these 220 ms. */
   popMs: 220,
   /** Hold. 3.0 s is long enough to read 「極・限界突破!!」 at 30-odd px. */
@@ -686,6 +755,132 @@ export const ANGER_PLATE_TIMING = {
  * a shiver and not as aliasing; the three differ so the path is a slow figure, not a diagonal line.
  */
 export const ANGER_PLATE_SHAKE_HZ = { x: 12.5, y: 9.5, rot: 7.5 } as const;
+
+// ---------------------------------------------------------------------------------------------
+// The menu's three settings (round 27)
+// ---------------------------------------------------------------------------------------------
+
+/** The size slider's domain: a **relative** multiplier, 1.0 = the plate as it is without this
+ * setting (i.e. whatever the keyboard's projection makes it at the owner's `settings.scale`).
+ *
+ * Relative and not absolute on purpose: the absolute size already follows `settings.scale`, the
+ * window size and the keyboard layout every frame, so an absolute number in `settings.json` would
+ * mean something different on the next window resize. This one means the same thing everywhere.
+ */
+export const ANGER_PLATE_SCALE_RANGE = { min: 0.8, max: 1.4, step: 0.05 } as const;
+
+/**
+ * The three intensity tiers. **Index 1 is `ANGER_PLATE_TIMING` itself**, so 「中」 is exactly the
+ * look rounds 22–26 shipped and there is no second copy of those numbers to drift.
+ *
+ * A tier moves three numbers and nothing else:
+ *
+ *   - `shakeFactor` × the keyboard's projected width — the entrance's travel;
+ *   - `shakeRotDeg` — the entrance's roll;
+ *   - `popPeak` — the overshoot the pop reaches at 70 % of `popMs`.
+ *
+ * The glyphs, the outline, the extrusion, the 220 + 3000 + 260 ms lifetime and the breathing are
+ * the same at all three, which is what the owner asked for (「只改抖动与过冲幅度，不动字号、不动生命
+ * 周期」). Multiplied against the shipped `shakeFactor` these are ×0.5 / ×1 / ×1.55 and against the
+ * shipped `shakeRotDeg` ×0.51 / ×1 / ×1.43.
+ *
+ * The high tier is the one that can push the ink out of the window: `plateScaleFit` measures the
+ * **peak frame** of whichever tier is active, so raising the tier also tightens the size clamp.
+ */
+export const ANGER_PLATE_SHAKE_TIERS: readonly AngerPlateTiming[] = [
+  // 低 — half the travel, a shallower pop.
+  { ...ANGER_PLATE_TIMING, shakeFactor: 0.011, shakeRotDeg: 1.8, popPeak: 1.12 },
+  // 中 — the shipped look (rounds 22–26).
+  ANGER_PLATE_TIMING,
+  // 高 — the most violent entrance; the clamp measures this one's peak frame.
+  { ...ANGER_PLATE_TIMING, shakeFactor: 0.034, shakeRotDeg: 5, popPeak: 1.28 },
+];
+
+/** The tier index for a raw setting: anything that is not 0…2 (including `NaN`) means 「中」. */
+export function clampAngerPlateShake(raw: unknown): number {
+  const n = typeof raw === 'number' ? Math.round(raw) : Number(raw);
+  return Number.isFinite(n) && n >= 0 && n <= 2 ? n : 1;
+}
+
+/** The timing table for a tier. `angerPlateTiming()` with no argument answers 「中」. */
+export function angerPlateTiming(tier: number = 1): AngerPlateTiming {
+  return ANGER_PLATE_SHAKE_TIERS[clampAngerPlateShake(tier)];
+}
+
+/**
+ * Clamp a size multiplier into the slider's domain, rounded to the slider's own 0.05 grid so a
+ * value that made the round trip through `settings.json` cannot come back as `1.2000000000000002`.
+ *
+ * Clamping (rather than rejecting) is deliberate: the only way a value outside 0.8…1.4 reaches
+ * this function is a hand-edited `settings.json`, and a plate at 3× is not what that typo meant.
+ */
+export function clampAngerPlateScale(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n)) return 1;
+  const clamped = Math.min(ANGER_PLATE_SCALE_RANGE.max, Math.max(ANGER_PLATE_SCALE_RANGE.min, n));
+  return Math.round(clamped * 100) / 100;
+}
+
+/** The three settings the plate reads, in the frontend's own units. */
+export interface AngerPlateSettings {
+  /** `false` = no mount, no bake, no texture: the feature costs nothing but this branch. */
+  enabled: boolean;
+  /** Relative size multiplier, 0.8…1.4 (`ANGER_PLATE_SCALE_RANGE`). */
+  scale: number;
+  /** Intensity tier: 0 = 低, 1 = 中 (shipped), 2 = 高. */
+  shake: number;
+}
+
+/** What an older `settings.json` (no `angerPlate*` keys) has to behave like. */
+export const ANGER_PLATE_DEFAULT_SETTINGS: AngerPlateSettings = {
+  enabled: true,
+  scale: 1,
+  shake: 1,
+};
+
+/**
+ * Turn whatever arrived on the `kuro-settings` event (or nothing at all) into usable settings.
+ *
+ * The wire names are the camelCase ones `AppSettings` serializes (`angerPlateEnabled` /
+ * `angerPlateScale` / `angerPlateShake`); a missing or non-boolean `enabled` means **on**, which is
+ * what keeps an old `settings.json` — and the OBS overlay's own, narrower settings object — working.
+ */
+export function normalizeAngerPlateSettings(
+  raw?: {
+    angerPlateEnabled?: unknown;
+    angerPlateScale?: unknown;
+    angerPlateShake?: unknown;
+  } | null,
+): AngerPlateSettings {
+  return {
+    enabled: raw?.angerPlateEnabled !== false,
+    scale: clampAngerPlateScale(raw?.angerPlateScale ?? 1),
+    shake: clampAngerPlateShake(raw?.angerPlateShake ?? 1),
+  };
+}
+
+let activeSettings: AngerPlateSettings = { ...ANGER_PLATE_DEFAULT_SETTINGS };
+
+/**
+ * Apply a settings snapshot (partial or not) to the plate. Called from `angerPlateWiring.ts` on
+ * every `kuro-settings` event and once at startup, in both windows that own a 3D scene — the pet
+ * and the OBS overlay each have their own JS context, so each has to be told.
+ */
+export function setAngerPlateSettings(
+  raw?: {
+    angerPlateEnabled?: unknown;
+    angerPlateScale?: unknown;
+    angerPlateShake?: unknown;
+  } | null,
+): AngerPlateSettings {
+  activeSettings = normalizeAngerPlateSettings(raw);
+  return activeSettings;
+}
+
+/** The settings `stepAngerPlate` is using. Read-only: change them through `setAngerPlateSettings`. */
+export function angerPlateSettings(): AngerPlateSettings {
+  return activeSettings;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Typography (pure)
@@ -1410,7 +1605,7 @@ export function plateInkHeightCss(
  */
 export function plateFitScale(
   rect: NdcRect,
-  layout: PlateLayout,
+  layout: PlateLayout | null,
   keyboardWidthNdc: number,
   viewportCssHeight: number,
   policy = ANGER_PLATE_POLICY,
@@ -1418,9 +1613,11 @@ export function plateFitScale(
   // The guard comes **first**: `plateInkFraction` builds a `{ w, h }` object, and this function is on
   // the per-frame path twice over (`placeMount` and `plateBakeStale`). Reading the switch before any of
   // the arithmetic is what makes a visible frame allocate nothing at all — 2 objects per frame bought
-  // nothing while the floor was 0, which it has been since round 24.
+  // nothing while the floor was 0, which it has been since round 24. (`layout` may be `null` on the
+  // very first visible frame, before the first bake has produced one; the floor is off, so the answer
+  // is the same 1 either way.)
   const target = policy.minInkHeightCssPx;
-  if (!(target > 0) || !(viewportCssHeight > 0) || !(keyboardWidthNdc > 0)) return 1;
+  if (!(target > 0) || !layout || !(viewportCssHeight > 0) || !(keyboardWidthNdc > 0)) return 1;
   const ink = plateInkFraction(layout);
   const inkCss = plateInkHeightCss(rect, layout, viewportCssHeight);
   if (!(inkCss > 0)) return 1;
@@ -1447,7 +1644,7 @@ export function plateFitScale(
  */
 export function plateFitRect(
   rect: NdcRect,
-  layout: PlateLayout,
+  layout: PlateLayout | null,
   keyboardWidthNdc: number,
   viewportCssHeight: number,
   policy = ANGER_PLATE_POLICY,
@@ -1459,6 +1656,360 @@ export function plateFitRect(
   const right = rect.right;
   const bottom = rect.bottom;
   return { left: right - width, right, top: bottom + height, bottom, width, height };
+}
+
+/**
+ * The plate's quad scaled by `multiplier` about its **right and bottom** edges — the owner's size
+ * setting (`ANGER_PLATE_SCALE_RANGE`), applied to the placement `plateNdcRect` computed.
+ *
+ * Same pair of pinned edges as round 23's floor, and for the same measured reason: the right edge
+ * stays a hair past the keyboard's right end, and the bottom edge keeps the gap between the plate
+ * and the keys at whatever the projection gave it. So the plate only ever grows **leftwards and
+ * upwards**, which is the direction with room in it: to the left is window, above is the space
+ * between the keyboard and the cat.
+ *
+ * `out` is the mount's own rect, so a visible frame allocates nothing.
+ */
+export function plateScaleRect(rect: NdcRect, multiplier: number, out?: NdcRect): NdcRect {
+  const m = Number.isFinite(multiplier) ? multiplier : 1;
+  const width = rect.width * m;
+  const height = rect.height * m;
+  const right = rect.right;
+  const bottom = rect.bottom;
+  const target = out ?? ({} as NdcRect);
+  target.left = right - width;
+  target.right = right;
+  target.top = bottom + height;
+  target.bottom = bottom;
+  target.width = width;
+  target.height = height;
+  return target;
+}
+
+/**
+ * Move a placed quad by an NDC nudge, in place when `out` is the same object (`plateScaleFit`'s
+ * `shiftX`/`shiftY` are the only callers). A rigid translation: the size and the shape do not change,
+ * only where the whole plate sits — which is what lets a plate that is the right *size* still keep
+ * its ink inside the window at the entrance's worst frame.
+ */
+export function plateShiftRect(rect: NdcRect, dx: number, dy: number, out?: NdcRect): NdcRect {
+  const target = out ?? ({} as NdcRect);
+  if (target !== rect) {
+    target.width = rect.width;
+    target.height = rect.height;
+  }
+  target.left = rect.left + dx;
+  target.right = rect.right + dx;
+  target.top = rect.top + dy;
+  target.bottom = rect.bottom + dy;
+  return target;
+}
+
+/** What the size slider is actually allowed to do, and whether the room ran out first. */
+export interface PlateScaleFit {
+  /** The multiplier that will be applied (≤ `requested`). */
+  scale: number;
+  /** What the slider asked for, after its own 0.8…1.4 clamp. */
+  requested: number;
+  /** True when the window or the cat's eyelid forced `scale` below `requested`. */
+  clamped: boolean;
+  /**
+   * A small NDC nudge — **0 at 低 and 中 in every measured placement** — that keeps the *peak frame*
+   * of the entrance inside the window (see `plateShiftRect`).
+   *
+   * It exists for one measured case: the 高 tier's travel is 0.034 × the keyboard's width ≈ 11 px,
+   * and in the tightest placement (65 % layout, `settings.scale` 1.0, a 420 px window) the plate's
+   * right edge is only 14 px from the window's, so the shiver would push ~2 px of the extrusion past
+   * the edge for the ~30 ms around 102 ms. Sliding the whole plate those 2 px to the left keeps
+   * 「墨迹不出框」 true at every tier without shrinking the plate and without touching the anchor at
+   * the tiers that never needed it.
+   */
+  shiftX: number;
+  /** Vertical half of `shiftX`, same units. Measured 0 in every shipped placement. */
+  shiftY: number;
+}
+
+/**
+ * Scratch objects for `plateScaleFit`'s scans. Module-level because the scans run on the
+ * visible-frame path and a visible frame is documented to allocate nothing; JS is single-threaded
+ * and neither function re-enters itself, so one of each is enough.
+ */
+const FIT_PHASE = createPlatePhase();
+/** Worst frame of the entrance for one placement, in window px (`measurePeakExtent` writes here). */
+const FIT_EXTENT = { left: 0, right: 0, top: 0, bottom: 0 };
+
+/**
+ * Step of both worst-frame scans, in ms. The entrance's own peak is at 154 ms (70 % of the 220 ms
+ * pop), where the scale curve turns; 2 ms puts 110 samples on that knee and still only costs
+ * ~1 200 corner projections per scan, which is nothing next to the frame that draws the plate.
+ */
+const PEAK_SCAN_STEP_MS = 2;
+
+/**
+ * Half a pixel of slack added to a nudge that the scan says is needed. The scans are discrete, so a
+ * continuous worst frame can sit up to ~0.02 px beyond the sampled one; this pad covers that and
+ * keeps 「不出框」 true for the continuous motion, not just for the sampled frames. It is only ever
+ * added when the ink really did cross an edge, so a plate that already fits keeps a nudge of exactly
+ * zero.
+ */
+const PEAK_SCAN_PAD_PX = 0.5;
+
+/**
+ * The ink's box on the **worst frame of the entrance**, in window px, for a quad placed on
+ * `[left, right] × [top, bottom]` (NDC). Writes into `FIT_EXTENT`; allocates nothing.
+ *
+ * Same order of operations as `placeMount` — scale about the quad's centre, roll about the centre,
+ * then translate by the jitter — and the same 10 ms frame step as the ceiling scan, so the two
+ * measurements cannot disagree about which frame is the worst one.
+ *
+ * The roll is applied in the px frame (y down) with the same sign convention the placement uses;
+ * both jitters are fractions of the **keyboard's** width, so neither follows the plate's size.
+ */
+function measurePeakExtent(
+  left: number,
+  right: number,
+  top: number,
+  bottom: number,
+  layout: PlateLayout,
+  board: PlateBox,
+  viewport: { width: number; height: number },
+  timing: AngerPlateTiming,
+): void {
+  const w = ((right - left) / 2) * viewport.width;
+  const h = ((top - bottom) / 2) * viewport.height;
+  const cx = (((left + right) / 2) * 0.5 + 0.5) * viewport.width;
+  const cy = (0.5 - ((top + bottom) / 2) * 0.5) * viewport.height;
+  const amp = timing.shakeFactor * Math.max(1e-6, (board.right - board.left) * (viewport.width / 2));
+  const canvasW = Math.max(1, layout.canvasW);
+  const canvasH = Math.max(1, layout.canvasH);
+  const fx = [layout.ink.left / canvasW, layout.ink.right / canvasW];
+  const fy = [layout.ink.top / canvasH, layout.ink.bottom / canvasH];
+  let lo = Number.POSITIVE_INFINITY;
+  let hi = Number.NEGATIVE_INFINITY;
+  let up = Number.POSITIVE_INFINITY;
+  let down = Number.NEGATIVE_INFINITY;
+  for (let ms = 0; ms <= timing.shakeMs; ms += PEAK_SCAN_STEP_MS) {
+    const phase = platePhase(ms / 1000, timing, FIT_PHASE);
+    const rad = (phase.rotDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const dx = phase.shakeX * amp;
+    const dy = -phase.shakeY * amp;
+    for (const f of fx) {
+      for (const g of fy) {
+        const ox = w * (f - 0.5);
+        const oy = h * (g - 0.5);
+        const x = cx + phase.scale * (ox * cos - oy * sin) + dx;
+        const y = cy + phase.scale * (ox * sin + oy * cos) + dy;
+        if (x < lo) lo = x;
+        if (x > hi) hi = x;
+        if (y < up) up = y;
+        if (y > down) down = y;
+      }
+    }
+  }
+  FIT_EXTENT.left = lo;
+  FIT_EXTENT.right = hi;
+  FIT_EXTENT.top = up;
+  FIT_EXTENT.bottom = down;
+}
+
+/**
+ * How big the owner's size multiplier may actually be, given where the plate landed.
+ *
+ * Growing the quad left-and-up can run out of two things, and this is the function that measures
+ * both **at the worst frame of the entrance** rather than at rest:
+ *
+ *   1. **the window** — the ink may not cross any of its four edges, and the entrance is when it
+ *      comes closest: the pop overshoots (up to 1.28 at the high tier) and the shiver translates it
+ *      (up to 0.034 × the keyboard's width);
+ *   2. **the cat's lower eyelid** — `policy.eyelidClearanceVsKeyboardWidth` above the keyboard's top
+ *      edge, and that is the tight one in practice: the plate's ink top is already 0.278 of the
+ *      keyboard's width up at rest, so the room above it is the budget the slider spends.
+ *
+ * Both constraints are **linear** in the multiplier for any one frame (the quad scales about a fixed
+ * pair of edges, so every ink corner is `a + m·b`), so no bisection is needed: the scan below solves
+ * each corner's inequality for `m` and keeps the smallest answer. That is exact for the frames it
+ * visits; the frames themselves are stepped 10 ms apart, and the 0.36-vs-0.369 budget absorbs the
+ * difference between a stepped worst frame and a continuous one.
+ *
+ * **Shrinking is never clamped.** `requested ≤ 1` skips the size measurement entirely: a smaller
+ * plate sits strictly inside the rect `plateNdcRect` already clamped into the window, so there is no
+ * size to give back. What is still measured at every multiplier is the *position* — `slideIntoFrame`
+ * below, one peak-frame scan, which is what keeps the high tier's shiver from poking a couple of
+ * pixels of the extrusion past the window's right edge.
+ *
+ * The result is one sentence: **whatever tier and whatever multiplier, the ink stays inside the
+ * window and below the cat's eyelid at the entrance's worst frame** — and the shipped 1.0/中
+ * configuration comes out of it bit-for-bit unchanged (`shiftX`/`shiftY` are 0 there).
+ */
+export function plateScaleFit(
+  base: NdcRect,
+  layout: PlateLayout | null,
+  board: PlateBox,
+  viewport: { width: number; height: number },
+  requested: number,
+  timing: AngerPlateTiming = ANGER_PLATE_TIMING,
+  policy = ANGER_PLATE_POLICY,
+  out?: PlateScaleFit,
+): PlateScaleFit {
+  const want = clampAngerPlateScale(requested);
+  const result = out ?? ({} as PlateScaleFit);
+  result.requested = want;
+  result.scale = want;
+  result.clamped = false;
+  result.shiftX = 0;
+  result.shiftY = 0;
+  // Nothing to measure: nothing to clamp against. (The first visible frame bakes its own texture and
+  // is placed with the requested multiplier once; the very next frame has a layout and is measured,
+  // and the pop is still at 0.62 of its final size on frame 1, so the one unclamped frame shows the
+  // plate at its smallest.)
+  if (!layout || !(viewport.width > 0) || !(viewport.height > 0)) return result;
+  if (!(want > 1)) {
+    // Shrinking (or the shipped 1.0) cannot leave the frame *because of its size* — it sits inside
+    // the rect `plateNdcRect` already clamped. Only the tier's own shiver can still poke out, and
+    // that is measured below for every multiplier.
+    slideIntoFrame(result, base, layout, board, viewport, timing);
+    return result;
+  }
+
+  const sx = viewport.width / 2;
+  const sy = viewport.height / 2;
+  const kbWidthPx = Math.max(1e-6, (board.right - board.left) * sx);
+  // The eyelid, in window px. NDC y is up, window px y is down, hence `0.5 − y/2`.
+  const lidNdc = board.top + policy.eyelidClearanceVsKeyboardWidth * Math.max(1e-6, board.right - board.left);
+  const lidPx = (0.5 - lidNdc * 0.5) * viewport.height;
+
+  // The quad at multiplier 1, in px, and the ink's box inside it. Every corner is then `a + m·b`.
+  const rightPx = (0.5 + base.right * 0.5) * viewport.width;
+  const bottomPx = (0.5 - base.bottom * 0.5) * viewport.height;
+  const quadW = base.width * sx;
+  const quadH = base.height * sy;
+  const cx = rightPx - quadW / 2;
+  const cy = bottomPx - quadH / 2;
+  const canvasW = Math.max(1, layout.canvasW);
+  const canvasH = Math.max(1, layout.canvasH);
+  const fx = [layout.ink.left / canvasW, layout.ink.right / canvasW];
+  const fy = [layout.ink.top / canvasH, layout.ink.bottom / canvasH];
+
+  let ceiling = Number.POSITIVE_INFINITY;
+  for (let ms = 0; ms <= timing.shakeMs; ms += PEAK_SCAN_STEP_MS) {
+    const phase = platePhase(ms / 1000, timing, FIT_PHASE);
+    const rad = (phase.rotDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    // Both jitters are fractions of the *keyboard's* width, so the amplitude does not follow `m`.
+    const dx = phase.shakeX * timing.shakeFactor * kbWidthPx;
+    const dy = -phase.shakeY * timing.shakeFactor * kbWidthPx;
+    for (const f of fx) {
+      for (const g of fy) {
+        const ox = quadW * (f - 0.5);
+        const oy = quadH * (g - 0.5);
+        const ax = cx + quadW / 2 + dx;
+        const ay = cy + quadH / 2 + dy;
+        const bx = -quadW / 2 + phase.scale * (ox * cos - oy * sin);
+        const by = -quadH / 2 + phase.scale * (ox * sin + oy * cos);
+        // x(m) = ax + m·bx must stay in [0, width]; y(m) = ay + m·by in [lid, height].
+        //
+        // **The window's right edge is deliberately not a size constraint.** Growth is pinned to the
+        // quad's right and bottom edges, so a larger multiplier moves the ink's right edge *left*,
+        // never right: the only thing that can push ink past the right edge is the entrance's own
+        // travel, which is the same at every multiplier and is what `slideIntoFrame` answers with a
+        // positional nudge. Treating it as a size limit here made 「高」 shrink the plate to 0.8× in
+        // the tightest layout for an overflow the nudge fixes with 2 px — measured, and the reason
+        // this exclusion exists.
+        if (bx < 0) ceiling = Math.min(ceiling, -ax / bx);
+        if (by > 0) ceiling = Math.min(ceiling, (viewport.height - ay) / by);
+        else if (by < 0) ceiling = Math.min(ceiling, (lidPx - ay) / by);
+      }
+    }
+  }
+
+  // `ceiling` is what the room allows; the slider only ever uses the smaller of that and its wish.
+  // It can never fall under the slider's own floor for the shipped placements (at m = 0.8 the plate
+  // is 20 % smaller than a rect that already fits), but the guard costs nothing. The answer is
+  // **floored** to the slider's 0.05 grid: rounding to the nearest step could hand back a multiplier
+  // a hair above `ceiling`, i.e. exactly the frame the clamp exists to prevent.
+  const allowed = Math.min(want, Math.max(ANGER_PLATE_SCALE_RANGE.min, ceiling));
+  const snapped = Math.max(ANGER_PLATE_SCALE_RANGE.min, Math.floor(allowed * 100 + 1e-9) / 100);
+  result.scale = snapped < want ? snapped : want;
+  result.clamped = result.scale < want;
+  // Even a plate that fits by size can be pushed out by the entrance's own shiver — that is what the
+  // slide below is for, and it is measured at the multiplier we just settled on.
+  slideIntoFrame(result, base, layout, board, viewport, timing);
+  return result;
+}
+
+/**
+ * The second half of 「墨迹不出框」, and the only part the size clamp cannot answer: a plate that is
+ * the right *size* can still be shoved past the window's edge by the entrance's own travel. So this
+ * measures the worst frame at the multiplier `result` just chose and, if the ink crossed an edge,
+ * writes the NDC nudge that puts it back inside (`result.shiftX` / `result.shiftY`).
+ *
+ * The nudge is tiny and rare by construction — the plate hangs off the keyboard's right end, which
+ * leaves it ~14 px of room in the tightest layout, and only the 高 tier's 0.034 × keyboard-width
+ * travel spends all of it. It is deliberately *positional* rather than another size reduction:
+ * sliding the plate 2 px left keeps its size and the anchor at 低/中 (where the shift is exactly 0),
+ * while shrinking it for the same 2 px would change the look everywhere.
+ *
+ * A vertical nudge would move the plate towards the keys, so it is only ever produced when the ink
+ * really does leave the top or the bottom of the window; measured, it is 0 in every shipped
+ * placement (and `scripts/test-local-anger-plate.mjs` asserts exactly that).
+ */
+function slideIntoFrame(
+  result: PlateScaleFit,
+  base: NdcRect,
+  layout: PlateLayout,
+  board: PlateBox,
+  viewport: { width: number; height: number },
+  timing: AngerPlateTiming,
+): void {
+  const w = base.width * result.scale;
+  const h = base.height * result.scale;
+  const left = base.right - w;
+  const right = base.right;
+  const top = base.bottom + h;
+  const bottom = base.bottom;
+
+  // A **sufficient** early-out, and the reason the shipped configuration costs nothing here: the
+  // entrance's furthest reach is bounded by the pop's peak scale over the ink's largest offset, the
+  // roll at its full amplitude, and the jitter's travel. If that whole bound is already inside the
+  // window the scan cannot find anything, so it is skipped — which is the case for 低 and 中 (and for
+  // 高 east of the tightest layout). Only a placement near an edge pays the 2 ms scan.
+  const wPx = ((right - left) / 2) * viewport.width;
+  const hPx = ((top - bottom) / 2) * viewport.height;
+  const cx = (((left + right) / 2) * 0.5 + 0.5) * viewport.width;
+  const cy = (0.5 - ((top + bottom) / 2) * 0.5) * viewport.height;
+  const canvasW = Math.max(1, layout.canvasW);
+  const canvasH = Math.max(1, layout.canvasH);
+  const oxMax = wPx * Math.max(Math.abs(layout.ink.left / canvasW - 0.5), Math.abs(layout.ink.right / canvasW - 0.5));
+  const oyMax = hPx * Math.max(Math.abs(layout.ink.top / canvasH - 0.5), Math.abs(layout.ink.bottom / canvasH - 0.5));
+  const scaleMax = Math.max(timing.popPeak, 1 + timing.breathAmp);
+  const sinMax = Math.sin((timing.shakeRotDeg * Math.PI) / 180);
+  const amp = timing.shakeFactor * Math.max(1e-6, (board.right - board.left) * (viewport.width / 2));
+  const reachX = scaleMax * (oxMax + oyMax * sinMax) + amp;
+  const reachY = scaleMax * (oyMax + oxMax * sinMax) + amp;
+  if (
+    cx - reachX >= 0 &&
+    cx + reachX <= viewport.width &&
+    cy - reachY >= 0 &&
+    cy + reachY <= viewport.height
+  ) {
+    return;
+  }
+
+  measurePeakExtent(left, right, top, bottom, layout, board, viewport, timing);
+  const overLeft = FIT_EXTENT.left < 0 ? -FIT_EXTENT.left + PEAK_SCAN_PAD_PX : 0;
+  const overRight = FIT_EXTENT.right > viewport.width ? FIT_EXTENT.right - viewport.width + PEAK_SCAN_PAD_PX : 0;
+  const overTop = FIT_EXTENT.top < 0 ? -FIT_EXTENT.top + PEAK_SCAN_PAD_PX : 0;
+  const overBottom = FIT_EXTENT.bottom > viewport.height ? FIT_EXTENT.bottom - viewport.height + PEAK_SCAN_PAD_PX : 0;
+  const shiftPx = overLeft - overRight;
+  const shiftDownPx = overTop - overBottom;
+  result.shiftX = (shiftPx / viewport.width) * 2;
+  // Window px y is down, NDC y is up: a downward nudge is a smaller NDC y. The `=== 0` guard keeps a
+  // no-nudge frame at exactly `0` rather than `-0`, so callers (and the tests) can compare directly.
+  const shiftNdcY = (shiftDownPx / viewport.height) * 2;
+  result.shiftY = shiftNdcY === 0 ? 0 : -shiftNdcY;
 }
 
 /** NDC (y up) → window px (y down), for the report and the projection tests. */
@@ -1528,12 +2079,16 @@ interface PlateMount {
   quaternion: THREE.Quaternion;
   scaleOut: THREE.Vector3;
   /**
-   * The three rect/quad objects a visible frame would otherwise allocate. `board` is the keyboard's
-   * projection, `base` the plate's un-fitted NDC rect, `quad` its camera-local size — all written in
-   * place by `boardNdcRect` / `plateNdcRect` / `plateLocalQuad` via their optional `out` argument.
+   * The objects a visible frame would otherwise allocate. `board` is the keyboard's projection,
+   * `base` the plate's un-fitted NDC rect, `scaled` the same rect after the owner's size multiplier
+   * (`plateScaleRect`), `fit` the clamp's answer, `quad` its camera-local size — all written in place
+   * by `boardNdcRect` / `plateNdcRect` / `plateScaleRect` / `plateScaleFit` / `plateLocalQuad` via
+   * their optional `out` argument.
    */
   boardNdc: PlateBox;
   baseNdc: NdcRect;
+  scaledNdc: NdcRect;
+  fit: PlateScaleFit;
   quad: PlateLocalQuad;
 }
 
@@ -1679,23 +2234,26 @@ export function paintBake(
  *
  *   1. `layoutPlate` at the reference size, purely to learn the ink's share of the canvas. The ratio is
  *      size-invariant — the fit loop scales the whole layout with the canvas — so the probe's answer
- *      is the final layout's answer to within the fit loop's rounding. It is what turns 「ink must be
- *      ≥ minInkHeightCssPx tall」 (0 since round 24, so this collapses to "whatever the projection
- *      gives") into a displayed width, which is what `plateBakeSize` wants;
+ *      is the final layout's answer to within the fit loop's rounding. It is what turns a displayed
+ *      width into a texture size, which is what `plateBakeSize` wants;
  *   2. `plateBakePlan` → the **texture** size (round 23's device-pixel rule) and the **drawing** size
  *      (`supersample ×` the texture, round 24);
  *   3. paint the drawing canvas, then `drawImage` it down onto the texture with high-quality smoothing.
  *      That final reduction is a real area average, which is what stops the GPU's bilinear read from
  *      slurring the outline; the stored `mount.layout` is still the **texture-sized** one, because
  *      every fraction the placement uses is relative to the canvas it was laid out for.
+ *
+ * `rect` arrives **finished** (round 27): the min-size floor and the owner's size multiplier are both
+ * already in it, so this function only has to turn its width into a texture size. That is deliberate —
+ * the multiplier is a property of the placement, and a size change that does not cross a resolution
+ * threshold must not re-bake.
  */
 function bakeMount(
   THREE_: ThreeNamespace,
   scene: THREE.Scene,
   mount: PlateMount,
   text: string,
-  base: NdcRect,
-  keyboardWidthNdc: number,
+  rect: NdcRect,
 ): void {
   // No `canvasW`/`canvasH` here on purpose: the texture size is not known until the projection has
   // been read below, and sizing the canvas twice (640 × 200, then the real size, which clears it) is a
@@ -1714,15 +2272,12 @@ function bakeMount(
   // never see that was every run. `plateFontFellBack` is still exported and unit-tested — see the
   // comment on it — so re-enabling the detector is a call, not a rewrite.
 
-  // 1) probe at the reference size, purely to learn how big the ink is.
-  const probe = layoutPlate(text, measure, ANGER_PLATE_BAKE);
-  // 2) the quad the plate will really occupy, display CSS px: the floor from `plateFitScale`, then
-  //    NDC → CSS (2 NDC units span the viewport). `fit` is **always 1** in the shipped table —
-  //    `minInkHeightCssPx` is 0 (round 24) — so this is `base.width` × half the viewport width; the
-  //    multiplication stays so switching the floor back on needs no edit here.
-  const fit = plateFitScale(base, probe, keyboardWidthNdc, mount.viewport.height);
-  const displayCssWidth = ((base.width * fit) / 2) * mount.viewport.width;
-  // 3) the texture's size (round 23's rule, unchanged) plus the painting multiplier (round 24).
+  // 1) `rect` already carries the size: the owner's multiplier (`plateScaleFit` + `plateScaleRect`)
+  //    and, if it is ever switched back on, the min-size floor (`plateFitRect`). So the first thing
+  //    this function needs is the width that lands on screen, in display CSS px: NDC → CSS, because 2
+  //    NDC units span the viewport.
+  const displayCssWidth = (rect.width / 2) * mount.viewport.width;
+  // 3) the texture's size (round 23's rule) plus the painting multiplier (round 24).
   const plan = plateBakePlan(displayCssWidth);
   const { canvasW, canvasH } = plan;
   canvas.width = canvasW;
@@ -1796,12 +2351,11 @@ function bakeMount(
  * the 3 the rule asks for. Only between roughly 171 and 205 CSS px could the ratio sag toward 2.5 before
  * this test fires, and no layout/scale combination the owner can pick lands there.
  */
-function plateBakeStale(mount: PlateMount, base: NdcRect, keyboardWidthNdc: number): boolean {
+function plateBakeStale(mount: PlateMount, rect: NdcRect): boolean {
   if (!mount.layout) return true;
-  // `plateFitScale` is 1 in the shipped table (see its comment); kept so the floor, if switched back on,
-  // also invalidates a bake that was sized without it.
-  const fit = plateFitScale(base, mount.layout, keyboardWidthNdc, mount.viewport.height);
-  const want = plateBakeWidth(((base.width * fit) / 2) * mount.viewport.width);
+  // `rect` is the final placement (floor + the owner's multiplier), so this asks the only question
+  // that matters: is the texture we baked too coarse for the quad we are about to draw it into?
+  const want = plateBakeWidth((rect.width / 2) * mount.viewport.width);
   return want > mount.canvasW * 1.2;
 }
 
@@ -1840,17 +2394,15 @@ function placeMount(
   camera: THREE.PerspectiveCamera,
   mount: PlateMount,
   phase: PlatePhase,
-  base: NdcRect,
+  rect: NdcRect,
   keyboardWidthNdc: number,
+  timing: AngerPlateTiming,
 ): void {
   const mesh = mount.mesh;
   if (!mesh || !mount.layout) return;
-  // The min-size floor from round 23: right and bottom pinned, so the plate only ever grows left and
-  // up. **Inert in the shipped table** — `minInkHeightCssPx` is 0 since round 24, so `plateFitRect`
-  // hits `plateFitScale`'s first guard (`!(target > 0)` → 1) and hands this same `base` rect back
-  // without building anything. It stays because it is the switch, not a code path: raise the constant
-  // and the growth comes back, caps and all. See `ANGER_PLATE_POLICY.minInkHeightCssPx`.
-  const rect = plateFitRect(base, mount.layout, keyboardWidthNdc, mount.viewport.height);
+  // `rect` arrives final: the round-23 min-size floor (`plateFitRect`, inert since round 24 —
+  // `minInkHeightCssPx` is 0) and the owner's size multiplier (`plateScaleRect`) are both in it. So
+  // the only work left is the projection and the entrance's own scale/roll/jitter.
   const quad = plateLocalQuad(camera, rect, ANGER_PLATE_POLICY.distance, mount.quad);
   const d = ANGER_PLATE_POLICY.distance;
 
@@ -1861,15 +2413,16 @@ function placeMount(
   mesh.translateZ(-d);
   mesh.scale.set(quad.widthUnits * phase.scale, quad.heightUnits * phase.scale, 1);
   if (phase.shake > 0) {
-    // Entrance jitter, in this billboard's own (screen-aligned) axes: 0.022 × the keyboard's
-    // projected width. The keyboard is measured in the same camera-local space the plate lives in
-    // — ΔX = Δndc·d/e[0], the same identity `plateLocalQuad` uses — which is ~0.356 units at
-    // `distance` 1.2, so the amplitude is ~0.0078 units ≈ 7.4 px, i.e. the 2.2 % of the board the
-    // owner asked for on round 22. Multiplying the phase's −1…1 offsets by it keeps the arithmetic
-    // here.
+    // Entrance jitter, in this billboard's own (screen-aligned) axes: `timing.shakeFactor` × the
+    // keyboard's projected width — 0.022 at the shipped 「中」 tier, 0.011 at 低 and 0.034 at 高
+    // (`ANGER_PLATE_SHAKE_TIERS`). The keyboard is measured in the same camera-local space the plate
+    // lives in — ΔX = Δndc·d/e[0], the same identity `plateLocalQuad` uses — which is ~0.356 units at
+    // `distance` 1.2, so the shipped amplitude is ~0.0078 units ≈ 7.4 px, i.e. the 2.2 % of the board
+    // the owner asked for on round 22. Multiplying the phase's −1…1 offsets by it keeps the
+    // arithmetic here.
     const e = camera.projectionMatrix.elements;
     const kbWidthUnits = (keyboardWidthNdc * d) / e[0];
-    const amp = ANGER_PLATE_TIMING.shakeFactor * kbWidthUnits;
+    const amp = timing.shakeFactor * kbWidthUnits;
     mesh.translateX(phase.shakeX * amp);
     mesh.translateY(phase.shakeY * amp);
     mesh.rotateZ((phase.rotDeg * Math.PI) / 180);
@@ -1892,7 +2445,17 @@ export function stepAngerPlate(
   dt: number,
   text: string,
 ): void {
-  let mount = MOUNTS.get(camera);
+  // The switch is read **before** the mount is looked up, let alone created: with the plate off there
+  // is no mount, no texture, no bake and no projection — the whole feature is this branch, plus one
+  // `hideMount` if it was switched off while a plate was still on screen (LOCAL_FORK.md #23).
+  const settings = angerPlateSettings();
+  const existing = MOUNTS.get(camera);
+  if (!settings.enabled) {
+    if (existing && existing.mesh && existing.mesh.visible) hideMount(existing);
+    return;
+  }
+
+  let mount = existing;
   if (!mount) {
     mount = {
       clock: createPlateClock(),
@@ -1909,6 +2472,8 @@ export function stepAngerPlate(
       scaleOut: new THREE_.Vector3(),
       boardNdc: { left: 0, right: 0, top: 0, bottom: 0 },
       baseNdc: { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
+      scaledNdc: { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
+      fit: { scale: 1, requested: 1, clamped: false, shiftX: 0, shiftY: 0 },
       quad: { x: 0, y: 0, widthUnits: 0, heightUnits: 0 },
     };
     MOUNTS.set(camera, mount);
@@ -1916,20 +2481,46 @@ export function stepAngerPlate(
   // Calm: nothing started, nothing running. This is the whole per-frame cost of the feature.
   if (mount.clock.primed && mount.clock.age < 0 && crossSince === mount.clock.seen) return;
 
-  const advance = advancePlate(mount.clock, dt, crossSince, ANGER_PLATE_TIMING, mount.advance);
+  // 「强度」 picks the timing table; index 1 is `ANGER_PLATE_TIMING` itself, so the shipped tier is
+  // byte-identical to rounds 22–26 and the lookup allocates nothing.
+  const timing = angerPlateTiming(settings.shake);
+  const advance = advancePlate(mount.clock, dt, crossSince, timing, mount.advance);
   if (!advance.phase.visible) {
     if (mount.mesh && mount.mesh.visible) hideMount(mount);
     return;
   }
 
-  // Project once: the bake size, the min-size floor and the shake amplitude all come off it. Every
-  // buffer below belongs to the mount, so a visible frame allocates nothing (see `PlateMount`).
+  // Project once: the bake size, the min-size floor, the owner's multiplier and the shake amplitude
+  // all come off it. Every buffer below belongs to the mount, so a visible frame allocates nothing
+  // (see `PlateMount`).
   readViewportCss(mount.viewport);
   const board = boardNdcRect(camera, boardGroup, mount.scratch, mount.boardNdc);
   const base = plateNdcRect(board, camera.aspect, ANGER_PLATE_POLICY, ANGER_PLATE_BAKE, mount.baseNdc);
   const keyboardWidthNdc = Math.max(1e-6, board.right - board.left);
+  // Round 23's min-size floor (inert since round 24, `minInkHeightCssPx` is 0), then the owner's
+  // relative multiplier on top of it — measured against the **worst frame of the entrance**, so a
+  // 1.4× plate can never poke out of the window or climb into the cat's eyelid
+  // (`plateScaleFit`). Both write into the mount's own objects.
+  const fitted = plateFitRect(base, mount.layout, keyboardWidthNdc, mount.viewport.height);
+  const fit = plateScaleFit(
+    fitted,
+    mount.layout,
+    board,
+    mount.viewport,
+    settings.scale,
+    timing,
+    ANGER_PLATE_POLICY,
+    mount.fit,
+  );
+  // The multiplier, then the (rare, small) nudge that keeps the peak frame inside the window.
+  const rect = plateShiftRect(
+    plateScaleRect(fitted, fit.scale, mount.scaledNdc),
+    fit.shiftX,
+    fit.shiftY,
+    mount.scaledNdc,
+  );
 
-  if (!mount.mesh || mount.text !== text || plateBakeStale(mount, base, keyboardWidthNdc)) {
+  if (!mount.mesh || mount.text !== text || plateBakeStale(mount, rect)) {
     if (mount.mesh) {
       scene.remove(mount.mesh);
       mount.mesh.geometry.dispose();
@@ -1938,10 +2529,10 @@ export function stepAngerPlate(
       mount.mesh = null;
       mount.texture = null;
     }
-    bakeMount(THREE_, scene, mount, text, base, keyboardWidthNdc);
+    bakeMount(THREE_, scene, mount, text, rect);
     if (!mount.mesh) return;
   }
 
   mount.lastStepMs = nowMs();
-  placeMount(camera, mount, advance.phase, base, keyboardWidthNdc);
+  placeMount(camera, mount, advance.phase, rect, keyboardWidthNdc, timing);
 }

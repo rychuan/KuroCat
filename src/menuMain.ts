@@ -1,5 +1,13 @@
 import './style.css';
-import { headphoneAutoLabel, orcaBridgeLabel } from './local';
+import {
+  angerPlateLabel,
+  ANGER_PLATE_SCALE_RANGE,
+  clampAngerPlateScale,
+  clampAngerPlateShake,
+  headphoneAutoLabel,
+  orcaBridgeLabel,
+  type AngerPlateLabelKey,
+} from './local';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -93,6 +101,10 @@ interface AppSettings {
   keyboardLayout: KeyboardLayoutId;
   trackpadEnabled?: boolean;
   whiteKeyboard?: boolean;
+  /** The anger plate's three settings (`LOCAL_FORK.md` #23); absent = on / 1.0× / 中. */
+  angerPlateEnabled?: boolean;
+  angerPlateScale?: number;
+  angerPlateShake?: number;
   keyboardOrientation: KeyboardOrientation;
   privacyPasswordGuard: boolean;
   tailKeyMode: TailKeyMode;
@@ -416,6 +428,9 @@ const btnCheckUpdateEl = document.getElementById('btn-check-update') as HTMLButt
 const btnUpdateChangelogEl = document.getElementById('btn-update-changelog') as HTMLButtonElement | null;
 const lockKbdEl = document.getElementById('lock-kbd') as HTMLElement | null;
 const emotionHotkeysKbdEl = document.getElementById('emotion-hotkeys-kbd') as HTMLElement | null;
+// The anger plate's controls (`menu.html`, the emotions card; LOCAL_FORK.md #23).
+const angerPlateScaleEl = document.getElementById('anger-plate-scale') as HTMLInputElement | null;
+const angerPlateScaleValueEl = document.getElementById('anger-plate-scale-value') as HTMLSpanElement | null;
 const btnPauseHotkeyEl = document.getElementById('btn-pause-hotkey') as HTMLButtonElement | null;
 const btnPauseHotkeyClearEl = document.getElementById('btn-pause-hotkey-clear') as HTMLButtonElement | null;
 const pauseHotkeyHintEl = document.getElementById('pause-hotkey-hint') as HTMLDivElement | null;
@@ -749,6 +764,45 @@ function updateScaleSliderVisual(scaleVal: number): void {
   if (scaleValueEl) {
     scaleValueEl.textContent = `${pctNum}%`;
   }
+}
+
+// The anger plate's three controls (LOCAL_FORK.md #23). The copy lives in `src/local/strings.ts`,
+// never in `locales/*.json`: `menu.html` ships `data-anger-plate-text="…"` placeholders and this
+// fills them, exactly like the 「Orca 桥」 hint span.
+function fillAngerPlateLabels(): void {
+  document.querySelectorAll<HTMLElement>('[data-anger-plate-text]').forEach((el) => {
+    const key = el.dataset.angerPlateText as AngerPlateLabelKey | undefined;
+    if (key) el.textContent = angerPlateLabel(key);
+  });
+  angerPlateScaleEl?.setAttribute('aria-label', angerPlateLabel('scale'));
+}
+
+/** `1.0×` / `0.85×` / `1.4×` — one decimal at least, two when the slider's 0.05 step needs it. */
+function angerPlateScaleText(value: number): string {
+  return `${value.toFixed(2).replace(/(\.\d)0$/, '$1')}×`;
+}
+
+function updateAngerPlateScaleVisual(value: number): void {
+  const { min, max } = ANGER_PLATE_SCALE_RANGE;
+  const fillPct = ((value - min) / (max - min)) * 100;
+  if (angerPlateScaleEl) angerPlateScaleEl.style.setProperty('--pct', `${fillPct.toFixed(1)}%`);
+  if (angerPlateScaleValueEl) angerPlateScaleValueEl.textContent = angerPlateScaleText(value);
+}
+
+/** Reads the three settings out of `settings` and draws them. Called from `syncUI`. */
+function syncAngerPlateControls(): void {
+  fillAngerPlateLabels();
+  setToggleSwitch('sw-anger-plate', settings.angerPlateEnabled !== false);
+  const scale = clampAngerPlateScale(settings.angerPlateScale ?? 1);
+  // Never fight the pointer: while the owner drags, the slider is the source of truth.
+  if (angerPlateScaleEl && document.activeElement !== angerPlateScaleEl) {
+    angerPlateScaleEl.value = String(scale);
+  }
+  updateAngerPlateScaleVisual(scale);
+  const shake = clampAngerPlateShake(settings.angerPlateShake ?? 1);
+  document.querySelectorAll<HTMLElement>('[data-angershake]').forEach((btn) => {
+    btn.classList.toggle('active', Number(btn.dataset.angershake) === shake);
+  });
 }
 
 function normalizeOpacity(opacityVal: number | undefined): number {
@@ -1763,9 +1817,12 @@ function syncUI(): void {
       : 'off';
   document.querySelectorAll<HTMLButtonElement>('[data-headphonemode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.headphonemode === headphoneMode);
-    // LOCAL-FORK: this fork's `auto` means music and video, not just games.
+    // LOCAL-FORK: this fork's `auto` means music and video, not just games — and the anger plate's
+    // three controls (`menu.html`'s emotions card) are read here too; their copy and their numbers
+    // live in `src/local/strings.ts` and `src/local/angerPlate.ts`.
     if (btn.dataset.headphonemode === 'auto') btn.textContent = headphoneAutoLabel();
   });
+  syncAngerPlateControls();
   const headphoneRowEl = document.getElementById('headphone-row');
   if (headphoneRowEl) {
     headphoneRowEl.classList.toggle('hidden', isNonCat);
@@ -2079,7 +2136,7 @@ async function bootstrap(): Promise<void> {
     }
 
     const target = (e.target as HTMLElement).closest<HTMLElement>(
-      '[data-action], [data-emotion], [data-treatflavor], [data-fishrule], [data-fishreel], [data-fishplay], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-hoverfade], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma]',
+      '[data-action], [data-emotion], [data-treatflavor], [data-fishrule], [data-fishreel], [data-fishplay], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-hoverfade], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma], [data-angershake]',
     );
     if (!target) return;
 
@@ -2142,6 +2199,13 @@ async function bootstrap(): Promise<void> {
       const headphoneAttr = target.dataset.headphonemode;
       if (headphoneAttr === 'auto' || headphoneAttr === 'on' || headphoneAttr === 'off') {
         void applySettingsPatch({ headphoneMode: headphoneAttr });
+        return;
+      }
+
+      // The anger plate's intensity tiers: 0 = 低, 1 = 中, 2 = 高 (LOCAL_FORK.md #23).
+      const angerShakeAttr = target.dataset.angershake;
+      if (angerShakeAttr === '0' || angerShakeAttr === '1' || angerShakeAttr === '2') {
+        void applySettingsPatch({ angerPlateShake: clampAngerPlateShake(Number(angerShakeAttr)) });
         return;
       }
 
@@ -2295,6 +2359,10 @@ async function bootstrap(): Promise<void> {
         }
         case 'toggle-expression-hotkeys':
           void applySettingsPatch({ expressionHotkeys: !(settings.expressionHotkeys !== false) });
+          break;
+        // The anger plate's switch (`LOCAL_FORK.md` #23): off means no mount and no bake at all.
+        case 'toggle-anger-plate':
+          void applySettingsPatch({ angerPlateEnabled: settings.angerPlateEnabled === false });
           break;
         case 'toggle-top':
           void applySettingsPatch({ alwaysOnTop: !settings.alwaysOnTop });
@@ -3253,6 +3321,19 @@ async function bootstrap(): Promise<void> {
   }
 
   if (!inTauri) return;
+
+  // The anger plate's size slider (`LOCAL_FORK.md` #23): the readout follows the thumb live, the
+  // setting is written on `change` — same split as the window-scale slider, so dragging writes once.
+  if (angerPlateScaleEl) {
+    const slider = angerPlateScaleEl;
+    slider.addEventListener('input', () => {
+      updateAngerPlateScaleVisual(clampAngerPlateScale(slider.value));
+    });
+    const commitPlateScale = () => {
+      void applySettingsPatch({ angerPlateScale: clampAngerPlateScale(slider.value) });
+    };
+    slider.addEventListener('change', commitPlateScale);
+  }
 
   await listen<AppSettings>('kuro-settings', (ev) => {
     const prevWinDisplayId = settings.windowsDisplayId ?? null;

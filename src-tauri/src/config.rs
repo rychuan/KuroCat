@@ -24,6 +24,31 @@ fn default_expression_hotkeys() -> bool {
     true
 }
 
+// --- The anger plate's three settings (`LOCAL_FORK.md` #23) -------------------------------------
+//
+// They are plain `AppSettings` fields on purpose: the pet window, the OBS overlay and the menu all
+// already read `kuro-settings`, so the plate needs no new command, no new event and no new file
+// format. `serde(default = "…")` on each one is what lets a `settings.json` written by an older
+// build (which has no `angerPlate*` keys at all) load without touching it.
+
+/// The plate is on out of the box — it is a feature the owner chose, not an experiment.
+fn default_anger_plate_enabled() -> bool {
+    true
+}
+
+/// **Relative** multiplier on the plate's final size, 1.0 = follow the pet's own scaling.
+/// Clamped to 0.8…1.4 by the frontend whenever it is read (`normalizeAngerPlateSettings`), because
+/// a hand-edited `settings.json` is the only way a value outside the slider's range can get here.
+fn default_anger_plate_scale() -> f32 {
+    1.0
+}
+
+/// Shake tier: 0 = low, 1 = medium (the shipped look), 2 = high. It only moves the entrance's
+/// jitter/overshoot amplitudes; the glyphs and the lifetime are the same at all three.
+fn default_anger_plate_shake() -> u8 {
+    1
+}
+
 pub fn default_pause_hotkey() -> String {
     "Alt+Shift+P".to_string()
 }
@@ -663,6 +688,12 @@ pub struct AppSettings {
     pub trackpad_enabled: bool,
     #[serde(default)]
     pub white_keyboard: bool,
+    #[serde(default = "default_anger_plate_enabled")]
+    pub anger_plate_enabled: bool,
+    #[serde(default = "default_anger_plate_scale")]
+    pub anger_plate_scale: f32,
+    #[serde(default = "default_anger_plate_shake")]
+    pub anger_plate_shake: u8,
     #[serde(default = "default_keyboard_orientation")]
     pub keyboard_orientation: String,
     #[serde(default = "default_privacy_password_guard")]
@@ -746,6 +777,9 @@ impl Default for AppSettings {
             keyboard_layout: default_keyboard_layout(),
             trackpad_enabled: false,
             white_keyboard: false,
+            anger_plate_enabled: default_anger_plate_enabled(),
+            anger_plate_scale: default_anger_plate_scale(),
+            anger_plate_shake: default_anger_plate_shake(),
             keyboard_orientation: default_keyboard_orientation(),
             privacy_password_guard: default_privacy_password_guard(),
             tail_key_mode: default_tail_key_mode(),
@@ -1130,6 +1164,61 @@ mod tests {
 
         let round_tripped: AppSettings = serde_json::from_value(serialized).expect("round-trip should parse");
         assert!(round_tripped.typing_sound_enabled);
+    }
+
+    /// `LOCAL_FORK.md` #23: the anger plate's three settings have to survive both directions — an
+    /// old `settings.json` without them (defaults), and a round trip through the camelCase wire
+    /// format the frontend actually reads (`angerPlateEnabled` / `angerPlateScale` /
+    /// `angerPlateShake`).
+    #[test]
+    fn anger_plate_defaults_load_from_legacy_settings_and_round_trip() {
+        // A settings.json written before this feature existed: no angerPlate* keys at all.
+        let legacy = r#"{
+            "x": null,
+            "y": null,
+            "scale": 0.47,
+            "alwaysOnTop": true,
+            "clickThroughLocked": false,
+            "showKeyBubbles": true,
+            "soundEnabled": true,
+            "whiteKeyboard": true,
+            "autostart": false
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).expect("legacy json should parse");
+        assert!(parsed.anger_plate_enabled, "字牌默认必须是开着的");
+        assert_eq!(parsed.anger_plate_scale, 1.0, "尺寸默认必须是 1.0（跟随宠物缩放）");
+        assert_eq!(parsed.anger_plate_shake, 1, "强度默认必须是中档");
+
+        // Default (a fresh install) agrees with the legacy-load answer.
+        let fresh = AppSettings::default();
+        assert!(fresh.anger_plate_enabled);
+        assert_eq!(fresh.anger_plate_scale, 1.0);
+        assert_eq!(fresh.anger_plate_shake, 1);
+
+        // CamelCase round-trip: what `update_settings` stores and what `kuro-settings` carries.
+        let mut s = AppSettings::default();
+        s.anger_plate_enabled = false;
+        s.anger_plate_scale = 1.35;
+        s.anger_plate_shake = 2;
+        let serialized = serde_json::to_value(&s).expect("settings should serialize");
+        assert_eq!(
+            serialized.get("angerPlateEnabled").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert_eq!(
+            serialized.get("angerPlateScale").and_then(|v| v.as_f64()),
+            Some(1.35f32 as f64)
+        );
+        assert_eq!(
+            serialized.get("angerPlateShake").and_then(|v| v.as_u64()),
+            Some(2)
+        );
+
+        let round_tripped: AppSettings =
+            serde_json::from_value(serialized).expect("round-trip should parse");
+        assert!(!round_tripped.anger_plate_enabled);
+        assert_eq!(round_tripped.anger_plate_scale, 1.35);
+        assert_eq!(round_tripped.anger_plate_shake, 2);
     }
 
     #[test]
