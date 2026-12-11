@@ -821,6 +821,7 @@ export class KeyboardAndMouse3D {
   private boardH = 0.115;
   private capH = 0.056;
   private boardWidth = 2.4;
+  private boardDepth = 0.9;
   private boardMaxPawZ = -0.1425;
 
   // Scratch objects (zero per-frame GC allocations)
@@ -2292,6 +2293,7 @@ export class KeyboardAndMouse3D {
     const W = layout.totalUnits * U + 0.14;
     const D = layout.totalRows * U + 0.14;
     this.boardWidth = W;
+    this.boardDepth = D;
     this.boardMaxPawZ = (1.55 - layout.totalRows * 0.5) * U;
     this.boardH = mac ? 0.042 : 0.112;
     this.capH = mac ? 0.016 : layoutId === '108' ? 0.048 : layoutId === '98' ? 0.052 : 0.056;
@@ -2478,6 +2480,14 @@ export class KeyboardAndMouse3D {
 
   public getBoardWidth(): number {
     return this.boardWidth;
+  }
+
+  /**
+   * Depth (front to back) of the board in this group's own space — the flame aura wrapping the
+   * keyboard (`src/local/keyboardGlow.ts`) needs both edges: `±getBoardDepth() / 2` on z.
+   */
+  public getBoardDepth(): number {
+    return this.boardDepth;
   }
 
   /** Y of the keycap tops in this group's own space — used to lay the MAX glow wash over the board. */

@@ -5,6 +5,16 @@ import path from 'node:path';
 import {
   KEYBOARD_GLOW,
   burstNow,
+  flameBreath,
+  flameCoverage,
+  flameFrameIndex,
+  flameHeightFor,
+  flameJitter,
+  flameOpacityFor,
+  flameTailFor,
+  flameTonguePlan,
+  flameTonguePolygon,
+  flameWidthFor,
   createGlowState,
   energyStep,
   glowColor,
@@ -227,6 +237,77 @@ test('privacy mode kills the glow in the same frame, with no fade', () => {
   assert.equal(state.energy, 0);
 });
 
+test('the flame aura keeps every tunable in the one table, inside the brief', () => {
+  const f = KEYBOARD_GLOW.flame;
+  assert.ok(f.widthRatio >= 1.15, 'the plane is at least 1.15 boards wide');
+  assert.deepEqual([...f.heightRatio], [0.1, 0.16, 0.22], 'L1 ~0.10, L2 ~0.16, L3 ~0.22 of the board');
+  assert.deepEqual([...f.opacity], [0.35, 0.55, 0.75], 'the level ladder the brief asked for');
+  assert.ok(f.tongues >= 6 && f.tongues <= 10, `${f.tongues} tongues, the brief asks for 6-10`);
+  assert.ok(f.tongueJitter > 0.2, 'the tips are uneven, not a sawtooth');
+  assert.equal(f.colors.outer, 0x4c1d95, 'outermost is deep violet');
+  assert.deepEqual([...f.colors.red], [0xe11d48, 0xf43f5e], 'the middle layer is red');
+  assert.equal(f.colors.purple, 0xa855f7);
+  assert.equal(f.colors.core, 0xfde68a);
+  assert.equal(f.colors.coreHot, 0xfff7ed);
+  // One baked frame per texture, two textures, and the flicker is only a swap of them.
+  assert.equal(flameFrameIndex(0), 0);
+  assert.equal(flameFrameIndex(f.frameFlipSec * 1.5), 1);
+});
+
+test('flame geometry scales with the board, and the opacity ladder is the level ladder', () => {
+  assert.equal(flameWidthFor(2), 2 * KEYBOARD_GLOW.flame.widthRatio);
+  assert.equal(flameHeightFor(3, 2), 2 * 0.22);
+  assert.equal(flameTailFor(1, 2), 2 * KEYBOARD_GLOW.flame.tailRatio[0]);
+  assert.ok(flameHeightFor(1, 2) < flameHeightFor(2, 2) && flameHeightFor(2, 2) < flameHeightFor(3, 2));
+  assert.equal(flameOpacityFor(0), 0);
+  assert.deepEqual([1, 2, 3].map(flameOpacityFor), [...KEYBOARD_GLOW.flame.opacity]);
+  // Breathing is ±3 % and the jitter never passes 1.5 px worth of world units.
+  for (let t = 0; t < 20; t += 0.137) {
+    assert.ok(Math.abs(flameBreath(t) - 1) <= KEYBOARD_GLOW.flame.breathAmp + 1e-12);
+    for (const axis of [0, 1]) {
+      assert.ok(Math.abs(flameJitter(t, axis)) <= KEYBOARD_GLOW.flame.jitterWorld + 1e-12);
+    }
+  }
+  assert.ok(KEYBOARD_GLOW.flame.breathAmp <= 0.03);
+});
+
+test('the red middle layer owns at least a fifth of the flame, and the ends fade to nothing', () => {
+  for (const frame of [0, 1]) {
+    const plan = flameTonguePlan(frame);
+    assert.equal(plan.length, KEYBOARD_GLOW.flame.tongues);
+    // No two violet tongues touch: the red alternates through the middle layer.
+    const kinds = plan.map((t) => t.kind);
+    for (let i = 1; i < kinds.length; i += 1) {
+      assert.ok(!(kinds[i] === 'purple' && kinds[i - 1] === 'purple'), 'two violets side by side');
+    }
+    const cov = flameCoverage(plan);
+    assert.ok(cov.red >= 0.2, `frame ${frame}: red covers ${(cov.red * 100).toFixed(1)} % of the plane`);
+    assert.ok(cov.red > cov.purple, 'red is the wider of the two mid-layer colours');
+    for (const t of plan) {
+      assert.ok(t.tip > 0.4 && t.tip <= 1, 'a tongue reaches between 40 % and the top edge');
+      // The silhouette really is a tongue: narrow at the base, taller than it is wide.
+      const pts = flameTonguePolygon(t);
+      const xs = pts.map((p) => p[0]);
+      const width = Math.max(...xs) - Math.min(...xs);
+      assert.ok(t.tip > width * 1.4, 'taller than wide');
+    }
+  }
+  // The horizontal fade the window cut relies on: the outer 8 % of the texture stays at or below
+  // alpha 0.05, so the plane can run past the frame without a visible straight edge.
+  const mask = KEYBOARD_GLOW.flame.edgeMask;
+  assert.equal(mask[0][0], 0);
+  assert.equal(mask[0][1], 0, 'the texture ends at alpha 0');
+  const atEight = mask.find(([x]) => Math.abs(x - 0.08) < 1e-9);
+  assert.ok(atEight && atEight[1] <= 0.05, 'the outer 8 % stays under alpha 0.05');
+  assert.ok(mask[mask.length - 1][1] === 1, 'the middle of the texture is untouched');
+});
+
+test('the pressed-key ring grew the way the owner asked', () => {
+  assert.equal(KEYBOARD_GLOW.keyLightBase, 0.1, '0.08 -> 0.10');
+  assert.equal(KEYBOARD_GLOW.keyLightSec, 0.4, '0.34 s -> 0.40 s');
+  assert.equal(KEYBOARD_GLOW.maxKeyLights, 3, 'the same-screen cap is untouched');
+});
+
 test('the colours run cyan -> violet -> near-white', () => {
   assert.equal(glowColor(0), 0, 'no tint at rest');
   const [c0, c1, c2, c3] = [0, 1, 2, 3].map((l) => glowColor(l));
@@ -378,11 +459,22 @@ class FakeObject3D {
     this.position = new FakeVector3();
     this.scale = new FakeVector3(1, 1, 1);
     this.quaternion = { x: 0, y: 0, z: 0, w: 1 };
-    this.rotation = { x: 0, y: 0, z: 0 };
+    this.rotation = {
+      x: 0,
+      y: 0,
+      z: 0,
+      set(x, y, z) {
+        this.x = x;
+        this.y = y;
+        this.z = z;
+        return this;
+      },
+    };
     this.children = [];
     this.parent = null;
     this.visible = true;
     this.renderOrder = 0;
+    this.userData = {};
   }
   add(child) {
     if (child.parent && child.parent !== this) child.removeFromParent();
@@ -464,6 +556,8 @@ function makeFakeThree() {
       strokeText: noop,
       fillText: noop,
       createRadialGradient: () => ({ addColorStop: noop }),
+      createLinearGradient: () => ({ addColorStop: noop }),
+      globalCompositeOperation: 'source-over',
       measureText: (text) => ({ width: text.length * 40 }),
     };
   };
@@ -514,6 +608,7 @@ function makeFakeDesk() {
       return out.set((i % 5) * 0.1, 0.17, 0.02);
     },
     getBoardWidth: () => 2.4,
+    getBoardDepth: () => 0.9,
     keyCapTopY: () => 0.168,
     setGlowTint(hex, mix) {
       tints.push([hex, Number(mix.toFixed(4))]);
@@ -574,18 +669,20 @@ test('the mount caps its pools and bakes each texture exactly once', async () =>
   }
 
   assert.equal(level, 3, 'three seconds of fast typing reaches MAX');
-  // Textures: three arc variants + ring + wash + four plates = 9, baked once.
-  assert.equal(stats.textures, 9, `baked ${stats.textures} textures, expected exactly 9`);
+  // Textures: three arc variants + ring + wash + four plates + the flame's two frames = 11,
+  // baked once and never again (the flame alternates between its two, it does not re-bake).
+  assert.equal(stats.textures, 11, `baked ${stats.textures} textures, expected exactly 11`);
 
-  // 3 key lights + up to 8 arc slots (3 normal + the burst fan) + 4 plates + 1 wash = 16 at most.
+  // 3 key lights + up to 8 arc slots (3 normal + the burst fan) + 4 plates + 1 wash
+  // + 3 flame planes (back, front, MAX halo) = 19 at most.
   const arcSprites = desk.boardGroup.children.filter((c) => c.isSprite && arcMaps.has(c.material.map));
   assert.ok(
     arcSprites.length <= KEYBOARD_GLOW.burstArcs,
     `${arcSprites.length} arc sprites exist; the burst ceiling is ${KEYBOARD_GLOW.burstArcs}`,
   );
   assert.ok(
-    desk.boardGroup.children.length <= 16,
-    `boardGroup holds ${desk.boardGroup.children.length} objects, expected at most 16`,
+    desk.boardGroup.children.length <= 19,
+    `boardGroup holds ${desk.boardGroup.children.length} objects, expected at most 19`,
   );
   // Typing alone never passes the normal cap; 極限突破 throws its fan past it, up to burstArcs.
   assert.ok(arcsBeforeBurst <= KEYBOARD_GLOW.maxArcs, `${arcsBeforeBurst} arcs on screen while merely typing`);
@@ -597,10 +694,34 @@ test('the mount caps its pools and bakes each texture exactly once', async () =>
   assert.ok(arcsEver <= KEYBOARD_GLOW.burstArcs, `${arcsEver} arcs at once, over the burst ceiling`);
   // 極限突破 really drew: both slam plates exist and several things were on screen at once.
   assert.ok(maxVisible >= 5, `at most ${maxVisible} panels were visible at once`);
-  // The wash mesh is a child of the board, and only one of them exists.
-  const washes = desk.boardGroup.children.filter((c) => c instanceof FakeMesh);
+  // The wash mesh is a child of the board, and only one of them exists (the flame planes are
+  // meshes too, so they are told apart by their own marker).
+  const meshes = desk.boardGroup.children.filter((c) => c instanceof FakeMesh);
+  const washes = meshes.filter((c) => !c.userData.flameLayer);
   assert.equal(washes.length, 1, 'exactly one board wash');
   assert.ok(washes[0].visible && washes[0].material.opacity > 0.5, 'MAX lights the whole board');
+
+  // The flame aura: two planes while typing, a third (the MAX halo) only at L3, all three on the
+  // board and all three additive with a baked flame map.
+  // Bake order in `ensureTextures`: arc0..2, ring, wash, flame0, flame1, then the four plates.
+  const flameMaps = new Set(stats.made.slice(5, 7));
+  const flameMeshes = meshes.filter((c) => c.userData.flameLayer);
+  assert.deepEqual(
+    flameMeshes.map((m) => m.userData.flameLayer).sort(),
+    ['back', 'front', 'halo'],
+    'the aura is the standing plane, the front strip and the MAX halo',
+  );
+  for (const mesh of flameMeshes) {
+    assert.ok(mesh.visible, `${mesh.userData.flameLayer} is drawn at MAX`);
+    assert.equal(mesh.material.blending, Three.AdditiveBlending, 'additive, never an opaque quad');
+    assert.ok(flameMaps.has(mesh.material.map), 'every flame mesh uses one of the two baked frames');
+  }
+  assert.equal(flameMaps.size, 2, 'exactly two flame textures exist (one baked frame each)');
+  // Scale breathing stays inside ±3 %, and the aura is wider than the keyboard.
+  const back = flameMeshes.find((m) => m.userData.flameLayer === 'back');
+  const worldW = desk.getBoardWidth() * KEYBOARD_GLOW.flame.widthRatio;
+  assert.ok(back.scale.x >= worldW * 0.97 && back.scale.x <= worldW * 1.03, 'breathing is ±3 %');
+  assert.ok(KEYBOARD_GLOW.flame.widthRatio >= 1.15, 'wider than the keyboard, per the brief');
 
   // The key tint follows the level ladder and never crosses into `hitColor`.
   assert.equal(tintByLevel.get(1)[0], glowColor(1));

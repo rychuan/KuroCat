@@ -62,7 +62,7 @@ export const KEYBOARD_GLOW = {
   burstArcMax: 7,
   arcVariants: 3,
   /** Lifetimes in seconds. */
-  keyLightSec: 0.34,
+  keyLightSec: 0.4,
   arcLifeMinSec: 0.12,
   arcLifeMaxSec: 0.2,
   plateFadeSec: 0.22,
@@ -73,6 +73,85 @@ export const KEYBOARD_GLOW = {
   shakeAmp: 0.018,
   /** Key tint per level: none, cyan, violet, near-white. */
   colors: [0x000000, 0x63e6ff, 0x9d6bff, 0xf2e9ff],
+  /**
+   * The pressed-key ring. `keyLightBase` is its nominal diameter in board-local world units — it was
+   * 0.08 and the owner asked for a slightly wider, brighter spill, so the mount widens the existing
+   * ring formula by `keyLightBase / 0.08` (= 1.25) instead of hard-coding a second number.
+   */
+  keyLightBase: 0.1,
+  keyLightOpacity: 1,
+
+  /**
+   * The flame aura that wraps the whole keyboard (`ensureFlame` below). Everything here is in
+   * board-local world units unless the comment says otherwise, and every ratio is multiplied by the
+   * board's own width/depth, so it follows 65 %, 98 % and 108 % layouts without a second table.
+   */
+  flame: {
+    /** Plane width = board width × this. The brief's floor is 1.15; the 420×440 frame caps it. */
+    widthRatio: 1.18,
+    /** Height above the board's far edge, per level, × board width: L1 ~0.10, L2 ~0.16, L3 ~0.22. */
+    heightRatio: [0.1, 0.16, 0.22],
+    /** The front strip's depth (the "收边" below the board's near edge), per level, × board width. */
+    tailRatio: [0.035, 0.05, 0.062],
+    /** Whole-layer opacity per level: a thin wash at L1, unmistakable at MAX. */
+    opacity: [0.35, 0.55, 0.75],
+    /**
+     * L3 stacks one more, fainter copy of the same plane (same baked texture, never a new one). It
+     * is stretched in Y only: at 108 % the 420×440 frame has no horizontal room left, and the width
+     * test in `scripts/verify-glow-flame.mjs` is the one that keeps it inside |ndc.x| <= 0.98.
+     */
+    haloScaleY: 1.16,
+    haloOpacity: 0.22,
+    /**
+     * Distance between the keycap tops and the flame's bottom edge, in world units (~4 px at the
+     * default framing). It keeps the bright core line off the key faces.
+     */
+    gap: 0.028,
+    /** 6–10 upward tongues, tips deliberately uneven (`tongueJitter` = spread of the tip heights). */
+    tongues: 8,
+    tongueJitter: 0.42,
+    /** How much of the plane's height the near-white inner core line takes, 0..1. */
+    coreRatio: 0.18,
+    /** Whole-layer breathing: ±`breathAmp` of the scale, `breathRate` rad/s. */
+    breathAmp: 0.03,
+    breathRate: 2.6,
+    /** Position jitter, world units: 0.010 ≈ 1.5 px at the 420×440 default framing. */
+    jitterWorld: 0.01,
+    /** Two baked frames, swapped this often (seconds) for a flicker; nothing is ever re-baked. */
+    frameFlipSec: 0.14,
+    /** Layer colours, outermost first: deep purple, then red/purple tongues, then the near-white core. */
+    colors: {
+      outer: 0x4c1d95,
+      red: [0xe11d48, 0xf43f5e],
+      purple: 0xa855f7,
+      core: 0xfde68a,
+      coreHot: 0xfff7ed,
+    },
+    /** Baked texture size in pixels; the aspect is the L3 plane's (1.26 × 0.22). */
+    texWidth: 640,
+    texHeight: 112,
+    /** Tongue geometry as fractions of the texture, so the red/purple split is measurable. */
+    redHalfWidth: [0.046, 0.058],
+    redTip: [0.68, 0.97],
+    purpleHalfWidth: [0.032, 0.042],
+    purpleTip: [0.5, 0.78],
+    /** Soft second copy of each tongue, `this × base` wide, at `alpha` — the flame's soft edge. */
+    softGrow: 1.42,
+    softAlpha: 0.34,
+    /**
+     * The aura's centre sits this far left of the board's, as a fraction of the board width
+     * (0.05 × board ≈ 17 px at 65 %, ≈ 16 px at 108 %). The keyboard is drawn right of the frame
+     * centre (boardGroup.x 0.24 vs the camera anchor 0.06), so a left bias lets the left side of the
+     * aura show while its right end still runs into the window edge.
+     */
+    centreShift: 0.05,
+    /**
+     * Horizontal fade at the baked texture's left and right ends, as `[x, alpha]` stops of a
+     * destination-in mask. The plane is wider than the window (see `widthRatio`): this is what
+     * keeps the cut at the window border invisible instead of a hard straight edge.
+     */
+    edgeMask: [[0.0, 0.0], [0.08, 0.05], [0.13, 0.5], [0.19, 0.9], [0.25, 1.0]],
+  },
 } as const;
 
 const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -215,6 +294,151 @@ export function burstNow(state: GlowState, nowSec: number, dt: number): boolean 
   return true;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Flame aura — geometry and colour plan, still pure. The baker and the mount below only draw what
+// these functions say, which is what makes the red-area share a measured number and not a claim.
+// ---------------------------------------------------------------------------------------------
+
+/** One upward tongue of the mid layer, in fractions of the baked texture. */
+export interface FlameTongue {
+  /** Centre of the base, 0..1 of the texture width. */
+  cx: number;
+  /** Half the base width, 0..1 of the texture width. */
+  half: number;
+  /** Tip height, 0..1 of the texture height (1 = reaches the top edge). */
+  tip: number;
+  /** How far the tip drifts sideways, 0..1 of the texture width (signed). */
+  lean: number;
+  /** Which mid-layer colour: the red bands or the violet ones between them. */
+  kind: 'red' | 'purple';
+}
+
+/**
+ * 6–10 tongues, red- and violet-bodied, alternating so no two violets touch. Index order is the
+ * order they are drawn, and two frames get different tips, which is the whole of the "flicker".
+ */
+export function flameTonguePlan(frame: number): FlameTongue[] {
+  const f = KEYBOARD_GLOW.flame;
+  const rng = makeRng(frame * 131 + 7);
+  // Red where the pattern says red; the violet tongues are the gaps between the red ones.
+  const kinds: Array<'red' | 'purple'> = ['red', 'purple', 'red', 'purple', 'red', 'purple', 'red', 'red'];
+  const n = f.tongues;
+  const slot = 1 / n;
+  const plan: FlameTongue[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const kind = kinds[i % kinds.length];
+    const red = kind === 'red';
+    const halfLo = red ? f.redHalfWidth[0] : f.purpleHalfWidth[0];
+    const halfHi = red ? f.redHalfWidth[1] : f.purpleHalfWidth[1];
+    const tipLo = red ? f.redTip[0] : f.purpleTip[0];
+    const tipHi = red ? f.redTip[1] : f.purpleTip[1];
+    // Tips are uneven on purpose: a regular sawtooth reads as a graphic, not as fire.
+    const jitterTip = (rng() - 0.5) * f.tongueJitter;
+    plan.push({
+      cx: slot * (i + 0.5) + (rng() - 0.5) * slot * 0.34,
+      half: halfLo + rng() * (halfHi - halfLo),
+      tip: clamp01(tipLo + rng() * (tipHi - tipLo) + jitterTip),
+      lean: (rng() - 0.5) * slot * 0.5,
+      kind,
+    });
+  }
+  return plan;
+}
+
+/**
+ * A tongue's silhouette as a closed polygon in 0..1 texture coordinates (y = 0 at the top edge, 1 at
+ * the keyboard edge). `grow` widens it for the soft copy drawn behind the sharp one.
+ */
+export function flameTonguePolygon(t: FlameTongue, grow = 1): Array<[number, number]> {
+  const half = t.half * grow;
+  const tipY = 1 - t.tip;
+  const steps = 6;
+  const side = (sign: number): Array<[number, number]> => {
+    const pts: Array<[number, number]> = [];
+    for (let i = 1; i <= steps; i += 1) {
+      const u = i / steps;
+      const taper = Math.pow(1 - u, 0.72);
+      const wobble = Math.sin(u * Math.PI * 1.7 + t.cx * 9 + (sign > 0 ? 1.1 : 0)) * half * 0.14 * (1 - u);
+      pts.push([t.cx + sign * half * taper + t.lean * u * u + wobble, 1 - (1 - tipY) * u]);
+    }
+    return pts;
+  };
+  const left = side(-1);
+  const right = side(1).reverse();
+  return [[t.cx - half, 1], ...left, ...right, [t.cx + half, 1]];
+}
+
+/** Shoelace area of a closed polygon, in 0..1 × 0..1 texture units. */
+function polygonArea(pts: Array<[number, number]>): number {
+  let sum = 0;
+  for (let i = 0; i < pts.length; i += 1) {
+    const [x0, y0] = pts[i];
+    const [x1, y1] = pts[(i + 1) % pts.length];
+    sum += x0 * y1 - x1 * y0;
+  }
+  return Math.abs(sum) / 2;
+}
+
+/**
+ * How much of the flame plane each colour actually covers, as a fraction of the whole plane (0..1).
+ * Counts the soft copy of every tongue, because that is what the baker paints; `plane` is 1 by
+ * definition (the outer violet layer fills it). The brief asks for `red` ≥ 0.20.
+ */
+export function flameCoverage(plan: FlameTongue[]): { red: number; purple: number; plane: number } {
+  const grow = KEYBOARD_GLOW.flame.softGrow;
+  let red = 0;
+  let purple = 0;
+  for (const t of plan) {
+    // The sharp polygon plus the soft one behind it. The soft copy is the same colour and only wider
+    // in x, so its area is exactly `softGrow` × the sharp one's.
+    const area = polygonArea(flameTonguePolygon(t)) * (1 + grow);
+    if (t.kind === 'red') red += area;
+    else purple += area;
+  }
+  return { red, purple, plane: 1 };
+}
+
+/** Whole-layer opacity for a level (L1..L3). */
+export function flameOpacityFor(level: number): number {
+  const idx = Math.max(0, Math.min(2, Math.floor(level) - 1));
+  return level <= 0 ? 0 : KEYBOARD_GLOW.flame.opacity[idx];
+}
+
+/** Plane width in board-local world units. */
+export function flameWidthFor(boardW: number): number {
+  return boardW * KEYBOARD_GLOW.flame.widthRatio;
+}
+
+/** Height above the board's far edge, in board-local world units. */
+export function flameHeightFor(level: number, boardW: number): number {
+  const idx = Math.max(0, Math.min(2, Math.floor(level) - 1));
+  return boardW * KEYBOARD_GLOW.flame.heightRatio[idx];
+}
+
+/** Depth of the front 收边 strip, in board-local world units. */
+export function flameTailFor(level: number, boardW: number): number {
+  const idx = Math.max(0, Math.min(2, Math.floor(level) - 1));
+  return boardW * KEYBOARD_GLOW.flame.tailRatio[idx];
+}
+
+/** Which of the two baked frames a plane shows right now. `plane` staggers them by half a flip. */
+export function flameFrameIndex(nowSec: number, plane = 0): number {
+  const t = nowSec + plane * (KEYBOARD_GLOW.flame.frameFlipSec * 0.5);
+  return Math.floor(t / KEYBOARD_GLOW.flame.frameFlipSec) % 2;
+}
+
+/** Whole-layer breathing: 1 ± breathAmp, nothing more. */
+export function flameBreath(nowSec: number): number {
+  return 1 + KEYBOARD_GLOW.flame.breathAmp * Math.sin(nowSec * KEYBOARD_GLOW.flame.breathRate);
+}
+
+/** Position jitter for `axis` 0 = x, 1 = y; |result| ≤ jitterWorld (≈ 1.5 px). */
+export function flameJitter(nowSec: number, axis: number): number {
+  const a =
+    Math.sin(nowSec * 11.3 + axis * 2.1) * 0.6 + Math.sin(nowSec * 17.7 + axis * 4.7 + 1.3) * 0.4;
+  return a * KEYBOARD_GLOW.flame.jitterWorld;
+}
+
 export interface GlowFrame {
   level: number;
   burst: boolean;
@@ -297,6 +521,8 @@ export interface KeyboardGlowDesk {
   readonly boardGroup: THREE.Object3D;
   keyTopWorld(id: string, out?: THREE.Vector3): THREE.Vector3;
   getBoardWidth(): number;
+  /** Depth of the board (front to back): the flame aura stands on its far edge and ends on its near one. */
+  getBoardDepth(): number;
   /** Y of the keycap tops in board-local space — where the MAX wash lies. */
   keyCapTopY(): number;
   /** Level-driven keycap tint, deliberately separate from the shared `hitColor` accent. */
@@ -355,8 +581,8 @@ function makeKeyLightSlot(sprite: THREE.Sprite): PooledSprite {
     sprite,
     life: 0,
     max: KEYBOARD_GLOW.keyLightSec,
-    baseW: 0.08,
-    baseH: 0.08,
+    baseW: KEYBOARD_GLOW.keyLightBase,
+    baseH: KEYBOARD_GLOW.keyLightBase,
     baseY: 0,
   };
 }
@@ -377,6 +603,16 @@ interface LabelSlot {
   baseW: number;
   baseH: number;
   baseY: number;
+}
+
+/** The flame aura: one standing plane on the board's far edge, one strip on its near edge. */
+type FlameMesh = THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+
+interface FlameLayer {
+  back: FlameMesh;
+  front: FlameMesh;
+  /** L3's extra, fainter copy of `back`; created the first time MAX is reached, never before. */
+  halo: FlameMesh | null;
 }
 
 const PENDING_SLOTS = 3;
@@ -400,6 +636,12 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
   let cryPlate: LabelSlot | null = null;
   let burstPlate: LabelSlot | null = null;
   let boardWash: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null = null;
+  let flame: FlameLayer | null = null;
+  /** Current whole-layer opacity; it follows the level's target so a level change is a fade. */
+  let flameOpacity = 0;
+  /** Which baked frame each plane showed last, so `material.map` is only written on a flip. */
+  let flameFrame0 = -1;
+  let flameFrame1 = -1;
 
   let visible = false;
   let broken = false;
@@ -437,6 +679,9 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     for (let v = 0; v < KEYBOARD_GLOW.arcVariants; v += 1) made.set(`arc${v}`, bakeArcTexture(T, v));
     made.set('ring', bakeRingTexture(T));
     made.set('wash', bakeWashTexture(T));
+    // The flame aura's two frames: baked once, then swapped. Never re-baked, never a third.
+    made.set('flame0', bakeFlameTexture(T, 0));
+    made.set('flame1', bakeFlameTexture(T, 1));
     made.set('max', bakeLabelTexture(T, ctx.labels.max, 'max'));
     made.set('cry', bakeLabelTexture(T, ctx.labels.cry, 'cry'));
     made.set('burst', bakeLabelTexture(T, ctx.labels.burst, 'burst'));
@@ -520,13 +765,15 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     const slot = recycle(keyLights, KEYBOARD_GLOW.maxKeyLights, ring, makeKeyLightSlot);
     // ~2.3 keycap widths across, so the ring spills past the cap instead of hiding under it.
     const keyW = Math.max(0.16, desk.getBoardWidth() * 0.10);
-    slot.baseW = keyW * (1.35 + 0.25 * Math.min(2, Math.max(0, level - 1)));
+    // The pressed-key ring: the owner's "适度放大变亮" — the old 0.08 base widened to `keyLightBase`.
+    const widen = KEYBOARD_GLOW.keyLightBase / 0.08;
+    slot.baseW = keyW * widen * (1.35 + 0.25 * Math.min(2, Math.max(0, level - 1)));
     slot.baseH = slot.baseW;
     keyTopLocal(keyId, tmpLocal);
     slot.baseY = tmpLocal.y;
     slot.sprite.position.set(tmpLocal.x, tmpLocal.y, tmpLocal.z);
     slot.sprite.scale.set(slot.baseW, slot.baseH, 1);
-    slot.sprite.material.opacity = 0.9;
+    slot.sprite.material.opacity = KEYBOARD_GLOW.keyLightOpacity;
     slot.sprite.visible = true;
     slot.max = KEYBOARD_GLOW.keyLightSec;
     slot.life = slot.max;
@@ -627,6 +874,126 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
     return mesh;
   };
 
+  // ---- the flame aura: two additive planes that wrap the board's rim ---------------------------
+  const makeFlameMesh = (layer: 'back' | 'front' | 'halo', order: number): FlameMesh => {
+    const geo = new T.PlaneGeometry(1, 1);
+    const mat = new T.MeshBasicMaterial({
+      map: ensureTextures().get('flame0')!,
+      transparent: true,
+      depthWrite: false,
+      blending: T.AdditiveBlending,
+      opacity: 0,
+      side: T.DoubleSide,
+    });
+    const mesh = new T.Mesh(geo, mat);
+    // `userData` is how `scripts/verify-glow-flame.mjs` finds these three and only these three.
+    mesh.userData.flameLayer = layer;
+    mesh.visible = false;
+    mesh.renderOrder = order;
+    anchorToBoard(mesh);
+    return mesh;
+  };
+
+  const ensureFlame = (): FlameLayer => {
+    if (flame) return flame;
+    // A standing plane on the board's far edge, facing the camera: the tongues rise above it.
+    const back = makeFlameMesh('back', 10);
+    const front = makeFlameMesh('front', 10);
+    // Laid flat on the desk in front of the board. `rotation.z = PI` is what turns the baked tips
+    // outward (toward the viewer, i.e. downward on screen) while the plane still faces up.
+    front.rotation.set(-Math.PI / 2, 0, Math.PI);
+    flame = { back, front, halo: null };
+    return flame;
+  };
+
+  /** L3's wider, fainter copy — the same baked texture, one more mesh, created on first MAX. */
+  const ensureFlameHalo = (): FlameMesh => {
+    const layer = ensureFlame();
+    if (layer.halo) return layer.halo;
+    const halo = makeFlameMesh('halo', 8);
+    layer.halo = halo;
+    return halo;
+  };
+
+  /** Level 0 while something else (a dying key light) still keeps the frame alive: cut the aura. */
+  const hideFlame = (): void => {
+    if (!flame) return;
+    for (const mesh of [flame.back, flame.front, flame.halo]) {
+      if (!mesh) continue;
+      mesh.visible = false;
+      mesh.material.opacity = 0;
+    }
+    flameOpacity = 0;
+  };
+
+  /**
+   * Lay the flame out for this level. Everything that changes per frame is a `scale`/`position`/
+   * `opacity` write on an existing mesh: the textures were baked once, and `material.map` only moves
+   * when the two-frame flicker flips.
+   */
+  const updateFlame = (nowSec: number, dt: number, level: number): void => {
+    const layer = ensureFlame();
+    const f = KEYBOARD_GLOW.flame;
+    const boardW = desk.getBoardWidth();
+    const boardD = desk.getBoardDepth();
+    const width = flameWidthFor(boardW);
+    const height = flameHeightFor(level, boardW);
+    const tail = flameTailFor(level, boardW);
+    const breath = flameBreath(nowSec);
+    const jx = flameJitter(nowSec, 0);
+    const jy = flameJitter(nowSec, 1);
+
+    // A level change is a fade, not a jump: ~0.15 s to the new opacity.
+    const target = flameOpacityFor(level);
+    flameOpacity += (target - flameOpacity) * Math.min(1, dt > 0 ? dt / 0.15 : 1);
+    if (flameOpacity < 0.0001) flameOpacity = 0;
+
+    const w = width * breath;
+    const h = height * breath;
+    const eyeTopY = desk.keyCapTopY() + f.gap;
+    // The aura is biased left of the board's own centre: see `flame.centreShift`.
+    const cx = jx - boardW * f.centreShift;
+
+    // Back: bottom edge `gap` above the keycap tops, standing on the far edge of the board.
+    const back = layer.back;
+    back.material.opacity = flameOpacity;
+    back.scale.set(w, h, 1);
+    back.position.set(cx, eyeTopY + h * 0.5 + jy, -boardD * 0.5 - 0.006);
+    back.visible = flameOpacity > 0.004;
+
+    // Front: the 收边 strip, on the desk just beyond the near edge, tips pointing at the viewer.
+    const front = layer.front;
+    front.material.opacity = flameOpacity * 0.85;
+    front.scale.set(w, tail * breath, 1);
+    front.position.set(cx, 0.004, boardD * 0.5 + 0.006 + (tail * breath) * 0.5 + jy);
+    front.visible = front.material.opacity > 0.004;
+
+    // Halo: only at MAX, and only in Y — the frame is already full at 108 %.
+    if (level >= 3) {
+      const halo = ensureFlameHalo();
+      const hh = h * f.haloScaleY;
+      halo.material.opacity = f.haloOpacity;
+      halo.scale.set(w, hh, 1);
+      halo.position.set(cx, eyeTopY + hh * 0.5 + jy, -boardD * 0.5 - 0.012);
+      halo.visible = true;
+    } else if (layer.halo && layer.halo.visible) {
+      layer.halo.visible = false;
+      layer.halo.material.opacity = 0;
+    }
+
+    // The two-frame flicker. Swapping `map` is the only per-flip work; a flip is 7 Hz at most.
+    const frameIdx = flameFrameIndex(nowSec, 0);
+    if (frameIdx !== flameFrame0) {
+      flameFrame0 = frameIdx;
+      back.material.map = ensureTextures().get(`flame${frameIdx}`)!;
+    }
+    const frontIdx = flameFrameIndex(nowSec, 1);
+    if (frontIdx !== flameFrame1) {
+      flameFrame1 = frontIdx;
+      front.material.map = ensureTextures().get(`flame${frontIdx}`)!;
+    }
+  };
+
   // ---- camera jolt: translate only, undone next frame (the engine only re-seats the camera when
   // its framing key changes, so the offset has to be ours to remove).
   const applyShake = (dt: number, level: number): void => {
@@ -687,6 +1054,16 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
       boardWash.visible = false;
       boardWash.material.opacity = 0;
     }
+    if (flame) {
+      for (const mesh of [flame.back, flame.front, flame.halo]) {
+        if (!mesh) continue;
+        mesh.visible = false;
+        mesh.material.opacity = 0;
+      }
+      flameOpacity = 0;
+      flameFrame0 = -1;
+      flameFrame1 = -1;
+    }
     cryLeft = 0;
     burstLeft = 0;
     shakeLeft = 0;
@@ -704,6 +1081,11 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
       if (slot && slot.sprite.parent !== boardGroup) boardGroup.add(slot.sprite);
     }
     if (boardWash && boardWash.parent !== boardGroup) boardGroup.add(boardWash);
+    if (flame) {
+      for (const mesh of [flame.back, flame.front, flame.halo]) {
+        if (mesh && mesh.parent !== boardGroup) boardGroup.add(mesh);
+      }
+    }
   };
 
   const drainPending = (nowSec: number, level: number): void => {
@@ -743,6 +1125,11 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
 
     // Level-driven key tint; the keyboard keeps `hitColor` for everything else.
     desk.setGlowTint(glowColor(level), glowTintMix(level));
+
+    // The flame aura that wraps the whole board. Level 0 never reaches this line with work to do:
+    // an idle keyboard returns above without touching any of it.
+    if (level > 0) updateFlame(nowSec, dt, level);
+    else hideFlame();
 
     // L1 light rings under the pressed keys.
     for (let i = 0; i < keyLights.length; i += 1) {
@@ -894,6 +1281,17 @@ export function createKeyboardGlowMount(ctx: KeyboardGlowContext): KeyboardGlowM
       boardWash.material.dispose();
       boardWash = null;
     }
+    if (flame) {
+      for (const mesh of [flame.back, flame.front, flame.halo]) {
+        if (!mesh) continue;
+        mesh.removeFromParent();
+        mesh.geometry.dispose();
+        mesh.material.map = null;
+        mesh.material.dispose();
+      }
+      flame = null;
+      flameOpacity = 0;
+    }
     if (textures) {
       for (const tex of textures.values()) disposeCanvasTexture(tex);
       textures.clear();
@@ -1034,6 +1432,113 @@ function bakeWashTexture(T: typeof import('three')): THREE.CanvasTexture {
   grad.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = grad;
   g.fillRect(0, 0, w, h);
+  const tex = new T.CanvasTexture(canvas);
+  tex.colorSpace = T.SRGBColorSpace;
+  return tex;
+}
+
+/** `#rrggbb` + alpha -> a canvas `rgba()` string. */
+function rgbaOf(hex: number, alpha: number): string {
+  const r = (hex >> 16) & 0xff;
+  const g = (hex >> 8) & 0xff;
+  const b = hex & 0xff;
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+/** Fill one closed polygon given in 0..1 texture coordinates. */
+function fillFlamePolygon(
+  g: CanvasRenderingContext2D,
+  pts: Array<[number, number]>,
+  w: number,
+  h: number,
+): void {
+  if (pts.length === 0) return;
+  g.beginPath();
+  g.moveTo(pts[0][0] * w, pts[0][1] * h);
+  for (let i = 1; i < pts.length; i += 1) g.lineTo(pts[i][0] * w, pts[i][1] * h);
+  g.closePath();
+  g.fill();
+}
+
+/**
+ * The two-frame flame texture: three colour layers, painted with polygon fills and linear
+ * gradients only — no per-pixel loop, no shadow blur, no ellipse — so the same drawing can be
+ * replayed pixel for pixel by the software rasteriser in `scripts/verify-glow-flame.mjs` and the
+ * colour areas reported there are measured, not estimated.
+ *
+ * Layer 1 (area) outer deep violet over the whole plane, alpha falling upward;
+ * layer 2 (middle) 8 tongues, red and violet alternating, red wider and taller;
+ * layer 3 (core)   the near-white line that hugs the keyboard edge.
+ */
+function bakeFlameTexture(T: typeof import('three'), frame: number): THREE.CanvasTexture {
+  const f = KEYBOARD_GLOW.flame;
+  const w = f.texWidth;
+  const h = f.texHeight;
+  const [canvas, g] = newCanvas(w, h);
+
+  // 1) Outer halo: deepest violet, largest area, lowest alpha.
+  const outer = g.createLinearGradient(0, h, 0, 0);
+  outer.addColorStop(0, rgbaOf(f.colors.outer, 0.5));
+  outer.addColorStop(0.34, rgbaOf(f.colors.outer, 0.33));
+  outer.addColorStop(0.7, rgbaOf(f.colors.outer, 0.13));
+  outer.addColorStop(1, rgbaOf(f.colors.outer, 0));
+  g.fillStyle = outer;
+  g.fillRect(0, 0, w, h);
+
+  // 2) Mid layer: the tongues. Red and violet alternate, and the reds are wider and taller so the
+  //    red occupies well over a fifth of the plane instead of being eaten by the violet.
+  const plan = flameTonguePlan(frame);
+  for (const t of plan) {
+    const color =
+      t.kind === 'red' ? f.colors.red[Math.round(t.cx * 12) % f.colors.red.length] : f.colors.purple;
+    const tipY = h * (1 - t.tip);
+    // A vertical gradient inside each tongue: solid at the base, gone at the tip.
+    const grad = g.createLinearGradient(0, h, 0, tipY);
+    grad.addColorStop(0, rgbaOf(color, 0.95));
+    grad.addColorStop(0.4, rgbaOf(color, 0.66));
+    grad.addColorStop(0.76, rgbaOf(color, 0.24));
+    grad.addColorStop(1, rgbaOf(color, 0));
+    g.fillStyle = grad;
+    // The soft, wider copy behind, then the sharp one: the flame's edge, without a blur filter.
+    const soft = g.createLinearGradient(0, h, 0, tipY);
+    soft.addColorStop(0, rgbaOf(color, f.softAlpha));
+    soft.addColorStop(0.55, rgbaOf(color, f.softAlpha * 0.55));
+    soft.addColorStop(1, rgbaOf(color, 0));
+    g.fillStyle = soft;
+    fillFlamePolygon(g, flameTonguePolygon(t, f.softGrow), w, h);
+    g.fillStyle = grad;
+    fillFlamePolygon(g, flameTonguePolygon(t), w, h);
+  }
+
+  // 3) Inner core: the near-white line that sits on the keyboard's edge, `gap` above the key tops.
+  const coreTop = h * (1 - f.coreRatio);
+  const core: Array<[number, number]> = [[0, 1]];
+  for (let i = 0; i <= 16; i += 1) {
+    const u = i / 16;
+    core.push([u, 1 - f.coreRatio - Math.sin(u * 7.2 + frame * 1.9) * f.coreRatio * 0.16]);
+  }
+  core.push([1, 1]);
+  const coreGrad = g.createLinearGradient(0, h, 0, coreTop);
+  coreGrad.addColorStop(0, rgbaOf(f.colors.coreHot, 0.92));
+  coreGrad.addColorStop(0.4, rgbaOf(f.colors.core, 0.5));
+  coreGrad.addColorStop(1, rgbaOf(f.colors.core, 0));
+  g.fillStyle = coreGrad;
+  fillFlamePolygon(g, core, w, h);
+
+  // 4) Horizontal fade at both ends. `destination-in` multiplies what is already painted, so the
+  //    plane can run wider than the window (see `widthRatio`) and still end in nothing rather than
+  //    in a straight cut. Mirrored stops; the outer 8 % stays at or below alpha 0.05.
+  const mask = g.createLinearGradient(0, 0, w, 0);
+  for (const [x, a] of f.edgeMask) mask.addColorStop(x, rgbaOf(0x000000, a));
+  for (let i = f.edgeMask.length - 1; i >= 0; i -= 1) {
+    const [x, a] = f.edgeMask[i];
+    if (x > 0) mask.addColorStop(1 - x, rgbaOf(0x000000, a));
+  }
+  g.globalCompositeOperation = 'destination-in';
+  g.fillStyle = mask;
+  g.fillRect(0, 0, w, h);
+  g.globalCompositeOperation = 'source-over';
+
   const tex = new T.CanvasTexture(canvas);
   tex.colorSpace = T.SRGBColorSpace;
   return tex;
