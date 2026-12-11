@@ -12,6 +12,11 @@ fn default_lao_wu_handover() -> bool {
     true
 }
 
+/// The keyboard glow is part of the out-of-the-box look, so a missing key means on.
+fn default_keyboard_glow() -> bool {
+    true
+}
+
 fn default_mcp_enabled() -> bool {
     true
 }
@@ -663,6 +668,11 @@ pub struct AppSettings {
     pub trackpad_enabled: bool,
     #[serde(default)]
     pub white_keyboard: bool,
+    /// Continuous-typing keyboard glow (3D engine). On by default; older `settings.json` files
+    /// have no such key at all, hence the explicit `default = ...` (serde's bare `default` would
+    /// silently mean `false` here and land every existing install with the effect switched off).
+    #[serde(default = "default_keyboard_glow")]
+    pub keyboard_glow: bool,
     #[serde(default = "default_keyboard_orientation")]
     pub keyboard_orientation: String,
     #[serde(default = "default_privacy_password_guard")]
@@ -746,6 +756,7 @@ impl Default for AppSettings {
             keyboard_layout: default_keyboard_layout(),
             trackpad_enabled: false,
             white_keyboard: false,
+            keyboard_glow: default_keyboard_glow(),
             keyboard_orientation: default_keyboard_orientation(),
             privacy_password_guard: default_privacy_password_guard(),
             tail_key_mode: default_tail_key_mode(),
@@ -1107,6 +1118,25 @@ mod tests {
         assert_eq!(parsed.tail_key_mode, "smart");
         assert_eq!(parsed.tail_key_ids, default_tail_key_ids());
         assert!(!parsed.typing_sound_enabled);
+        assert!(parsed.keyboard_glow, "the keyboard glow ships on, even for an old settings.json");
+    }
+
+    #[test]
+    fn keyboard_glow_defaults_on_and_round_trips_camel_case() {
+        assert!(default_keyboard_glow());
+        assert!(AppSettings::default().keyboard_glow, "a fresh install has the glow on");
+
+        let mut settings = AppSettings::default();
+        settings.keyboard_glow = false;
+        let serialized = serde_json::to_value(&settings).expect("settings should serialize");
+        assert_eq!(
+            serialized.get("keyboardGlow").and_then(|v| v.as_bool()),
+            Some(false),
+            "the frontend reads kuro-settings in camelCase"
+        );
+        let round_tripped: AppSettings =
+            serde_json::from_value(serialized).expect("round-trip should parse");
+        assert!(!round_tripped.keyboard_glow);
     }
 
     #[test]

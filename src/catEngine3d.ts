@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './local'
+import { angerPerSecond, ensureKeyboardGlow, grumpyParams, isMashingBurst, keyboardGlowLabels, outburstOver, type KeyboardGlowMount } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -1402,6 +1402,8 @@ function createResilientWebGLRenderer(canvas: HTMLCanvasElement): THREE.WebGLRen
 export class KuroCatEngine3D {
   public showKeyBubbles = true;
   public privacyMode = false;
+  /** Continuous-typing keyboard glow; created on the first real keystroke (src/local/keyboardGlow.ts). */
+  private keyboardGlow: KeyboardGlowMount | null = null;
 
   private readonly canvas: HTMLCanvasElement;
   private readonly renderer: THREE.WebGLRenderer;
@@ -4215,6 +4217,8 @@ export class KuroCatEngine3D {
     this.disposed = true;
     this.cancelHandover();
     this.cancelInactiveNaiwaDispose();
+    this.keyboardGlow?.dispose();
+    this.keyboardGlow = null;
     this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored);
     this.stop();
     if (this.knittingProps3d) {
@@ -6419,6 +6423,14 @@ export class KuroCatEngine3D {
       if (isMashingBurst(burst, grumpy) && this.currentSkin?.id !== 'naiwa') {
         this.pokeAnnoy(grumpy.burstReward);
       }
+      this.keyboardGlow ??= ensureKeyboardGlow(null, {
+        THREE,
+        scene: this.scene,
+        camera: this.camera,
+        desk: this.desk,
+        labels: keyboardGlowLabels(),
+      });
+      this.keyboardGlow.noteKey(k.spec.id, this.elapsed);
     }
 
     const impulseScale = (synthetic ? 0.42 : 1.0) * this.getSmallStageAtten();
@@ -7834,6 +7846,8 @@ export class KuroCatEngine3D {
     const clean = label.length > 6 ? label.slice(0, 6) : label;
     const { tex, aspect } = getPopupTexture(clean);
     const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+    // Level-driven tint on the floating key label while the typing glow is climbing (L2 and up).
+    this.keyboardGlow?.tintKeyPopup(mat);
     const sprite = new THREE.Sprite(mat);
     const baseH = 0.25;
     const baseW = baseH * aspect;
@@ -8216,6 +8230,15 @@ export class KuroCatEngine3D {
       !dizzyActive &&
       (t < this.curiousUntil || (this.treatActive && (this.treatPhase === 'tracking' || this.treatPhase === 'approach')));
     const curious = clamp(this.sCurious.step(curiousNow ? 1 : 0, dt), 0, 1);
+
+    // Continuous-typing keyboard glow (src/local/keyboardGlow.ts): energy, level, arcs, plates. It
+    // steps here, above the grumpy guard, because privacy mode and sleep must be able to unlight it
+    // on the very frame they begin — that guard excludes both.
+    const glowLevel = this.keyboardGlow ? this.keyboardGlow.step(dt, t, cps, this.privacyMode) : 0;
+    if (glowLevel > 0) {
+      this.wakeRendering();
+      if (glowLevel >= 3) this.excite = Math.max(this.excite, 0.90);
+    }
 
     // Grumpy annoyance state
     if (!isNaiwa && !this.privacyMode && !this.asleep && !scruffWanted) {

@@ -814,6 +814,10 @@ export class KeyboardAndMouse3D {
   private readonly dotMatrix = new THREE.Matrix4();
   private hitColor = new THREE.Color('#d4f044');
   private rightBtnColor = new THREE.Color('#ff7b3b');
+  // Level-driven keycap tint for the continuous-typing glow. Kept apart from `hitColor`, which the
+  // mouse wheel, the trackpad and the gamepad also read.
+  private readonly glowTint = new THREE.Color('#63e6ff');
+  private glowTintMix = 0;
   private boardH = 0.115;
   private capH = 0.056;
   private boardWidth = 2.4;
@@ -2458,8 +2462,27 @@ export class KeyboardAndMouse3D {
     return this.orientation;
   }
 
+  /**
+   * Keycap tint used while the user keeps typing (`src/local/keyboardGlow.ts`). Separate from
+   * `hitColor` on purpose: the wheel, trackpad and gamepad accents must not follow the glow level.
+   * `hex` is an sRGB colour, `mix` 0..1; above zero it re-tints the pressed key over `hitColor`.
+   */
+  public setGlowTint(hex: number, mix: number): void {
+    if (!(mix > 0.001)) {
+      this.glowTintMix = 0;
+      return;
+    }
+    this.glowTint.setHex(hex);
+    this.glowTintMix = mix > 1 ? 1 : mix;
+  }
+
   public getBoardWidth(): number {
     return this.boardWidth;
+  }
+
+  /** Y of the keycap tops in this group's own space — used to lay the MAX glow wash over the board. */
+  public keyCapTopY(): number {
+    return this.boardH + 0.008 + this.capH;
   }
 
   public resolveKey(vk: number): KeyEntry3D | null {
@@ -2701,6 +2724,7 @@ export class KeyboardAndMouse3D {
         matrixDirty = true;
 
         this.tmpCol.copy(this.whiteColor).lerp(this.hitColor, k.glow * 0.90);
+        if (this.glowTintMix > 0) this.tmpCol.lerp(this.glowTint, this.glowTintMix * k.glow);
         const off = k.index * 3;
         this.topTintArray[off] = this.tmpCol.r;
         this.topTintArray[off + 1] = this.tmpCol.g;

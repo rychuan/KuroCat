@@ -47,7 +47,26 @@ export { createMediaGate, MEDIA_OFF_DELAY_MS, MEDIA_ON_DELAY_MS } from './media'
 export type { MediaGate } from './media';
 
 // Strings this fork adds on top of `locales/*.json`.
-export { headphoneAutoLabel, orcaBridgeLabel } from './strings';
+export { headphoneAutoLabel, keyboardGlowLabels, orcaBridgeLabel } from './strings';
+
+// Continuous-typing keyboard glow (3D engine only). The pure numbers are plain functions; the
+// mount layer takes the THREE namespace as an argument, so this barrel stays free of `three`.
+export {
+  ensureKeyboardGlow,
+  glowColor,
+  glowTintMix,
+  KEYBOARD_GLOW,
+  popupTint,
+  keyboardGlowEnabled,
+  levelFor,
+  shouldSuppress,
+  stepGlowState,
+  energyStep,
+  createGlowState,
+  resetGlowState,
+  burstNow,
+} from './keyboardGlow';
+export type { GlowState, KeyboardGlowMount, KeyboardGlowLabels } from './keyboardGlow';
 
 // Anger tuning for both cat engines.
 export { angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './grumpy';

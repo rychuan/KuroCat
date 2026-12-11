@@ -65,3 +65,32 @@ export function headphoneAutoLabel(locale: string = getActiveLocale()): string {
 export function orcaBridgeLabel(locale: string = getActiveLocale()): string {
   return pick(ORCA_BRIDGE_LABEL, locale);
 }
+
+/**
+ * The four plates the keyboard glow shows (`src/local/keyboardGlow.ts`).
+ *
+ * These are JoJo sound and move names, not UI copy: the owner's reference panel writes them in
+ * katakana on purpose, so every locale keeps the same panel text. The table is still keyed by
+ * locale, so one language can be retitled later without touching the effect or the other eight.
+ */
+const GLOW_LABELS: Record<string, { max: string; cry: string; burst: string; menacing: string }> = {
+  'zh-CN': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
+  'zh-TW': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
+  'en-US': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
+  'ja-JP': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
+  'ko-KR': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
+  'de-DE': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
+  'es-ES': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
+  'pt-BR': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
+  'ru-RU': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
+};
+
+/** The keyboard glow's four plates, resolved for the active locale. */
+export function keyboardGlowLabels(
+  locale: string = getActiveLocale(),
+): { max: string; cry: string; burst: string; menacing: string } {
+  const hit = GLOW_LABELS[locale];
+  if (hit) return hit;
+  // Same fallback rule as `pick`: Chinese for any `zh-*`, English for everything else.
+  return locale.toLowerCase().startsWith('zh') ? GLOW_LABELS['zh-CN'] : GLOW_LABELS['en-US'];
+}
