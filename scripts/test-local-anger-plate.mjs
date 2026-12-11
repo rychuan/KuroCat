@@ -149,18 +149,64 @@ test('anger plate: small glyphs ride at 0.82 of a full-width glyph', () => {
   assert.equal(other.glyphs[0].size, full.glyphs[0].size);
 });
 
-test('anger plate: advances walk 87 % of the glyph width (overlap 0.13)', () => {
-  // Round 21 opened the letters up: 0.20 → 0.13, i.e. each advance keeps 87 % of its own width
-  // instead of 80 %, so 「限界突破」's strokes stop leaning on each other at pet size.
-  assert.equal(BAKE.overlap, 0.13);
+test('anger plate: advances walk 95 % of the glyph width (overlap 0.05)', () => {
+  // Round 21 opened the letters up 0.20 → 0.13; round 22 opened them again 0.13 → **0.05**: each
+  // advance now keeps 95 % of its own width, so neighbours part instead of leaning on each other.
+  assert.equal(BAKE.overlap, 0.05);
   const layout = layoutPlate(TEXT, stubMeasure);
   const sum = layout.glyphs.reduce((a, g) => a + g.w, 0);
   assert.equal(layout.naturalW, sum);
   assert.ok(layout.totalW < layout.naturalW, '字距没有收紧');
   assert.ok(
     Math.abs(layout.totalW - sum * (1 - BAKE.overlap)) < 1e-6,
-    `重叠后总宽应为 87 %，实得 ${(layout.totalW / sum).toFixed(4)}`,
+    `重叠后总宽应为 95 %，实得 ${(layout.totalW / sum).toFixed(4)}`,
   );
+  // The three numbers the owner asked for, locked where a retune has to notice them.
+  assert.equal(BAKE.strokeWidthFactor, 0.13);
+  assert.equal(BAKE.innerLineFactor, 0.05);
+  assert.equal(POLICY.widthFactor, 0.7);
+});
+
+/**
+ * Round 21's table, verbatim. Kept as a *comparison* fixture (not as the shipped numbers) so the
+ * "the type did not get smaller" promise can be asserted instead of described: the looser spacing of
+ * round 22 has to buy its extra air from the bake canvas and the quad width, never from the glyphs.
+ */
+const V6_BAKE = { ...BAKE, canvasW: 560, canvasH: 200, overlap: 0.13, strokeWidthFactor: 0.17, innerLineFactor: 0.06 };
+
+test('anger plate: looser spacing does not shrink the type — the bake canvas grew, not the font', () => {
+  // The trap: `layoutPlate` shrinks the base size until the string fits `canvasW − 2·padFactor·size`.
+  // Wider advances in a 560-px canvas therefore land on a *smaller* font (73.04 → 66.89 px in the
+  // real Hiragino bake), which is exactly the trade the owner refused.
+  const shrunk = layoutPlate(TEXT, stubMeasure, { ...BAKE, canvasW: 560 });
+  const before = layoutPlate(TEXT, stubMeasure, V6_BAKE);
+  const now = layoutPlate(TEXT, stubMeasure, BAKE);
+
+  assert.ok(
+    shrunk.baseSize < before.baseSize,
+    `560 px 画布上不该还能排下：字号 ${shrunk.baseSize.toFixed(2)} ≥ ${before.baseSize.toFixed(2)}`,
+  );
+  assert.ok(
+    shrunk.ink.bottom - shrunk.ink.top < before.ink.bottom - before.ink.top,
+    '画布不加宽时墨迹竟然没变矮，这条对比就失效了',
+  );
+
+  // The shipped table: same-or-larger baked size, same-or-taller ink than round 21.
+  assert.ok(
+    now.baseSize > before.baseSize,
+    `烘焙字号被缩小了：${now.baseSize.toFixed(2)} < ${before.baseSize.toFixed(2)}`,
+  );
+  assert.ok(
+    now.ink.bottom - now.ink.top >= before.ink.bottom - before.ink.top,
+    `墨迹高度被缩小了：${(now.ink.bottom - now.ink.top).toFixed(1)} < ${(before.ink.bottom - before.ink.top).toFixed(1)}`,
+  );
+  assert.ok(now.ink.left >= 0 && now.ink.right <= now.canvasW, '墨迹横向装不进画布');
+  assert.ok(now.ink.top >= 0 && now.ink.bottom <= now.canvasH, '墨迹纵向装不进画布');
+  // …and the wider quad is what keeps the on-screen size: 0.62 → 0.70 of the keyboard.
+  assert.ok(POLICY.widthFactor > 0.62, '外宽没跟着放开');
+  // The extra quad width must not cost sampling sharpness: the bake is still ≥2.5× the drawn size.
+  // (quad width on the 65 % layout is 0.70 × 335.6 = 234.9 px, so 640 / 234.9 = 2.72×.)
+  assert.ok(BAKE.canvasW / (0.7 * 335.6) >= 2.5, '烘焙倍率掉到 2.5× 以下了');
 });
 
 test('anger plate: per-glyph rotation stays inside ±(4 + 1.4)° = ±5.4°', () => {
@@ -179,7 +225,7 @@ test('anger plate: per-glyph rotation stays inside ±(4 + 1.4)° = ±5.4°', () 
 test('anger plate: baseline wave, lean and baked canvas match the chosen prototype', () => {
   const layout = layoutPlate(TEXT, stubMeasure);
   assert.equal(layout.skewDeg, -8);
-  assert.equal(layout.canvasW, 560);
+  assert.equal(layout.canvasW, 640);
   assert.equal(layout.canvasH, 200);
   assert.ok(layout.baseSize <= BAKE.baseSizeMax && layout.baseSize >= BAKE.baseSizeMin);
   // dy = sin(i·1.4π)·size·0.035 + cos(i·0.868π+1.1)·size·0.0154 — variant 5's wave=7 %/freq=1.4.
@@ -255,14 +301,14 @@ test('anger plate: the six layers are painted in order, with one hard outline pa
     const outline = strokes.slice(2 + steps, 2 + steps + BAKE.strokePasses);
     assert.equal(outline.length, 1, '描边画了不止一遍');
     assert.equal(outline[0][4], PALETTE.edge);
-    assert.ok(Math.abs(outline[0][5] - BAKE.strokeWidthFactor * size) < 1e-9, '描边宽度不是 0.17×字号');
+    assert.ok(Math.abs(outline[0][5] - BAKE.strokeWidthFactor * size) < 1e-9, '描边宽度不是 0.13×字号');
     assert.equal(outline[0][2], 0, '描边被横向位移了');
     assert.equal(outline[0][3], 0, '描边被纵向位移了');
-    assert.equal(BAKE.strokeWidthFactor, 0.17);
+    assert.equal(BAKE.strokeWidthFactor, 0.13);
 
-    // 4) the inner purple line: 0.06 × the glyph size, and thinner than the outline.
+    // 4) the inner purple line: 0.05 × the glyph size, and thinner than the outline.
     assert.equal(strokes.at(-1)[4], PALETTE.edgeInner);
-    assert.ok(Math.abs(strokes.at(-1)[5] - Math.max(1, 0.06 * size)) < 1e-9, '内圈紫线不是 0.06×字号');
+    assert.ok(Math.abs(strokes.at(-1)[5] - Math.max(1, 0.05 * size)) < 1e-9, '内圈紫线不是 0.05×字号');
     assert.ok(strokes.at(-1)[5] < outline[0][5], '内圈紫线比描边还粗');
 
     // 5) the fill is flat white (see the dedicated test below for the no-gradient lock).
@@ -321,7 +367,7 @@ test('anger plate: the outline is painted exactly once, with no random displacem
       assert.equal(pass.y, 0, `seed ${seed} 第 ${i} 字：描边有纵向位移`);
       assert.ok(
         Math.abs(pass.lineWidth - BAKE.strokeWidthFactor * pass.size) < 1e-9,
-        `seed ${seed} 第 ${i} 字：描边线宽 ${pass.lineWidth.toFixed(2)} 不是 0.17×字号`,
+        `seed ${seed} 第 ${i} 字：描边线宽 ${pass.lineWidth.toFixed(2)} 不是 0.13×字号`,
       );
     }
   }
@@ -357,19 +403,23 @@ test('anger plate: font string is the chosen Hiragino stack', () => {
 // 3. lifecycle
 // ------------------------------------------------------------------------------------------------
 
-test('anger plate: 180 ms pop + 3.0 s hold + 260 ms fade — that is the whole lifetime', () => {
-  assert.equal(TIMING.popMs, 180);
+test('anger plate: 220 ms pop + 3.0 s hold + 260 ms fade — that is the whole lifetime', () => {
+  // Round 21 was 180 + 3000 + 260 = 3440 ms. Round 22 lengthens only the pop (the owner asked for
+  // the overshoot segment to run 220 ms instead of 180 ms); the hold and the fade are untouched, so
+  // the lifetime is 220 + 3000 + 260 = 3480 ms.
+  assert.equal(TIMING.popMs, 220);
   assert.equal(TIMING.holdMs, 3000);
   assert.equal(TIMING.fadeMs, 260);
   assert.equal(TIMING.popFrom, 0.62);
-  assert.equal(TIMING.popPeak, 1.14);
+  assert.equal(TIMING.popPeak, 1.2);
 
   assert.equal(platePhase(-1).visible, false);
 
   // (1) total lifetime = pop + hold + fade, ±1 ms — visible one millisecond before the end,
   // including the fade, and gone exactly at the end.
   const totalMs = TIMING.popMs + TIMING.holdMs + TIMING.fadeMs;
-  assert.equal(totalMs, 3440);
+  assert.equal(totalMs, 3480);
+  assert.equal(totalMs, 220 + 3000 + 260);
   const justBefore = platePhase((totalMs - 1) / 1000);
   assert.equal(justBefore.visible, true, '生命周期结束前 1 ms 就不可见了');
   assert.ok(justBefore.opacity > 0 && justBefore.opacity < 0.01, `最后一帧 opacity=${justBefore.opacity}`);
@@ -396,9 +446,9 @@ test('anger plate: 180 ms pop + 3.0 s hold + 260 ms fade — that is the whole l
   assert.ok(Math.abs(platePhase(fadeStart + TIMING.fadeMs / 2000).opacity - 0.5) < 1e-9);
 });
 
-test('anger plate: the entrance overshoots past 1.10 and is back on 1.00 by 200 ms', () => {
-  // (2) sample the pop finely: the peak must clear 1.10 (the owner asked for 1.14) and it must
-  // happen inside the 180 ms pop.
+test('anger plate: the entrance overshoots past 1.18 and is back on 1.00 by 220 ms', () => {
+  // (2) sample the pop finely: the peak must clear 1.18 (the owner asked for 1.20) and it must
+  // happen inside the 220 ms pop.
   let peak = 0;
   let peakAt = 0;
   let rising = true;
@@ -412,17 +462,19 @@ test('anger plate: the entrance overshoots past 1.10 and is back on 1.00 by 200 
     }
     previous = scale;
   }
-  assert.ok(peak >= 1.1, `入场只有 ${peak.toFixed(3)}，没到 1.10`);
+  assert.ok(peak >= 1.18, `入场只有 ${peak.toFixed(3)}，没到 1.18`);
   assert.ok(Math.abs(peak - TIMING.popPeak) < 1e-3, `峰值 ${peak.toFixed(4)} ≠ popPeak ${TIMING.popPeak}`);
-  assert.ok(peakAt < TIMING.popMs, `峰值在 ${peakAt.toFixed(1)} ms，超出了 180 ms 的弹入`);
+  assert.ok(peakAt < TIMING.popMs, `峰值在 ${peakAt.toFixed(1)} ms，超出了 220 ms 的弹入`);
   assert.ok(rising, '峰值出现前不是单调上升');
+  // The overshoot lands at 70 % of the pop, i.e. at 154 ms — the last 66 ms are the settle back.
+  assert.ok(Math.abs(peakAt - 0.7 * TIMING.popMs) < 6, `过冲顶点在 ${peakAt.toFixed(1)} ms，不是在 70 % 处`);
 
   // Back on exactly 1.00 at the end of the pop (the breath is measured from there, so it starts at
-  // sin(0) = 0), and still within the ±1.5 % breath band at 200 ms.
+  // sin(0) = 0), and still within the ±1.5 % breath band just after it.
   assert.equal(Number(platePhase(TIMING.popMs / 1000).scale.toFixed(12)), 1);
   assert.ok(
-    Math.abs(platePhase(0.2).scale - 1) <= TIMING.breathAmp + 1e-12,
-    `200 ms 时 scale=${platePhase(0.2).scale}`,
+    Math.abs(platePhase(TIMING.popMs / 1000 + 0.04).scale - 1) <= TIMING.breathAmp + 1e-12,
+    `弹入结束后 40 ms 时 scale=${platePhase(TIMING.popMs / 1000 + 0.04).scale}`,
   );
   // …and it stays settled: no second overshoot anywhere in the hold.
   for (let ms = TIMING.popMs; ms <= TIMING.popMs + TIMING.holdMs; ms += 5) {
@@ -430,11 +482,11 @@ test('anger plate: the entrance overshoots past 1.10 and is back on 1.00 by 200 
   }
 });
 
-test('anger plate: the entrance jitter decays monotonically and is gone by 0.45 s', () => {
-  // (3) envelope: 1 at the first frame, 0 from 0.45 s on, never rising in between.
-  assert.equal(TIMING.shakeMs, 450);
-  assert.equal(TIMING.shakeFactor, 0.012);
-  assert.equal(TIMING.shakeRotDeg, 2);
+test('anger plate: the entrance jitter decays monotonically and is gone by 0.60 s', () => {
+  // (3) envelope: 1 at the first frame, 0 from 0.60 s on, never rising in between.
+  assert.equal(TIMING.shakeMs, 600);
+  assert.equal(TIMING.shakeFactor, 0.022);
+  assert.equal(TIMING.shakeRotDeg, 3.5);
   assert.equal(plateShakeEnvelope(0), 1);
   assert.equal(plateShakeEnvelope(-1), 0);
   assert.equal(plateShakeEnvelope(TIMING.shakeMs / 1000), 0);
@@ -459,7 +511,7 @@ test('anger plate: the entrance jitter decays monotonically and is gone by 0.45 
     assert.equal(phase.shake, envelope);
     assert.ok(Math.abs(phase.shakeX) <= envelope + 1e-12, `${ms} ms 的 shakeX 超出包络`);
     assert.ok(Math.abs(phase.shakeY) <= envelope + 1e-12, `${ms} ms 的 shakeY 超出包络`);
-    assert.ok(Math.abs(phase.rotDeg) <= TIMING.shakeRotDeg + 1e-12, `${ms} ms 的旋转抖动超过 2°`);
+    assert.ok(Math.abs(phase.rotDeg) <= TIMING.shakeRotDeg + 1e-12, `${ms} ms 的旋转抖动超过 3.5°`);
     if (Math.sign(phase.shakeX) !== Math.sign(previousX) && phase.shakeX !== 0) signChangesX += 1;
     if (Math.sign(phase.shakeY) !== Math.sign(previousY) && phase.shakeY !== 0) signChangesY += 1;
     previousX = phase.shakeX;
@@ -472,7 +524,22 @@ test('anger plate: the entrance jitter decays monotonically and is gone by 0.45 
   assert.ok(signChangesX >= 6, `横向只换向 ${signChangesX} 次`);
   assert.ok(signChangesY >= 4, `纵向只换向 ${signChangesY} 次`);
 
-  // Amplitude in world terms: 0.012 × the keyboard's projected width. The mount applies it in the
+  // The peak values themselves — the owner's 「抖动再强」: ±0.022 of the keyboard's projected width
+  // and ±3.5° of roll, both decaying to a hard zero by 0.60 s. Sampled at 0.1 ms.
+  let peakX = 0;
+  let peakY = 0;
+  let peakRot = 0;
+  for (let ms = 0; ms <= TIMING.shakeMs; ms += 0.1) {
+    const phase = platePhase(ms / 1000);
+    peakX = Math.max(peakX, Math.abs(phase.shakeX));
+    peakY = Math.max(peakY, Math.abs(phase.shakeY));
+    peakRot = Math.max(peakRot, Math.abs(phase.rotDeg));
+  }
+  assert.ok(peakX > 0.7, `横向抖动峰值只有 ${peakX.toFixed(3)}（包络 −1…1 按 ×0.022 缩小）`);
+  assert.ok(peakY > 0.7, `纵向抖动峰值只有 ${peakY.toFixed(3)}`);
+  assert.ok(peakRot > 2.4 && peakRot <= 3.5, `旋转抖动峰值 ${peakRot.toFixed(2)}° 不在 (2.4, 3.5]`);
+
+  // Amplitude in world terms: 0.022 × the keyboard's projected width. The mount applies it in the
   // plate's camera-local space; section 6 prints the resulting units/px for the real projections.
   assert.ok(TIMING.shakeMs > TIMING.popMs, '抖动窗口短于弹入，入场就没抖劲了');
 });
@@ -501,10 +568,11 @@ test('anger plate: while it fades only opacity moves — scale frozen, no jitter
   }
 });
 
-test('anger plate: overlap 0.13, stroke 0.17, extrusion steps derived from the font size', () => {
-  // (5) the three numbers this round changed.
-  assert.equal(BAKE.overlap, 0.13);
-  assert.equal(BAKE.strokeWidthFactor, 0.17);
+test('anger plate: overlap 0.05, stroke 0.13, extrusion steps derived from the font size', () => {
+  // (5) the three typography numbers round 22 changed.
+  assert.equal(BAKE.overlap, 0.05);
+  assert.equal(BAKE.strokeWidthFactor, 0.13);
+  assert.equal(BAKE.innerLineFactor, 0.05);
 
   // `extrudeSteps` is no longer a constant: round(0.006 × size × 10), clamped to [4, 10].
   const expected = (size) =>
@@ -516,8 +584,9 @@ test('anger plate: overlap 0.13, stroke 0.17, extrusion steps derived from the f
     assert.ok(Number.isInteger(steps));
   }
   // The two bakes this project actually performs both land on 5 — the prototype's ≈5, not the old 9.
-  assert.equal(plateExtrudeSteps(79.43), 5, '真 Hiragino 烘焙的步数变了');
-  assert.equal(plateExtrudeSteps(89.33), 5, 'stub 烘焙的步数变了');
+  // 79.30 px is the real Hiragino fit on the 640-px canvas, 89.19 px the test's arithmetic stub.
+  assert.equal(plateExtrudeSteps(79.3), 5, '真 Hiragino 烘焙的步数变了');
+  assert.equal(plateExtrudeSteps(89.19), 5, 'stub 烘焙的步数变了');
   assert.equal(plateExtrudeSteps(1), 4, '下限没夹住');
   assert.equal(plateExtrudeSteps(1000), 10, '上限没夹住');
   assert.equal(BAKE.extrudeStepsMin, 4);
@@ -564,8 +633,8 @@ test('anger plate: one appearance per outburst — crossSince has to move', () =
     if (step.phase.visible) visibleFrames += 1;
   }
   assert.equal(retriggers, 0, '同一次生气里重播了');
-  // 3.44 s of frames at 60 Hz: 205 of the 210 are on screen, the last five are already gone.
-  assert.equal(visibleFrames, 205, `可见帧数 ${visibleFrames}`);
+  // 3.48 s of frames at 60 Hz: 207 of the 210 are on screen, the last three are already gone.
+  assert.equal(visibleFrames, 207, `可见帧数 ${visibleFrames}`);
   assert.equal(clock.age, -1);
 
   // A later outburst (crossSince moved) shows it again — the plate re-arms itself.
@@ -705,8 +774,8 @@ test('anger plate: the mount bakes on the first outburst only, stays topmost, an
     assert.ok(mesh.position.distanceTo(firstPosition) > 0, '入场抖动没有作用到 position 上');
     assert.ok(mesh.quaternion.angleTo(firstQuaternion) > 0, '入场抖动没有作用到 rotation 上');
 
-    // …and it is spent by 0.45 s: steady position, no roll at all, only the breath on scale.
-    for (let i = 0; i < 30; i += 1) stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
+    // …and it is spent by 0.60 s: steady position, no roll at all, only the breath on scale.
+    for (let i = 0; i < 40; i += 1) stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
     const steadyPosition = mesh.position.clone();
     stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
     assert.ok(mesh.position.distanceTo(steadyPosition) < 1e-9, '抖动窗口过后还在抖');
@@ -828,6 +897,60 @@ function eyeLowerLidWorld(THREE) {
 
 const projections = [];
 
+/**
+ * The most violent frame of the entrance, as an ink box in window px.
+ *
+ * The order matters and is the mount's: `placeMount` scales the quad about its centre, then rolls it
+ * by the jitter's rotation (also about the centre, because the rotation happens after the translate
+ * onto the quad's own origin), then translates by the jitter. So: s·R(θ)·(corner − centre) + shake.
+ * The shake's y is negated — camera-local +y is screen up, window px +y is screen down.
+ *
+ * `shakeMs` outlives the 220 ms pop, so the scale peak (154 ms) is inside the sampled window.
+ */
+function peakInkWindow(row, timing = TIMING) {
+  const amp = row.shake.px;
+  const cx = (row.quad.left + row.quad.right) / 2;
+  const cy = (row.quad.top + row.quad.bottom) / 2;
+  const corners = [
+    [row.ink.left - cx, row.ink.top - cy],
+    [row.ink.right - cx, row.ink.top - cy],
+    [row.ink.right - cx, row.ink.bottom - cy],
+    [row.ink.left - cx, row.ink.bottom - cy],
+  ];
+  let worst = null;
+  for (let ms = 0; ms <= timing.shakeMs; ms += 0.5) {
+    const phase = platePhase(ms / 1000);
+    const rad = (phase.rotDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const dx = phase.shakeX * amp;
+    const dy = -phase.shakeY * amp;
+    const xs = corners.map(([px, py]) => cx + phase.scale * (px * cos - py * sin) + dx);
+    const ys = corners.map(([px, py]) => cy + phase.scale * (px * sin + py * cos) + dy);
+    const box = {
+      left: Math.min(...xs),
+      right: Math.max(...xs),
+      top: Math.min(...ys),
+      bottom: Math.max(...ys),
+    };
+    const margins = {
+      atMs: ms,
+      scale: phase.scale,
+      rotDeg: phase.rotDeg,
+      dx,
+      dy,
+      left: box.left,
+      right: CANVAS_W - box.right,
+      top: box.top,
+      bottom: CANVAS_H - box.bottom,
+      box,
+    };
+    const score = Math.min(margins.left, margins.right, margins.top, margins.bottom);
+    if (!worst || score < Math.min(worst.left, worst.right, worst.top, worst.bottom)) worst = margins;
+  }
+  return worst;
+}
+
 test('anger plate: projection table at 420×440, layouts 65 and 108', async () => {
   const THREE = await import('three');
   const { createServer } = await import('vite');
@@ -859,6 +982,15 @@ test('anger plate: projection table at 420×440, layouts 65 and 108', async () =
       const eye = eyeLowerLidWorld(THREE).project(camera);
       const eyeBottomPx = (0.5 - eye.y * 0.5) * CANVAS_H;
 
+      // Round 21's plate, placed with round 21's outer width, for the "nothing got smaller" proof.
+      const layoutV6 = layoutPlate(TEXT, stubMeasure, V6_BAKE);
+      const quadV6 = ndcRectToPx(
+        plateNdcRect(boardNdc, camera.aspect, { ...POLICY, widthFactor: 0.62 }),
+        CANVAS_W,
+        CANVAS_H,
+      );
+      const inkV6 = inkRectPx(layoutV6, quadV6);
+
       const kbWidthPx = boardPx.right - boardPx.left;
       const row = {
         layoutId,
@@ -873,6 +1005,8 @@ test('anger plate: projection table at 420×440, layouts 65 and 108', async () =
         eyeBottomPx,
         quad,
         ink,
+        inkV6,
+        quadV6,
         screenHeight: quad.height,
         bakeScale: BAKE.canvasH / quad.height,
         clearOfEyes: quad.top - eyeBottomPx,
@@ -885,10 +1019,11 @@ test('anger plate: projection table at 420×440, layouts 65 and 108', async () =
       assert.ok(quad.top >= 0 && quad.bottom <= CANVAS_H, `${layoutId}: 上/下沿出画 ${JSON.stringify(quad)}`);
       assert.ok(ink.left >= 0 && ink.right <= CANVAS_W && ink.top >= 0 && ink.bottom <= CANVAS_H);
 
-      // Width is 0.62 of the keyboard's.
+      // Width is 0.70 of the keyboard's — the round-22 lever that keeps the glyphs from shrinking
+      // when the spacing opens up (see the dedicated typography test above).
       assert.ok(
         Math.abs(quad.width - kbWidthPx * POLICY.widthFactor) < 0.5,
-        `${layoutId}: 宽度 ${quad.width.toFixed(1)} ≠ 0.62×${kbWidthPx.toFixed(1)}`,
+        `${layoutId}: 宽度 ${quad.width.toFixed(1)} ≠ 0.70×${kbWidthPx.toFixed(1)}`,
       );
       // Right edge a hair past the keyboard's, never inside it.
       assert.ok(quad.right > boardPx.right, `${layoutId}: 右沿没压到键盘右沿`);
@@ -943,6 +1078,36 @@ test('anger plate: projection table at 420×440, layouts 65 and 108', async () =
       // Above the keyboard, below the cat's eyes — no cover-up on either side.
       assert.ok(row.clearOfKeyboard > 8, `${layoutId}: 下沿贴到键盘顶沿（${row.clearOfKeyboard.toFixed(1)}px）`);
       assert.ok(row.clearOfEyes > 8, `${layoutId}: 上沿压到猫眼下沿（${row.clearOfEyes.toFixed(1)}px）`);
+
+      // **The font did not get smaller.** Round 21's 0.62-wide quad drew 42.3 px of ink here; the
+      // 0.70-wide quad draws more, both in height and in width, even though the advances are looser.
+      assert.ok(
+        ink.height >= inkV6.height - 1e-9,
+        `${layoutId}: 墨迹高度缩小了（${ink.height.toFixed(2)}px < 上一版 ${inkV6.height.toFixed(2)}px）`,
+      );
+      assert.ok(
+        ink.width >= inkV6.width - 1e-9,
+        `${layoutId}: 墨迹宽度缩小了（${ink.width.toFixed(2)}px < 上一版 ${inkV6.width.toFixed(2)}px）`,
+      );
+      row.clearOfEyesInk = ink.top - eyeBottomPx;
+      row.clearOfKeyboardInk = boardPx.top - ink.bottom;
+      row.inkV6Height = inkV6.height;
+      row.inkV6Width = inkV6.width;
+      row.inkHeightGain = ink.height - inkV6.height;
+
+      // Shaking harder must not push the ink out of the window: at the worst frame of the entrance
+      // (0.60 s of scale + roll + translate) every edge keeps its distance, glow included at the
+      // scale below (the ink box here is the hard ink; the glow is a soft 0.2×size blur on top).
+      const peak = peakInkWindow(row);
+      row.peak = peak;
+      row.glowPx = BAKE.glowBlurFactor * layoutModel.baseSize * (quad.width / BAKE.canvasW);
+      for (const side of ['left', 'right', 'top', 'bottom']) {
+        assert.ok(peak[side] > 0, `${layoutId}: 抖动峰值时墨迹${side}被裁（余量 ${peak[side].toFixed(1)}px）`);
+      }
+      assert.ok(
+        Math.min(peak.left, peak.right, peak.top, peak.bottom) > 4,
+        `${layoutId}: 抖动峰值时墨迹离窗口只剩 ${Math.min(peak.left, peak.right, peak.top, peak.bottom).toFixed(1)}px`,
+      );
     }
 
     // `viewer` is the orientation the owner actually runs (`settings.keyboardOrientation`): it
@@ -977,11 +1142,20 @@ test('anger plate: projection table at 420×440, layouts 65 and 108', async () =
         `\n    字牌 ink : left=${row.ink.left.toFixed(1)} right=${row.ink.right.toFixed(1)}` +
         ` top=${row.ink.top.toFixed(1)} bottom=${row.ink.bottom.toFixed(1)}` +
         ` w=${row.ink.width.toFixed(1)} h=${row.ink.height.toFixed(1)}` +
+        `\n    上一版 ink(0.62 外宽): w=${row.inkV6Width.toFixed(1)} h=${row.inkV6Height.toFixed(1)}` +
+        ` → 本轮 高 ${row.inkHeightGain >= 0 ? '+' : ''}${row.inkHeightGain.toFixed(1)}px（字号没被缩小）` +
         `\n    猫眼下沿=${row.eyeBottomPx.toFixed(1)}  距猫眼=${row.clearOfEyes.toFixed(1)}` +
         `  距键盘顶沿=${row.clearOfKeyboard.toFixed(1)}  烘焙比=${row.bakeScale.toFixed(2)}×` +
+        `\n    墨迹四沿: 左=${row.ink.left.toFixed(1)} 右=${row.ink.right.toFixed(1)}` +
+        `（离窗口右沿 ${(CANVAS_W - row.ink.right).toFixed(1)}） 上=${row.ink.top.toFixed(1)} 下=${row.ink.bottom.toFixed(1)}` +
+        ` → 离猫眼下沿 ${row.clearOfEyesInk.toFixed(1)}px、离键盘顶沿 ${row.clearOfKeyboardInk.toFixed(1)}px` +
         `  挤出步数=${row.extrudeSteps}` +
         `\n    抖动: 键盘=${row.shake.kbLocalWidth.toFixed(3)} 局部单位 → 振幅=${row.shake.units.toFixed(4)}` +
-        ` 单位 = ${row.shake.px.toFixed(2)}px（= 1.2% × ${row.keyboard.width.toFixed(1)}px）`,
+        ` 单位 = ${row.shake.px.toFixed(2)}px（= 2.2% × ${row.keyboard.width.toFixed(1)}px）` +
+        `\n    抖动峰值那一帧（${row.peak.atMs.toFixed(1)}ms, scale=${row.peak.scale.toFixed(3)}, ` +
+        `roll=${row.peak.rotDeg.toFixed(2)}°）墨迹四边余量: 左=${row.peak.left.toFixed(1)}` +
+        ` 右=${row.peak.right.toFixed(1)} 上=${row.peak.top.toFixed(1)} 下=${row.peak.bottom.toFixed(1)} px` +
+        `（外发光模糊半径 ${row.glowPx.toFixed(1)}px：软边，最外圈透明度不到 5%）`,
     );
   }
 });

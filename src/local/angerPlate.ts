@@ -16,6 +16,25 @@
  * 1.14 → 1.00 pop with a 0.45 s positional + roll jitter, then a 3.0 s hold with a light breath so
  * the shout is actually readable instead of blinking past in 1.4 s.
  *
+ * Round `local/5.2.4-22` is the owner's three complaints in one pass — 「重叠还是太多 / 粗细再减 /
+ * 抖动再强」. Advances now keep 95 % of the glyph width (**overlap 0.13 → 0.05**), the outline and its
+ * inner purple line go thinner again (**0.17 → 0.13** and **0.06 → 0.05**), and the entrance shiver
+ * is roughly twice the travel over a third more time (**0.012 → 0.022 × the keyboard's projected
+ * width, 0.45 s → 0.60 s, ±2° → ±3.5°**, and the pop 0.62 → **1.20** → 1.00 inside 220 ms).
+ *
+ * The spacing relaxation is why `canvasW` grew 560 → **640**: the fit loop below shrinks the base
+ * size until the string fits the *bake canvas*, so a looser string in a 560-wide canvas would have
+ * dropped the type from 73.04 px to 66.89 px — trading legibility for spacing, which the owner
+ * explicitly refused. Widening the canvas keeps the fitted size at **79.30 px** (measured ink
+ * 560 × 124 bake px vs round 21's 482 × 118, i.e. nothing shrank) and, with `widthFactor` raised
+ * 0.62 → 0.70 to match, the glyphs land **1.7 px taller** on the pet (ink 45.5 px vs 43.9 px) while
+ * the drawn outline is still *thinner* in absolute terms (3.78 px vs 4.61 px at real size).
+ *
+ * Note on the owner's diagnosis: on its own `widthFactor` cannot shrink the baked type — the fit
+ * loop measures against the canvas, not the screen — but it *does* set how far the finished bake is
+ * scaled down, so both levers are needed and both are locked in
+ * `scripts/test-local-anger-plate.mjs`.
+ *
  * Two halves on purpose:
  *
  *   1. everything above the mount is pure — no DOM, no THREE, no clock — so
@@ -62,7 +81,15 @@ export function plateFont(size: number): string {
 }
 
 export interface AngerPlateBakeParams {
-  /** Bake canvas, px. 200 tall is 2.8× the ~71 px the plate is drawn at, so no mips are needed. */
+  /**
+   * Bake canvas, px. Two jobs at once:
+   *
+   *   - **width** is the typography budget: `layoutPlate` shrinks the base size until the string fits
+   *     `canvasW − 2 × padFactor × size`, so round 22's looser spacing (overlap 0.05) needed 640 px
+   *     to keep the fitted size at 79.30 px instead of 66.89 px;
+   *   - **size** is the sampling ratio: the quad is ~235 × 73 px on the pet, so 640 × 200 is a 2.7×
+   *     bake and `LinearFilter` without mips shows no aliasing at that reduction.
+   */
   canvasW: number;
   canvasH: number;
   /** Prototype's own base size, and the floor the fit loop may shrink to. */
@@ -82,7 +109,8 @@ export interface AngerPlateBakeParams {
   charRotDeg: number;
   /** Whole-string lean, degrees. Negative leans right-hand-side up. */
   skewDeg: number;
-  /** Outline width, as a fraction of the glyph size (0.17 ≈ the prototype's 21 px at 92 px, thinned). */
+  /** Outline width, as a fraction of the glyph size (0.13 ≈ 10 px at this bake's 79.3 px base
+   * size; the prototype's 21 px at 92 px thinned twice, rounds 21 and 22). */
   strokeWidthFactor: number;
   /**
    * How many outline passes. 1 since variant 5: the same outline painted twice or three times at
@@ -108,8 +136,9 @@ export interface AngerPlateBakeParams {
   extrudeStepFactor: number;
   /**
    * The thin purple line inside the dark outline, as a fraction of the **glyph size** (the
-   * prototype's `inner`: 0.06 × 92 px ≈ 5.5 px). Not of the outline width — the prototype draws it
-   * independently of `stroke`, so the two can be tuned apart.
+   * prototype's `inner`: 0.06 × 92 px ≈ 5.5 px, thinned to 0.05 on round 22 so the two rings do not
+   * add back up to the outline width the owner just asked to lose). Not of the outline width — the
+   * prototype draws it independently of `stroke`, so the two can be tuned apart.
    */
   innerLineFactor: number;
   /** Outer glow blur, as a fraction of the glyph size (0.2 = the prototype's 18 px at 92 px). */
@@ -132,32 +161,33 @@ export interface AngerPlateBakeParams {
  * correct at 92 px (the prototype) and at 200 px (this bake).
  */
 export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
-  canvasW: 560,
+  canvasW: 640,
   canvasH: 200,
   baseSizeMax: 92,
   baseSizeMin: 34,
-  // Variant 5 "收敛", opened up on round 21: the letters walk 87 % of their own width instead of
-  // 80 % (overlap 0.13) so neighbouring strokes stop touching, the single outline pass is thinner
-  // (0.17 instead of 0.23 — ≈12 px at this bake's 73 px base size), the extrusion count is
-  // derived from the font size (4 steps in the real bake) rather than pinned at 9, the size wobble is ±8 %, the
-  // baseline wave is gentle, the rotation is small, the lean is shallow, the fill is flat white and
-  // the glow is dim.
+  // Variant 5 "收敛", opened up twice: round 21 took the advances from 80 % to 87 %, round 22 to
+  // **95 %** (overlap 0.05) because 「重叠还是太多」 — neighbouring strokes now stand clear of each
+  // other at pet size. The outline is one hard pass, twice thinned (0.23 → 0.17 → **0.13** ≈ 10 px at
+  // this bake's 79.3 px base size) with the inner purple line down 0.06 → **0.05** so the two rings
+  // do not add back up. The extrusion count is derived from the font size (5 steps in the real bake)
+  // rather than pinned at 9, the size wobble is ±8 %, the baseline wave is gentle, the rotation is
+  // small, the lean is shallow, the fill is flat white and the glow is dim.
   sizeJitter: 0.08,
   smallChars: '・!ッン',
   smallFactor: 0.82,
   waveAmp: 0.07,
   waveFreq: 1.4,
-  overlap: 0.13,
+  overlap: 0.05,
   charRotDeg: 4,
   skewDeg: -8,
-  strokeWidthFactor: 0.17,
+  strokeWidthFactor: 0.13,
   strokePasses: 1,
   strokeJitterFactor: 0,
   strokeWidthJitter: 0,
   extrudeStepsMin: 4,
   extrudeStepsMax: 10,
   extrudeStepFactor: 0.006,
-  innerLineFactor: 0.06,
+  innerLineFactor: 0.05,
   glowBlurFactor: 0.2,
   highlightAlpha: 0.28,
   highlightDxFactor: 0.012,
@@ -168,8 +198,13 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
 
 /** Where the plate hangs and how big it is, in screen terms. */
 export const ANGER_PLATE_POLICY = {
-  /** Plate width = widthFactor × the keyboard's projected width. */
-  widthFactor: 0.62,
+  /**
+   * Plate width = widthFactor × the keyboard's projected width. 0.62 → **0.70** on round 22: the
+   * looser spacing makes the string ~9 % wider, and at the old outer width the extra width would
+   * have come out of the glyphs on screen. The extra width grows leftwards — the right edge is
+   * still pinned a hair past the keyboard's, and the left edge stays well inside the viewport.
+   */
+  widthFactor: 0.70,
   /** The plate's TOP edge sits upFactor × the keyboard's projected width above the keyboard's top edge. */
   upFactor: 0.28,
   /** Gap past the keyboard's right edge, in NDC (≈1 px on the 420 px pet window). */
@@ -192,33 +227,37 @@ export const ANGER_PLATE_POLICY = {
 /**
  * Pop in → hold → fade out, plus the two entrance motions.
  *
- * Round 21: the hold goes from 1.4 s to 3.0 s (the plate used to blink past before the owner could
- * read it) and the entrance gets its punch back — a 0.62 → 1.14 → 1.00 overshoot finished inside
- * the pop, a positional + roll jitter that dies out over 0.45 s, and a light breath while it hangs.
- * Only `sprite.position / sprite.scale / sprite.rotation` move; nothing is re-baked per frame.
+ * Round 21 took the hold from 1.4 s to 3.0 s (the plate used to blink past before the owner could
+ * read it) and gave the entrance its punch back. Round 22 turns that punch up: the pop overshoots
+ * to **1.20** over **220 ms**, the positional + roll jitter travels ~1.8× as far and lasts 0.60 s
+ * instead of 0.45 s, and the hold keeps its light breath. Only `sprite.position / sprite.scale /
+ * sprite.rotation` move; nothing is re-baked per frame.
+ *
+ * Total lifetime is now pop 220 + hold 3000 + fade 260 = **3480 ms**; the hold and the fade are
+ * untouched (round 21's 180 + 3000 + 260 = 3440 only had the shorter 180 ms pop).
  */
 export const ANGER_PLATE_TIMING = {
-  /** Pop in: 0.62 → 1.14 → 1.00, the whole overshoot inside these 180 ms. */
-  popMs: 180,
+  /** Pop in: 0.62 → 1.20 → 1.00, the whole overshoot inside these 220 ms. */
+  popMs: 220,
   /** Hold. 3.0 s is long enough to read 「極・限界突破!!」 at 30-odd px. */
   holdMs: 3000,
   fadeMs: 260,
   popFrom: 0.62,
-  popPeak: 1.14,
+  popPeak: 1.20,
   /**
-   * Entrance jitter window, measured from the first frame. It outlives the 180 ms pop by 270 ms, so
-   * the plate's tail is still shivering as it lands — that overlap is deliberate.
+   * Entrance jitter window, measured from the first frame. It outlives the 220 ms pop by 380 ms, so
+   * the plate's tail is still shivering well after it lands — that overlap is deliberate.
    */
-  shakeMs: 450,
+  shakeMs: 600,
   /**
    * Jitter amplitude as a fraction of the keyboard's projected width. `placeMount` applies it in the
    * plate's own camera-local space, where the keyboard measures ~0.356 units at `distance` 1.2 — the
-   * same 1.2 % of the ~2.4-unit board the scene holds (~0.029 scene-world units), which is ~4.0 px
-   * of travel on the 65 % layout and ~3.8 px on the 108 % one.
+   * same 2.2 % of the ~2.4-unit board the scene holds (~0.0078 scene-world units), which is ~7.4 px
+   * of travel on the 65 % layout and ~7.0 px on the 108 % one.
    */
-  shakeFactor: 0.012,
+  shakeFactor: 0.022,
   /** Roll jitter on top of the positional one, degrees, same decaying envelope. */
-  shakeRotDeg: 2,
+  shakeRotDeg: 3.5,
   /** Breathing while it hangs: ±1.5 % at ~3 Hz. A whole number of cycles over the 3.0 s hold, so
    * the breath is back at exactly 1.0 when the fade starts. */
   breathAmp: 0.015,
@@ -288,9 +327,10 @@ export interface PlateLayout {
  *
  * 0.006 × size is how far one step travels, so the shadow's total reach is
  * `steps × 0.006 × size` — ~3.5 % of the glyph at 5 steps. The real Hiragino bake fits
- * 「極・限界突破!!」 to 73.04 px, so the formula gives 4.38 → **4** steps here (5 for the test's
- * arithmetic stub, which fits to 89 px); the clamp only bites at the extremes (a tiny bake keeps 4
- * so the shadow is still a shadow, a huge one stops at 10 so it cannot grow a long tail).
+ * 「極・限界突破!!」 to 79.30 px (round 22's 640-px canvas), so the formula gives 4.76 → **5** steps
+ * here (6 for the test's arithmetic stub, which fits to ~92 px); the clamp only bites at the
+ * extremes (a tiny bake keeps 4 so the shadow is still a shadow, a huge one stops at 10 so it
+ * cannot grow a long tail).
  */
 export function plateExtrudeSteps(size: number, params: AngerPlateBakeParams = ANGER_PLATE_BAKE): number {
   const raw = Math.round(params.extrudeStepFactor * size * 10);
@@ -610,7 +650,7 @@ export interface PlatePhase {
    */
   shakeX: number;
   shakeY: number;
-  /** Roll jitter in degrees, already scaled by `shakeRotDeg`, so never more than ±2°. */
+  /** Roll jitter in degrees, already scaled by `shakeRotDeg`, so never more than ±3.5°. */
   rotDeg: number;
 }
 
@@ -668,12 +708,12 @@ function breathScale(elapsedMs: number, timing = ANGER_PLATE_TIMING): number {
 /**
  * Where the plate is in its life at `ageSec`.
  *
- *   pop    0 → 180 ms : scale 0.62 → **1.14** → 1.00 (overshoot at 70 % of the pop, then settle)
- *   hold   180 ms → 3.18 s : scale 1 ± 1.5 % at 3 Hz, opacity 1
- *   fade   3.18 s → 3.44 s : opacity 1 → 0, scale frozen at 1, no jitter, no breathing
- *   jitter 0 → 450 ms : ±(0.012 × keyboard width) position and ±2° roll, envelope ×(1 − t/0.45 s)
+ *   pop    0 → 220 ms : scale 0.62 → **1.20** → 1.00 (overshoot at 70 % of the pop, then settle)
+ *   hold   220 ms → 3.22 s : scale 1 ± 1.5 % at 3 Hz, opacity 1
+ *   fade   3.22 s → 3.48 s : opacity 1 → 0, scale frozen at 1, no jitter, no breathing
+ *   jitter 0 → 600 ms : ±(0.022 × keyboard width) position and ±3.5° roll, envelope ×(1 − t/0.60 s)
  *
- * The jitter deliberately outlives the pop by 270 ms — the plate is still shivering as it lands.
+ * The jitter deliberately outlives the pop by 380 ms — the plate is still shivering as it lands.
  * Nothing is allocated here; the caller's `out` object is reused.
  */
 export function platePhase(
@@ -687,8 +727,8 @@ export function platePhase(
   const end = holdEnd + timing.fadeMs;
   if (!(ageSec >= 0) || ms >= end) return hidePhase(out);
 
-  // 1) jitter — entrance only. The fade paints over nothing here: by 3.18 s the envelope has been 0
-  //    for 2.7 s, and the explicit `ms < holdEnd` guard keeps that true if the numbers are retuned.
+  // 1) jitter — entrance only. The fade paints over nothing here: by 3.22 s the envelope has been 0
+  //    for 2.62 s, and the explicit `ms < holdEnd` guard keeps that true if the numbers are retuned.
   out.shake = ms < holdEnd ? plateShakeEnvelope(ageSec, timing) : 0;
   if (out.shake > 0) {
     out.shakeX = out.shake * Math.sin(2 * Math.PI * ANGER_PLATE_SHAKE_HZ.x * ageSec);
@@ -702,7 +742,7 @@ export function platePhase(
 
   out.visible = true;
 
-  // 2) pop: the first 70 % of 180 ms overshoots to popPeak, the last 30 % settles back onto 1.
+  // 2) pop: the first 70 % of 220 ms overshoots to popPeak, the last 30 % settles back onto 1.
   if (ms < popEnd) {
     const split = 0.7;
     const u = ms / popEnd;
@@ -1056,11 +1096,12 @@ function placeMount(
   mesh.translateZ(-d);
   mesh.scale.set(quad.widthUnits * phase.scale, quad.heightUnits * phase.scale, 1);
   if (phase.shake > 0) {
-    // Entrance jitter, in this billboard's own (screen-aligned) axes: 0.012 × the keyboard's
+    // Entrance jitter, in this billboard's own (screen-aligned) axes: 0.022 × the keyboard's
     // projected width. The keyboard is measured in the same camera-local space the plate lives in
     // — ΔX = Δndc·d/e[0], the same identity `plateLocalQuad` uses — which is ~0.356 units at
-    // `distance` 1.2, so the amplitude is ~0.0043 units ≈ 2.5 px, i.e. the 1.2 % of the board the
-    // owner asked for. Multiplying the phase's −1…1 offsets by it keeps the arithmetic here.
+    // `distance` 1.2, so the amplitude is ~0.0078 units ≈ 7.4 px, i.e. the 2.2 % of the board the
+    // owner asked for on round 22. Multiplying the phase's −1…1 offsets by it keeps the arithmetic
+    // here.
     const e = camera.projectionMatrix.elements;
     const kbWidthUnits = ((board.right - board.left) * d) / e[0];
     const amp = ANGER_PLATE_TIMING.shakeFactor * kbWidthUnits;
