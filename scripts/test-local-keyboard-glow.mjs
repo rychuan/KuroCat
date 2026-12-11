@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   KEYBOARD_GLOW,
+  GLOW_ART,
   arcHeight,
   arcsForKey,
   burstNow,
@@ -395,11 +396,19 @@ test('the glow defaults on and the setting can still say off', () => {
 
 test('the panels live in our strings module, not in locales/', () => {
   const strings = read('src/local/strings.ts');
-  for (const label of ['LV.3 MAX!', 'キィイン!!', '極・限界突破!!', 'ゴゴゴ…']) {
+  for (const label of [
+    'LV.1',
+    'LV.2',
+    'LV.3 MAX!',
+    'バチバチッ!!',
+    'ゴゴゴッ!',
+    'キィィィン!!',
+    '極・限界突破!!',
+  ]) {
     assert.ok(strings.includes(label), `src/local/strings.ts 里没有 ${label}`);
   }
   assert.match(strings, /export function keyboardGlowLabels\(/);
-  assert.match(strings, /'zh-CN': \{ max:/, 'the table is keyed by locale');
+  assert.match(strings, /'zh-CN': \{\s*lv1:/, 'the table is keyed by locale');
   for (const rel of [
     'locales/zh-CN.json',
     'locales/en-US.json',
@@ -536,6 +545,13 @@ class FakeMaterial {
     this.blending = opts.blending;
     this.map = opts.map ?? null;
     this.rotation = 0;
+    this.color = {
+      hex: 0xffffff,
+      setHex(hex) {
+        this.hex = hex;
+        return this;
+      },
+    };
     this.disposed = false;
   }
   dispose() {
@@ -578,13 +594,21 @@ function makeFakeThree() {
       moveTo: noop,
       lineTo: noop,
       arc: noop,
+      ellipse: noop,
+      quadraticCurveTo: noop,
       closePath: noop,
       fill: noop,
       stroke: noop,
       fillRect: noop,
+      save: noop,
+      restore: noop,
+      translate: noop,
+      rotate: noop,
+      setLineDash: noop,
       strokeText: noop,
       fillText: noop,
       createRadialGradient: () => ({ addColorStop: noop }),
+      createLinearGradient: () => ({ addColorStop: noop }),
       measureText: (text) => ({ width: text.length * 40 }),
     };
   };
@@ -617,6 +641,7 @@ function makeFakeThree() {
     },
     AdditiveBlending: 2,
     NormalBlending: 1,
+    LinearFilter: 1006,
     SRGBColorSpace: 'srgb',
   };
   return { Three, stats };
@@ -654,7 +679,16 @@ test('the mount caps its pools, bakes each texture exactly once, and traces the 
     scene,
     camera,
     desk,
-    labels: { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
+    labels: {
+      lv1: 'LV.1',
+      lv2: 'LV.2',
+      lv3: 'LV.3 MAX!',
+      bachi: 'バチバチッ!!',
+      gogo: 'ゴゴゴッ!',
+      cry: 'キィィィン!!',
+      burst: '極・限界突破!!',
+      keys: ['K', 'J', 'F'],
+    },
   });
 
   try {
@@ -689,19 +723,24 @@ test('the mount caps its pools, bakes each texture exactly once, and traces the 
     assert.equal(level, 3, 'five seconds of fast typing reaches MAX');
     assert.ok(arcsSeenAtLevel.has(1), 'arcs start at L1');
     assert.ok(arcsSeenAtLevel.has(3), 'and they get denser at MAX');
-    // Textures: three arc variants + ring + wash + white flash + four plates = 10, baked once.
-    assert.equal(stats.textures, 10, `baked ${stats.textures} textures, expected exactly 10`);
-    // 3 key lights + 4 arcs + 4 plates (MAX, ゴゴゴ, cry, burst) + 1 board wash = 12 objects, ever.
+    // Textures, baked once and reused: seven plates (LV.1, LV.2, LV.3 MAX!, バチバチ, ゴゴゴ,
+    // キィィィン, 極・限界突破) + three arc variants + the key-light ring + two flame frames +
+    // the purple panel + the L3 ring + the anger mark + three keycaps + two shard shapes + the
+    // white flash sheet = 22. The arc variants are picked at random, so this counts the whole set
+    // only because five seconds of fast typing draws dozens of arcs.
+    assert.equal(stats.textures, 22, `baked ${stats.textures} textures, expected exactly 22`);
+    // 3 key lights + 4 arcs + 6 shards + 7 plates + flame + ring + anger + 3 keycaps + 1 panel
+    // = 27 objects, ever. Nothing is created after the first pass through the levels.
     assert.equal(
       desk.boardGroup.children.length,
-      12,
-      `boardGroup holds ${desk.boardGroup.children.length} objects, expected the full pool of 12`,
+      27,
+      `boardGroup holds ${desk.boardGroup.children.length} objects, expected the full pool of 27`,
     );
     assert.ok(maxVisible >= 5, `at most ${maxVisible} panels were visible at once`);
-    // The wash mesh is a child of the board, and only one of them exists, under every plate.
+    // The purple panel is a child of the board, and only one of it exists, under every plate.
     const washes = desk.boardGroup.children.filter((c) => c instanceof FakeMesh);
-    assert.equal(washes.length, 1, 'exactly one board wash');
-    assert.ok(washes[0].visible && washes[0].material.opacity > 0.5, 'MAX lights the whole board');
+    assert.equal(washes.length, 1, 'exactly one key panel');
+    assert.ok(washes[0].visible && washes[0].material.opacity > 0.5, 'MAX washes the board purple');
     for (const child of desk.boardGroup.children) {
       if (child.isSprite && child.visible) {
         assert.ok(
@@ -719,8 +758,10 @@ test('the mount caps its pools, bakes each texture exactly once, and traces the 
     assert.equal(tintByLevel.get(3)[0], glowColor(3));
     assert.ok(tintByLevel.get(1)[1] < tintByLevel.get(3)[1], 'MAX tints harder than L1');
 
-    // 極限突破 fired once MAX had held 1 s: the white flash actually lit the frame.
-    assert.ok(sawFlash > 0.8, `the 極限突破 flash peaked at ${sawFlash.toFixed(2)}`);
+    // 極限突破 fired once MAX had held 1 s: the white band actually lit the frame. It is a band,
+    // not a blowout — the reference keeps the scene legible under it — so 0.55 of white is the
+    // target and the assertion is on the envelope, not on a full-white frame.
+    assert.ok(sawFlash > 0.4 && sawFlash < 0.7, `the 極限突破 flash peaked at ${sawFlash.toFixed(2)}`);
 
     // --- the trace: one line per transition, in the order a reviewer reads them ---------------
     assert.ok(lines.length > 0, 'the trace wrote nothing');
@@ -737,7 +778,14 @@ test('the mount caps its pools, bakes each texture exactly once, and traces the 
     assert.match(events, /event=升到L3/, 'the trace never said L3');
     assert.match(events, /event=电弧池创建/, 'the arc pool was never reported');
     assert.match(events, /event=生成电弧/, 'an arc spawn was never reported');
+    assert.match(events, /event=出现LV1字牌/, 'the LV.1 plate was never reported');
+    assert.match(events, /event=出现LV2字牌/, 'the LV.2 plate was never reported');
     assert.match(events, /event=出现MAX字牌/, 'the MAX plate was never reported');
+    assert.match(events, /event=出现バチバチ字牌/, 'the バチバチ plate was never reported');
+    assert.match(events, /event=出现火焰/, 'the flame was never reported');
+    assert.match(events, /event=出现紫面板/, 'the purple panel was never reported');
+    assert.match(events, /event=出现L3圆环/, 'the L3 ring was never reported');
+    assert.match(events, /event=出现怒气符号/, 'the anger mark was never reported');
     assert.match(events, /event=出现キィイン字牌/, 'the キィイン!! plate was never reported');
     assert.match(events, /event=出现極限突破字牌/, 'the 極限突破!! plate was never reported');
     assert.match(events, /event=出现ゴゴゴ字牌/, 'the ゴゴゴ plate was never reported');
@@ -801,7 +849,16 @@ test('the camera jolt is always taken back out, even when the engine re-seats th
     scene: new FakeObject3D(),
     camera,
     desk,
-    labels: { max: 'M', cry: 'C', burst: 'B', menacing: 'G' },
+    labels: {
+      lv1: 'L1',
+      lv2: 'L2',
+      lv3: 'L3',
+      bachi: 'BA',
+      gogo: 'GO',
+      cry: 'C',
+      burst: 'B',
+      keys: ['K', 'J', 'F'],
+    },
   });
   try {
     let now = 0;
@@ -876,7 +933,16 @@ test('the idle path does no work at all', async () => {
     scene: new FakeObject3D(),
     camera: Object.assign(new FakeObject3D(), { fov: 22, aspect: 1.4 }),
     desk,
-    labels: { max: 'M', cry: 'C', burst: 'B', menacing: 'G' },
+    labels: {
+      lv1: 'L1',
+      lv2: 'L2',
+      lv3: 'L3',
+      bachi: 'BA',
+      gogo: 'GO',
+      cry: 'C',
+      burst: 'B',
+      keys: ['K', 'J', 'F'],
+    },
   });
   try {
     const tintsBefore = desk.tints.length;
@@ -910,7 +976,16 @@ test('a broken canvas switches the effect off instead of taking the render loop 
     scene: new FakeObject3D(),
     camera: Object.assign(new FakeObject3D(), { fov: 22, aspect: 1.4 }),
     desk,
-    labels: { max: 'M', cry: 'C', burst: 'B', menacing: 'G' },
+    labels: {
+      lv1: 'L1',
+      lv2: 'L2',
+      lv3: 'L3',
+      bachi: 'BA',
+      gogo: 'GO',
+      cry: 'C',
+      burst: 'B',
+      keys: ['K', 'J', 'F'],
+    },
   });
   const warnings = [];
   const realWarn = console.warn;
@@ -1047,9 +1122,19 @@ test('a plate takes the shape of its texture, and shrinks rather than squashing'
     const q = labelQuadSize(0.4, bad);
     assert.ok(Number.isFinite(q.w) && Number.isFinite(q.h) && q.h > 0 && q.w > 0, `aspect ${bad}`);
   }
-  // The table itself: heights are a fraction of the board, so 65 and 108 read the same size.
-  assert.ok(KEYBOARD_GLOW.plateHOfBoard.max > 0 && KEYBOARD_GLOW.plateHOfBoard.max < 0.5);
-  assert.ok(KEYBOARD_GLOW.plateWidthBudgetOfBoard > 0.5 && KEYBOARD_GLOW.plateWidthBudgetOfBoard < 1);
+  // The table itself: every plate carries its own cap height, its own width budget and its own
+  // artwork, and none of them may exceed the frame's width at the app window.
+  for (const [key, spec] of Object.entries(GLOW_ART.plate)) {
+    assert.ok(spec.cap > 0 && spec.cap < 0.4, `${key}: cap ${spec.cap} is not a plate height`);
+    assert.ok(spec.maxWidth > 0 && spec.maxWidth < 1.4, `${key}: budget ${spec.maxWidth} is unusable`);
+    assert.ok(spec.outlineOfCap > 0.05 && spec.outlineOfCap < 0.2, `${key}: outline weight`);
+    assert.ok(spec.glowOfCap > 0 && spec.glowOfCap < 0.5, `${key}: glow radius`);
+  }
+  // Five distinct pieces of art, not one plate recoloured: the references draw them differently.
+  assert.notEqual(GLOW_ART.plate.bachi.outline, GLOW_ART.plate.lv2.outline);
+  assert.notEqual(GLOW_ART.plate.cry.outline, GLOW_ART.plate.lv3.outline);
+  assert.ok(Array.isArray(GLOW_ART.plate.cry.fill), 'the MAX cry is the gradient plate');
+  assert.ok(GLOW_ART.plate.gogo.deepShadow, 'the ゴゴゴ plate keeps its second, deeper copy');
   assert.equal(KEYBOARD_GLOW.slamScale, 1.55);
 });
 
@@ -1065,7 +1150,16 @@ test('the /tmp force switch pins a level, fires 極限突破 once, and lets go w
     scene: new FakeObject3D(),
     camera: Object.assign(new FakeObject3D(), { fov: 22, aspect: 1.4 }),
     desk,
-    labels: { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
+    labels: {
+      lv1: 'LV.1',
+      lv2: 'LV.2',
+      lv3: 'LV.3 MAX!',
+      bachi: 'バチバチッ!!',
+      gogo: 'ゴゴゴッ!',
+      cry: 'キィィィン!!',
+      burst: '極・限界突破!!',
+      keys: ['K', 'J', 'F'],
+    },
   });
   setGlowTraceSink(() => {});
   const plateVisible = (key) =>
@@ -1118,7 +1212,13 @@ test('the /tmp force switch pins a level, fires 極限突破 once, and lets go w
       now += FRAME;
       assert.equal(mount.step(FRAME, now, 0, false), 2, 'forced L2 is pinned without a keystroke');
     }
-    assert.equal(plateVisible('max'), false, 'L2 draws arcs, not MAX plates');
+    // L2 is its own set of panels: LV.2 plus the two sound effects, and nothing from MAX.
+    assert.ok(plateVisible('lv2'), 'L2 shows LV.2');
+    assert.ok(plateVisible('bachi'), 'L2 shows バチバチッ!!');
+    assert.ok(plateVisible('gogo'), 'L2 shows ゴゴゴッ!');
+    assert.equal(plateVisible('lv3'), false, 'L2 does not show the MAX card');
+    assert.equal(plateVisible('cry'), false, 'L2 does not show キィィィン!!');
+    assert.ok(!plateVisible('lv1'), 'and LV.1 is gone');
     assert.deepEqual(desk.tints[desk.tints.length - 1][0], glowColor(2), 'the key tint follows');
 
     setForcedGlowLevel(3);
@@ -1126,34 +1226,53 @@ test('the /tmp force switch pins a level, fires 極限突破 once, and lets go w
       now += FRAME;
       mount.step(FRAME, now, 0, false);
     }
-    assert.ok(plateVisible('max'), 'forced L3 shows the MAX plate');
-    assert.ok(plateVisible('menacing'), 'and the ゴゴゴ plate');
-    const wash = desk.boardGroup.children.find((c) => c.name === 'kuroGlowWash');
-    assert.ok(wash && wash.visible && wash.material.opacity > 0, 'and the board wash');
+    assert.ok(plateVisible('lv3'), 'forced L3 shows the MAX card');
+    // Both MAX plates are *resident* for as long as MAX holds — the reference panels show them on
+    // screen, not for a beat.
+    assert.ok(plateVisible('cry'), 'and キィィィン!!');
+    assert.ok(plateVisible('burst'), 'and 極・限界突破!!');
+    assert.ok(plateVisible('ring') === false, 'the ring is a sprite, not a plate');
+    const panel = desk.boardGroup.children.find((c) => c.name === 'kuroGlowPanel');
+    assert.ok(panel && panel.visible && panel.material.opacity > 0, 'and the purple panel');
+    const ringSprite = desk.boardGroup.children.find((c) => c.name === 'kuroGlowRing');
+    assert.ok(ringSprite && ringSprite.visible, 'and the L3 ring');
+    const angerSprite = desk.boardGroup.children.find((c) => c.name === 'kuroGlowAnger');
+    assert.ok(angerSprite && angerSprite.visible, 'and the anger mark');
+    const caps = desk.boardGroup.children.filter((c) => c.name.startsWith('kuroGlowKeycap:'));
+    assert.equal(caps.length, 3, 'three floating keycaps');
+    assert.ok(caps.every((c) => c.visible), 'all three are on screen');
 
-    // A pinned MAX is not an earned MAX: it must sit there and *not* slam by itself, however long
+    // A pinned MAX is not an earned MAX: it must sit there and *not* punch by itself, however long
     // it is left on (the earned rule would fire once a second, then every ten).
+    // Let the pop-in finish before reading the size the punch has to beat.
+    for (let i = 0; i < 30; i += 1) {
+      now += FRAME;
+      mount.step(FRAME, now, 0, false);
+    }
+    const cryScale = desk.boardGroup.children.find((c) => c.name === 'kuroGlowPlate:cry').scale.x;
     for (let i = 0; i < 60 * 3; i += 1) {
       now += FRAME;
       mount.step(FRAME, now, 0, false);
     }
-    assert.equal(plateVisible('cry'), false, 'forced L3 did not slam by itself');
-    assert.equal(plateVisible('burst'), false, 'forced L3 did not slam by itself');
+    assert.ok(plateVisible('cry'), 'キィィィン!! stays on screen at MAX');
+    assert.ok(Math.abs(cryScale - desk.boardGroup.children.find((c) => c.name === 'kuroGlowPlate:cry').scale.x) < 1e-9,
+      'and nothing punched it by itself');
 
-    // `burst` fires the slam once, and only once.
+    // `burst` punches once: the plates swell, the flash sheet lights, and the plates stay.
     requestForcedGlowBurst();
     now += FRAME;
     mount.step(FRAME, now, 0, false);
-    assert.ok(plateVisible('cry'), 'the キィイン!! plate slammed');
-    assert.ok(plateVisible('burst'), 'the 極限突破!! plate slammed');
     assert.equal(glowControl.forcedBurst, false, 'the request is consumed');
-    // Three seconds later the slam sequence is over and nothing has slammed again.
+    const punched = desk.boardGroup.children.find((c) => c.name === 'kuroGlowPlate:cry');
+    assert.ok(punched.scale.x > cryScale, `the punch swelled the plate (${punched.scale.x} vs ${cryScale})`);
+    // Three seconds later the punch is over and nothing has punched again.
     for (let i = 0; i < 60 * 3; i += 1) {
       now += FRAME;
       mount.step(FRAME, now, 0, false);
     }
-    assert.equal(plateVisible('cry'), false, 'the slam did not repeat');
-    assert.ok(plateVisible('max'), 'and MAX is still pinned');
+    assert.ok(plateVisible('cry'), 'the cry plate is still resident');
+    assert.ok(Math.abs(punched.scale.x - cryScale) < 1e-6, 'and the punch is over');
+    assert.ok(plateVisible('lv3'), 'and MAX is still pinned');
 
     // Removing the file hands control back to the ladder: no keys, so it bleeds out.
     setForcedGlowLevel(null);
@@ -1162,7 +1281,7 @@ test('the /tmp force switch pins a level, fires 極限突破 once, and lets go w
       mount.step(FRAME, now, 0, false);
     }
     assert.equal(mount.step(FRAME, now, 0, false), 0, 'back to normal behaviour');
-    assert.equal(plateVisible('max'), false, 'and the plate is gone');
+    assert.equal(plateVisible('lv3'), false, 'and the plate is gone');
   } finally {
     setForcedGlowLevel(null);
     resetGlowDebugForTests();

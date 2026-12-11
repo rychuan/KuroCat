@@ -67,28 +67,119 @@ export function orcaBridgeLabel(locale: string = getActiveLocale()): string {
 }
 
 /**
- * The four plates the keyboard glow shows (`src/local/keyboardGlow.ts`).
+ * The seven plates the keyboard glow shows (`src/local/keyboardGlow.ts`).
  *
- * These are JoJo sound and move names, not UI copy: the owner's reference panel writes them in
- * katakana on purpose, so every locale keeps the same panel text. The table is still keyed by
- * locale, so one language can be retitled later without touching the effect or the other eight.
+ * These are JoJo level cards, sound effects and move names, not UI copy: the owner's reference
+ * panels write the katakana on purpose, so every locale keeps the same panel text. The table is
+ * still keyed by locale, so one language can be retitled later without touching the effect or the
+ * other eight. `keys` are the three floating keycaps shown at MAX.
  */
-const GLOW_LABELS: Record<string, { max: string; cry: string; burst: string; menacing: string }> = {
-  'zh-CN': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
-  'zh-TW': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
-  'en-US': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
-  'ja-JP': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
-  'ko-KR': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
-  'de-DE': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
-  'es-ES': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
-  'pt-BR': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
-  'ru-RU': { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
+export interface GlowLabelSet {
+  lv1: string;
+  lv2: string;
+  lv3: string;
+  bachi: string;
+  gogo: string;
+  cry: string;
+  burst: string;
+  keys: string[];
+}
+
+const GLOW_LABELS: Record<string, GlowLabelSet> = {
+  'zh-CN': {
+    lv1: 'LV.1',
+    lv2: 'LV.2',
+    lv3: 'LV.3 MAX!',
+    bachi: 'バチバチッ!!',
+    gogo: 'ゴゴゴッ!',
+    cry: 'キィィィン!!',
+    burst: '極・限界突破!!',
+    keys: ['K', 'J', 'F'],
+  },
+  'zh-TW': {
+    lv1: 'LV.1',
+    lv2: 'LV.2',
+    lv3: 'LV.3 MAX!',
+    bachi: 'バチバチッ!!',
+    gogo: 'ゴゴゴッ!',
+    cry: 'キィィィン!!',
+    burst: '極・限界突破!!',
+    keys: ['K', 'J', 'F'],
+  },
+  'en-US': {
+    lv1: 'LV.1',
+    lv2: 'LV.2',
+    lv3: 'LV.3 MAX!',
+    bachi: 'バチバチッ!!',
+    gogo: 'ゴゴゴッ!',
+    cry: 'キィィィン!!',
+    burst: '極・限界突破!!',
+    keys: ['K', 'J', 'F'],
+  },
+  'ja-JP': {
+    lv1: 'LV.1',
+    lv2: 'LV.2',
+    lv3: 'LV.3 MAX!',
+    bachi: 'バチバチッ!!',
+    gogo: 'ゴゴゴッ!',
+    cry: 'キィィィン!!',
+    burst: '極・限界突破!!',
+    keys: ['K', 'J', 'F'],
+  },
+  'ko-KR': {
+    lv1: 'LV.1',
+    lv2: 'LV.2',
+    lv3: 'LV.3 MAX!',
+    bachi: 'バチバチッ!!',
+    gogo: 'ゴゴゴッ!',
+    cry: 'キィィィン!!',
+    burst: '極・限界突破!!',
+    keys: ['K', 'J', 'F'],
+  },
+  'de-DE': {
+    lv1: 'LV.1',
+    lv2: 'LV.2',
+    lv3: 'LV.3 MAX!',
+    bachi: 'バチバチッ!!',
+    gogo: 'ゴゴゴッ!',
+    cry: 'キィィィン!!',
+    burst: '極・限界突破!!',
+    keys: ['K', 'J', 'F'],
+  },
+  'es-ES': {
+    lv1: 'LV.1',
+    lv2: 'LV.2',
+    lv3: 'LV.3 MAX!',
+    bachi: 'バチバチッ!!',
+    gogo: 'ゴゴゴッ!',
+    cry: 'キィィィン!!',
+    burst: '極・限界突破!!',
+    keys: ['K', 'J', 'F'],
+  },
+  'pt-BR': {
+    lv1: 'LV.1',
+    lv2: 'LV.2',
+    lv3: 'LV.3 MAX!',
+    bachi: 'バチバチッ!!',
+    gogo: 'ゴゴゴッ!',
+    cry: 'キィィィン!!',
+    burst: '極・限界突破!!',
+    keys: ['K', 'J', 'F'],
+  },
+  'ru-RU': {
+    lv1: 'LV.1',
+    lv2: 'LV.2',
+    lv3: 'LV.3 MAX!',
+    bachi: 'バチバチッ!!',
+    gogo: 'ゴゴゴッ!',
+    cry: 'キィィィン!!',
+    burst: '極・限界突破!!',
+    keys: ['K', 'J', 'F'],
+  },
 };
 
-/** The keyboard glow's four plates, resolved for the active locale. */
-export function keyboardGlowLabels(
-  locale: string = getActiveLocale(),
-): { max: string; cry: string; burst: string; menacing: string } {
+/** The keyboard glow's seven plates and three keycaps, resolved for the active locale. */
+export function keyboardGlowLabels(locale: string = getActiveLocale()): GlowLabelSet {
   const hit = GLOW_LABELS[locale];
   if (hit) return hit;
   // Same fallback rule as `pick`: Chinese for any `zh-*`, English for everything else.

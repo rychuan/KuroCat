@@ -114,7 +114,16 @@ const mount = createKeyboardGlowMount({
     keyCapTopY: () => desk.keyCapTopY(),
     setGlowTint: () => {},
   },
-  labels: { max: 'LV.3 MAX!', cry: 'キィイン!!', burst: '極・限界突破!!', menacing: 'ゴゴゴ…' },
+  labels: {
+      lv1: 'LV.1',
+      lv2: 'LV.2',
+      lv3: 'LV.3 MAX!',
+      bachi: 'バチバチッ!!',
+      gogo: 'ゴゴゴッ!',
+      cry: 'キィィィン!!',
+      burst: '極・限界突破!!',
+      keys: ['K', 'J', 'F'],
+    },
 });
 
 // Ordinary typing: one key every 1/cps seconds, an even spread of the letter block.
