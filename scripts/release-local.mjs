@@ -6,13 +6,16 @@
  *   node scripts/release-local.mjs --dry-run  # 只做预检并打印将要执行的每一步
  *   node scripts/release-local.mjs --no-push  # 跑完但不 push
  *   node scripts/release-local.mjs --skip-gates  # 跳过门禁（打印醒目警告）
+ *   node scripts/release-local.mjs --check-bundle <KuroCat.app路径>
+ *                                             # 不构建，用现有产物真跑「杀旧→备份→安装→校验」
  *
  * 这条脚本把 2026-12-12 真实踩过的坑逐一钉死：
  *   - `npm run tauri:build` 会顺带打 DMG，曾挂在 bundle_dmg/hdiutil 上 30 分钟超时 → 这里只打
  *     `npx tauri build --bundles app`，并带 10 分钟无产出的看门狗（中止时打印 ps 里有没有
  *     hdiutil/bundle_dmg）；
  *   - tag 号用未排序的 `git tag | tail` 会看错（`-9` 排在 `-10` 之后）→ 纯逻辑用数值后缀取最大；
- *   - 进程带 LANG=zh_CN.UTF-8 会让界面悄悄变英文 → 启动用 env -u LANG -u LC_ALL -u LC_MESSAGES；
+ *   - 进程带 LANG=zh_CN.UTF-8 会让界面悄悄变英文 → 启动时把当前环境里所有 LANG/LANGUAGE/LC_*
+ *     动态 env -u 掉（写死三件套会漏掉本机的 LC_CTYPE，真跑才炸）；
  *   - 装完必须核对 sha256、codesign 按证书判（不是 cdhash）、/health 报当前版本、ps eww 无
  *     LANG/LC_*；
  *   - 版本不变式：本地 = 官方 + 1 补丁，三处（package.json / tauri.conf.json / Cargo.toml）一致。
@@ -29,8 +32,40 @@ import os from 'node:os';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BRANCH = 'rychuan/sockeye';
 const APP_DEST = '/Applications/KuroCat.app';
-const APP_BUNDLE = path.join(ROOT, 'src-tauri/target/release/bundles/macos/KuroCat.app');
 const APP_BINARY_REL = 'Contents/MacOS/KuroCat';
+const BUNDLE_REL = 'bundle/macos/KuroCat.app'; // tauri 的产物在单数 bundle/，不是 bundles/
+
+/** 期望的构建产物路径（纯函数；路径不写死在常量里，真跑前一律先探测）。 */
+export function expectedAppBundlePath(releaseDir) {
+  return path.join(releaseDir, BUNDLE_REL);
+}
+
+/**
+ * 运行时探测构建产物：存在则给出路径；不存在则带回 release 目录的清单，
+ * 免得像上一轮那样把 bundles/（复数）写死、dry-run 看不出来、真跑才在 ditto 处炸。
+ */
+export function probeAppBundle(releaseDir, { exists = existsSync, listDir = readdirSync } = {}) {
+  const candidate = expectedAppBundlePath(releaseDir);
+  if (exists(candidate)) return { found: true, path: candidate };
+  let listing;
+  try {
+    listing = listDir(releaseDir).join('\n  ');
+  } catch {
+    listing = `（读不了 ${releaseDir}）`;
+  }
+  return { found: false, path: candidate, listing };
+}
+
+function resolveAppBundleOrDie(releaseDir = path.join(ROOT, 'src-tauri/target/release')) {
+  const probe = probeAppBundle(releaseDir);
+  if (!probe.found) {
+    die(
+      `构建产物不存在：${probe.path}\n  ls ${releaseDir}：\n  ${probe.listing}`,
+      '确认 npx tauri build --bundles app 真的成功了',
+    );
+  }
+  return probe.path;
+}
 const PLUGIN_DIR = 'orca-plugin/kurocat-bridge';
 const MARKER = 'LOCAL-FORK:';
 const MARKER_EXPECTED = 22;
@@ -131,7 +166,8 @@ export function nextLocalTag(tags, version) {
 }
 
 /** --dry-run 要打印的执行计划（纯函数，方便单测）。 */
-export function buildExecutionPlan({ tag, oldVersion, push }) {
+export function buildExecutionPlan({ tag, oldVersion, push, bundlePath }) {
+  const bundle = bundlePath ?? expectedAppBundlePath('src-tauri/target/release');
   const steps = [];
   steps.push({
     title: '杀掉旧进程（存在才杀）',
@@ -147,7 +183,7 @@ export function buildExecutionPlan({ tag, oldVersion, push }) {
   });
   steps.push({
     title: 'ditto 安装到 /Applications',
-    cmd: `ditto '${APP_BUNDLE}' '${APP_DEST}'`,
+    cmd: `ditto '${bundle}' '${APP_DEST}'`,
   });
   steps.push({
     title: '校验：sha256 / codesign / 干净环境启动 / /health / ps eww / 标记数',
@@ -422,10 +458,10 @@ function latestTargetActivity() {
   return latest;
 }
 
-function runBuildWithWatchdog() {
+function runBuildWithWatchdog(bundlePath) {
   step('构建 .app（npx tauri build --bundles app）');
   const startedAt = Date.now();
-  let lastBundleMtime = mtimeOrNull(APP_BUNDLE);
+  let lastBundleMtime = mtimeOrNull(bundlePath);
   let lastActivity = Date.now();
 
   return new Promise((resolve, reject) => {
@@ -435,7 +471,7 @@ function runBuildWithWatchdog() {
       detached: true,
     });
     const timer = setInterval(() => {
-      const m = mtimeOrNull(APP_BUNDLE);
+      const m = mtimeOrNull(bundlePath);
       if (m && m !== lastBundleMtime) {
         lastBundleMtime = m;
         lastActivity = Date.now();
@@ -466,16 +502,16 @@ function runBuildWithWatchdog() {
     }, 15000);
     child.on('exit', (code) => {
       clearInterval(timer);
-      if (code === 0) resolve();
+      if (code === 0) resolve(bundlePath);
       else reject(new Error(`tauri build 退出码 ${code}`));
     });
   });
 }
 
-function installApp() {
+function installApp(bundlePath) {
   step('安装');
-  sh('ditto', [APP_BUNDLE, APP_DEST]);
-  console.log(`✓ ${APP_BUNDLE} → ${APP_DEST}`);
+  sh('ditto', [bundlePath, APP_DEST]);
+  console.log(`✓ ${bundlePath} → ${APP_DEST}`);
 }
 
 function sha256(file) {
@@ -505,15 +541,29 @@ function readMcpPort() {
   return settings.mcpPort;
 }
 
+/**
+ * 启动时要 unset 的 locale 变量：LANG、LANGUAGE 和所有 LC_*。
+ * 不能写死 -u 三件套——真跑时发现本机环境带 LC_CTYPE=C.UTF-8，写死的白名单漏掉它，
+ * ps eww 检查直接红。这里按当前环境动态列出，可单测。
+ */
+export function localeUnsetArgs(env = process.env) {
+  return Object.keys(env)
+    .filter((k) => /^(LANG|LANGUAGE|LC_[A-Z0-9_]+)$/.test(k))
+    .sort()
+    .flatMap((k) => ['-u', k]);
+}
+
 function launchCleanEnv() {
   step('干净环境启动');
+  const unset = localeUnsetArgs();
+  console.log(`ℹ env ${unset.join(' ') || '（当前环境无 locale 变量）'}`);
   const child = spawn(
     '/usr/bin/env',
-    ['-u', 'LANG', '-u', 'LC_ALL', '-u', 'LC_MESSAGES', path.join(APP_DEST, APP_BINARY_REL)],
+    [...unset, path.join(APP_DEST, APP_BINARY_REL)],
     { detached: true, stdio: 'ignore' },
   );
   child.unref();
-  console.log('✓ 已用 env -u LANG -u LC_ALL -u LC_MESSAGES 启动');
+  console.log(`✓ 已用 env（去掉 ${unset.length / 2} 个 locale 变量）启动`);
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -560,11 +610,11 @@ function countMarkers() {
   return out.split('\n').filter(Boolean).length;
 }
 
-async function verifyInstall({ version, tag, head }) {
+async function verifyInstall({ version, tag, head, bundlePath }) {
   step('校验');
   const checks = [];
 
-  const builtBin = path.join(APP_BUNDLE, APP_BINARY_REL);
+  const builtBin = path.join(bundlePath, APP_BINARY_REL);
   const installedBin = path.join(APP_DEST, APP_BINARY_REL);
   const builtSha = sha256(builtBin);
   const installedSha = sha256(installedBin);
@@ -621,23 +671,89 @@ function printPlan(steps) {
   }
 }
 
+/**
+ * --check-bundle <KuroCat.app>：跳过预检/门禁/构建，用现有产物把「杀旧 → 备份 →
+ * 安装 → 校验」真跑一遍。给改安装/校验逻辑的人一个不构建就能验证的入口。
+ */
+async function runCheckBundle(given) {
+  step(`--check-bundle：不构建，真跑「杀旧 → 备份 → 安装 → 校验」`);
+  if (!existsSync(given)) {
+    const parent = path.dirname(given);
+    let listing;
+    try {
+      listing = readdirSync(parent).join('\n  ');
+    } catch {
+      listing = `（读不了 ${parent}）`;
+    }
+    die(
+      `--check-bundle 的产物不存在：${given}\n  ls ${parent}：\n  ${listing}`,
+      '先跑一次 npx tauri build --bundles app，或给对路径',
+    );
+  }
+  const bundlePath = given;
+  const version = sh('/usr/libexec/PlistBuddy', [
+    '-c',
+    'Print :CFBundleShortVersionString',
+    path.join(bundlePath, 'Contents/Info.plist'),
+  ]);
+  console.log(`ℹ 产物版本：${version}`);
+  console.log(`ℹ 产物路径：${bundlePath}`);
+
+  const oldVersion = installedVersion();
+  killOldApp();
+  backupInstalledApp(oldVersion);
+  installApp(bundlePath);
+  const checks = await verifyInstall({
+    version,
+    tag: '(check-bundle，不打 tag)',
+    head: '(check-bundle，不读提交)',
+    bundlePath,
+  });
+
+  step('可复核清单');
+  for (const [k, v] of checks) console.log(`  ${k}: ${v}`);
+  console.log(`\n${BOLD('✓ check-bundle 完成（未构建、未打 tag、未 push）')}`);
+}
+
 async function main() {
   const args = process.argv.slice(2);
+  const readArgValue = (flag) => {
+    const i = args.indexOf(flag);
+    return i >= 0 ? args[i + 1] : null;
+  };
   const dryRun = args.includes('--dry-run');
   const noPush = args.includes('--no-push');
   const skipGates = args.includes('--skip-gates');
   const push = !noPush;
+  const checkBundleRaw = readArgValue('--check-bundle');
+  if (args.includes('--check-bundle') && (!checkBundleRaw || checkBundleRaw.startsWith('--'))) {
+    die('--check-bundle 需要一个 KuroCat.app 路径', '例：node scripts/release-local.mjs --check-bundle src-tauri/target/release/bundle/macos/KuroCat.app');
+  }
+  const checkBundle = checkBundleRaw;
 
   console.log(BOLD('KuroCat 本地发布'));
+
+  if (checkBundle) {
+    await runCheckBundle(checkBundle);
+    return;
+  }
+
   const pre = precheck({ skipGates });
 
   const oldVersion = installedVersion();
   console.log(`ℹ 已装的 /Applications/KuroCat.app 版本：${oldVersion ?? '（未安装）'}`);
 
+  const releaseDir = path.join(ROOT, 'src-tauri/target/release');
+  // dry-run 时产物可能还没构建出来：有就用探测到的，没有就显示期望路径
+  const probe = probeAppBundle(releaseDir);
+  if (dryRun && !probe.found) {
+    console.log(`ℹ 构建产物还没生成（真跑时会在构建后再探测）：${probe.path}`);
+  }
   const plan = buildExecutionPlan({
     tag: pre.tag,
     oldVersion,
     push,
+    bundlePath: probe.found ? probe.path : expectedAppBundlePath(releaseDir),
   });
   if (dryRun) {
     printPlan(plan);
@@ -647,9 +763,9 @@ async function main() {
 
   killOldApp();
   backupInstalledApp(oldVersion);
-  await runBuildWithWatchdog();
-  installApp();
-  const checks = await verifyInstall(pre);
+  const bundlePath = await runBuildWithWatchdog(expectedAppBundlePath(releaseDir));
+  installApp(resolveAppBundleOrDie(releaseDir));
+  const checks = await verifyInstall({ ...pre, bundlePath });
 
   step('tag 与 push');
   sh('git', ['tag', pre.tag]);

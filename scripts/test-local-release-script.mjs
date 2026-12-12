@@ -13,21 +13,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = 'scripts/release-local.mjs';
+const SCRIPT_SOURCE = readFileSync(path.join(ROOT, SCRIPT), 'utf8');
 
 import {
   assertVersionInvariant,
   assertVersionsConsistent,
   buildExecutionPlan,
+  expectedAppBundlePath,
   expectedLocalVersion,
   nextLocalTag,
   officialVersionFromTags,
   parseSemver,
+  probeAppBundle,
   readCargoVersion,
+  localeUnsetArgs,
 } from './release-local.mjs';
 
 test('tag 号递增：git 字典序（-10 排在 -9 前）喂进来也要算出 -11', () => {
@@ -114,15 +120,65 @@ test('官方版本从 v* tag 行里取第一行并剥掉 v', () => {
 });
 
 test('执行计划：--no-push 时不包含 push 步骤，--push 默认含分支与 tag 两条', () => {
-  const withPush = buildExecutionPlan({ tag: 'local/5.2.4-43', oldVersion: '5.2.4', push: true });
+  const withPush = buildExecutionPlan({ tag: 'local/5.2.4-43', oldVersion: '5.2.4', push: true, bundlePath: '/x/KuroCat.app' });
   assert.ok(withPush.some((s) => s.cmd === 'git push origin rychuan/sockeye'));
   assert.ok(withPush.some((s) => s.cmd === 'git push origin local/5.2.4-43'));
 
-  const noPush = buildExecutionPlan({ tag: 'local/5.2.4-43', oldVersion: '5.2.4', push: false });
+  const noPush = buildExecutionPlan({ tag: 'local/5.2.4-43', oldVersion: '5.2.4', push: false, bundlePath: '/x/KuroCat.app' });
   assert.ok(!noPush.some((s) => s.cmd.startsWith('git push') && !s.title.includes('--no-push')));
   // 构建必须只打 .app，不许顺带打 DMG（bundle_dmg/hdiutil 挂死那个坑）
   assert.ok(withPush.some((s) => s.cmd === 'npx tauri build --bundles app'));
   assert.ok(!withPush.some((s) => s.cmd.includes('tauri:build') || s.cmd.includes('dmg')));
+  // 安装步骤必须用传入的（探测出来的）产物路径
+  assert.ok(
+    withPush.some((s) => s.title.includes('ditto 安装') && s.cmd.includes('/x/KuroCat.app')),
+    '安装步骤要吃探测出的 bundlePath',
+  );
+});
+
+test('产物路径来自探测：bundle 是单数，脚本里不得出现复数 bundles/ 硬编码', () => {
+  assert.ok(!/release\/bundles\//.test(SCRIPT_SOURCE), '脚本里不许写死 bundles/（复数，上一轮的真坑）');
+  assert.ok(SCRIPT_SOURCE.includes('probeAppBundle('), '真跑前必须先探测构建产物');
+  assert.ok(SCRIPT_SOURCE.includes('resolveAppBundleOrDie('), '安装前必须用 resolveAppBundleOrDie 解析产物路径');
+  assert.ok(SCRIPT_SOURCE.includes('--check-bundle'), '要提供 --check-bundle 入口');
+});
+
+test('启动要 unset 的 locale 变量：按当前环境动态列全 LANG/LANGUAGE/LC_*，不能写死三件套', () => {
+  // 真跑时本机带 LC_CTYPE=C.UTF-8，写死 -u LANG/LC_ALL/LC_MESSAGES 会漏掉它
+  assert.deepEqual(
+    localeUnsetArgs({ LANG: 'zh_CN.UTF-8', LC_CTYPE: 'C.UTF-8', PATH: '/usr/bin' }),
+    ['-u', 'LANG', '-u', 'LC_CTYPE'],
+  );
+  assert.deepEqual(
+    localeUnsetArgs({ LC_ALL: 'zh_CN.UTF-8', LC_MESSAGES: 'zh_CN.UTF-8', LANGUAGE: 'zh' }),
+    ['-u', 'LANGUAGE', '-u', 'LC_ALL', '-u', 'LC_MESSAGES'],
+  );
+  assert.deepEqual(localeUnsetArgs({ PATH: '/usr/bin' }), []);
+});
+
+test('probeAppBundle：临时目录造一个假 bundle，探测命中且路径正确', () => {
+  const release = mkdtempSync(path.join(os.tmpdir(), 'kurocat-release-'));
+  try {
+    const missing = probeAppBundle(release, { exists: existsSync, listDir: readdirSync });
+    assert.equal(missing.found, false);
+    assert.equal(missing.path, expectedAppBundlePath(release));
+    assert.ok(!missing.path.includes('bundles/'), '期望路径必须是单数 bundle/');
+
+    // 造一个假 bundle（带二进制，模拟真产物）
+    const fake = expectedAppBundlePath(release);
+    mkdirSync(path.join(fake, 'Contents/MacOS'), { recursive: true });
+    writeFileSync(path.join(fake, 'Contents/MacOS/KuroCat'), '#!/bin/sh\n');
+    const hit = probeAppBundle(release);
+    assert.equal(hit.found, true);
+    assert.equal(hit.path, fake);
+
+    // release 目录不存在时探测失败且给出可读提示
+    const noDir = probeAppBundle(path.join(release, 'no-such-dir'));
+    assert.equal(noDir.found, false);
+    assert.ok(noDir.listing.includes('读不了'), '读不了目录要说明白');
+  } finally {
+    rmSync(release, { recursive: true, force: true });
+  }
 });
 
 test('dry-run 不产生副作用：跑一遍后工作树、tag 列表都原样', () => {
