@@ -257,6 +257,12 @@
 
 import type * as THREE from 'three';
 
+// Round 40: the default text and colours now live in `angerPlateContent.ts` (the only copy); these
+// re-exports keep the plate's public surface — and every existing caller/test — unchanged.
+import { ANGER_PLATE_EDGE, ANGER_PLATE_TINTS, type AngerPlateTint } from './angerPlateContent.ts';
+export { ANGER_PLATE_TINTS };
+export type { AngerPlateTint };
+
 type ThreeNamespace = typeof import('three');
 
 /** Colours, straight out of the prototype. */
@@ -278,7 +284,7 @@ export const ANGER_PLATE_PALETTE = {
    * rim of the prototype is one constant away.
    */
   glowOuter: '#86198F',
-  edge: '#1B0833',
+  edge: ANGER_PLATE_EDGE,
   /**
    * Round 23's hard edge, stroked **between** the dark outline and the white fill.
    *
@@ -299,38 +305,6 @@ export const ANGER_PLATE_PALETTE = {
 
 /** `ANGER_PLATE_PALETTE` with its colours widened to `string` — what a tinted palette is. */
 export type AngerPlatePalette = { [K in keyof typeof ANGER_PLATE_PALETTE]: string };
-
-/** The colours one line of the rotation lays over `ANGER_PLATE_PALETTE`. */
-export interface AngerPlateTint {
-  glow: string;
-  hardEdge: string;
-  extrudeFrom: string;
-  extrudeTo: string;
-  fillSolid: string;
-}
-
-/**
- * Round 36: one colour scheme per line of the rotation, so two shouts that say different things do not
- * look the same. The scheme follows the line's **position** in the rotation (the index `strings.ts`
- * picks its line by), never its wording — a language's nth line gets the nth scheme whatever it says.
- *
- * The first entry is the look every round before this one shipped (flat white on purple), so the first
- * line of every language is the plate as it was. The dark outline (`edge`) is deliberately **not** in a
- * tint: it is what keeps ~18 px of ink readable over any desktop, and it stays the same for every line.
- * Every fill is a light, saturated colour for the same reason — a dark fill would merge into the outline.
- */
-export const ANGER_PLATE_TINTS: readonly AngerPlateTint[] = [
-  // 1 — 白字紫边：the shipped look.
-  { glow: '#D946EF', hardEdge: '#7C3AED', extrudeFrom: '#160628', extrudeTo: '#3B0764', fillSolid: '#FFFFFF' },
-  // 2 — 红.
-  { glow: '#F43F5E', hardEdge: '#BE123C', extrudeFrom: '#1F0308', extrudeTo: '#881337', fillSolid: '#FF7B7B' },
-  // 3 — 金 / 橙.
-  { glow: '#F59E0B', hardEdge: '#EA580C', extrudeFrom: '#231000', extrudeTo: '#7C2D12', fillSolid: '#FFE45C' },
-  // 4 — 绿.
-  { glow: '#22C55E', hardEdge: '#15803D', extrudeFrom: '#02170C', extrudeTo: '#14532D', fillSolid: '#7CF0B8' },
-  // 5 — 蓝.
-  { glow: '#38BDF8', hardEdge: '#2563EB', extrudeFrom: '#020A1A', extrudeTo: '#1E3A8A', fillSolid: '#86D9FF' },
-];
 
 const TINT_PALETTES: readonly AngerPlatePalette[] = ANGER_PLATE_TINTS.map((tint) => ({
   ...ANGER_PLATE_PALETTE,

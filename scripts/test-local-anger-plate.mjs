@@ -2200,10 +2200,10 @@ test('anger plate: the string table rotates its lines through the plate — ever
     idleQueue.length = 0;
 
     // The table as it is written, read straight out of the file: the rotation has to walk exactly it.
-    const literal = /const ANGER_PLATE_TEXTS: Record<string, readonly string\[\]> = (\{[\s\S]*?\n\});/.exec(
-      read('src/local/strings.ts'),
+    const literal = /export const ANGER_PLATE_TEXTS: Record<string, readonly string\[\]> = (\{[\s\S]*?\n\});/.exec(
+      read('src/local/angerPlateContent.ts'),
     )?.[1];
-    assert.ok(literal, 'strings.ts 里找不到 ANGER_PLATE_TEXTS');
+    assert.ok(literal, 'angerPlateContent.ts 里找不到 ANGER_PLATE_TEXTS');
     const table = new Function(`return ${literal}`)();
     const LOCALES = ['zh-CN', 'zh-TW', 'ja-JP', 'en-US', 'ko-KR', 'de-DE', 'es-ES', 'pt-BR', 'ru-RU'];
     const linesOf = (locale) => table[locale] ?? table['en-US'];
@@ -4195,10 +4195,10 @@ test('anger plate: the shipped five-line pool bakes each shout in its own tint, 
       plate.stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, crossSince, 1 / 60, text);
 
     // The table as shipped, read straight out of the file — the same literal the rotation test uses.
-    const literal = /const ANGER_PLATE_TEXTS: Record<string, readonly string\[\]> = (\{[\s\S]*?\n\});/.exec(
-      read('src/local/strings.ts'),
+    const literal = /export const ANGER_PLATE_TEXTS: Record<string, readonly string\[\]> = (\{[\s\S]*?\n\});/.exec(
+      read('src/local/angerPlateContent.ts'),
     )?.[1];
-    assert.ok(literal, 'strings.ts 里找不到 ANGER_PLATE_TEXTS');
+    assert.ok(literal, 'angerPlateContent.ts 里找不到 ANGER_PLATE_TEXTS');
     const table = new Function(`return ${literal}`)();
     const lines = table['zh-CN'];
     assert.equal(lines.length, 5, 'zh-CN 的文案池不是五句');
