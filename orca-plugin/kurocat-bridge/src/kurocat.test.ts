@@ -1,5 +1,6 @@
 // Unit tests for the KuroCat side of the bridge: what goes on the wire, and how a stopped
 // KuroCat is tolerated. Runs under `orca plugin test` (plain Node, fake fetch, no Orca app).
+import { readFileSync } from 'node:fs'
 import { assert, test } from 'orca/testing'
 import {
   CHAT_TYPING_GRACE_MS,
@@ -671,6 +672,20 @@ test('a session cleared while KuroCat is down is not revived when the pet return
   petUp = true
   await flush()
   assert.deepEqual(posts, ['working', 'idle'])
+})
+
+test('the worker clears a session with cancelSession, not just its deadline', () => {
+  // N1: the bridge-level test above calls `bridge.cancelSession(key)` itself, so it cannot notice the
+  // worker regressing to `cancelExpiry(key)` — the session would then survive the clear and be revived
+  // by its renewal. Pin the call site itself.
+  const worker = readFileSync(new URL('./worker.ts', import.meta.url), 'utf8')
+  const start = worker.indexOf('const clearSession =')
+  assert.ok(start >= 0, 'worker.ts has no clearSession')
+  const end = worker.indexOf('\n  }', start)
+  assert.ok(end > start, 'clearSession has no closing brace')
+  const body = worker.slice(start, end)
+  assert.match(body, /bridge\.cancelSession\(key\)/, 'clearSession no longer cancels the session')
+  assert.doesNotMatch(body, /cancelExpiry\(/, 'clearSession only cancels the deadline, so the session can be revived')
 })
 
 test('a working session renews its own TTL instead of vanishing during a long tool', async () => {

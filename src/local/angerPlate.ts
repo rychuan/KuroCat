@@ -2663,6 +2663,39 @@ export interface PlateMount {
 const MOUNTS = new WeakMap<object, PlateMount>();
 
 /**
+ * The overlays currently in the document, each with the host it was inserted after and the mount it
+ * belongs to (round 37). A 2D ↔ 3D switch replaces the engine canvas (`main.ts` `replaceCanvas3d`),
+ * and the overlay is a sibling of that canvas, so replacing the host does not take the overlay with
+ * it — and the old mount belongs to a camera nobody steps again. Without this list the element would
+ * stay in the DOM forever, one hidden canvas per switch. `stepAngerPlate` sweeps it on every call.
+ */
+const OVERLAYS: Array<{ overlay: HTMLCanvasElement; host: HTMLCanvasElement; mount: PlateMount }> = [];
+
+/** Remove every overlay whose host has left the document. Called from `stepAngerPlate`. */
+function reclaimDetachedOverlays(): void {
+  for (let i = OVERLAYS.length - 1; i >= 0; i -= 1) {
+    const entry = OVERLAYS[i];
+    if (entry.host.isConnected) continue;
+    OVERLAYS.splice(i, 1);
+    if (entry.mount.overlay === entry.overlay) {
+      entry.mount.overlay = null;
+      entry.mount.host = null;
+    }
+    entry.overlay.remove();
+  }
+}
+
+/** Keep the sweep's record in step with `syncOverlay`'s move, without growing a second entry. */
+function trackOverlay(overlay: HTMLCanvasElement, host: HTMLCanvasElement, mount: PlateMount): void {
+  const known = OVERLAYS.find((entry) => entry.overlay === overlay);
+  if (known) {
+    known.host = host;
+    return;
+  }
+  OVERLAYS.push({ overlay, host, mount });
+}
+
+/**
  * The mount a camera's plate lives in, read-only — for the tests, and for anything that wants to ask
  * where the plate is without painting one. `undefined` until `stepAngerPlate` has been called for
  * that camera with the switch on.
@@ -3181,6 +3214,8 @@ function syncOverlay(mount: PlateMount, host: HTMLCanvasElement): CanvasRenderin
     host.after(overlay);
     mount.host = host;
   }
+  // Round 37: the sweep in `stepAngerPlate` needs to know which host an overlay has left behind.
+  trackOverlay(overlay, host, mount);
   const { left, top, width, height } = mount.box;
   const style = overlay.style;
   style.left = `${left}px`;
@@ -3291,10 +3326,11 @@ function clearStaleTimer(mount: PlateMount): void {
  * left untouched until an outburst draws into it.
  *
  * It bakes nothing — and that is by design, not a retry — when the plate was switched off in the
- * meantime, the camera the mount was made for has been replaced, or there is no engine canvas to paint
- * on (plain Node, the wardrobe's thumbnail engine — round 35). Those end the warm-up for the mount;
- * an outburst that already baked the line it wants does not, since the pool may still be missing
- * others (round 36).
+ * meantime, the camera the mount was made for has been replaced, there is no engine canvas to paint
+ * on (plain Node, the wardrobe's thumbnail engine — round 35), or a shout has put the plate on screen
+ * (round 37). Those end the warm-up for the mount, except the on-screen case: it leaves the slice owed
+ * so the next calm frame can queue it again; an outburst that already baked the line it wants does not
+ * end it either, since the pool may still be missing others (round 36).
  *
  * Round 36: **one line per slice.** A pool of several lines is several bakes, and a slice that did all
  * of them would hold the main thread for all of them at once. So the callback bakes the first line of
@@ -3311,6 +3347,13 @@ function warmMount(
   const settings = angerPlateSettings();
   if (!settings.enabled || MOUNTS.get(camera) !== mount || typeof document === 'undefined') {
     mount.warm = 'done';
+    return;
+  }
+  // Round 37: a slice queued while calm must not land while a shout is on screen. It would spend
+  // 9–15 ms on the frame that is painting the plate (32–34 ms with a cold font) and swap the line in
+  // play for the one it bakes. Stay owed (`'idle'`), and the next calm frame queues it again.
+  if (mount.visible) {
+    mount.warm = 'idle';
     return;
   }
   if (!readHost(mount)) {
@@ -3377,6 +3420,10 @@ export function stepAngerPlate(
   dt: number,
   text: string,
 ): number {
+  // Round 37: take out overlays whose engine canvas was replaced (a 2D ↔ 3D switch). The mount that
+  // owned one belongs to the disposed camera and is never stepped again, so this is the only place
+  // that can reclaim it.
+  reclaimDetachedOverlays();
   // The switch is read **before** the mount is looked up, let alone created: with the plate off there
   // is no mount, no bake and no projection — the whole feature is this branch, plus one
   // `hideMount` if it was switched off while a plate was still on screen (LOCAL_FORK.md #23).

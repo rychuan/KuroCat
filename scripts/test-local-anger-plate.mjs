@@ -1819,6 +1819,135 @@ test('anger plate: the warm-up bakes the pool one line per idle slice, and a sho
   }
 });
 
+test('anger plate: an idle slice that lands during a shout bakes nothing and leaves the line in play alone', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateTextSource(() => POOL);
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    idleQueue.length = 0;
+    calm(THREE, stage);
+    assert.equal(idleQueue.length, 1, '平静帧没有排队预热');
+
+    // The cat gets angry before that slice runs (the audit's race): the shout bakes its own line on
+    // its first frame, so the queued callback is now owed for a *later* line.
+    assert.ok(stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, POOL[1]) > 0);
+    const shown = mount();
+    assert.equal(shown.visible, true);
+    const before = {
+      bakes: shown.bakes,
+      pool: shown.pool.size,
+      text: shown.text,
+      canvas: shown.canvas,
+      overlay: shown.overlay,
+    };
+    assert.equal(before.bakes, 1, '生气那一帧没有烘焙当前句');
+
+    // The slice fires mid-shout: round 37 makes it a no-op. Before the fix it baked the next pool
+    // line, spending 9–15 ms on the painting frame and replacing the line in play.
+    assert.equal(runIdle(), 1, '没有排队中的空闲回调');
+    assert.equal(shown.bakes, before.bakes, '喊话期间又烘焙了一句');
+    assert.equal(shown.pool.size, before.pool, '喊话期间往池里多烘了一句');
+    assert.equal(shown.text, before.text, '喊话期间把当前文案换掉了');
+    assert.equal(shown.canvas, before.canvas, '喊话期间把当前烘焙换掉了');
+    assert.equal(shown.overlay, before.overlay, '喊话期间重建了覆盖层');
+    assert.equal(shown.warm, 'idle', '喊话期间把没做的预热记账丢掉了');
+    // The colour is a function of the line in play (`platePalette(poolLines(text).indexOf(text))`),
+    // so an unchanged text/canvas pair is an unchanged palette.
+
+    // Once the shout is over, the owed slice runs again and finishes the next line.
+    for (let i = 0; i < 400 && shown.visible; i += 1) {
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, POOL[1]);
+    }
+    assert.equal(shown.visible, false, '字牌一直没有藏起来');
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, POOL[1]);
+    assert.equal(idleQueue.length, 1, '喊完之后没有重新排队');
+    assert.equal(runIdle(), 1);
+    assert.equal(shown.bakes, before.bakes + 1, '喊完之后没有继续预热');
+  } finally {
+    setAngerPlateTextSource(null);
+    dom.restoreDom();
+  }
+});
+
+/**
+ * A fake DOM that counts the canvases actually in the document (only the overlay is inserted; bakes
+ * stay offscreen) and can swap the engine's host, the way `main.ts` `replaceCanvas3d` does.
+ */
+function installTrackedCanvasDom() {
+  const prev = globalThis.document;
+  const canvases = new Set();
+  let host = makeFakeHost();
+  globalThis.document = {
+    createElement(tag) {
+      assert.equal(tag, 'canvas');
+      const ctx = makeFakeCanvas2DContext();
+      const canvas = {
+        width: 0,
+        height: 0,
+        style: {},
+        isConnected: false,
+        getContext: () => ctx,
+        remove() {
+          this.isConnected = false;
+          canvases.delete(this);
+        },
+      };
+      ctx.canvas = canvas;
+      canvases.add(canvas);
+      return canvas;
+    },
+    getElementById: (id) => (OVERLAY.hostIds.includes(id) ? host : null),
+  };
+  return {
+    replaceHost() {
+      host.isConnected = false;
+      host = makeFakeHost();
+    },
+    /** Canvases in the document: the bakes are offscreen and never appended. */
+    inDocument: () => [...canvases].filter((canvas) => canvas.isConnected).length,
+    restore() {
+      globalThis.document = prev;
+    },
+  };
+}
+
+test('anger plate: replacing the engine canvas does not leave the old overlay in the document', async () => {
+  const THREE = await import('three');
+  const dom = installTrackedCanvasDom();
+  setAngerPlateTextSource(null);
+  try {
+    idleQueue.length = 0;
+    const first = plateStage(THREE);
+    calm(THREE, first);
+    assert.equal(runIdle(), 1);
+    stepAngerPlate(THREE, first.scene, first.camera, first.board, 3.5, 1 / 60, TEXT);
+    const mount1 = angerPlateMount(first.camera);
+    assert.equal(mount1.visible, true);
+    assert.ok(mount1.overlay, '没有建覆盖层');
+    assert.equal(dom.inDocument(), 1, '第一次喊话后文档里不是一块覆盖层');
+    const afterFirst = dom.inDocument();
+
+    // `main.ts` `replaceCanvas3d`: the old engine canvas leaves the document, a fresh one takes over.
+    dom.replaceHost();
+
+    // The next engine (new camera, new mount) takes its first frame: it must reclaim the old overlay.
+    const second = plateStage(THREE);
+    idleQueue.length = 0;
+    calm(THREE, second);
+    assert.equal(mount1.overlay, null, '旧挂载点还握着被移除的覆盖层');
+    assert.equal(mount1.host, null, '旧挂载点还握着已离开文档的宿主');
+    assert.equal(dom.inDocument(), 0, '换宿主后旧覆盖层还在文档里');
+    assert.equal(runIdle(), 1);
+    stepAngerPlate(THREE, second.scene, second.camera, second.board, 3.5, 1 / 60, TEXT);
+    assert.equal(dom.inDocument(), afterFirst, '每换一次宿主，文档里就多留一块 canvas');
+  } finally {
+    setAngerPlateTextSource(null);
+    dom.restore();
+  }
+});
+
 test('anger plate: every line of the rotation is baked in its own colours, the first in the shipped look', async () => {
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
@@ -3187,8 +3316,8 @@ test('anger plate: the size the pet really used is reported once per answer, for
     assert.equal(settled.requested, 1.4);
     assert.equal(settled.clamped, true, '1.4× 在 420×220 的窗口里应该被钳制');
     assert.ok(
-      settled.scale < 1.4 && settled.scale >= SCALE_RANGE.min,
-      `钳制后的倍率 ${settled.scale} 不在范围内`,
+      Math.abs(settled.scale - 1.25) < 0.005,
+      `钳制后的倍率是 ${settled.scale}，不是注释说的 1.25×`,
     );
     assert.ok(reported.length >= 1 && reported.length <= 2, `一次生气里汇报了 ${reported.length} 次`);
     const afterSettling = reported.length;

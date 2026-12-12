@@ -300,4 +300,27 @@ mod tests {
         let long = clipboard_text(&"字".repeat(2_000), "term_abc123").expect("payload");
         assert!(long.chars().count() <= CLIPBOARD_MAX_CHARS);
     }
+
+    /// The wait inside `jump_blocking` is up to 900 ms. If the Tauri command loses its `async` wrapper
+    /// or its `spawn_blocking`, that wait comes back onto the event-loop thread and freezes the pet;
+    /// the tests above only cover the blocking half, so pin the wrapper's shape at the source.
+    #[test]
+    fn local_orca_jump_is_async_and_runs_on_the_blocking_pool() {
+        let source = include_str!("orca_jump.rs");
+        // Built by concatenation so this test's own text cannot satisfy the search.
+        let needle = ["fn local_orca_jump", "(session_key: String, tip: String)"].concat();
+        let start = source.find(&needle).expect("local_orca_jump is gone");
+        let signature = &source[start.saturating_sub(24)..start];
+        assert!(
+            signature.contains("async "),
+            "local_orca_jump lost its `async` signature: ...{signature}"
+        );
+        let body = &source[start..];
+        let end = body.find("\n}").expect("local_orca_jump has no closing brace");
+        let body = &body[..end];
+        assert!(
+            body.contains("spawn_blocking"),
+            "local_orca_jump no longer hands the blocking wait to spawn_blocking"
+        );
+    }
 }
