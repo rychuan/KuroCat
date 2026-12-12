@@ -221,3 +221,29 @@ test('agent rules: no empty enforcement, and the table is documented where agent
     assert.ok(section.includes(needle), lost(`「owner 要求 → 门禁」小节没有指向 ${needle}`));
   }
 });
+test('agent playbook: AGENTS.override.md is short, names the four docs and the hard rules', () => {
+  assert.ok(exists('AGENTS.override.md'), lost('AGENTS.override.md 不存在（Trae 不会自动注入硬规矩）'));
+  const raw = read('AGENTS.override.md');
+  const lines = raw.replace(/\n$/, '').split('\n').length;
+  assert.ok(lines <= 60, lost(`AGENTS.override.md 有 ${lines} 行（上限 60；每轮自动注入，越短越好）`));
+  const pointersStart = raw.indexOf('## 指针');
+  assert.ok(pointersStart >= 0, lost('AGENTS.override.md 没有「## 指针」小节'));
+  const pointers = raw.slice(pointersStart);
+  for (const doc of ['LOCAL_FORK.md', 'LOCAL_GOTCHAS.md', 'LOCAL_AGENTS.md', 'AUDIT-local-fork']) {
+    assert.ok(pointers.includes(doc), lost(`AGENTS.override.md 的「指针」小节没有指向 ${doc}`));
+  }
+  assert.match(raw, /单一写者/, lost('AGENTS.override.md 没有「单一写者」'));
+  assert.match(raw, /反向验证/, lost('AGENTS.override.md 没有「反向验证」'));
+  assert.match(raw, /22/, lost('AGENTS.override.md 没有标记预算 22'));
+});
+
+test('agent playbook: LOCAL_GOTCHAS.md has the A–F sections and the scar keywords', () => {
+  assert.ok(exists('LOCAL_GOTCHAS.md'), lost('LOCAL_GOTCHAS.md 不存在（踩过的坑又只能靠记忆）'));
+  const gotchas = read('LOCAL_GOTCHAS.md');
+  for (const section of ['## A.', '## B.', '## C.', '## D.', '## E.', '## F.']) {
+    assert.ok(gotchas.includes(section), lost(`LOCAL_GOTCHAS.md 缺少 ${section} 小节`));
+  }
+  for (const keyword of ['bundle_dmg', 'sort -V', 'LC_CTYPE', '剥注释', 'document.body', '共享 chunk']) {
+    assert.ok(gotchas.includes(keyword), lost(`LOCAL_GOTCHAS.md 缺少关键词「${keyword}」（真实踩过的坑被删了？）`));
+  }
+});

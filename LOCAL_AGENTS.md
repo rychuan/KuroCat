@@ -7,6 +7,8 @@
 > 能遵守；本文件是本地新增文件，不参与 `README.md` 的上游合并冲突。
 >
 > 这是**本地 fork 的协作约定**，不是上游文档，也不随版本发布。
+>
+> **Trae 会自动注入仓库根的 `AGENTS.override.md`（硬规矩，每轮生效）；本文件是给人类与其他 agent 读的详版。**
 
 ## 1. 六个角色
 
@@ -100,3 +102,6 @@ owner 的每条可自动检查的要求都登记在 [`scripts/agent-rules.mjs`](
 - **单写者安排**（`single-writer`）：同一时刻只有一个写者，由 owner/协调者派活保证；机器不会替你抢锁。
 - **交付证据的验收**（`reverse-verification`）：反向验证做没做、门禁数字是否可信，由 owner / River / 小钉人工复核。
 - **`src/pet.css` 与 `locales/*.json` 与上游逐字节一致**（`upstream-file-identity`）：**缺口**——没有自动逐字节门禁，现有测试只锁上游值/键与 CRLF；合并时需人工对照 upstream。
+- **合并方式：只 merge 不 rebase**（`merge-only-no-rebase`）：同步上游的时机与方式由 owner/阿望预演后决定；rebase 会把同一冲突逐提交重解。
+- **上游改写历史时的判断**（`upstream-history-rewrites`）：提交数量不等于实际改动，合并前由阿望/River 用 `git log` 与内容 diff 人工核。
+- **真机 / 真 Chrome 的 UI 验收**（`real-browser-ui-check`）：假 DOM 全绿不代表真机通过；交互手感与画面由 owner 看，无法在 Chrome 复现时必须明确写出推断。
