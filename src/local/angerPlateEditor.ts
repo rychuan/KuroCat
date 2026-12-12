@@ -388,9 +388,16 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
     const content = normalizeAngerPlateContent(options.getContent());
     const switched = locale !== currentLocale;
     currentLocale = locale;
+    if (switched) {
+      // Coming back to a language with an unsaved draft must show **that** draft, not the saved
+      // content. A clean draft is safe to refresh from settings.
+      if (!drafts.has(locale) || !dirty.has(locale)) drafts.set(locale, draftForLocale(content, locale));
+      render();
+      return;
+    }
     if (!drafts.has(locale)) drafts.set(locale, draftForLocale(content, locale));
     const focused = root!.contains(document.activeElement) && document.activeElement !== document.body;
-    if (switched || (!dirty.has(locale) && !focused)) {
+    if (!dirty.has(locale) && !focused) {
       renderFromContent(content);
     } else {
       updateHeader();
