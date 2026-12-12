@@ -1,0 +1,506 @@
+/**
+ * Locks the anger plate editor's **controller** (round 45): the half of
+ * `src/local/angerPlateEditor.ts` that the pure-function suite
+ * (`scripts/test-local-anger-plate-editor.mjs`) cannot see.
+ *
+ *   node scripts/test-local-anger-plate-editor-dom.mjs
+ *
+ * The audit that prompted this file (2026-12-12, audit-03 §6) showed that deleting the
+ * `|| !dirty.has(locale)` half of the language-switch condition left every existing test green:
+ * the draft model was locked, the controller behaviour was not. These tests drive the **real**
+ * `initAngerPlateEditor` — loaded straight from the repo, no re-implementation — through a minimal
+ * fake DOM, the same hand-rolled approach the plate's own suite uses (`installFakeCanvasDom` & co).
+ * No jsdom: the repo has no DOM dependency, the controller needs only ids, attribute selectors,
+ * cloneNode, replaceChildren, classList, dataset, focus and two delegated listeners, and a fake
+ * keeps the suite dependency-free and fast. The markup contract (ids, template, data attributes)
+ * is locked separately against the real `menu.html` in `scripts/test-local-customizations.mjs`.
+ *
+ * The five behaviours, each reverse-verified against the product code:
+ *
+ *   1. switching language keeps the unsaved draft (the bug `41c80ec` fixed);
+ *   2. saving replaces only the current locale — every other language rides along untouched;
+ *   3. restore writes `{ version: 1, linesByLocale: {} }` and nothing else — the four tuning
+ *      settings are not in the payload;
+ *   4. a `kuro-settings` push (one `sync()`) never eats a dirty or focused draft, and a clean,
+ *      unfocused one does follow the push;
+ *   5. a push that changes nothing must not redraw: row nodes keep their identity and an open
+ *      `<details>` stays open. **Known failure** against the shipped controller (audit-03 §2c):
+ *      `sync()` rebuilds every row unconditionally when clean+unfocused. Locked here as a
+ *      `todo` test so the gap is visible and the fix flips it green; see the round-45 report.
+ */
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+const editor = await import('../src/local/angerPlateEditor.ts');
+const content = await import('../src/local/angerPlateContent.ts');
+
+// ------------------------------------------------------------------------------------------------
+// The fake DOM. Only what the controller touches: getElementById, querySelector(All) with
+// attribute selectors, cloneNode, appendChild/replaceChildren, classList, dataset, value,
+// textContent, disabled, focus/activeElement, addEventListener + a manual `fire` that walks the
+// parent chain the way real bubbling does (the controller delegates `input` on the lines box and
+// `click` on the root).
+// ------------------------------------------------------------------------------------------------
+
+/** `[data-x]`, `[data-x="v"]`, `tag`, and compounds like `[data-a][data-b="c"]`. */
+function matches(el, selector) {
+  for (const part of selector.match(/[a-zA-Z][\w-]*|\[[^\]]+\]/g) ?? []) {
+    if (part.startsWith('[')) {
+      const m = /^\[data-([\w-]+)(?:="([^"]*)")?\]$/.exec(part);
+      if (!m) return false;
+      const key = m[1].replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+      if (!(key in el.dataset)) return false;
+      // A valueless `[data-x]` matches any value, including the empty string (real DOM semantics).
+      if (m[2] !== undefined && String(el.dataset[key]) !== m[2]) return false;
+    } else if (el.tag !== part.toLowerCase()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function makeEl(tag = 'div', dataset = {}) {
+  const el = {
+    tag: tag.toLowerCase(),
+    dataset: { ...dataset },
+    children: [],
+    parent: null,
+    value: '',
+    textContent: '',
+    disabled: false,
+    open: false, // <details>
+    attributes: {},
+    listeners: {},
+    classList: {
+      _s: new Set(),
+      add(c) { this._s.add(c); },
+      remove(c) { this._s.delete(c); },
+      contains(c) { return this._s.has(c); },
+      toggle(c, force) {
+        const want = force === undefined ? !this._s.has(c) : Boolean(force);
+        if (want) this._s.add(c);
+        else this._s.delete(c);
+        return want;
+      },
+    },
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    getAttribute(name) { return this.attributes[name] ?? null; },
+    appendChild(child) {
+      if (child.parent) child.parent.children = child.parent.children.filter((c) => c !== child);
+      child.parent = el;
+      el.children.push(child);
+      return child;
+    },
+    replaceChildren(...kids) {
+      for (const child of el.children) child.parent = null;
+      el.children = [];
+      for (const child of kids) el.appendChild(child);
+    },
+    contains(other) {
+      for (let node = other; node; node = node.parent) if (node === el) return true;
+      return false;
+    },
+    closest(selector) {
+      for (let node = el; node; node = node.parent) if (matches(node, selector)) return node;
+      return null;
+    },
+    /** Depth-first, document order. Fragments are transparent: their children stand in for them
+     *  (a cloned DocumentFragment's children are what querySelector sees on the real page). */
+    walk() {
+      const out = [];
+      const visit = (node) => {
+        for (const child of node.children) {
+          if (child.tag === 'fragment') {
+            visit(child);
+          } else {
+            out.push(child);
+            visit(child);
+          }
+        }
+      };
+      visit(el);
+      return out;
+    },
+    querySelector(selector) {
+      // A fragment is transparent: search its children as if they were this node's own.
+      const pool = el.tag === 'fragment' ? el.children.flatMap((c) => [c, ...c.walk()]) : el.walk();
+      return pool.find((node) => matches(node, selector)) ?? null;
+    },
+    querySelectorAll(selector) {
+      const pool = el.tag === 'fragment' ? el.children.flatMap((c) => [c, ...c.walk()]) : el.walk();
+      return pool.filter((node) => matches(node, selector));
+    },
+    cloneNode(deep) {
+      const copy = makeEl(el.tag, el.dataset);
+      copy.value = el.value;
+      copy.textContent = el.textContent;
+      copy.open = el.open;
+      copy.disabled = el.disabled;
+      copy.attributes = { ...el.attributes };
+      copy.classList._s = new Set(el.classList._s);
+      if (deep) for (const child of el.children) copy.appendChild(child.cloneNode(true));
+      return copy;
+    },
+    addEventListener(type, fn) { (el.listeners[type] ??= []).push(fn); },
+    /** Dispatch on this node and bubble to ancestors, like the real delegated listeners expect. */
+    fire(type, event = {}) {
+      const ev = { target: el, ...event };
+      for (let node = el; node; node = node.parent) {
+        for (const fn of node.listeners[type] ?? []) fn(ev);
+      }
+    },
+    focus() { globalThis.document.activeElement = el; },
+    blur() { if (globalThis.document.activeElement === el) globalThis.document.activeElement = globalThis.document.body; },
+  };
+  return el;
+}
+
+/**
+ * The editor's markup, mirroring `menu.html`'s `#anger-plate-content-editor` block and
+ * `#anger-plate-line-template` (whose contract `test-local-customizations.mjs` locks against the
+ * real file). Built as a tree so `closest`, `contains` and bubbling behave like the page.
+ */
+function installEditorDom() {
+  const prevDocument = globalThis.document;
+  const prevWindow = globalThis.window;
+
+  const body = makeEl('body');
+  const root = makeEl('div');
+  root.attributes.id = 'anger-plate-content-editor';
+  body.appendChild(root);
+
+  const byId = { 'anger-plate-content-editor': root };
+  const add = (parent, tag, id, dataset) => {
+    const el = makeEl(tag, dataset);
+    if (id) {
+      el.attributes.id = id;
+      byId[id] = el;
+    }
+    parent.appendChild(el);
+    return el;
+  };
+
+  add(root, 'p', 'anger-plate-content-title');
+  add(root, 'p', 'anger-plate-content-source');
+  add(root, 'p', 'anger-plate-content-dirty');
+  const lines = add(root, 'div', 'anger-plate-lines');
+  const actions1 = add(root, 'div');
+  add(actions1, 'button', 'anger-plate-add-line', { action: 'add-anger-plate-line' });
+  const actions2 = add(root, 'div');
+  add(actions2, 'button', 'anger-plate-save-content', { action: 'save-anger-plate-content' });
+  add(actions2, 'button', 'anger-plate-restore-content', { action: 'restore-anger-plate-content' });
+  add(root, 'p', 'anger-plate-content-message');
+
+  // The row template: one row with index, text input, counter, remove button, error line and the
+  // six colour inputs inside a <details>.
+  const template = makeEl('template');
+  template.attributes.id = 'anger-plate-line-template';
+  byId['anger-plate-line-template'] = template;
+  const row = makeEl('div', { angerPlateLine: '' });
+  const main = makeEl('div');
+  row.appendChild(main);
+  main.appendChild(makeEl('span', { angerPlateLineIndex: '' }));
+  main.appendChild(makeEl('input', { angerPlateField: 'text' }));
+  main.appendChild(makeEl('span', { angerPlateCount: '' }));
+  main.appendChild(makeEl('button', { action: 'remove-anger-plate-line' }));
+  row.appendChild(makeEl('p', { angerPlateLineError: '' }));
+  const details = makeEl('details');
+  row.appendChild(details);
+  details.appendChild(makeEl('summary', { angerPlateEditorText: 'contentColors' }));
+  for (const field of content.ANGER_PLATE_COLOR_KEYS) {
+    const label = makeEl('label');
+    label.appendChild(makeEl('input', { angerPlateColor: field }));
+    label.appendChild(makeEl('span', { angerPlateEditorText: `color${field[0].toUpperCase()}${field.slice(1)}` }));
+    details.appendChild(label);
+  }
+  // `template.content` is a fragment whose children cloneNode(true) copies.
+  const fragment = makeEl('fragment');
+  fragment.appendChild(row);
+  template.content = fragment;
+
+  globalThis.document = {
+    body,
+    activeElement: body,
+    getElementById: (id) => byId[id] ?? null,
+    createElement: (tag) => makeEl(tag),
+  };
+  globalThis.window = { confirm: () => true };
+
+  return {
+    root,
+    lines,
+    byId,
+    rows: () => lines.children,
+    rowText: (i) => lines.children[i].querySelector('[data-anger-plate-field="text"]').value,
+    /** Type into row i's text input and bubble `input` to the lines box, like a real keystroke. */
+    type(i, text) {
+      const input = lines.children[i].querySelector('[data-anger-plate-field="text"]');
+      input.value = text;
+      input.fire('input');
+    },
+    /** Pick a colour in row i and bubble `input`. */
+    pickColor(i, field, value) {
+      const input = lines.children[i].querySelector(`[data-anger-plate-color="${field}"]`);
+      input.value = value;
+      input.fire('input');
+    },
+    click(id) { byId[id].fire('click'); },
+    restore() {
+      globalThis.document = prevDocument;
+      globalThis.window = prevWindow;
+    },
+  };
+}
+
+/** The copy stub: keys stand in for sentences; the controller only passes them through. */
+const copy = {
+  label: (key) => key,
+  source: (locale, from) => (from ? `${locale}<-${from}` : locale),
+  lineLabel: (n) => `L${n}`,
+  textError: (reason, n) => `${reason}@${n}`,
+  colorError: (n, field) => `color@${n}:${field}`,
+  countError: (count) => `count:${count}`,
+  saved: () => 'saved',
+  saveFailed: () => 'saveFailed',
+  restoreConfirm: () => 'restore?',
+};
+
+/**
+ * One controller wired to a mutable settings object, the way `menuMain.ts` wires it:
+ * `getContent` reads the live settings, `saveContent` stands in for `update_settings` (records the
+ * payload, applies it, answers true). A `kuro-settings` push is `content = …; editor.sync()`.
+ */
+function makeController(dom, initial = { version: 1, linesByLocale: {} }) {
+  const state = {
+    locale: 'zh-CN',
+    content: initial,
+    saved: [],
+    saveResult: true,
+  };
+  const instance = editor.initAngerPlateEditor({
+    getContent: () => state.content,
+    getLocale: () => state.locale,
+    saveContent: async (next) => {
+      state.saved.push(next);
+      if (state.saveResult) state.content = JSON.parse(JSON.stringify(next));
+      return state.saveResult;
+    },
+    copy,
+  });
+  assert.ok(instance, 'initAngerPlateEditor 没有绑定（假 DOM 缺控件？）');
+  return { state, instance };
+}
+
+const rowsWith = (locale, firstText) =>
+  content.angerPlateDefaultLines(locale).map((line, i) => ({ ...line, text: i === 0 ? firstText : line.text }));
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+// ------------------------------------------------------------------------------------------------
+// 1. Switching language keeps the unsaved draft (the `41c80ec` bug).
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: switching language keeps each locale\'s unsaved draft', async () => {
+  const dom = installEditorDom();
+  try {
+    const { state, instance } = makeController(dom);
+    assert.equal(dom.rows().length, 5, '初始渲染不是 5 行默认文案');
+
+    // zh-CN: edit row 0, do not save.
+    dom.type(0, '草稿甲!!');
+    assert.equal(dom.rowText(0), '草稿甲!!');
+
+    // Switch to ja-JP: its own defaults, then edit a different row.
+    state.locale = 'ja-JP';
+    instance.sync();
+    assert.equal(dom.rowText(0), content.angerPlateDefaultLines('ja-JP')[0].text, '切到 ja-JP 显示的不是 ja-JP 的内容');
+    dom.type(1, '草稿乙!!');
+
+    // Back to zh-CN: the unsaved zh-CN draft must still be there, not the saved content.
+    state.locale = 'zh-CN';
+    instance.sync();
+    assert.equal(dom.rowText(0), '草稿甲!!', '切回 zh-CN 后未保存的草稿被静默覆盖了（41c80ec 修的 bug 回来了）');
+
+    // And ja-JP's draft survived the round trip too.
+    state.locale = 'ja-JP';
+    instance.sync();
+    assert.equal(dom.rowText(1), '草稿乙!!', 'ja-JP 的草稿在切走再切回后丢了');
+
+    // Saving zh-CN does not clear ja-JP's dirty draft.
+    state.locale = 'zh-CN';
+    instance.sync();
+    dom.click('anger-plate-save-content');
+    await tick();
+    assert.equal(state.saved.length, 1);
+    state.locale = 'ja-JP';
+    instance.sync();
+    assert.equal(dom.rowText(1), '草稿乙!!', '保存 zh-CN 把 ja-JP 的未保存草稿清掉了');
+  } finally {
+    dom.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 2. Saving replaces only the current locale; other languages ride along untouched.
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: saving writes only the current locale and keeps every other language', async () => {
+  const dom = installEditorDom();
+  try {
+    const enRows = rowsWith('en-US', 'EN KEEP!!');
+    const jaRows = rowsWith('ja-JP', 'JA KEEP!!');
+    const { state, instance } = makeController(dom, {
+      version: 1,
+      linesByLocale: { 'en-US': enRows, 'ja-JP': jaRows },
+    });
+
+    dom.type(0, '中文新句!!');
+    dom.pickColor(0, 'fillSolid', '#123456');
+
+    // A backend push lands while the draft is dirty: en-US gets new content. The save must ride
+    // on the *latest* settings, not on what was loaded when the editor opened.
+    const pushedEn = rowsWith('en-US', 'EN PUSHED!!');
+    state.content = { version: 1, linesByLocale: { 'en-US': pushedEn, 'ja-JP': jaRows } };
+    instance.sync();
+    assert.equal(dom.rowText(0), '中文新句!!', 'dirty 草稿被后端推送覆盖了（保存前提已破坏）');
+
+    dom.click('anger-plate-save-content');
+    await tick();
+    assert.equal(state.saved.length, 1, '保存没有发出 update_settings 内容');
+    const payload = state.saved[0];
+
+    // The current locale is the draft, complete rows (text + six colours).
+    assert.equal(payload.linesByLocale['zh-CN'].length, 5);
+    assert.equal(payload.linesByLocale['zh-CN'][0].text, '中文新句!!');
+    assert.equal(payload.linesByLocale['zh-CN'][0].fillSolid, '#123456');
+    for (const key of content.ANGER_PLATE_COLOR_KEYS) {
+      assert.match(payload.linesByLocale['zh-CN'][0][key], /^#[0-9A-Fa-f]{6}$/, `保存的行缺颜色 ${key}`);
+    }
+    // Every other language is exactly the latest settings' rows — not dropped, not stale.
+    assert.deepEqual(payload.linesByLocale['en-US'], pushedEn, '保存 zh-CN 时 en-US 的最新内容丢了或用了旧值（浅合并/旧底）');
+    assert.deepEqual(payload.linesByLocale['ja-JP'], jaRows, '保存 zh-CN 时 ja-JP 的行丢了或改了');
+    assert.deepEqual(Object.keys(payload.linesByLocale).sort(), ['en-US', 'ja-JP', 'zh-CN']);
+    assert.equal(payload.version, 1);
+
+    // After the save the current locale is clean: a later push does refresh it.
+    state.content = { version: 1, linesByLocale: { ...payload.linesByLocale, 'zh-CN': rowsWith('zh-CN', 'AFTER SAVE!!') } };
+    instance.sync();
+    assert.equal(dom.rowText(0), 'AFTER SAVE!!', '保存后当前语言仍是 dirty，后端推送进不来');
+  } finally {
+    dom.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 3. Restore writes only the content block — never the four tuning settings.
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: restore saves an empty override table and nothing else', async () => {
+  const dom = installEditorDom();
+  try {
+    const { state, instance } = makeController(dom, {
+      version: 1,
+      linesByLocale: { 'zh-CN': rowsWith('zh-CN', 'OVERRIDE!!'), 'en-US': rowsWith('en-US', 'EN OWN!!') },
+    });
+    // An unsaved draft in another language: restore discards it (documented behaviour).
+    state.locale = 'ja-JP';
+    instance.sync();
+    dom.type(0, '未保存!!');
+    state.locale = 'zh-CN';
+    instance.sync();
+
+    dom.click('anger-plate-restore-content');
+    await tick();
+    assert.equal(state.saved.length, 1, '还原没有发出保存');
+    const payload = state.saved[0];
+
+    // Exactly the content block, empty: the single default source takes over again.
+    assert.deepEqual(payload, { version: 1, linesByLocale: {} }, '还原的 payload 不是空覆盖表');
+    assert.deepEqual(Object.keys(payload).sort(), ['linesByLocale', 'version']);
+    // The four tuning settings must not ride along — the menu merges this block into the current
+    // settings, so any extra key here would silently rewrite them.
+    const serialized = JSON.stringify(payload);
+    for (const key of ['angerPlateEnabled', 'angerPlateScale', 'angerPlateShake', 'angerPlateHoldSec']) {
+      assert.ok(!serialized.includes(key), `还原 payload 里出现了 ${key}（那四项不该被动）`);
+    }
+
+    // After restore every locale shows defaults again, and the other language's draft is gone.
+    assert.equal(dom.rowText(0), content.angerPlateDefaultLines('zh-CN')[0].text);
+    state.locale = 'ja-JP';
+    instance.sync();
+    assert.equal(dom.rowText(0), content.angerPlateDefaultLines('ja-JP')[0].text, '还原后 ja-JP 的未保存草稿还在（应随还原清空）');
+  } finally {
+    dom.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 4. A kuro-settings push never eats a dirty or focused draft; a clean unfocused one follows it.
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: sync keeps dirty and focused drafts, refreshes clean unfocused ones', async () => {
+  const dom = installEditorDom();
+  try {
+    const { state, instance } = makeController(dom);
+
+    // Dirty: type, then push new content. The draft stays.
+    dom.type(0, '正在输入!!');
+    state.content = { version: 1, linesByLocale: { 'zh-CN': rowsWith('zh-CN', 'PUSHED!!') } };
+    instance.sync();
+    assert.equal(dom.rowText(0), '正在输入!!', 'dirty 草稿被 kuro-settings 推送覆盖了');
+    instance.sync();
+    assert.equal(dom.rowText(0), '正在输入!!', '第二次推送仍然覆盖了 dirty 草稿');
+
+    // Save to become clean, then focus the input without typing: a push must not redraw under
+    // the cursor even though the draft is clean.
+    dom.click('anger-plate-save-content');
+    await tick();
+    const input = dom.rows()[0].querySelector('[data-anger-plate-field="text"]');
+    input.focus();
+    state.content = { version: 1, linesByLocale: { 'zh-CN': rowsWith('zh-CN', 'WHILE FOCUSED!!') } };
+    instance.sync();
+    assert.equal(dom.rowText(0), '正在输入!!', '聚焦中的干净草稿被推送重画了（光标下的字被换掉）');
+
+    // Blur: the same push now refreshes.
+    input.blur();
+    instance.sync();
+    assert.equal(dom.rowText(0), 'WHILE FOCUSED!!', '失焦后干净草稿没有跟着推送更新');
+
+    // Clean and unfocused from the start: a push follows immediately.
+    state.content = { version: 1, linesByLocale: { 'zh-CN': rowsWith('zh-CN', 'CLEAN PUSH!!') } };
+    instance.sync();
+    assert.equal(dom.rowText(0), 'CLEAN PUSH!!', '不 dirty 且未聚焦时推送没有生效');
+  } finally {
+    dom.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 5. No change, no redraw — KNOWN FAILURE against the shipped controller (audit-03 §2c).
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: an unchanged push keeps row nodes and open colour panels', { todo: '已知失败（audit-03 §2c）：sync() 对干净未聚焦的草稿无条件 replaceChildren，行节点与 <details> 展开态丢失；修好后本条应转绿，交回啊农（见第 45 轮报告）' }, () => {
+  const dom = installEditorDom();
+  try {
+    const { state, instance } = makeController(dom);
+    const rowsBefore = dom.rows();
+    const detailsBefore = rowsBefore[0].querySelector('details');
+    detailsBefore.open = true; // the owner opened row 0's colour panel
+
+    // An unrelated setting changed: the menu pushes kuro-settings, the content is identical.
+    state.content = JSON.parse(JSON.stringify(state.content));
+    instance.sync();
+
+    assert.equal(dom.rows()[0], rowsBefore[0], '内容没变却重建了行节点（引用变了）');
+    assert.equal(dom.rows().length, rowsBefore.length);
+    for (let i = 0; i < rowsBefore.length; i += 1) {
+      assert.equal(dom.rows()[i], rowsBefore[i], `第 ${i + 1} 行被无谓重建`);
+    }
+    const detailsAfter = dom.rows()[0].querySelector('details');
+    assert.equal(detailsAfter, detailsBefore, '颜色面板的 <details> 节点被换掉了');
+    assert.equal(detailsAfter.open, true, '内容没变，已展开的颜色面板被收起了');
+  } finally {
+    dom.restore();
+  }
+});
