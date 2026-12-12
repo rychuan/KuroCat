@@ -428,3 +428,25 @@ export function angerPlateEditorSaveFailed(locale: string = getActiveLocale()): 
 export function angerPlateEditorRestoreConfirm(locale: string = getActiveLocale()): string {
   return editorSentence(locale).restoreConfirm;
 }
+
+/** The round-50 preset chooser's two short labels (zh-CN / zh-TW / en-US, others fall back). */
+const ANGER_PLATE_EDITOR_CHIP_LABEL: Record<string, string> = {
+  'zh-CN': '当前样式',
+  'zh-TW': '目前樣式',
+  'en-US': 'Current style',
+};
+
+export function angerPlateEditorChipLabel(locale: string = getActiveLocale()): string {
+  return pickValue(ANGER_PLATE_EDITOR_CHIP_LABEL, locale);
+}
+
+const ANGER_PLATE_EDITOR_PRESET_LABEL: Record<string, (n: number) => string> = {
+  'zh-CN': (n) => `预设 ${n}`,
+  'zh-TW': (n) => `預設 ${n}`,
+  'en-US': (n) => `Preset ${n}`,
+};
+
+export function angerPlateEditorPresetLabel(index: number, locale: string = getActiveLocale()): string {
+  const build = pickValue(ANGER_PLATE_EDITOR_PRESET_LABEL, locale);
+  return build(index + 1);
+}

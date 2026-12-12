@@ -1068,33 +1068,41 @@
                   </div>
                 </div>
                 <!--
-                  Round 42: the content editor. Explicit-save drafts; every row is one line of text
-                  plus its own six colours. The row markup lives in the <template> below so this file
-                  stays a list of controls, and so a lock test can count the six colour inputs here.
-                  All copy comes from `src/local/strings.ts`; `menuMain.ts` passes the labels to
-                  `initAngerPlateEditor`. `data-min-lines`/`data-max-lines` are the contract the
-                  buttons enforce (3–8).
+                  Round 42/50: the content editor. Explicit-save drafts; every row is one line of text
+                  plus a five-preset colour chooser (the six-colour model stays in settings.json).
+                  Round 50 removed the title/source lines (the fallback-catalogue hint is now the
+                  block's tooltip), turned the row numbers into ①…⑧ (`data-anger-plate-symbols`),
+                  and collapsed the actions into one icon row. The row markup lives in the <template>
+                  below so a lock test can count the preset chips here; the six native colour inputs
+                  are gone from the UI. `data-min-lines`/`data-max-lines` are the contract the buttons
+                  enforce (3–8). All copy comes from `src/local/strings.ts`.
                 -->
                 <div class="anger-plate-content" id="anger-plate-content-editor">
-                  <p class="anger-plate-content-title" id="anger-plate-content-title"></p>
-                  <p class="menu-hint" id="anger-plate-content-source"></p>
-                  <p class="menu-hint anger-plate-content-dirty hidden" id="anger-plate-content-dirty"></p>
-                  <div class="anger-plate-lines" id="anger-plate-lines"></div>
-                  <div class="setting-row anger-plate-content-actions">
+                  <div class="anger-plate-lines" id="anger-plate-lines" data-anger-plate-symbols="①②③④⑤⑥⑦⑧"></div>
+                  <div class="anger-plate-content-actions" id="anger-plate-content-actions">
                     <button
-                      class="inline-wardrobe-mini-btn"
+                      class="inline-wardrobe-mini-btn anger-plate-icon-btn"
                       id="anger-plate-add-line"
                       data-action="add-anger-plate-line"
                       data-min-lines="3"
                       data-max-lines="8"
                       type="button"
                     ></button>
+                    <button
+                      class="inline-wardrobe-mini-btn anger-plate-icon-btn"
+                      id="anger-plate-save-content"
+                      data-action="save-anger-plate-content"
+                      type="button"
+                    ></button>
+                    <button
+                      class="inline-wardrobe-mini-btn anger-plate-icon-btn"
+                      id="anger-plate-restore-content"
+                      data-action="restore-anger-plate-content"
+                      type="button"
+                    ></button>
+                    <span class="anger-plate-content-dirty hidden" id="anger-plate-content-dirty"></span>
+                    <span class="anger-plate-content-message hidden" id="anger-plate-content-message"></span>
                   </div>
-                  <div class="setting-row anger-plate-content-actions">
-                    <button class="sub-action-btn" id="anger-plate-save-content" data-action="save-anger-plate-content" type="button"></button>
-                    <button class="sub-action-btn" id="anger-plate-restore-content" data-action="restore-anger-plate-content" type="button"></button>
-                  </div>
-                  <p class="menu-hint anger-plate-content-message hidden" id="anger-plate-content-message"></p>
                 </div>
                 <template id="anger-plate-line-template">
                   <div class="anger-plate-line" data-anger-plate-line>
@@ -1109,22 +1117,26 @@
                       />
                       <span class="anger-plate-line-count" data-anger-plate-count></span>
                       <button
+                        class="plate-preset-chip"
+                        type="button"
+                        data-action="toggle-anger-plate-presets"
+                        aria-expanded="false"
+                      ></button>
+                      <button
                         class="inline-wardrobe-mini-btn anger-plate-line-remove"
                         type="button"
                         data-action="remove-anger-plate-line"
                         data-min-lines="3"
-                      ></button>
+                      ><span aria-hidden="true">❌</span></button>
                     </div>
                     <p class="anger-plate-line-error hidden" data-anger-plate-line-error></p>
-                    <details class="anger-plate-colors">
-                      <summary data-anger-plate-editor-text="contentColors">颜色</summary>
-                      <label class="anger-plate-color"><input type="color" data-anger-plate-color="fillSolid" /><span data-anger-plate-editor-text="colorFill">填充</span></label>
-                      <label class="anger-plate-color"><input type="color" data-anger-plate-color="edge" /><span data-anger-plate-editor-text="colorEdge">深描边</span></label>
-                      <label class="anger-plate-color"><input type="color" data-anger-plate-color="hardEdge" /><span data-anger-plate-editor-text="colorHardEdge">硬边</span></label>
-                      <label class="anger-plate-color"><input type="color" data-anger-plate-color="glow" /><span data-anger-plate-editor-text="colorGlow">外圈</span></label>
-                      <label class="anger-plate-color"><input type="color" data-anger-plate-color="extrudeFrom" /><span data-anger-plate-editor-text="colorExtrudeFrom">挤出起</span></label>
-                      <label class="anger-plate-color"><input type="color" data-anger-plate-color="extrudeTo" /><span data-anger-plate-editor-text="colorExtrudeTo">挤出终</span></label>
-                    </details>
+                    <div class="anger-plate-presets hidden" data-anger-plate-presets>
+                      <button class="plate-preset-swatch" type="button" data-anger-plate-preset="0"></button>
+                      <button class="plate-preset-swatch" type="button" data-anger-plate-preset="1"></button>
+                      <button class="plate-preset-swatch" type="button" data-anger-plate-preset="2"></button>
+                      <button class="plate-preset-swatch" type="button" data-anger-plate-preset="3"></button>
+                      <button class="plate-preset-swatch" type="button" data-anger-plate-preset="4"></button>
+                    </div>
                   </div>
                 </template>
               </div>

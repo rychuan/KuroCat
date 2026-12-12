@@ -79,14 +79,14 @@
   border-top: 1px solid rgba(128, 128, 128, 0.22);
 }
 
-#anger-plate-block .anger-plate-content-title {
-  margin: 0 0 2px;
-  font-size: 0.75rem;
-  font-weight: 600;
-}
-
 #anger-plate-block .anger-plate-content-dirty {
   color: #fbbf24;
+  font-size: 0.625rem;
+}
+
+#anger-plate-block .anger-plate-content-message {
+  margin-left: auto;
+  font-size: 0.625rem;
 }
 
 #anger-plate-block .anger-plate-content-message.is-error {
@@ -96,7 +96,7 @@
 #anger-plate-block .anger-plate-lines {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   margin-top: 6px;
 }
 
@@ -108,9 +108,10 @@
 
 #anger-plate-block .anger-plate-line-index {
   flex: 0 0 auto;
-  min-width: 3.4em;
-  font-size: 0.625rem;
-  opacity: 0.7;
+  min-width: 1.1em;
+  text-align: center;
+  font-size: 0.8125rem;
+  opacity: 0.85;
 }
 
 #anger-plate-block .anger-plate-line-input {
@@ -135,34 +136,54 @@
   font-size: 0.6875rem;
 }
 
-#anger-plate-block .anger-plate-colors {
-  margin-top: 3px;
-}
-
-#anger-plate-block .anger-plate-colors summary {
-  cursor: pointer;
-  font-size: 0.6875rem;
-  opacity: 0.8;
-}
-
-#anger-plate-block .anger-plate-color {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin: 4px 10px 0 0;
-  font-size: 0.6875rem;
-}
-
-#anger-plate-block .anger-plate-color input[type="color"] {
-  width: 22px;
-  height: 22px;
+/* Round 50: one round chip per row + five preset swatches (the collar-bell look). */
+#anger-plate-block .plate-preset-chip {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
   padding: 0;
-  border: none;
-  background: transparent;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+}
+
+#anger-plate-block .anger-plate-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding-left: 1.1em;
+}
+
+#anger-plate-block .plate-preset-swatch {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.2);
+  cursor: pointer;
+}
+
+#anger-plate-block .plate-preset-swatch.active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
 }
 
 #anger-plate-block .anger-plate-content-actions {
-  flex-wrap: wrap;
+  display: flex;
+  align-items: center;
   gap: 6px;
   margin-top: 6px;
+}
+
+#anger-plate-block .anger-plate-icon-btn {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.8125rem;
+  line-height: 1;
 }

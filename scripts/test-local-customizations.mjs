@@ -1089,8 +1089,9 @@ test('the built pet window loads only main CSS, and main CSS carries our 8.5px b
   );
 });
 
-test('the anger plate content editor ships its controls inside the one marker block', () => {
+test('the anger plate content editor ships its compact controls inside the one marker block', () => {
   const menu = read('menu.html');
+  const editor = read('src/local/angerPlateEditor.ts');
   const editorStart = menu.indexOf('id="anger-plate-content-editor"');
   const hotkeySwitch = menu.indexOf('id="sw-emotion-hotkeys"');
   assert.ok(editorStart >= 0, lost('menu.html 里没有字牌内容编辑器（#anger-plate-content-editor）'));
@@ -1103,34 +1104,65 @@ test('the anger plate content editor ships its controls inside the one marker bl
     lost('menu.html 里没有行模板 #anger-plate-line-template'),
   );
 
-  // Exactly the six layers, once each, inside the template.
-  const colors = [...menu.matchAll(/data-anger-plate-color="([A-Za-z]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(
-    new Set(colors),
-    new Set(['fillSolid', 'edge', 'hardEdge', 'glow', 'extrudeFrom', 'extrudeTo']),
-    lost(`行模板的六个颜色 input 不全（实际 ${colors.join(', ')}）`),
+  // Round 50: the two header lines are gone (the locale/fallback hint is a tooltip now).
+  assert.ok(
+    !menu.includes('id="anger-plate-content-title"') && !menu.includes('id="anger-plate-content-source"'),
+    lost('menu.html 里又出现了「文字与颜色 / 正在编辑」标题行（round 50 已删）'),
   );
-  assert.equal(colors.length, 6, lost(`行模板里出现了 ${colors.length} 个颜色 input（应为 6）`));
+
+  // The row numbers are symbols, shipped in the markup so a merge can see them.
+  assert.match(
+    menu,
+    /data-anger-plate-symbols="①②③④⑤⑥⑦⑧"/,
+    lost('menu.html 的 #anger-plate-lines 没有 ①…⑧ 序号表'),
+  );
+
+  // The row template: one preset chip (before the delete button) and exactly five swatches.
+  const templateStart = menu.indexOf('id="anger-plate-line-template"');
+  const chipAt = menu.indexOf('data-action="toggle-anger-plate-presets"', templateStart);
+  const removeAt = menu.indexOf('data-action="remove-anger-plate-line"', templateStart);
+  assert.ok(chipAt >= 0, lost('行模板里没有预设 chip（data-action="toggle-anger-plate-presets"）'));
+  assert.ok(removeAt > chipAt, lost('预设 chip 必须在删除按钮之前（DOM 顺序）'));
+  const chips = (menu.match(/data-action="toggle-anger-plate-presets"/g) ?? []).length;
+  assert.equal(chips, 1, lost(`行模板里出现了 ${chips} 个预设 chip（应为 1）`));
+  const swatches = [...menu.matchAll(/data-anger-plate-preset="(\d)"/g)].map((m) => m[1]);
+  assert.deepEqual(swatches, ['0', '1', '2', '3', '4'], lost(`行模板的五个预设 swatch 不全（实际 ${swatches.join(',')}）`));
+
+  // The delete button is icon-only; the words live in aria-label/title (set by the controller).
+  const removeTag = /<button[^>]*data-action="remove-anger-plate-line"[^>]*>[\s\S]*?<\/button>/.exec(menu)?.[0] ?? '';
+  assert.ok(removeTag.includes('❌'), lost('删除按钮没有 ❌ 图标'));
+  assert.ok(
+    !/[\u4e00-\u9fff]/.test(removeTag),
+    lost('删除按钮里又出现了中文文字标签（应只留图标）'),
+  );
+  assert.ok(
+    editor.includes("setAttribute('aria-label', copy.label('remove'))"),
+    lost('控制器没有给删除按钮补 aria-label/title'),
+  );
+
+  // The six native colour inputs are gone from both the markup and the controller.
+  assert.ok(!menu.includes('data-anger-plate-color'), lost('menu.html 里又出现了 data-anger-plate-color 颜色 input'));
+  assert.ok(!editor.includes('data-anger-plate-color'), lost('编辑器控制器里还引用 data-anger-plate-color'));
 
   // The 3/8 limits are attributes, so the contract is visible in the markup as well as in code.
   const addTag = /<button[^>]*id="anger-plate-add-line"[^>]*>/.exec(menu)?.[0] ?? '';
   assert.ok(addTag.includes('data-min-lines="3"'), lost('「添加一句」没有 data-min-lines="3"'));
   assert.ok(addTag.includes('data-max-lines="8"'), lost('「添加一句」没有 data-max-lines="8"'));
-  const removeTag = /<button[^>]*data-action="remove-anger-plate-line"[^>]*>/.exec(menu)?.[0] ?? '';
   assert.ok(removeTag.includes('data-min-lines="3"'), lost('「删除此句」没有 data-min-lines="3"'));
 
-  // Save and restore, plus the line input and the dirty/source hints the controller fills.
-  for (const needle of [
-    'id="anger-plate-save-content"',
-    'id="anger-plate-restore-content"',
-    'data-action="save-anger-plate-content"',
-    'data-action="restore-anger-plate-content"',
-    'data-anger-plate-field="text"',
-    'id="anger-plate-content-dirty"',
-    'id="anger-plate-content-source"',
-  ]) {
-    assert.ok(menu.includes(needle), lost(`menu.html 里没有 ${needle}（内容编辑器缺控件）`));
+  // One action row, three icon buttons, dirty/message at its tail.
+  const actionsAt = menu.indexOf('id="anger-plate-content-actions"');
+  assert.ok(actionsAt >= 0, lost('menu.html 里没有 #anger-plate-content-actions 动作行'));
+  for (const needle of ['id="anger-plate-add-line"', 'id="anger-plate-save-content"', 'id="anger-plate-restore-content"', 'id="anger-plate-content-dirty"', 'id="anger-plate-content-message"']) {
+    assert.ok(menu.indexOf(needle) > actionsAt, lost(`${needle} 不在同一行动作容器里`));
   }
+  for (const glyph of ["'＋'", "'💾'", "'↺'"]) {
+    assert.ok(editor.includes(glyph), lost(`控制器没有把动作按钮设成图标 ${glyph}`));
+  }
+  assert.ok(
+    editor.includes("setAttribute('aria-label', copy.label(key))"),
+    lost('三个动作按钮没有从 strings.ts 取 aria-label'),
+  );
 
   // Still one marker block in menu.html: the editor is an extension, not a second insertion point.
   const markers = (menu.match(/LOCAL-FORK:/g) ?? []).length;
@@ -1151,7 +1183,9 @@ test('every anger plate editor style is scoped to #anger-plate-block', () => {
   // The new editor's rules really are there (otherwise the loop above would pass vacuously).
   for (const needle of [
     '#anger-plate-block .anger-plate-line-main',
-    '#anger-plate-block .anger-plate-colors',
+    '#anger-plate-block .plate-preset-chip',
+    '#anger-plate-block .plate-preset-swatch.active',
+    '#anger-plate-block .anger-plate-icon-btn',
     '#anger-plate-block .anger-plate-content-actions',
   ]) {
     assert.ok(css.includes(needle), lost(`menu-overrides.css 里没有 ${needle}`));

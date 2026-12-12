@@ -68,6 +68,7 @@ function makeEl(tag = 'div', dataset = {}) {
     parent: null,
     value: '',
     textContent: '',
+    style: {},
     disabled: false,
     open: false, // <details>
     attributes: {},
@@ -181,19 +182,20 @@ function installEditorDom() {
     return el;
   };
 
-  add(root, 'p', 'anger-plate-content-title');
-  add(root, 'p', 'anger-plate-content-source');
-  add(root, 'p', 'anger-plate-content-dirty');
   const lines = add(root, 'div', 'anger-plate-lines');
-  const actions1 = add(root, 'div');
-  add(actions1, 'button', 'anger-plate-add-line', { action: 'add-anger-plate-line' });
-  const actions2 = add(root, 'div');
-  add(actions2, 'button', 'anger-plate-save-content', { action: 'save-anger-plate-content' });
-  add(actions2, 'button', 'anger-plate-restore-content', { action: 'restore-anger-plate-content' });
-  add(root, 'p', 'anger-plate-content-message');
+  lines.dataset.angerPlateSymbols = '①②③④⑤⑥⑦⑧';
+  const actions = add(root, 'div', 'anger-plate-content-actions');
+  const addBtn = add(actions, 'button', 'anger-plate-add-line', { action: 'add-anger-plate-line' });
+  addBtn.textContent = '＋';
+  const saveBtn = add(actions, 'button', 'anger-plate-save-content', { action: 'save-anger-plate-content' });
+  saveBtn.textContent = '💾';
+  const restoreBtn = add(actions, 'button', 'anger-plate-restore-content', { action: 'restore-anger-plate-content' });
+  restoreBtn.textContent = '↺';
+  add(actions, 'span', 'anger-plate-content-dirty');
+  add(actions, 'span', 'anger-plate-content-message');
 
-  // The row template: one row with index, text input, counter, remove button, error line and the
-  // six colour inputs inside a <details>.
+  // The round-50 row template: symbol, text input, counter, preset chip, icon-only delete, and a
+  // hidden tray with the five preset swatches. No native colour inputs any more.
   const template = makeEl('template');
   template.attributes.id = 'anger-plate-line-template';
   byId['anger-plate-line-template'] = template;
@@ -203,27 +205,30 @@ function installEditorDom() {
   main.appendChild(makeEl('span', { angerPlateLineIndex: '' }));
   main.appendChild(makeEl('input', { angerPlateField: 'text' }));
   main.appendChild(makeEl('span', { angerPlateCount: '' }));
-  main.appendChild(makeEl('button', { action: 'remove-anger-plate-line' }));
+  main.appendChild(makeEl('button', { action: 'toggle-anger-plate-presets' }));
+  const removeBtn = makeEl('button', { action: 'remove-anger-plate-line' });
+  removeBtn.textContent = '❌';
+  main.appendChild(removeBtn);
   row.appendChild(makeEl('p', { angerPlateLineError: '' }));
-  const details = makeEl('details');
-  row.appendChild(details);
-  details.appendChild(makeEl('summary', { angerPlateEditorText: 'contentColors' }));
-  for (const field of content.ANGER_PLATE_COLOR_KEYS) {
-    const label = makeEl('label');
-    label.appendChild(makeEl('input', { angerPlateColor: field }));
-    label.appendChild(makeEl('span', { angerPlateEditorText: `color${field[0].toUpperCase()}${field.slice(1)}` }));
-    details.appendChild(label);
+  const presets = makeEl('div', { angerPlatePresets: '' });
+  for (let i = 0; i < content.ANGER_PLATE_TINTS.length; i += 1) {
+    presets.appendChild(makeEl('button', { angerPlatePreset: String(i) }));
   }
+  row.appendChild(presets);
   // `template.content` is a fragment whose children cloneNode(true) copies.
   const fragment = makeEl('fragment');
   fragment.appendChild(row);
   template.content = fragment;
 
+  const documentListeners = {};
   globalThis.document = {
     body,
     activeElement: body,
+    listeners: documentListeners,
     getElementById: (id) => byId[id] ?? null,
     createElement: (tag) => makeEl(tag),
+    addEventListener(type, fn) { (documentListeners[type] ??= []).push(fn); },
+    removeEventListener() {},
   };
   globalThis.window = { confirm: () => true };
 
@@ -233,17 +238,27 @@ function installEditorDom() {
     byId,
     rows: () => lines.children,
     rowText: (i) => lines.children[i].querySelector('[data-anger-plate-field="text"]').value,
+    rowSymbol(i) { return lines.children[i].querySelector('[data-anger-plate-line-index]').textContent; },
+    chip(i) { return lines.children[i].querySelector('[data-action="toggle-anger-plate-presets"]'); },
+    presets(i) { return lines.children[i].querySelector('[data-anger-plate-presets]'); },
+    isOpen(i) { return !lines.children[i].querySelector('[data-anger-plate-presets]').classList.contains('hidden'); },
     /** Type into row i's text input and bubble `input` to the lines box, like a real keystroke. */
     type(i, text) {
       const input = lines.children[i].querySelector('[data-anger-plate-field="text"]');
       input.value = text;
       input.fire('input');
     },
-    /** Pick a colour in row i and bubble `input`. */
-    pickColor(i, field, value) {
-      const input = lines.children[i].querySelector(`[data-anger-plate-color="${field}"]`);
-      input.value = value;
-      input.fire('input');
+    /** Open/close row i's preset tray by clicking its chip. */
+    togglePresets(i) { lines.children[i].querySelector('[data-action="toggle-anger-plate-presets"]').fire('click'); },
+    /** Click preset `preset` in row i (the tray must be open in the real UI; the click works either way). */
+    pickPreset(i, preset) {
+      const swatch = lines.children[i].querySelector(`[data-anger-plate-preset="${preset}"]`);
+      swatch.fire('click');
+    },
+    clickRowAction(i, selector) { lines.children[i].querySelector(selector).fire('click'); },
+    /** Fire a document-level event as if it happened on `target` (outside clicks / Esc). */
+    fireDocument(type, target = body, extra = {}) {
+      for (const fn of documentListeners[type] ?? []) fn({ target, ...extra });
     },
     click(id) { byId[id].fire('click'); },
     restore() {
@@ -258,6 +273,8 @@ const copy = {
   label: (key) => key,
   source: (locale, from) => (from ? `${locale}<-${from}` : locale),
   lineLabel: (n) => `L${n}`,
+  chipLabel: () => 'chip',
+  presetLabel: (i) => `P${i + 1}`,
   textError: (reason, n) => `${reason}@${n}`,
   colorError: (n, field) => `color@${n}:${field}`,
   countError: (count) => `count:${count}`,
@@ -364,7 +381,8 @@ test('editor controller: saving writes only the current locale and keeps every o
     });
 
     dom.type(0, '中文新句!!');
-    dom.pickColor(0, 'fillSolid', '#123456');
+    dom.togglePresets(0);
+    dom.pickPreset(0, 1); // the red preset (index 1) writes all six colours
 
     // A backend push lands while the draft is dirty: en-US gets new content. The save must ride
     // on the *latest* settings, not on what was loaded when the editor opened.
@@ -381,9 +399,10 @@ test('editor controller: saving writes only the current locale and keeps every o
     // The current locale is the draft, complete rows (text + six colours).
     assert.equal(payload.linesByLocale['zh-CN'].length, 5);
     assert.equal(payload.linesByLocale['zh-CN'][0].text, '中文新句!!');
-    assert.equal(payload.linesByLocale['zh-CN'][0].fillSolid, '#123456');
+    const preset = content.ANGER_PLATE_TINTS[1];
     for (const key of content.ANGER_PLATE_COLOR_KEYS) {
-      assert.match(payload.linesByLocale['zh-CN'][0][key], /^#[0-9A-Fa-f]{6}$/, `保存的行缺颜色 ${key}`);
+      const expected = key === 'edge' ? content.ANGER_PLATE_EDGE : preset[key];
+      assert.equal(payload.linesByLocale['zh-CN'][0][key], expected, `保存的行颜色 ${key} 不是预设 2 的值`);
     }
     // Every other language is exactly the latest settings' rows — not dropped, not stale.
     assert.deepEqual(payload.linesByLocale['en-US'], pushedEn, '保存 zh-CN 时 en-US 的最新内容丢了或用了旧值（浅合并/旧底）');
@@ -488,13 +507,14 @@ test('editor controller: sync keeps dirty and focused drafts, refreshes clean un
 // 5. No change, no redraw — KNOWN FAILURE against the shipped controller (audit-03 §2c).
 // ------------------------------------------------------------------------------------------------
 
-test('editor controller: an unchanged push keeps row nodes and open colour panels', () => {
+test('editor controller: an unchanged push keeps row nodes and the open preset tray', () => {
   const dom = installEditorDom();
   try {
     const { state, instance } = makeController(dom);
     const rowsBefore = dom.rows();
-    const detailsBefore = rowsBefore[0].querySelector('details');
-    detailsBefore.open = true; // the owner opened row 0's colour panel
+    dom.togglePresets(0); // the owner opened row 0's preset tray
+    assert.equal(dom.isOpen(0), true, '点了 chip 之后预设托盘没有展开');
+    const presetsBefore = dom.presets(0);
 
     // An unrelated setting changed: the menu pushes kuro-settings, the content is identical.
     state.content = JSON.parse(JSON.stringify(state.content));
@@ -505,9 +525,8 @@ test('editor controller: an unchanged push keeps row nodes and open colour panel
     for (let i = 0; i < rowsBefore.length; i += 1) {
       assert.equal(dom.rows()[i], rowsBefore[i], `第 ${i + 1} 行被无谓重建`);
     }
-    const detailsAfter = dom.rows()[0].querySelector('details');
-    assert.equal(detailsAfter, detailsBefore, '颜色面板的 <details> 节点被换掉了');
-    assert.equal(detailsAfter.open, true, '内容没变，已展开的颜色面板被收起了');
+    assert.equal(dom.presets(0), presetsBefore, '预设托盘的节点被换掉了');
+    assert.equal(dom.isOpen(0), true, '内容没变，已展开的预设托盘被收起了');
   } finally {
     dom.restore();
   }
@@ -541,6 +560,117 @@ test('editor controller: a push while update_settings is in flight cannot roll t
     await tick();
     assert.equal(dom.rowText(0), '保存中的新句!!', '保存返回后被旧的推送视图覆盖了');
     assert.equal(state.content.linesByLocale['zh-CN'][0].text, 'OLD PUSH!!', '测试前提不对：推送视图不应被 mock 改写');
+  } finally {
+    dom.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 7. Round 50: the five-preset colour chooser.
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: a preset click writes its six colours and closes the tray', async () => {
+  const dom = installEditorDom();
+  try {
+    // Row 0 starts with a custom outline, so the preset must overwrite `edge` too.
+    const customEdge = content.angerPlateDefaultLines('zh-CN').map((line, i) =>
+      i === 0 ? { ...line, edge: '#123456' } : { ...line },
+    );
+    const { state } = makeController(dom, { version: 1, linesByLocale: { 'zh-CN': customEdge } });
+    dom.togglePresets(0);
+    assert.equal(dom.isOpen(0), true, '点了 chip 之后预设托盘没有展开');
+    dom.pickPreset(0, 2);
+    assert.equal(dom.isOpen(0), false, '选完预设后托盘没有收起');
+
+    dom.click('anger-plate-save-content');
+    await tick();
+    const row = state.saved[0].linesByLocale['zh-CN'][0];
+    const tint = content.ANGER_PLATE_TINTS[2];
+    for (const key of content.ANGER_PLATE_COLOR_KEYS) {
+      const expected = key === 'edge' ? content.ANGER_PLATE_EDGE : tint[key];
+      assert.equal(row[key].toLowerCase(), expected.toLowerCase(), `预设 3 的 ${key} 没有写进草稿`);
+    }
+  } finally {
+    dom.restore();
+  }
+});
+
+test('editor controller: the swatch matching the six colours is active; custom colours have none', () => {
+  const dom = installEditorDom();
+  try {
+    const { state, instance } = makeController(dom);
+    const swatch = (i) => dom.presets(0).querySelector(`[data-anger-plate-preset="${i}"]`);
+    dom.togglePresets(0);
+    assert.ok(swatch(0).classList.contains('active'), '默认第 1 行没有把预设 1 标成 active');
+    for (let i = 1; i < content.ANGER_PLATE_TINTS.length; i += 1) {
+      assert.ok(!swatch(i).classList.contains('active'), `预设 ${i + 1} 不该是 active`);
+    }
+
+    // A stored row with custom colours: no preset matches, and the chip paints the real colour.
+    const custom = content.angerPlateDefaultLines('zh-CN').map((line, i) =>
+      i === 0 ? { ...line, fillSolid: '#010203' } : { ...line },
+    );
+    state.content = { version: 1, linesByLocale: { 'zh-CN': custom } };
+    instance.sync();
+    dom.togglePresets(0);
+    for (let i = 0; i < content.ANGER_PLATE_TINTS.length; i += 1) {
+      assert.ok(!swatch(i).classList.contains('active'), '自定义颜色下仍标了某个预设 active');
+    }
+    assert.equal(dom.chip(0).style.background, '#010203', 'chip 没有显示这一行的真实填充色');
+  } finally {
+    dom.restore();
+  }
+});
+
+test('editor controller: only one preset tray is open, and outside click / Esc closes it', () => {
+  const dom = installEditorDom();
+  try {
+    makeController(dom);
+    dom.togglePresets(0);
+    dom.togglePresets(1);
+    assert.equal(dom.isOpen(0), false, '打开第 2 行时第 1 行的托盘没有收起');
+    assert.equal(dom.isOpen(1), true, '第 2 行的托盘没有打开');
+
+    dom.togglePresets(1);
+    assert.equal(dom.isOpen(1), false, '再点同一个 chip 没有收起');
+
+    dom.togglePresets(0);
+    dom.fireDocument('click', dom.rows()[2], {});
+    assert.equal(dom.isOpen(0), false, '点外部没有收起预设托盘');
+
+    dom.togglePresets(0);
+    dom.fireDocument('keydown', dom.rows()[0], { key: 'Escape' });
+    assert.equal(dom.isOpen(0), false, '按 Esc 没有收起预设托盘');
+  } finally {
+    dom.restore();
+  }
+});
+
+test('editor controller: row numbers are ①…⑧, renumber after add/remove, and the action row is icons', () => {
+  const dom = installEditorDom();
+  try {
+    makeController(dom);
+    assert.equal(dom.rowSymbol(0), '①');
+    assert.equal(dom.rowSymbol(4), '⑤');
+
+    dom.click('anger-plate-add-line');
+    assert.equal(dom.rows().length, 6);
+    assert.equal(dom.rowSymbol(5), '⑥');
+    dom.click('anger-plate-add-line');
+    dom.click('anger-plate-add-line');
+    assert.equal(dom.rowSymbol(7), '⑧', '第 8 行不是 ⑧');
+
+    dom.clickRowAction(0, '[data-action="remove-anger-plate-line"]');
+    assert.equal(dom.rows().length, 7);
+    assert.equal(dom.rowSymbol(0), '①');
+    assert.equal(dom.rowSymbol(6), '⑦');
+
+    assert.equal(dom.byId['anger-plate-add-line'].textContent, '＋');
+    assert.equal(dom.byId['anger-plate-save-content'].textContent, '💾');
+    assert.equal(dom.byId['anger-plate-restore-content'].textContent, '↺');
+    for (const id of ['anger-plate-add-line', 'anger-plate-save-content', 'anger-plate-restore-content']) {
+      assert.ok(dom.byId[id].getAttribute('aria-label'), `${id} 没有 aria-label`);
+    }
   } finally {
     dom.restore();
   }
