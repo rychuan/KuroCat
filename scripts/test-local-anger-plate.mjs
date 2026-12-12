@@ -38,13 +38,16 @@ const {
   ANGER_PLATE_POLICY: POLICY,
   ANGER_PLATE_SCALE_RANGE: SCALE_RANGE,
   ANGER_PLATE_OVERLAY: OVERLAY,
+  ANGER_PLATE_POOL: POOL_POLICY,
   ANGER_PLATE_SHAKE_BURST: SHAKE_BURST,
   ANGER_PLATE_SHAKE_HZ: SHAKE_HZ,
   ANGER_PLATE_SHAKE_TIERS: SHAKE_TIERS,
   ANGER_PLATE_TIMING: TIMING,
+  ANGER_PLATE_TINTS,
   ANGER_PLATE_WARM: WARM,
   advancePlate,
   angerPlateHoldSecs,
+  angerPlateLine,
   angerPlateMount,
   angerPlateSettings,
   angerPlateTiming,
@@ -62,6 +65,7 @@ const {
   normalizeAngerPlateSettings,
   onAngerPlateFit,
   plateBakePlan,
+  platePalette,
   plateBakeSize,
   plateBakeWidth,
   plateExtrudeSteps,
@@ -80,6 +84,7 @@ const {
   plateShakeEnvelope,
   plateStale,
   setAngerPlateSettings,
+  setAngerPlateTextSource,
   stepAngerPlate,
 } = module_;
 
@@ -1682,7 +1687,10 @@ test('anger plate: switched off before the idle slice, nothing is warmed — and
   }
 });
 
-test('anger plate: text changed after the warm-up is re-baked once, on the frame that needs it', async () => {
+test('anger plate: a line the pool does not have is baked once, on the frame that needs it — and both lines are kept', async () => {
+  // Round 36 changed the second half of this: a line that is not baked yet is still baked on the frame
+  // that asks for it (an outburst that beat its warm-up slice, or a line the pool had let go), but the
+  // lines baked before are no longer thrown away for it — they are what the pool is for.
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
   try {
@@ -1692,13 +1700,31 @@ test('anger plate: text changed after the warm-up is re-baked once, on the frame
     const warm = mount().canvas;
 
     stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, 'OVERDRIVE!!');
-    // A re-bake is the same three canvases again, and the overlay is the fourth.
-    assert.equal(dom.created(), BAKE_CANVASES * 2 + 1, '换了文字却没有重新烘焙');
-    assert.equal(mount().bakes, 2, '旧文字的烘焙没有被替换');
-    assert.equal(warm.width, 0, '旧文字的画布没有被释放');
+    // A bake is the same three canvases again, and the overlay is the fourth.
+    assert.equal(dom.created(), BAKE_CANVASES * 2 + 1, '换了文字却没有烘焙');
+    assert.equal(mount().bakes, 2, '没有为新的那句烘焙');
     assert.notEqual(mount().canvas, warm, '换文字后还在用旧的烘焙');
     assert.equal(mount().text, 'OVERDRIVE!!');
     assert.equal(mount().visible, true);
+    // The first line's bake is kept, intact, for the next shout that asks for it.
+    assert.equal(warm.width, BAKE.canvasW, '之前那句的烘焙没有被留着');
+    assert.deepEqual([...mount().pool.keys()], [TEXT, 'OVERDRIVE!!']);
+
+    // Each line, asked for again, is served from the pool: nothing more is baked.
+    let at = 3.5;
+    for (const text of ['OVERDRIVE!!', TEXT]) {
+      // The shout above (or the previous loop's) runs its course first.
+      for (let i = 0; i < 260; i += 1) stepAngerPlate(THREE, scene, camera, board, at, 1 / 60, mount().text);
+      assert.equal(mount().visible, false, `${text}：上一轮生气还没结束`);
+      const canvas = mount().pool.get(text).canvas;
+      at += 6;
+      stepAngerPlate(THREE, scene, camera, board, at, 1 / 60, text);
+      assert.equal(mount().visible, true, `${text}：没有显示`);
+      assert.equal(mount().canvas, canvas, `${text}：没有用池里已有的烘焙`);
+      assert.equal(mount().text, text);
+    }
+    assert.equal(mount().bakes, 2, '池里已有的文案又被烘焙了');
+    assert.equal(dom.created(), BAKE_CANVASES * 2 + 1, '池里已有的文案又建了画布');
   } finally {
     dom.restoreDom();
   }
@@ -1734,6 +1760,356 @@ test('anger plate: with no requestIdleCallback, the warm-up waits on a timer ins
     dom.restoreDom();
     globalThis.requestIdleCallback = prevIdle;
     globalThis.setTimeout = realSetTimeout;
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 5b. the line pool (round 36): several lines, one bake each, kept, and a rotation that never repeats
+// ------------------------------------------------------------------------------------------------
+
+/** A stand-in pool. The plate does not care what a line says, so one of them is the Latin shout. */
+const POOL = ['極・限界突破!!', '怒・限界寸前!!', 'LIMIT BREAK!!'];
+const calm = (THREE, stage, text = POOL[0]) => stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, text);
+
+/** One whole shout, every frame of it passed `text`, the way the engine passes `angerPlateText()`. */
+function shout(THREE, stage, crossSince, text) {
+  stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, crossSince, 1 / 60, text);
+  // The run is 3.48 s; 260 frames at 60 Hz see the fade out.
+  for (let i = 0; i < 259; i += 1) stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, crossSince, 1 / 60, text);
+}
+
+test('anger plate: the warm-up bakes the pool one line per idle slice, and a shout finds its line waiting', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateTextSource(() => POOL);
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    idleQueue.length = 0;
+    calm(THREE, stage);
+    // One slice, one line: never several bakes inside one callback, and never more than one callback
+    // queued at a time.
+    for (const baked of [1, 2, 3]) {
+      assert.equal(idleQueue.length, 1, `第 ${baked} 句之前排了 ${idleQueue.length} 次空闲回调`);
+      assert.equal(runIdle(), 1);
+      assert.equal(mount().bakes, baked, '一个空闲回调里烘焙的句数不对');
+      assert.equal(dom.created(), BAKE_CANVASES * baked, '每句烘焙建出的画布数不对');
+      assert.equal(mount().pool.size, baked);
+      calm(THREE, stage);
+    }
+    assert.deepEqual([...mount().pool.keys()], POOL);
+    // Every line got the same bake size — it is the placement's, not the line's.
+    for (const bake of mount().pool.values()) {
+      assert.equal(bake.canvas.width, BAKE.canvasW);
+      assert.ok(bake.copy, '预热出来的某一句没有显示副本');
+    }
+    // The pool is complete: nothing is queued any more, and calm frames cost what they always did.
+    assert.equal(idleQueue.length, 0, '文案池烘完之后还在排预热');
+
+    // A shout for a line nobody asked for yet finds it baked: the only canvas made is the overlay.
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, POOL[2]);
+    assert.equal(dom.created(), BAKE_CANVASES * POOL.length + 1, '第一次生气那一帧又烘焙了');
+    assert.equal(mount().bakes, POOL.length);
+    assert.equal(mount().text, POOL[2]);
+    assert.equal(mount().canvas, mount().pool.get(POOL[2]).canvas, '画的不是池里那句的烘焙');
+    assert.equal(mount().visible, true);
+  } finally {
+    setAngerPlateTextSource(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: every line of the rotation is baked in its own colours, the first in the shipped look', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateTextSource(() => POOL);
+  // The fake context does not keep `fillStyle`; the colour of every `fillText` is in its call log.
+  const contexts = [];
+  const createElement = globalThis.document.createElement;
+  globalThis.document.createElement = (tag) => {
+    const canvas = createElement(tag);
+    contexts.push(canvas.getContext('2d'));
+    return canvas;
+  };
+  /** Every colour any bake so far has filled a glyph with, each named once. */
+  const fills = () =>
+    Array.from(new Set(contexts.flatMap((ctx) => ctx.calls.filter((call) => call[0] === 'fillText').map((call) => call[4])))).sort();
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    idleQueue.length = 0;
+    calm(THREE, stage);
+    while (runIdle() > 0) calm(THREE, stage);
+    assert.equal(mount().pool.size, POOL.length);
+
+    // Every line's fill was painted, and the pool is only as long as the schemes it used.
+    const painted = fills();
+    POOL.forEach((line, i) => {
+      assert.ok(painted.includes(platePalette(i).fillSolid), `第 ${i + 1} 句的填充色没有被画出来`);
+    });
+    for (let i = POOL.length; i < ANGER_PLATE_TINTS.length; i += 1) {
+      assert.ok(!painted.includes(platePalette(i).fillSolid), '轮换里没有的配色也被画了出来');
+    }
+    assert.notEqual(platePalette(1).fillSolid, platePalette(0).fillSolid);
+    assert.notEqual(platePalette(1).glow, platePalette(0).glow);
+
+    // The table: a scheme per line, no two alike, and the first one is the plate as every round
+    // before this one shipped it.
+    assert.ok(ANGER_PLATE_TINTS.length >= 5, '配色数量不够五种');
+    assert.equal(new Set(ANGER_PLATE_TINTS.map((tint) => tint.fillSolid)).size, ANGER_PLATE_TINTS.length, '有重复的填充色');
+    assert.equal(new Set(ANGER_PLATE_TINTS.map((tint) => tint.glow)).size, ANGER_PLATE_TINTS.length, '有重复的外圈色');
+    assert.deepEqual(platePalette(0), { ...PALETTE });
+    // The dark outline is shared: it is what keeps a light fill readable, whatever its colour.
+    for (let i = 0; i < ANGER_PLATE_TINTS.length; i += 1) {
+      assert.equal(platePalette(i).edge, PALETTE.edge);
+      assert.ok(!('edge' in ANGER_PLATE_TINTS[i]), '配色不应改写深色描边');
+    }
+    // The index wraps, either way, and a bake outside the rotation is painted like the first line.
+    const n = ANGER_PLATE_TINTS.length;
+    assert.equal(platePalette(n), platePalette(0));
+    assert.equal(platePalette(-1), platePalette(n - 1));
+    assert.equal(platePalette(-n), platePalette(0));
+
+    // A line the pool does not list is baked in the first scheme. (Its extrusion ramp is not compared:
+    // the ramp is mixed per step and the step count follows the fitted type size, which another string
+    // changes.) What is compared is its band, its hard edge and its fill — the colours a tint owns.
+    const mark = contexts.length;
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, '別の一言!!');
+    assert.equal(mount().text, '別の一言!!');
+    assert.ok(mount().pool.has('別の一言!!'), '池外的那一句没有烘焙');
+    const coloursOf = (op) =>
+      new Set(contexts.slice(mark).flatMap((ctx) => ctx.calls.filter((call) => call[0] === op).map((call) => call[4])));
+    const strayFills = coloursOf('fillText');
+    const strayStrokes = coloursOf('strokeText');
+    // The extrusion fills too, with its mixed ramp (`rgb(…)`); the tint's own fill is the other entry.
+    assert.deepEqual([...strayFills].filter((colour) => !colour.startsWith('rgb(')), [PALETTE.fillSolid]);
+    for (const colour of [PALETTE.glow, PALETTE.hardEdge, PALETTE.edge]) {
+      assert.ok(strayStrokes.has(colour), `池外的那一句没有画出第 1 套配色里的 ${colour}`);
+    }
+    for (let i = 1; i < ANGER_PLATE_TINTS.length; i += 1) {
+      assert.ok(!strayStrokes.has(ANGER_PLATE_TINTS[i].glow), '池外的那一句用到了别的配色');
+    }
+  } finally {
+    setAngerPlateTextSource(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: the line moves on when a plate is hidden — once per shout, never during one', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  // The cursor is module-wide and earlier tests have moved it; the rotation is checked relative to it.
+  idleQueue.length = 0;
+  setAngerPlateTextSource(() => POOL);
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    const start = angerPlateLine();
+    calm(THREE, stage);
+    runIdle();
+    runIdle();
+    runIdle();
+    // Calm frames never spend a line.
+    assert.equal(angerPlateLine(), start);
+
+    // Two rounds of the pool. What the engine passes is the line the cursor points at, on every frame
+    // of the shout.
+    const shown = [];
+    for (let shoutNo = 0; shoutNo < POOL.length * 2; shoutNo += 1) {
+      const text = POOL[angerPlateLine() % POOL.length];
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5 + shoutNo * 6, 1 / 60, text);
+      for (let i = 0; i < 60; i += 1) {
+        stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5 + shoutNo * 6, 1 / 60, text);
+        assert.equal(angerPlateLine(), start + shoutNo, '一次生气还没结束，文案游标就走了');
+      }
+      assert.equal(mount().text, text, '显示的不是游标指的那一句');
+      for (let i = 0; i < 199; i += 1) {
+        stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5 + shoutNo * 6, 1 / 60, text);
+      }
+      assert.equal(mount().visible, false, '这一轮生气结束后字牌还在');
+      assert.equal(angerPlateLine(), start + shoutNo + 1, '字牌藏起来之后文案游标没有前进');
+      shown.push(text);
+    }
+    // Every line once before any line repeats, in the pool's own order from wherever the cursor was…
+    assert.deepEqual(shown, Array.from({ length: POOL.length * 2 }, (_, k) => POOL[(start + k) % POOL.length]));
+    // …and nothing was baked for any of them: the warm-up had the whole pool ready.
+    assert.equal(mount().bakes, POOL.length);
+
+    // A hide with nothing on screen does not spend a line (the switch is flipped while the cat is calm).
+    setAngerPlateSettings({ angerPlateEnabled: false });
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, POOL[0]);
+    assert.equal(angerPlateLine(), start + POOL.length * 2);
+  } finally {
+    setAngerPlateSettings(null);
+    setAngerPlateTextSource(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: the pool keeps at most ANGER_PLATE_POOL.maxBakes lines, letting the least recently used one go', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  // More lines than the pool holds. In the app that only happens when lines keep arriving that are
+  // not in the pool (every catalog in one session); here it is simply a long pool.
+  const TEN = Array.from({ length: POOL_POLICY.maxBakes + 2 }, (_, i) => `LINE ${i}!!`);
+  const kept = TEN.slice(0, POOL_POLICY.maxBakes);
+  idleQueue.length = 0;
+  setAngerPlateTextSource(() => TEN);
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    calm(THREE, stage);
+    // The warm-up only ever bakes as many lines as the pool keeps — a line it would evict right after
+    // is not worth a slice.
+    for (const line of kept) {
+      assert.equal(runIdle(), 1, '还有没烘的文案却不排空闲回调了');
+      assert.ok(mount().pool.has(line), `${line} 烘焙之后不在池里`);
+      calm(THREE, stage);
+    }
+    assert.equal(mount().bakes, kept.length);
+    assert.equal(idleQueue.length, 0, '预热在装满文案池之后还没有停');
+    const canvases = new Map([...mount().pool].map(([line, bake]) => [line, bake.canvas]));
+
+    // A line past the limit is baked on the frame that asks for it, and pushes the least recently used
+    // line out.
+    let at = 3.5;
+    for (const line of TEN.slice(kept.length)) {
+      shout(THREE, stage, at, line);
+      at += 6;
+      assert.equal(mount().text, line);
+    }
+    assert.equal(mount().bakes, kept.length + 2);
+    assert.deepEqual([...mount().pool.keys()], TEN.slice(2));
+    // The two that were let go handed their backing stores back; everything after them is intact.
+    assert.deepEqual(TEN.slice(0, 2).map((line) => canvases.get(line).width), [0, 0], '被淘汰的文案没有交回画布');
+    for (const line of kept.slice(2)) assert.equal(canvases.get(line).width, BAKE.canvasW, `${line} 不该被淘汰`);
+  } finally {
+    setAngerPlateTextSource(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: when the placement outgrows the pool, every line is baked again at the new size', async () => {
+  const THREE = await import('three');
+  // The same wide window as the warm-up-size test above: the bake leaves the 640 floor there.
+  const dom = installCountingCanvasDom(makeFakeHost(1680, 1760));
+  const prevWindow = globalThis.window;
+  idleQueue.length = 0;
+  setAngerPlateTextSource(() => POOL);
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    globalThis.window = { innerWidth: 420, innerHeight: 440, devicePixelRatio: 1 };
+    calm(THREE, stage);
+    for (let i = 0; i < POOL.length; i += 1) {
+      runIdle();
+      calm(THREE, stage);
+    }
+    assert.equal(mount().pool.size, POOL.length);
+    const small = [...mount().pool.values()].map((bake) => bake.canvas);
+
+    // The window grows. On the first frame that needs a plate, the line it asks for is baked at the
+    // new size — and only that line, because the others are not needed on this frame.
+    globalThis.window = { innerWidth: 1680, innerHeight: 1760, devicePixelRatio: 1 };
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, POOL[1]);
+    assert.equal(mount().bakes, POOL.length + 1, '生气那一帧烘焙的句数不对');
+    // They were all too small — the bake's size is the placement's — so they were all released.
+    assert.deepEqual(small.map((canvas) => canvas.width), POOL.map(() => 0), '太小的烘焙没有被释放');
+    assert.deepEqual([...mount().pool.keys()], [POOL[1]]);
+    assert.equal(mount().canvas.width, ANGER_PLATE_BAKE_SIZE.maxW);
+
+    // The shout runs out, and the calm frames after it have the rest of the pool warmed at the new size.
+    // (Same `crossSince` throughout: a different one is a new outburst, whatever its sign.)
+    const frame = () => stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, POOL[1]);
+    for (let i = 0; i < 260; i += 1) frame();
+    assert.equal(mount().visible, false);
+    for (let i = 1; i < POOL.length; i += 1) {
+      frame();
+      runIdle();
+    }
+    assert.equal(mount().bakes, POOL.length * 2, '重新预热后烘焙次数不对');
+    assert.deepEqual([...mount().pool.keys()], [POOL[1], POOL[0], POOL[2]]);
+    for (const bake of mount().pool.values()) assert.equal(bake.canvas.width, ANGER_PLATE_BAKE_SIZE.maxW);
+  } finally {
+    globalThis.window = prevWindow;
+    setAngerPlateTextSource(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: the string table rotates its lines through the plate — every line once before any repeats', async () => {
+  // Round 36, end to end through the engine's own call: `stepAngerPlate(…, angerPlateText())` with no
+  // text passed by hand, against the real string table. Both modules are loaded through one Vite
+  // module graph so that the strings hand their lines to the very copy of the plate that is driven.
+  const { createServer } = await import('vite');
+  const vite = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false },
+  });
+  const dom = installCountingCanvasDom();
+  try {
+    const strings = await vite.ssrLoadModule('/src/local/strings.ts');
+    const plate = await vite.ssrLoadModule('/src/local/angerPlate.ts');
+    const THREE = await import('three');
+    const stage = plateStage(THREE);
+    const mount = () => plate.angerPlateMount(stage.camera);
+    // Through the loaded copy of the plate — the one the strings registered their lines with.
+    const step = (crossSince, text) => plate.stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, crossSince, 1 / 60, text);
+    const runShout = (crossSince, text) => {
+      step(crossSince, text);
+      for (let i = 0; i < 259; i += 1) step(crossSince, text);
+    };
+    idleQueue.length = 0;
+
+    // The table as it is written, read straight out of the file: the rotation has to walk exactly it.
+    const literal = /const ANGER_PLATE_TEXTS: Record<string, readonly string\[\]> = (\{[\s\S]*?\n\});/.exec(
+      read('src/local/strings.ts'),
+    )?.[1];
+    assert.ok(literal, 'strings.ts 里找不到 ANGER_PLATE_TEXTS');
+    const table = new Function(`return ${literal}`)();
+    const LOCALES = ['zh-CN', 'zh-TW', 'ja-JP', 'en-US', 'ko-KR', 'de-DE', 'es-ES', 'pt-BR', 'ru-RU'];
+    const linesOf = (locale) => table[locale] ?? table['en-US'];
+
+    // The warm-up has the active language's whole pool ready first — one line per idle slice, queued by
+    // the calm frames exactly as in the app.
+    for (let i = 0; i < 32; i += 1) {
+      step(-100, strings.angerPlateText());
+      if (runIdle() === 0) break;
+    }
+
+    // Two full rounds. Each shout is passed `angerPlateText()` on every frame, the way the engine
+    // passes it, and each language's next line is read right after a plate was hidden.
+    const start = plate.angerPlateLine();
+    const shouts = Math.max(...LOCALES.map((locale) => linesOf(locale).length)) * 2;
+    const seen = new Map(LOCALES.map((locale) => [locale, []]));
+    const shown = [];
+    for (let i = 0; i < shouts; i += 1) {
+      shown.push(strings.angerPlateText());
+      runShout(3.5 + i * 6, strings.angerPlateText());
+      for (const locale of LOCALES) seen.get(locale).push(strings.angerPlateText(locale));
+    }
+    for (const locale of LOCALES) {
+      const lines = linesOf(locale);
+      assert.ok(lines.length > 1, `${locale} 的文案池只有一句`);
+      assert.equal(new Set(lines).size, lines.length, `${locale} 的文案池里有重复`);
+      // A rotation: every line once, in the table's own order, starting where the cursor was.
+      assert.deepEqual(
+        seen.get(locale),
+        Array.from({ length: shouts }, (_, k) => lines[(start + k + 1) % lines.length]),
+        `${locale} 的轮换顺序不对`,
+      );
+    }
+    // The first line of each list is the shout the plate had before the pool: the first outburst after
+    // launch is the same picture round 35 shipped.
+    assert.equal(table['zh-CN'][0], TEXT);
+    assert.equal(table['en-US'][0], 'LIMIT BREAK!!');
+    // One bake per line of the active language's pool — on idle slices, never on a shout.
+    assert.equal(mount().bakes, new Set(shown).size, '每次生气显示的文案数与烘焙次数不一致');
+  } finally {
+    setAngerPlateTextSource(null);
+    await vite.close();
+    dom.restoreDom();
   }
 });
 

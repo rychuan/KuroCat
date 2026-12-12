@@ -18,7 +18,7 @@
  */
 
 import { getActiveLocale } from '../i18n';
-import { ANGER_PLATE_TIMING } from './angerPlate';
+import { ANGER_PLATE_TIMING, angerPlateLine, setAngerPlateTextSource } from './angerPlate';
 
 /** `Orca 桥` — the tooltip/hint on the menu's "copy the Orca bridge setup" button. */
 const ORCA_BRIDGE_LABEL: Record<string, string> = {
@@ -75,21 +75,44 @@ export function orcaBridgeLabel(locale: string = getActiveLocale()): string {
 }
 
 /**
- * The shout baked into the anger plate. The owner picked the Japanese lettering for the design
- * itself, so every CJK catalog keeps it; the rest of the world gets a Latin line in the same
- * font stack (Hiragino/PingFang carry it fine) instead of kanji they cannot read.
+ * The shouts the plate rotates through (round 36), keyed by the resolved locale, in rotation order.
+ * The owner picked the Japanese lettering for the design itself, so every CJK catalog keeps it; the
+ * rest of the world gets Latin lines in the same font stack (Hiragino/PingFang carry them fine)
+ * instead of kanji they cannot read.
+ *
+ * The **first** line of each list is the one the plate had before the pool existed, so the first
+ * outburst after launch is byte-identical to round 35. Every line of a list was chosen to set at
+ * nearly the type size of that first one (within 3 % for the CJK lists, within 9 % for the Latin one,
+ * measured on the real face): the bake fits the line to its canvas, so a shorter line is set larger
+ * and a longer one smaller.
+ *
+ * The lines other than the first are placeholders this fork drafted — the owner has not chosen them.
  */
-const ANGER_PLATE_TEXT: Record<string, string> = {
-  'zh-CN': '極・限界突破!!',
-  'zh-TW': '極・限界突破!!',
-  'ja-JP': '極・限界突破!!',
-  'en-US': 'LIMIT BREAK!!',
+const ANGER_PLATE_TEXTS: Record<string, readonly string[]> = {
+  'zh-CN': ['極・限界突破!!', '激・逆鱗爆発!!', '怒・限界超過!!', '激・瞬間沸騰!!', '怒・我慢限界!!'],
+  'zh-TW': ['極・限界突破!!', '激・逆鱗爆発!!', '怒・限界超過!!', '激・瞬間沸騰!!', '怒・我慢限界!!'],
+  'ja-JP': ['極・限界突破!!', '激・逆鱗爆発!!', '怒・限界超過!!', '激・瞬間沸騰!!', '怒・我慢限界!!'],
+  'en-US': ['LIMIT BREAK!!', 'HAD ENOUGH!!', 'TEMPER LOST!!', 'I HAVE HAD IT!!', 'DO NOT MASH!!!'],
 };
 
-/** The plate's lettering, keyed by the resolved locale. */
-export function angerPlateText(locale: string = getActiveLocale()): string {
-  return pick(ANGER_PLATE_TEXT, locale);
+/** Every line the plate may shout, in rotation order, keyed by the resolved locale. */
+function angerPlateTexts(locale: string): readonly string[] {
+  return pickValue(ANGER_PLATE_TEXTS, locale);
 }
+
+/**
+ * The plate's lettering for the next shout, keyed by the resolved locale: the line of the pool that
+ * is next in the rotation. Which one that is belongs to the plate (`angerPlateLine`, which moves on
+ * every time a plate is hidden), so the engine can keep asking for it every frame of a shout and get
+ * the same answer until the shout is over.
+ */
+export function angerPlateText(locale: string = getActiveLocale()): string {
+  const lines = angerPlateTexts(locale);
+  return lines[angerPlateLine() % lines.length];
+}
+
+// Hand the pool to the plate (round 36): it bakes every line ahead of time, one per idle slice.
+setAngerPlateTextSource(() => angerPlateTexts(getActiveLocale()));
 
 /**
  * The anger plate's menu copy (`menu.html`, the 「表情互动」 card): the switch's label, the three rows'

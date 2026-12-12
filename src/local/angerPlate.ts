@@ -297,6 +297,52 @@ export const ANGER_PLATE_PALETTE = {
   fillBottom: '#A855F7',
 } as const;
 
+/** `ANGER_PLATE_PALETTE` with its colours widened to `string` — what a tinted palette is. */
+export type AngerPlatePalette = { [K in keyof typeof ANGER_PLATE_PALETTE]: string };
+
+/** The colours one line of the rotation lays over `ANGER_PLATE_PALETTE`. */
+export interface AngerPlateTint {
+  glow: string;
+  hardEdge: string;
+  extrudeFrom: string;
+  extrudeTo: string;
+  fillSolid: string;
+}
+
+/**
+ * Round 36: one colour scheme per line of the rotation, so two shouts that say different things do not
+ * look the same. The scheme follows the line's **position** in the rotation (the index `strings.ts`
+ * picks its line by), never its wording — a language's nth line gets the nth scheme whatever it says.
+ *
+ * The first entry is the look every round before this one shipped (flat white on purple), so the first
+ * line of every language is the plate as it was. The dark outline (`edge`) is deliberately **not** in a
+ * tint: it is what keeps ~18 px of ink readable over any desktop, and it stays the same for every line.
+ * Every fill is a light, saturated colour for the same reason — a dark fill would merge into the outline.
+ */
+export const ANGER_PLATE_TINTS: readonly AngerPlateTint[] = [
+  // 1 — 白字紫边：the shipped look.
+  { glow: '#D946EF', hardEdge: '#7C3AED', extrudeFrom: '#160628', extrudeTo: '#3B0764', fillSolid: '#FFFFFF' },
+  // 2 — 红.
+  { glow: '#F43F5E', hardEdge: '#BE123C', extrudeFrom: '#1F0308', extrudeTo: '#881337', fillSolid: '#FF7B7B' },
+  // 3 — 金 / 橙.
+  { glow: '#F59E0B', hardEdge: '#EA580C', extrudeFrom: '#231000', extrudeTo: '#7C2D12', fillSolid: '#FFE45C' },
+  // 4 — 绿.
+  { glow: '#22C55E', hardEdge: '#15803D', extrudeFrom: '#02170C', extrudeTo: '#14532D', fillSolid: '#7CF0B8' },
+  // 5 — 蓝.
+  { glow: '#38BDF8', hardEdge: '#2563EB', extrudeFrom: '#020A1A', extrudeTo: '#1E3A8A', fillSolid: '#86D9FF' },
+];
+
+const TINT_PALETTES: readonly AngerPlatePalette[] = ANGER_PLATE_TINTS.map((tint) => ({
+  ...ANGER_PLATE_PALETTE,
+  ...tint,
+}));
+
+/** The palette of line `line` of the rotation. Any integer is accepted — it wraps — and nothing is built. */
+export function platePalette(line: number): AngerPlatePalette {
+  const n = TINT_PALETTES.length;
+  return TINT_PALETTES[((line % n) + n) % n];
+}
+
 /**
  * Style + stack. **Hiragino Sans** — the OS's own Japanese gothic, on every macOS since forever, so it
  * is one name away from being there and needs no licence, no download and no asset. Weight `900` picks
@@ -1411,7 +1457,7 @@ export function drawPlate(
   ctx: PlatePaintContext,
   layout: PlateLayout,
   params: AngerPlateBakeParams = ANGER_PLATE_BAKE,
-  palette = ANGER_PLATE_PALETTE,
+  palette: AngerPlatePalette = ANGER_PLATE_PALETTE,
   seed: number = layout.seed ^ 0x9e3779b9,
 ): void {
   const rnd = mulberry32(seed);
@@ -2380,7 +2426,7 @@ export function inkRectPx(
 }
 
 // ---------------------------------------------------------------------------------------------
-// The mount: one bake — warmed up in an idle slice when it gets there first — then a per-frame
+// The mount: one bake per line — warmed up in idle slices when they get there first — then a per-frame
 // billboard
 // ---------------------------------------------------------------------------------------------
 
@@ -2478,10 +2524,91 @@ export interface PlateDraw {
   opacity: number;
 }
 
+/**
+ * The line pool (round 36).
+ *
+ * Until this round the plate had exactly one shout per language, baked once and shown by every
+ * outburst. The warm-up (round 34) had made that bake free, and the overlay (round 35) had made showing
+ * it a single `drawImage` — so the price of another line is an idle slice to bake it and the memory to
+ * keep it, not a frame of the shout — and the one thing the plate still lacked was something new to say.
+ *
+ * Three pieces, and the engine's call site is not one of them: `angerPlateText()` is still passed in
+ * every frame, unchanged.
+ *
+ *   1. **Where the lines come from.** This module must not import the string tables (they import
+ *      `ANGER_PLATE_TIMING` from here), so `strings.ts` hands its lines over through
+ *      `setAngerPlateTextSource` instead — a function, not a fixed array, because the language can change
+ *      while the app runs and the warm-up should bake the lines that are current. With no source (the
+ *      tests) the pool is the one line the caller keeps passing;
+ *   2. **Which line is next.** `angerPlateLine()` is a cursor that moves on by one each time a plate
+ *      is hidden (`hideMount`) — once per shout that was actually shown, never during one — and
+ *      `strings.ts` indexes its lines with it. A rotation rather than a random pick: every line is
+ *      shown before any line repeats, and no two shouts in a row say the same thing;
+ *   3. **One bake per line, kept.** `mount.pool` holds the bake and the display copy of every line
+ *      baked so far, keyed by the line. A shout whose line is in the pool finds it waiting and bakes
+ *      nothing — whether the warm-up put it there or an earlier shout did. The warm-up fills the pool
+ *      **one line per idle slice**, so it never holds the main thread for several bakes in a row.
+ */
+export const ANGER_PLATE_POOL = {
+  /**
+   * How many baked lines one mount keeps at once; past it the least recently used line is released.
+   * It only ever binds when lines keep arriving that are not in the pool — a language switch for
+   * every catalog in one session — because in normal use the pool holds exactly the lines the source
+   * lists. A source with more lines than this has the ones past it baked on demand (they evict the
+   * least recently used line as they arrive), never warmed. Each line held costs its bake (640 × 200,
+   * 0.5 MB at the owner's `settings.scale`) plus its display copy (~0.26 MB).
+   */
+  maxBakes: 8,
+} as const;
+
+/** One baked line: the bake, the layout it was fitted with, and its display copy (round 35). */
+export interface PlateBake {
+  text: string;
+  canvas: HTMLCanvasElement;
+  /** The bake filtered down to the display size (`makeCopy`), or `null` when the bake itself is drawn. */
+  copy: HTMLCanvasElement | null;
+  layout: PlateLayout;
+  /** Width of the canvas `layout` was fitted to — the bake's half of `plateBakeStale`. */
+  canvasW: number;
+  /** Width of whichever of the two canvases is drawn — the display copy's half of `plateCopyStale`. */
+  copyW: number;
+}
+
+let plateTextSource: (() => readonly string[]) | null = null;
+let plateLine = 0;
+
+/**
+ * Hand the plate the lines it may shout, in rotation order. Called once at load by `strings.ts`; see
+ * `ANGER_PLATE_POOL` for why it is a function and why it is registered rather than imported.
+ */
+export function setAngerPlateTextSource(source: (() => readonly string[]) | null): void {
+  plateTextSource = source;
+}
+
+/** Which line of the pool the next shout uses, `0` first — the index `strings.ts` picks its line by. */
+export function angerPlateLine(): number {
+  return plateLine;
+}
+
+/**
+ * The lines a mount bakes ahead of time: the source's, de-duplicated, or just `fallback` where there
+ * is no source. Never more than the pool keeps (`ANGER_PLATE_POOL.maxBakes`): a line the pool cannot
+ * hold would be evicted by the very bake after it and warmed forever.
+ */
+function poolLines(fallback: string): readonly string[] {
+  const lines = plateTextSource?.() ?? [];
+  if (lines.length === 0) return [fallback];
+  return Array.from(new Set(lines)).slice(0, ANGER_PLATE_POOL.maxBakes);
+}
+
 export interface PlateMount {
   clock: PlateClock;
   advance: PlateAdvance;
   lastStepMs: number;
+  /**
+   * The line in play (round 36): the one the last bake, or the last visible frame, selected. The five
+   * fields below always describe that one entry of `pool`.
+   */
   text: string;
   /** The baked plate. `null` until something has been baked. */
   canvas: HTMLCanvasElement | null;
@@ -2492,6 +2619,18 @@ export interface PlateMount {
   canvasW: number;
   /** Width of whichever of the two canvases is drawn — the display copy's half of `plateCopyStale`. */
   copyW: number;
+  /**
+   * Every line baked and not yet released (round 36), keyed by the line, least recently used first.
+   * All of them were baked at the same size — the bake's size is the placement's, not the line's — so
+   * they are interchangeable.
+   */
+  pool: Map<string, PlateBake>;
+  /**
+   * What the idle warm-up still owes this mount (round 36): `'idle'` a slice, because a line of the
+   * pool is not baked yet; `'queued'` one is pending; `'done'` nothing, until the next bake on a
+   * visible frame.
+   */
+  warm: 'idle' | 'queued' | 'done';
   /** How many times this mount has baked — "the bake was reused" is `bakes` not moving. */
   bakes: number;
   /** True from the first frame that painted the plate until `hideMount`. */
@@ -2590,6 +2729,10 @@ export function boardNdcRect(
 function hideMount(mount: PlateMount): void {
   mount.clock.age = -1;
   clearStaleTimer(mount);
+  // Round 36: a line that has been on screen is spent — the next shout takes the next one. Read before
+  // `visible` is cleared, and only for a plate that really was shown: a hide with nothing on screen
+  // (the stale timer firing while calm) must not skip a line nobody has seen.
+  if (mount.visible) plateLine += 1;
   mount.visible = false;
   const overlay = mount.overlay;
   if (overlay) {
@@ -2645,7 +2788,7 @@ export function paintBake(
   measure: (ch: string, size: number) => number,
   params: AngerPlateBakeParams,
   plan: PlateBakePlan,
-  palette = ANGER_PLATE_PALETTE,
+  palette: AngerPlatePalette = ANGER_PLATE_PALETTE,
 ): void {
   const layout = layoutPlate(text, measure, params);
   if (!(plan.supersample > 1)) {
@@ -2710,15 +2853,16 @@ export function paintBake(
  * threshold must not re-bake.
  *
  * `deviceWidth` is the width the plate is about to be drawn at, in device px: it sizes the display
- * copy (round 35). `0` means "not known yet" and simply makes no copy.
+ * copy (round 35). `0` means "not known yet" and simply makes no copy. Answers whether a bake was made
+ * at all (there is no 2D context to bake into when it was not).
  */
-function bakeMount(mount: PlateMount, text: string, rect: NdcRect, deviceWidth: number): void {
+function bakeMount(mount: PlateMount, text: string, rect: NdcRect, deviceWidth: number): boolean {
   // No `canvasW`/`canvasH` here on purpose: the bake size is not known until the projection has
   // been read below, and sizing the canvas twice (640 × 200, then the real size, which clears it) is a
   // wasted allocation. `measureText` does not depend on the canvas's size, only on `ctx.font`.
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  if (!ctx) return false;
   const measure = (ch: string, size: number): number => {
     ctx.font = plateFont(size);
     const w = ctx.measureText(ch).width;
@@ -2745,30 +2889,65 @@ function bakeMount(mount: PlateMount, text: string, rect: NdcRect, deviceWidth: 
       ? ANGER_PLATE_BAKE
       : { ...ANGER_PLATE_BAKE, canvasW, canvasH };
   const layout = layoutPlate(text, measure, params);
-  // 3) paint it.
-  paintBake(ctx, text, measure, params, plan);
+  // 3) paint it, in its line's colours (round 36). A line that is not in the rotation — no source, or
+  //    one the pool does not list — is painted like the first.
+  const line = Math.max(0, poolLines(text).indexOf(text));
+  paintBake(ctx, text, measure, params, plan, platePalette(line));
 
-  mount.canvas = canvas;
-  mount.layout = layout;
-  mount.canvasW = canvasW;
-  mount.text = text;
+  // Round 36: the bake goes into the pool as its own line and becomes the line in play. It is added
+  // last, so the entry that goes when the pool is over its limit is always the least recently used.
+  const bake: PlateBake = { text, canvas, copy: null, layout, canvasW, copyW: canvasW };
+  mount.pool.delete(text);
+  mount.pool.set(text, bake);
+  while (mount.pool.size > ANGER_PLATE_POOL.maxBakes) {
+    const oldest = mount.pool.keys().next().value as string;
+    releaseBake(mount.pool.get(oldest) as PlateBake);
+    mount.pool.delete(oldest);
+  }
   mount.bakes += 1;
-  makeCopy(mount, deviceWidth);
+  makeCopy(bake, deviceWidth);
+  useBake(mount, bake);
+  // And the warm-up owes what is still missing (round 36) — the next calm frame queues a slice for it.
+  mount.warm = poolLines(text).some((line) => !mount.pool.has(line)) ? 'idle' : 'done';
+  return true;
 }
 
-/** Hand the bake's and the display copy's backing stores back, and forget both. */
-function releaseBake(mount: PlateMount): void {
-  for (const canvas of [mount.canvas, mount.copy]) {
+/** Hand one line's bake and display copy back, and forget the entry. */
+function releaseBake(bake: PlateBake): void {
+  for (const canvas of [bake.canvas, bake.copy]) {
     if (canvas) {
       canvas.width = 0;
       canvas.height = 0;
     }
   }
+}
+
+/** Empty the pool, and with it the line in play. */
+function releaseBakes(mount: PlateMount): void {
+  for (const bake of mount.pool.values()) releaseBake(bake);
+  mount.pool.clear();
+  mount.text = '';
   mount.canvas = null;
   mount.copy = null;
   mount.layout = null;
   mount.canvasW = 0;
   mount.copyW = 0;
+}
+
+/**
+ * Make `bake` the line in play: its canvases and layout are what `mount.canvas`, `mount.copy`,
+ * `mount.layout`, `mount.canvasW` and `mount.copyW` answer from now on, and it becomes the pool's most
+ * recently used entry (the one `ANGER_PLATE_POOL.maxBakes` evicts last).
+ */
+function useBake(mount: PlateMount, bake: PlateBake): void {
+  mount.pool.delete(bake.text);
+  mount.pool.set(bake.text, bake);
+  mount.text = bake.text;
+  mount.canvas = bake.canvas;
+  mount.copy = bake.copy;
+  mount.layout = bake.layout;
+  mount.canvasW = bake.canvasW;
+  mount.copyW = bake.copyW;
 }
 
 /**
@@ -2789,30 +2968,30 @@ function releaseBake(mount: PlateMount): void {
  * Nothing is made when the bake is already finer than asked for: then the bake itself is drawn.
  * `mount.copyW` is the width of whichever of the two is drawn, which is what `plateCopyStale` reads.
  */
-function makeCopy(mount: PlateMount, deviceWidth: number): void {
-  const bake = mount.canvas;
-  if (mount.copy) {
-    mount.copy.width = 0;
-    mount.copy.height = 0;
-    mount.copy = null;
+function makeCopy(bake: PlateBake, deviceWidth: number): void {
+  if (bake.copy) {
+    bake.copy.width = 0;
+    bake.copy.height = 0;
+    bake.copy = null;
   }
-  mount.copyW = mount.canvasW;
-  if (!bake || !(deviceWidth > 0)) return;
+  bake.copyW = bake.canvasW;
+  const source = bake.canvas;
+  if (!(deviceWidth > 0)) return;
   const wanted = Math.ceil(ANGER_PLATE_OVERLAY.oversample * deviceWidth);
   // Clamped to the bake: an upscaled copy would be a blurrier bake plus a canvas.
-  if (wanted >= bake.width) return;
+  if (wanted >= source.width) return;
   const copy = document.createElement('canvas');
   copy.width = wanted;
-  copy.height = Math.max(1, Math.round((wanted * bake.height) / bake.width));
+  copy.height = Math.max(1, Math.round((wanted * source.height) / source.width));
   const ctx = copy.getContext('2d');
   if (!ctx) return;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(bake, 0, 0, copy.width, copy.height);
+  ctx.drawImage(source, 0, 0, copy.width, copy.height);
   // Rasterise now rather than on the first frame that draws from it — same reason as `paintBake`.
   ctx.getImageData(0, 0, 1, 1);
-  mount.copy = copy;
-  mount.copyW = wanted;
+  bake.copy = copy;
+  bake.copyW = wanted;
 }
 
 /**
@@ -2820,10 +2999,10 @@ function makeCopy(mount: PlateMount, deviceWidth: number): void {
  * denser display, or the plate grew more than the `copySlack`. Never true while the bake itself is
  * what is drawn (`copyW === canvasW`), because there is nothing finer to filter.
  */
-function plateCopyStale(mount: PlateMount, deviceWidth: number): boolean {
+function plateCopyStale(bake: PlateBake, deviceWidth: number): boolean {
   return (
-    mount.copyW < mount.canvasW &&
-    Math.ceil(ANGER_PLATE_OVERLAY.oversample * deviceWidth) > mount.copyW * ANGER_PLATE_OVERLAY.copySlack
+    bake.copyW < bake.canvasW &&
+    Math.ceil(ANGER_PLATE_OVERLAY.oversample * deviceWidth) > bake.copyW * ANGER_PLATE_OVERLAY.copySlack
   );
 }
 
@@ -2851,12 +3030,11 @@ function plateCopyStale(mount: PlateMount, deviceWidth: number): boolean {
  * At the owner's 0.47 the plate is 104.7 CSS px, so the bake is pinned at 640 whatever the display:
  * 6.11 px per CSS px, i.e. **3.06 per device px on a 2× display**.
  */
-function plateBakeStale(mount: PlateMount, rect: NdcRect): boolean {
-  if (!mount.layout) return true;
+function plateBakeStale(bake: PlateBake, rect: NdcRect, viewportWidth: number): boolean {
   // `rect` is the final placement (floor + the owner's multiplier), so this asks the only question
   // that matters: is the picture we baked too coarse for the plate we are about to draw it into?
-  const want = plateBakeWidth((rect.width / 2) * mount.viewport.width);
-  return want > mount.canvasW * 1.2;
+  const want = plateBakeWidth((rect.width / 2) * viewportWidth);
+  return want > bake.canvasW * 1.2;
 }
 
 export interface PlateLocalQuad {
@@ -3112,10 +3290,17 @@ function clearStaleTimer(mount: PlateMount): void {
  * `bakeMount`; nothing here touches the clock, the placement or the fit report, and the overlay is
  * left untouched until an outburst draws into it.
  *
- * It bakes nothing — and that is by design, not a retry — when an outburst already baked it (the
- * outburst beat the idle slice), the plate was switched off in the meantime, the camera the mount was
- * made for has been replaced, or there is no engine canvas to paint on (plain Node, the wardrobe's
- * thumbnail engine — round 35). One attempt per mount.
+ * It bakes nothing — and that is by design, not a retry — when the plate was switched off in the
+ * meantime, the camera the mount was made for has been replaced, or there is no engine canvas to paint
+ * on (plain Node, the wardrobe's thumbnail engine — round 35). Those end the warm-up for the mount;
+ * an outburst that already baked the line it wants does not, since the pool may still be missing
+ * others (round 36).
+ *
+ * Round 36: **one line per slice.** A pool of several lines is several bakes, and a slice that did all
+ * of them would hold the main thread for all of them at once. So the callback bakes the first line of
+ * the pool that is not baked yet and leaves the mount `'idle'` when lines are still missing — the next
+ * calm frame queues the next slice (`ANGER_PLATE_POOL`) — and marks it `'done'` when the pool is
+ * complete.
  */
 function warmMount(
   camera: THREE.PerspectiveCamera,
@@ -3124,10 +3309,14 @@ function warmMount(
   text: string,
 ): void {
   const settings = angerPlateSettings();
-  if (mount.canvas || !settings.enabled || MOUNTS.get(camera) !== mount || typeof document === 'undefined') {
+  if (!settings.enabled || MOUNTS.get(camera) !== mount || typeof document === 'undefined') {
+    mount.warm = 'done';
     return;
   }
-  if (!readHost(mount)) return;
+  if (!readHost(mount)) {
+    mount.warm = 'done';
+    return;
+  }
   const rect = projectPlate(
     camera,
     boardGroup,
@@ -3136,16 +3325,34 @@ function warmMount(
     angerPlateTiming(settings.shake, settings.hold),
   );
   mount.dpr = readDpr();
-  bakeMount(mount, text, rect, (rect.width / 2) * mount.box.width * mount.dpr);
+  const lines = poolLines(text);
+  const missing = lines.find((line) => !mount.pool.has(line));
+  // `bakeMount` has left `'idle'` behind it when lines are still missing; a slice that found nothing
+  // to bake, or could not bake it, is the last one.
+  if (missing === undefined || !bakeMount(mount, missing, rect, (rect.width / 2) * mount.box.width * mount.dpr)) {
+    mount.warm = 'done';
+  }
+}
+
+/** Queue one warm-up slice for a mount that is owed one. */
+function queueWarm(
+  camera: THREE.PerspectiveCamera,
+  boardGroup: THREE.Object3D,
+  mount: PlateMount,
+  text: string,
+): void {
+  mount.warm = 'queued';
+  whenIdle(() => warmMount(camera, boardGroup, mount, text));
 }
 
 /**
  * Called once per frame from the grumpy block in `catEngine3d`. When the cat is calm this is a few
- * comparisons and no allocation. The plate is baked once per mount: ahead of the first outburst, in
- * an idle slice, whenever the idle callback gets there first (round 34, `ANGER_PLATE_WARM`); otherwise
- * on the first frame that needs a plate. Every later outburst reuses it unless the placement outgrew
- * the canvas it was baked at. While a plate is on screen, every frame paints it into the overlay
- * canvas (round 35, `ANGER_PLATE_OVERLAY`).
+ * comparisons and no allocation. The plate is baked once per line per mount: ahead of the outburst that wants it, in
+ * idle slices, whenever they get there first (round 34, `ANGER_PLATE_WARM`); otherwise on the first
+ * frame that needs it. Every later outburst reuses its line's bake unless the placement outgrew the
+ * canvas it was baked at. While a plate is on screen, every frame paints it into the overlay canvas
+ * (round 35, `ANGER_PLATE_OVERLAY`). Which line a shout gets is not decided here — the caller passes
+ * it (round 36, `ANGER_PLATE_POOL`).
  *
  * `scene` has not been used since round 35 — the plate is no longer an object in it — and stays in
  * the signature because the engine's call site does not change.
@@ -3194,6 +3401,8 @@ export function stepAngerPlate(
       layout: null,
       canvasW: 0,
       copyW: 0,
+      pool: new Map(),
+      warm: 'idle',
       bakes: 0,
       visible: false,
       overlay: null,
@@ -3211,12 +3420,15 @@ export function stepAngerPlate(
     };
     MOUNTS.set(camera, mount);
     // Round 34: have the bake ready before the first outburst needs it — see `ANGER_PLATE_WARM`. One
-    // idle callback per mount, and it only ever acts on a mount that still has no plate.
-    const fresh = mount;
-    whenIdle(() => warmMount(camera, boardGroup, fresh, text));
+    // idle callback at a time per mount, and it only ever bakes lines that are not baked yet.
+    queueWarm(camera, boardGroup, mount, text);
   }
-  // Calm: nothing started, nothing running. This is the whole per-frame cost of the feature.
-  if (mount.clock.primed && mount.clock.age < 0 && crossSince === mount.clock.seen) return 0;
+  // Calm: nothing started, nothing running. This is the whole per-frame cost of the feature — plus,
+  // while the pool is still short of a line (round 36), queueing the next warm-up slice.
+  if (mount.clock.primed && mount.clock.age < 0 && crossSince === mount.clock.seen) {
+    if (mount.warm === 'idle') queueWarm(camera, boardGroup, mount, text);
+    return 0;
+  }
 
   // 「强度」 picks the timing table and 「持续」 its hold; index 1 is `ANGER_PLATE_TIMING` itself at
   // the default 3 s, so the shipped look is byte-identical to rounds 22–28 and the lookup allocates
@@ -3270,13 +3482,20 @@ export function stepAngerPlate(
   }
   mount.dpr = readDpr();
   const deviceWidth = (rect.width / 2) * mount.box.width * mount.dpr;
-  if (!mount.canvas || mount.text !== text || plateBakeStale(mount, rect)) {
-    releaseBake(mount);
+  // Round 36: a line that is already in the pool — warmed up, or shown by an earlier shout — is
+  // reused as it is.
+  const hit = mount.pool.get(text);
+  if (hit && mount.text !== text) useBake(mount, hit);
+  if (!hit || plateBakeStale(hit, rect, mount.viewport.width)) {
+    // Nothing baked for this line yet, or what was baked is too coarse for the placement now. In the
+    // latter case every line of the pool is: they were all baked at the same size, so they all go.
+    if (hit) releaseBakes(mount);
     bakeMount(mount, text, rect, deviceWidth);
     // No bake means no plate on screen (no 2d context) — the outburst is not held hostage to it.
-    if (!mount.canvas) return 0;
-  } else if (plateCopyStale(mount, deviceWidth)) {
-    makeCopy(mount, deviceWidth);
+    if (mount.text !== text || !mount.canvas) return 0;
+  } else if (plateCopyStale(hit, deviceWidth)) {
+    makeCopy(hit, deviceWidth);
+    useBake(mount, hit);
   }
 
   const ctx = syncOverlay(mount, host);
