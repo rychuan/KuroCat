@@ -40,6 +40,8 @@
   </p>
 </div>
 
+**KuroCat** is a free, open-source **3D / 2D desktop typing black cat pet & AI coding companion** (official website: **[kurocat.org](https://kurocat.org/en/)**, a modern Bongo Cat alternative). Built with lightweight Rust + Tauri v2, it sits on a transparent keyboard mirroring every keystroke and mouse action in real time, with 7 built-in characters, community Skins & Open Skills Plazas, native OBS transparent overlay, automatic password eye-cover privacy guard, and a built-in MCP server for Claude Code, Cursor, and Codex across Windows, macOS, Linux, and Android.
+
 > 🚨 **Beware fake malware site `kurocat.net`!** Official only: [**kurocat.org**](https://kurocat.org/en/) · [GitHub](https://github.com/qianyiai/KuroCat) · [**Security**](https://kurocat.org/en/security/) · [`SECURITY.md`](../../.github/SECURITY.md)
 
 ## 🎬 Live Demos &nbsp;<a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=TypeScript" alt="qianyiai/KuroCat | Trendshift" width="155" height="34" align="absmiddle" /></a>&nbsp;<a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=Rust" alt="qianyiai/KuroCat | Trendshift Rust #8" width="155" height="34" align="absmiddle" /></a>
