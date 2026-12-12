@@ -235,7 +235,7 @@ test('a renamed pane is forwarded even though the state did not change', async (
   assert.ok(first)
   assert.ok(renamed)
   assert.equal(await bridge.send(first), 'sent')
-  assert.equal(await bridge.send(renamed), 'sent', 'a rename is visible on the bubble')
+  assert.equal(await bridge.send(renamed), 'sent', 'a rename is forwarded even though the wire payload repeats itself')
   assert.equal(calls.length, 2)
 })
 
@@ -628,6 +628,50 @@ const armed = (
   fired: Set<unknown>,
   ms: number
 ) => timers.filter((timer) => timer.ms === ms && !timer.cancelled && !fired.has(timer))
+
+test('a session cleared while KuroCat is down is not revived when the pet returns', async () => {
+  let petUp = true
+  const posts: string[] = []
+  const timers: { handler: () => void; ms: number; cancelled: boolean }[] = []
+  const bridge = new KurocatBridge({
+    endpoint: ENDPOINT,
+    fetch: (async (_url: string, init?: RequestInit) => {
+      posts.push(String(JSON.parse(String(init?.body)).state))
+      if (!petUp) throw new Error('ECONNREFUSED')
+      return { ok: true, status: 200, text: async () => '{"dispatched":true}' } as Response
+    }) as unknown as typeof fetch,
+    timers: {
+      now: () => 100_000,
+      setTimeout: (handler, ms) => {
+        const timer = { handler, ms, cancelled: false }
+        timers.push(timer)
+        return timer
+      },
+      clearTimeout: (handle) => {
+        ;(handle as { cancelled: boolean }).cancelled = true
+      }
+    },
+    onExpire: () => {}
+  })
+  const key = terminalPayload.terminalId
+  await bridge.send(terminalPayload)
+  assert.equal(armed(timers, new Set(), RENEW_INTERVAL_MS).length, 1, 'a working session renews')
+
+  // The session goes away while the pet is down, so the clear post fails.
+  petUp = false
+  bridge.cancelSession(key)
+  await bridge.send({ ...terminalPayload, state: 'idle' })
+  assert.equal(
+    armed(timers, new Set(), RENEW_INTERVAL_MS).length,
+    0,
+    'the failed clear must not leave the old state renewing'
+  )
+
+  // The pet comes back: nothing is left that could re-post the cleared session.
+  petUp = true
+  await flush()
+  assert.deepEqual(posts, ['working', 'idle'])
+})
 
 test('a working session renews its own TTL instead of vanishing during a long tool', async () => {
   const { bridge, calls, timers, clock } = timerControlledBridge(100_000)

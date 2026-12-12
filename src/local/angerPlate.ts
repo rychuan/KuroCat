@@ -833,8 +833,8 @@ export const ANGER_PLATE_SHAKE_TIERS: readonly AngerPlateTiming[] = [
 
 /** The tier index for a raw setting: anything that is not 0…2 (including `NaN`) means 「中」. */
 export function clampAngerPlateShake(raw: unknown): number {
-  const n = typeof raw === 'number' ? Math.round(raw) : Number(raw);
-  return Number.isFinite(n) && n >= 0 && n <= 2 ? n : 1;
+  const n = Math.round(Number(raw));
+  return Number.isInteger(n) && n >= 0 && n <= 2 ? n : 1;
 }
 
 /** The timing table for a tier. `angerPlateTiming()` with no argument answers 「中」 at the shipped 3 s

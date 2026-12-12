@@ -1824,6 +1824,9 @@ test('anger plate: an old settings.json (no angerPlate keys) means on / 1.0× / 
   assert.equal(clampAngerPlateShake(-1), 1);
   assert.equal(clampAngerPlateShake(2), 2);
   assert.equal(clampAngerPlateShake('0'), 0);
+  // A fractional tier must round to a row of the timing table, never index between them.
+  assert.equal(clampAngerPlateShake('1.5'), 2);
+  assert.equal(clampAngerPlateShake(1.2), 1);
 
   const off = normalizeAngerPlateSettings({ angerPlateEnabled: false });
   assert.equal(off.enabled, false, '关了开关还被当成开着');

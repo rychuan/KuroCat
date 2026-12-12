@@ -15,7 +15,7 @@
  * logged at activate and returned by `setScope`, which is how a person confirms which copy Orca is
  * actually running: `orca plugin logs local.kurocat-bridge` / `orca plugin dev request . setScope`.
  */
-export const BRIDGE_VERSION = '0.2.4'
+export const BRIDGE_VERSION = '0.2.6'
 
 /** Where KuroCat listens unless something overrides it. */
 export const DEFAULT_PORT = 27420
@@ -781,6 +781,15 @@ export class KurocatBridge {
     this.renewals.set(key, handle)
   }
 
+  /**
+   * Ends every timer one session owns, before anything is posted for it: a session cleared while
+   * KuroCat is down must not have its last state renewed once the pet comes back.
+   */
+  public cancelSession(key: string): void {
+    this.cancelExpiry(key)
+    this.cancelRenewal(key)
+  }
+
   private cancelRenewal(key: string): void {
     const handle = this.renewals.get(key)
     if (handle === undefined) return
@@ -820,8 +829,10 @@ export class KurocatBridge {
   }
 
   private signatureOf(event: KurocatEvent): string {
-    // `title` counts: Orca renames a terminal pane to the prompt it is on, and the bubble shows
-    // that title, so a rename is information even when the state stays `working`.
+    // `title` counts, although the wire payload does not carry it (KuroCat labels a bubble by its
+    // workspace, never by its pane title): Orca renames a terminal pane to the prompt it is on, and
+    // a rename is forwarded even when the state stays `working` — as a post that repeats what the
+    // pet already has. The title itself is read by `detailOf`, for the logs and the clipboard.
     // `phase` counts: it is the one thing that changes while the state does not, and it is what
     // turns a chat turn from chin-resting into typing (see `phaseOf`).
     return [

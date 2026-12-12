@@ -247,11 +247,15 @@ pub(crate) fn parse_orca_agent_event(raw: &Value) -> Option<AgentCompanionEvent>
         status
     };
     let session = orca_session_key(payload)?;
+    // The frontend drops an arrival whose `ts` is not newer than the last one it kept for the
+    // session, so a `ts` from the future would retire every real event that follows it. Everything
+    // here is produced on this machine, so nothing legitimate is ever ahead of the pet's clock.
     let ts = payload
         .get("ts")
         .and_then(Value::as_u64)
         .or_else(|| payload.get("receivedAt").and_then(Value::as_u64))
         .filter(|v| *v > 0)
+        .map(|v| v.min(now_epoch_ms()))
         .unwrap_or_else(now_epoch_ms);
     let explicit_ttl = payload
         .get("ttlMs")
@@ -417,6 +421,22 @@ mod tests {
             )
         );
         assert_eq!(event.source.as_deref(), Some("sockeye"));
+    }
+
+    #[test]
+    fn a_timestamp_from_the_future_is_clamped_to_the_pets_own_clock() {
+        let mut raw: Value =
+            serde_json::from_str(BRIDGE_STATUS_BYTES).expect("the bridge's own bytes should parse");
+        let before = now_epoch_ms();
+        raw["ts"] = Value::from(u64::MAX);
+        let event =
+            parse_orca_agent_event(&raw).expect("a far-future `ts` must still dispatch");
+        let after = now_epoch_ms();
+        assert!(
+            before <= event.ts && event.ts <= after,
+            "a future `ts` is clamped to now, got {} outside {before}..={after}",
+            event.ts
+        );
     }
 
     #[test]

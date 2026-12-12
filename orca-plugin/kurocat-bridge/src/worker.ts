@@ -391,7 +391,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** Takes one tracked session's bubble down and stops tracking it. */
   const clearSession = async (key: string, info: Tracked): Promise<void> => {
-    bridge.cancelExpiry(key)
+    bridge.cancelSession(key)
     tracked.delete(key)
     const event = buildClearEvent({
       paneKey: info.paneKey,

@@ -448,15 +448,13 @@ mod tests {
     use super::*;
 
     /// Reads the properties once so a broken FFI signature fails the build's test run rather than
-    /// showing up as "the cat never wears headphones" weeks later. Only the reads have to succeed:
+    /// showing up as "the cat never wears headphones" weeks later. Only the calls have to return:
     /// their values are whatever the machine is doing right now, so nothing here depends on audio
-    /// routing (that used to be the source of a red test).
+    /// routing (that used to be the source of a red test), and a machine with no output device at
+    /// all legitimately reports none — the poller then reads as silent.
     #[test]
     fn reads_both_default_output_paths() {
-        assert!(
-            default_output_device().is_some(),
-            "no default output device reported"
-        );
+        let _ = default_output_device();
         // Virtual and aggregate devices legitimately report no system output device; only a
         // successful read is required, and `device_running(None)` has to answer false.
         let _ = default_system_output_device();

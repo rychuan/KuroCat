@@ -2,7 +2,8 @@
 //!
 //! - Read-only foreground window/executable metadata query ONLY (never injects DLLs, never opens
 //!   game memory, uses `PROCESS_QUERY_LIMITED_INFORMATION` on Windows).
-//! - Runs only when `headphone_mode == "auto"` and app is not paused (~1.8s poll interval, ~0% CPU).
+//! - Runs while the app is not paused, whatever `headphone_mode` is set to: the same answer feeds
+//!   Game Eco Mode, Tablet Mode and the headphones (~1.8s poll interval, ~0% CPU).
 //! - Includes an ~7s Alt-Tab grace period so briefly switching to WeChat/browser doesn't flicker
 //!   the headphones off and back on.
 

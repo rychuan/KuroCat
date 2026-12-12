@@ -43,8 +43,8 @@ should not have to be answered by eye. Next to the sources the app therefore wri
 .install-stamp
 # sha256 covers, in this order and joined by one NUL byte: orca-plugin.json, src/kurocat.ts, src/worker.ts.
 # Do not edit by hand: the next app start rewrites it, and a hand edit is the drift the verifier reports.
-version=0.2.4
-sha256=c1a539c3b9d232fd61595d402448d4b5502f0a6f9d2f5352694555fe68830f08
+version=0.2.6
+sha256=ae10dc1324492f1d57086e39aa984f1928e0523cefc67ef4c724311f6e8fdbac
 ```
 
 `version` is read out of the manifest that was just written, so a stamp cannot claim a version the
@@ -87,8 +87,8 @@ app:
 
 ```
 VERSION.lock
-version=0.2.4
-sha256=c1a539c3b9d232fd61595d402448d4b5502f0a6f9d2f5352694555fe68830f08
+version=0.2.6
+sha256=ae10dc1324492f1d57086e39aa984f1928e0523cefc67ef4c724311f6e8fdbac
 ```
 
 Both fields are the install stamp's, in the stamp's own order and with the stamp's own hash — read
@@ -207,7 +207,7 @@ why a given agent stayed quiet:
 {
   "ok": true,
   "scope": "focused",
-  "version": "0.2.4",
+  "version": "0.2.6",
   "focusedWorkspace": "KuroCat 改造人",
   "focusedWorkspaceId": "folder:efaafdbc-..."
 }
