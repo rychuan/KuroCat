@@ -1,26 +1,29 @@
 /**
- * 守 `scripts/agent-rules.mjs` 这张「owner 要求 → 门禁」表（第 48 轮）。
+ * 守 `scripts/agent-rules.mjs` 这张「owner 要求 → 门禁」表（第 48 轮；第 49 轮加固）。
  *
  *   node scripts/test-local-agent-rules.mjs
  *
- * 它不重新实现任何产品行为，只回答四个问题：
+ * 它不重新实现任何产品行为，只回答六个问题：
  *   1. 表本身是否完整（id 唯一、字段齐全、enforcedBy 合法）；
- *   2. 每条 `test` / `script` 引用的文件是否真实存在，且文件里仍能找到 `evidence` 指纹
- *      —— 有人改名、删条目、或把断言改松，这条就红；
- *   3. 每条 `manual` 是否在 `LOCAL_AGENTS.md` 的「owner 决策点」小节里被明确声明
+ *   2. evidence 是否够格当指纹（长度 ≥ 12、不是「纯数字 + 单位」、不是纯空白/标点）；
+ *   3. 每条 `test` / `script` 引用的文件是否真实存在且可读，且**剥注释后**仍能找到 evidence
+ *      —— 注释里的同一串字不算数（本仓库两次栽在「注释满足断言」上：桥插件、orca_jump）；
+ *   4. `enforcedBy === 'test'` 的条目，指纹必须落在测试名或某条 `test(` 内部，不许命中文件头注释；
+ *   5. 每条 `manual` 是否在 `LOCAL_AGENTS.md` 的「owner 决策点」小节里被明确声明
  *      （按小节文本区间判断，不 grep 整个文件）；
- *   4. 不存在「没有门禁却装作有」的空条目。
+ *   6. 不存在「没有门禁却装作有」的空条目。
  *
  * 加新要求 = 在表里加一行；漏了会红。
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, accessSync, constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { AGENT_RULES } from './agent-rules.mjs';
+import { stripJsComments } from './strip-js-comments.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
@@ -29,6 +32,81 @@ const lost = (what) => `agent 规则表失守：${what}`;
 
 const ENFORCEMENTS = new Set(['test', 'script', 'manual']);
 const manualRules = AGENT_RULES.filter((rule) => rule.enforcedBy === 'manual');
+
+/** 一条规则对某个 where 文件的指纹：evidenceByFile 优先，否则用统一的 evidence。 */
+function evidenceFor(rule, rel) {
+  if (rule.evidenceByFile) {
+    assert.ok(
+      Object.prototype.hasOwnProperty.call(rule.evidenceByFile, rel),
+      lost(`${rule.id} 的 evidenceByFile 没有覆盖 where 里的 ${rel}`),
+    );
+    return rule.evidenceByFile[rel];
+  }
+  return rule.evidence;
+}
+
+/** 自动化条目（test/script）的全部 (文件, 指纹) 对。 */
+function automatedPairs() {
+  const pairs = [];
+  for (const rule of AGENT_RULES) {
+    if (rule.enforcedBy === 'manual') continue;
+    for (const rel of rule.where) pairs.push({ rule, rel, evidence: evidenceFor(rule, rel) });
+  }
+  return pairs;
+}
+
+/**
+ * 质量下限：指纹必须是一段「像断言代码」的串。
+ *   - 长度 ≥ 12：`8.5px`、`sha256` 这类太泛，到处都能命中；
+ *   - 不是「纯数字 + 单位」（`8.5px` / `22` / `1.18`）：那是数值不是断言；
+ *   - 不是纯空白/标点：没有信息量。
+ */
+function assertEvidenceQuality(id, evidence) {
+  assert.ok(typeof evidence === 'string', lost(`${id} 的 evidence 不是字符串`));
+  assert.ok(evidence.length >= 12, lost(`${id} 的 evidence 太短（${evidence.length} < 12）：「${evidence}」——太泛的串到处都能命中，不算指纹`));
+  assert.ok(
+    !/^\d+(?:\.\d+)?[a-z%]*$/i.test(evidence.trim()),
+    lost(`${id} 的 evidence 是「纯数字 + 单位」形态：「${evidence}」——那是数值不是断言`),
+  );
+  assert.ok(
+    /[\p{L}\p{N}]/u.test(evidence),
+    lost(`${id} 的 evidence 只由空白/标点构成：「${evidence}」`),
+  );
+}
+
+/**
+ * 剥注释后的源码里，找出所有顶层 `test(` 调用的文本区间（含测试名）。
+ * 简化括号扫描：跳过字符串/模板串/注释里的括号与引号；这些测试文件没有嵌套 test(，够用。
+ */
+function testCallSpans(code) {
+  const spans = [];
+  const re = /\btest\s*\(/g;
+  let m;
+  while ((m = re.exec(code))) {
+    let i = re.lastIndex; // 紧跟在开括号后
+    let depth = 1;
+    let quote = null;
+    while (i < code.length && depth > 0) {
+      const ch = code[i];
+      if (quote) {
+        if (ch === '\\') i += 1;
+        else if (ch === quote) quote = null;
+      } else if (ch === "'" || ch === '"' || ch === '`') {
+        quote = ch;
+      } else if (ch === '/' && code[i + 1] === '/') {
+        while (i < code.length && code[i] !== '\n') i += 1;
+      } else if (ch === '/' && code[i + 1] === '*') {
+        i += 2;
+        while (i + 1 < code.length && !(code[i] === '*' && code[i + 1] === '/')) i += 1;
+        i += 1;
+      } else if (ch === '(') depth += 1;
+      else if (ch === ')') depth -= 1;
+      i += 1;
+    }
+    spans.push([m.index, i]);
+  }
+  return spans;
+}
 
 test('agent rules: every row is complete and every id is unique', () => {
   assert.ok(Array.isArray(AGENT_RULES) && AGENT_RULES.length > 0, lost('AGENT_RULES 不是非空数组'));
@@ -45,26 +123,69 @@ test('agent rules: every row is complete and every id is unique', () => {
     assert.ok(Array.isArray(rule.where), lost(`${rule.id} 的 where 不是数组`));
     if (rule.enforcedBy !== 'manual') {
       assert.ok(rule.where.length > 0, lost(`${rule.id} 是 ${rule.enforcedBy} 却没有 where`));
-      assert.ok(
-        typeof rule.evidence === 'string' && rule.evidence.trim().length > 0,
-        lost(`${rule.id} 是 ${rule.enforcedBy} 却没有 evidence 指纹`),
-      );
+      if (rule.evidenceByFile) {
+        assert.deepEqual(
+          Object.keys(rule.evidenceByFile).sort(),
+          [...rule.where].sort(),
+          lost(`${rule.id} 的 evidenceByFile 键与 where 不一致`),
+        );
+      } else {
+        assert.ok(
+          typeof rule.evidence === 'string' && rule.evidence.trim().length > 0,
+          lost(`${rule.id} 是 ${rule.enforcedBy} 却没有 evidence 指纹`),
+        );
+      }
     }
   }
   assert.ok(seen.size === AGENT_RULES.length, lost('id 唯一性检查自己出错了'));
 });
 
-test('agent rules: every automated row points at a real file that still contains its evidence', () => {
-  for (const rule of AGENT_RULES) {
-    if (rule.enforcedBy === 'manual') continue;
-    for (const rel of rule.where) {
-      assert.ok(exists(rel), lost(`${rule.id} 引用的文件不存在：${rel}`));
-      const source = read(rel);
-      assert.ok(
-        source.includes(rule.evidence),
-        lost(`${rule.id} 的 evidence 在 ${rel} 里找不到了：「${rule.evidence}」（断言被删/改松/改名？）`),
-      );
+test('agent rules: every evidence meets the quality floor (length, not a bare number+unit, not punctuation)', () => {
+  for (const { rule, evidence } of automatedPairs()) {
+    assertEvidenceQuality(rule.id, evidence);
+  }
+  // 下限本身要能失败：这几个形态必须被拒。
+  for (const bad of ['8.5px', '22', '1.18', 'sha256', '   ', '---', '………………']) {
+    assert.throws(
+      () => assertEvidenceQuality('self-check', bad),
+      /evidence/,
+      `质量下限没有拒掉「${bad}」`,
+    );
+  }
+});
+
+test('agent rules: every automated row points at a real readable file whose comment-stripped code still contains its evidence', () => {
+  for (const { rule, rel, evidence } of automatedPairs()) {
+    assert.ok(exists(rel), lost(`${rule.id} 引用的文件不存在：${rel}`));
+    let source;
+    try {
+      accessSync(path.join(ROOT, rel), fsConstants.R_OK);
+      source = read(rel);
+    } catch (err) {
+      assert.fail(lost(`${rule.id} 引用的文件读不了：${rel}（${err.message}）`));
     }
+    // 注释里的同一串字不是断言：先剥 // 与块注释再找。
+    const code = stripJsComments(source);
+    assert.ok(
+      code.includes(evidence),
+      lost(`${rule.id} 的 evidence 在 ${rel} 剥注释后的代码里找不到了：「${evidence}」（断言被删/改松/改名，或只剩注释？）`),
+    );
+  }
+});
+
+test('agent rules: test-enforced evidence lands in a test name or inside a test( body, never in header prose', () => {
+  for (const { rule, rel, evidence } of automatedPairs()) {
+    if (rule.enforcedBy !== 'test') continue;
+    const code = stripJsComments(read(rel));
+    const at = code.indexOf(evidence);
+    assert.ok(at >= 0, lost(`${rule.id} 的 evidence 在 ${rel} 里找不到（上一条应已红）`));
+    const spans = testCallSpans(code);
+    assert.ok(spans.length > 0, lost(`${rel} 里一条 test( 都没有，指纹落在哪里？`));
+    const inside = spans.some(([start, end]) => at >= start && at < end);
+    assert.ok(
+      inside,
+      lost(`${rule.id} 的 evidence 落在 ${rel} 的任何 test( 之外（文件头注释/散文不算门禁）：「${evidence}」`),
+    );
   }
 });
 
