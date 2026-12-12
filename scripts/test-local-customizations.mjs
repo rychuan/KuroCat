@@ -1179,4 +1179,22 @@ test('the anger plate editor is bound from the local barrel, not from a deep loc
     !menuMain.includes("invoke('anger_plate_content'") && !menuMain.includes('invoke("anger_plate_content"'),
     lost('menuMain.ts 新增了字牌内容专用命令（应该复用 update_settings）'),
   );
+  // Round 46 narrowing: the copy bundle lives in src/local/angerPlateMenuCopy.ts, and the save's
+  // in-flight guard stays in the push handler (a push during update_settings must not roll content back).
+  assert.ok(menuMain.includes('ANGER_PLATE_EDITOR_COPY'), lost('menuMain.ts 没有用本地的 ANGER_PLATE_EDITOR_COPY'));
+  assert.ok(
+    !menuMain.includes('angerPlateEditorLabel('),
+    lost('字牌编辑器的文案装配又回到 menuMain.ts（应留在 src/local/angerPlateMenuCopy.ts）'),
+  );
+  assert.ok(
+    read('src/local/angerPlateMenuCopy.ts').includes('ANGER_PLATE_EDITOR_COPY'),
+    lost('src/local/angerPlateMenuCopy.ts 里没有 ANGER_PLATE_EDITOR_COPY'),
+  );
+  for (const needle of [
+    'angerPlateContentInFlight = true',
+    'angerPlateContentInFlight = false',
+    'keepContent = angerPlateContentInFlight',
+  ]) {
+    assert.ok(menuMain.includes(needle), lost(`menuMain.ts 的保存 in-flight 保护缺了 ${needle}（推送会盖回旧内容）`));
+  }
 });

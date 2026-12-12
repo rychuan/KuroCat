@@ -117,8 +117,8 @@ export interface AngerPlateEditorOptions {
   /** The menu's current `settings.angerPlateContent` (raw or normalized). */
   getContent: () => unknown;
   getLocale: () => string;
-  /** `update_settings`; resolves `true` only when the backend accepted the new content. */
-  saveContent: (content: AngerPlateContentSettings) => Promise<boolean>;
+  /** `update_settings`; resolves the content the server accepted, or `null` when it refused. */
+  saveContent: (content: AngerPlateContentSettings) => Promise<AngerPlateContentSettings | null>;
   copy: AngerPlateEditorCopy;
 }
 
@@ -308,15 +308,20 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
     const next = mergeLocaleDraft(normalizeAngerPlateContent(options.getContent()), currentLocale, draft);
     saving = true;
     updateHeader();
-    const ok = await options.saveContent(next);
+    // Round 46: `saveContent` answers the block the **server** ended up with (or `null` on failure).
+    // The editor renders from that answer, not from a second read of the menu's settings: a
+    // `kuro-settings` push that arrived while the request was in flight may still carry the old
+    // value, and reading it here would show the owner the save did not happen.
+    const saved = await options.saveContent(next);
     saving = false;
-    if (!ok) {
+    if (!saved) {
       setMessage(copy.saveFailed(), true);
       updateHeader();
       return;
     }
     dirty.delete(currentLocale);
-    renderFromContent(normalizeAngerPlateContent(options.getContent()));
+    drafts.set(currentLocale, draftForLocale(saved, currentLocale));
+    render();
     setMessage(copy.saved(), false);
   }
 
@@ -327,16 +332,17 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
     if (!confirmed) return;
     saving = true;
     updateHeader();
-    const ok = await options.saveContent(restoredAngerPlateContent());
+    const saved = await options.saveContent(restoredAngerPlateContent());
     saving = false;
-    if (!ok) {
+    if (!saved) {
       setMessage(copy.saveFailed(), true);
       updateHeader();
       return;
     }
     drafts.clear();
     dirty.clear();
-    renderFromContent(normalizeAngerPlateContent(options.getContent()));
+    drafts.set(currentLocale, draftForLocale(saved, currentLocale));
+    render();
     setMessage(copy.saved(), false);
   }
 
@@ -388,6 +394,12 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
     const content = normalizeAngerPlateContent(options.getContent());
     const switched = locale !== currentLocale;
     currentLocale = locale;
+    // Round 46: while a save is in flight the push handler may still be carrying the old block;
+    // the draft on screen (and its dirty flag) wins until `saveContent` answers.
+    if (saving && !switched) {
+      updateHeader();
+      return;
+    }
     if (switched) {
       // Coming back to a language with an unsaved draft must show **that** draft, not the saved
       // content. A clean draft is safe to refresh from settings.
@@ -398,7 +410,15 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
     if (!drafts.has(locale)) drafts.set(locale, draftForLocale(content, locale));
     const focused = root!.contains(document.activeElement) && document.activeElement !== document.body;
     if (!dirty.has(locale) && !focused) {
-      renderFromContent(content);
+      // Round 46: an unrelated settings event must not rebuild identical rows. `replaceChildren`
+      // would hand back new nodes and collapse every open `<details>` (the colour panel the owner
+      // is looking at). Only a real content change redraws; otherwise just the header.
+      const next = draftForLocale(content, locale);
+      if (JSON.stringify(drafts.get(locale)) !== JSON.stringify(next)) {
+        renderFromContent(content);
+      } else {
+        updateHeader();
+      }
     } else {
       updateHeader();
     }

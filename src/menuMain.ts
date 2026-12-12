@@ -10,16 +10,8 @@ import './style.css';
 // (`scripts/test-local-customizations.mjs` fails if any src/local/*.css is imported twice).
 import './local/menu-overrides.css';
 import {
+  ANGER_PLATE_EDITOR_COPY,
   angerPlateClampedHint,
-  angerPlateEditorColorError,
-  angerPlateEditorCountError,
-  angerPlateEditorLabel,
-  angerPlateEditorLine,
-  angerPlateEditorRestoreConfirm,
-  angerPlateEditorSaveFailed,
-  angerPlateEditorSaved,
-  angerPlateEditorSource,
-  angerPlateEditorTextError,
   angerPlateHint,
   angerPlateLabel,
   ANGER_PLATE_FIT_EVENT,
@@ -30,10 +22,10 @@ import {
   clampAngerPlateShake,
   headphoneAutoLabel,
   initAngerPlateEditor,
+  normalizeAngerPlateContent,
   orcaBridgeLabel,
   type AngerPlateContentSettings,
   type AngerPlateEditor,
-  type AngerPlateEditorLabelKey,
   type AngerPlateFitPayload,
   type AngerPlateHintKey,
   type AngerPlateLabelKey,
@@ -394,6 +386,8 @@ let builtinBreedsCollapsed = loadBuiltinBreedsCollapsed();
 let interactCollapsed: Record<InteractSectionId, boolean> = loadInteractCollapsed();
 let shouldScrollActiveBreed = true;
 let settingsPatchSeq = 0;
+/** Round 46: a content save is awaiting `update_settings`; pushes must not replace its content field. */
+let angerPlateContentInFlight = false;
 /** Round 42: the plate content editor, created after the first settings load. */
 let angerPlateEditor: AngerPlateEditor | null = null;
 let padUnavailable = false;
@@ -875,45 +869,43 @@ function syncAngerPlateControls(): void {
 }
 
 /**
- * Round 42: save the editor's content block through the same `update_settings` path every other
- * control uses. Unlike `applySettingsPatch`, this does **not** optimistically write `settings` first:
- * the editor must keep its draft if the backend refuses, so `true` means the new block is really in
- * `settings` (and in `kuro-settings`, which is what bumps the plate's revision).
+ * Round 42/46: save the editor's content block through the same `update_settings` path every other
+ * control uses. It answers the block the **server** accepted (or `null` on failure) so the editor can
+ * render from the authoritative value instead of re-reading a `settings` snapshot a concurrent
+ * `kuro-settings` push may have rolled back.
+ *
+ * The new block is written into the local `settings` **before** the request: another control's patch
+ * issued while this one is in flight then carries the new content instead of the old one. The
+ * `kuro-settings` handler preserves this field for the same window (see `angerPlateContentInFlight`).
  */
-async function saveAngerPlateContent(content: AngerPlateContentSettings): Promise<boolean> {
-  if (!inTauriMode) {
-    settings = { ...settings, angerPlateContent: content };
-    return true;
-  }
+async function saveAngerPlateContent(
+  content: AngerPlateContentSettings,
+): Promise<AngerPlateContentSettings | null> {
+  const previous = settings.angerPlateContent;
+  settings = { ...settings, angerPlateContent: content };
+  if (!inTauriMode) return content;
   const seq = ++settingsPatchSeq;
+  angerPlateContentInFlight = true;
   try {
-    const updated = await invoke<AppSettings>('update_settings', {
-      patch: { ...settings, angerPlateContent: content },
-    });
-    if (seq !== settingsPatchSeq) return true;
+    const updated = await invoke<AppSettings>('update_settings', { patch: settings });
+    if (seq !== settingsPatchSeq) {
+      // A later patch superseded this one; it carried our content (written above), so the local view
+      // is already right and the editor can keep showing it.
+      return content;
+    }
     settings = updated;
     syncUI();
-    return true;
+    return normalizeAngerPlateContent(updated.angerPlateContent);
   } catch (err) {
+    if (seq === settingsPatchSeq) {
+      settings = { ...settings, angerPlateContent: previous };
+      syncUI();
+    }
     console.error('Failed to save anger plate content:', err);
-    return false;
+    return null;
+  } finally {
+    angerPlateContentInFlight = false;
   }
-}
-
-/** The editor's copy, keyed by the menu's active locale (never by the locale being edited). */
-function angerPlateEditorCopy() {
-  return {
-    label: (key: AngerPlateEditorLabelKey) => angerPlateEditorLabel(key),
-    source: (locale: string, from: string | null) => angerPlateEditorSource(locale, from),
-    lineLabel: (line: number) => angerPlateEditorLine(line),
-    textError: (reason: 'empty' | 'too-long' | 'control', line: number) =>
-      angerPlateEditorTextError(reason, line),
-    colorError: (line: number, fieldLabel: string) => angerPlateEditorColorError(line, fieldLabel),
-    countError: (count: number) => angerPlateEditorCountError(count),
-    saved: () => angerPlateEditorSaved(),
-    saveFailed: () => angerPlateEditorSaveFailed(),
-    restoreConfirm: () => angerPlateEditorRestoreConfirm(),
-  };
 }
 
 function normalizeOpacity(opacityVal: number | undefined): number {
@@ -3183,7 +3175,7 @@ async function bootstrap(): Promise<void> {
     getContent: () => settings.angerPlateContent,
     getLocale: getActiveLocale,
     saveContent: saveAngerPlateContent,
-    copy: angerPlateEditorCopy(),
+    copy: ANGER_PLATE_EDITOR_COPY,
   });
   onLocaleLoaded(() => {
     syncUI();
@@ -3471,7 +3463,12 @@ async function bootstrap(): Promise<void> {
   await listen<AppSettings>('kuro-settings', (ev) => {
     const prevWinDisplayId = settings.windowsDisplayId ?? null;
     const prevMacDisplayId = settings.displayId ?? null;
+    // Round 46: while a content save is in flight this push may still carry the old block. Keep the
+    // local content view the save already wrote; everything else follows the push.
+    const keepContent = angerPlateContentInFlight;
+    const inFlightContent = settings.angerPlateContent;
     settings = ev.payload;
+    if (keepContent) settings = { ...settings, angerPlateContent: inFlightContent };
     const nextWinDisplayId = settings.windowsDisplayId ?? null;
     const nextMacDisplayId = settings.displayId ?? null;
     syncUI();

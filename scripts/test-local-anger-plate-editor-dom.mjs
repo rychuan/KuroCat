@@ -24,9 +24,9 @@
  *   4. a `kuro-settings` push (one `sync()`) never eats a dirty or focused draft, and a clean,
  *      unfocused one does follow the push;
  *   5. a push that changes nothing must not redraw: row nodes keep their identity and an open
- *      `<details>` stays open. **Known failure** against the shipped controller (audit-03 §2c):
- *      `sync()` rebuilds every row unconditionally when clean+unfocused. Locked here as a
- *      `todo` test so the gap is visible and the fix flips it green; see the round-45 report.
+ *      `<details>` stays open (round 46 fixed the unconditional `replaceChildren`);
+ *   6. a `kuro-settings` push that lands while `update_settings` is awaiting cannot roll the saved
+ *      content back: the editor renders from the server's answer, not from a stale settings read.
  */
 
 import assert from 'node:assert/strict';
@@ -277,14 +277,22 @@ function makeController(dom, initial = { version: 1, linesByLocale: {} }) {
     content: initial,
     saved: [],
     saveResult: true,
+    // Round 46: a save can be held open so a push can land mid-flight. `applyOnSave: false`
+    // reproduces the menu's stale-sequence path, where the server accepted the block but the local
+    // settings snapshot a push left behind still shows the old one.
+    defer: false,
+    applyOnSave: true,
+    release: null,
   };
   const instance = editor.initAngerPlateEditor({
     getContent: () => state.content,
     getLocale: () => state.locale,
     saveContent: async (next) => {
       state.saved.push(next);
-      if (state.saveResult) state.content = JSON.parse(JSON.stringify(next));
-      return state.saveResult;
+      if (state.defer) await new Promise((resolve) => { state.release = resolve; });
+      if (!state.saveResult) return null;
+      if (state.applyOnSave) state.content = JSON.parse(JSON.stringify(next));
+      return JSON.parse(JSON.stringify(next));
     },
     copy,
   });
@@ -480,7 +488,7 @@ test('editor controller: sync keeps dirty and focused drafts, refreshes clean un
 // 5. No change, no redraw — KNOWN FAILURE against the shipped controller (audit-03 §2c).
 // ------------------------------------------------------------------------------------------------
 
-test('editor controller: an unchanged push keeps row nodes and open colour panels', { todo: '已知失败（audit-03 §2c）：sync() 对干净未聚焦的草稿无条件 replaceChildren，行节点与 <details> 展开态丢失；修好后本条应转绿，交回啊农（见第 45 轮报告）' }, () => {
+test('editor controller: an unchanged push keeps row nodes and open colour panels', () => {
   const dom = installEditorDom();
   try {
     const { state, instance } = makeController(dom);
@@ -500,6 +508,39 @@ test('editor controller: an unchanged push keeps row nodes and open colour panel
     const detailsAfter = dom.rows()[0].querySelector('details');
     assert.equal(detailsAfter, detailsBefore, '颜色面板的 <details> 节点被换掉了');
     assert.equal(detailsAfter.open, true, '内容没变，已展开的颜色面板被收起了');
+  } finally {
+    dom.restore();
+  }
+});
+// ------------------------------------------------------------------------------------------------
+// 6. A push during the save round-trip cannot roll the saved content back.
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: a push while update_settings is in flight cannot roll the saved content back', async () => {
+  const dom = installEditorDom();
+  try {
+    const { state, instance } = makeController(dom);
+    dom.type(0, '保存中的新句!!');
+
+    state.defer = true;
+    dom.click('anger-plate-save-content');
+    await tick(); // the save is now awaiting update_settings
+    assert.equal(state.saved.length, 1, '保存没有发出');
+
+    // A kuro-settings push lands mid-flight carrying the old block, exactly what `menuMain` listens
+    // for. It calls sync() and, without the in-flight guard, would replace the draft on screen.
+    state.content = { version: 1, linesByLocale: { 'zh-CN': rowsWith('zh-CN', 'OLD PUSH!!') } };
+    instance.sync();
+    assert.equal(dom.rowText(0), '保存中的新句!!', '保存等待期间的推送覆盖了正在保存的草稿');
+
+    // The server accepted the block, but the menu's stale-sequence path leaves its local snapshot at
+    // the pushed value: the editor must render the **returned** block, not re-read `getContent()`.
+    state.applyOnSave = false;
+    state.defer = false;
+    state.release();
+    await tick();
+    assert.equal(dom.rowText(0), '保存中的新句!!', '保存返回后被旧的推送视图覆盖了');
+    assert.equal(state.content.linesByLocale['zh-CN'][0].text, 'OLD PUSH!!', '测试前提不对：推送视图不应被 mock 改写');
   } finally {
     dom.restore();
   }

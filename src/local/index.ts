@@ -80,6 +80,7 @@ export type {
   AngerPlateEditorCopy,
   AngerPlateEditorOptions,
 } from './angerPlateEditor';
+export { ANGER_PLATE_EDITOR_COPY } from './angerPlateMenuCopy';
 
 // The anger plate: per-glyph typography, its lifecycle, and the lazy billboard mount.
 export {
@@ -105,6 +106,7 @@ export {
   layoutPlate,
   mixHex,
   ndcRectToPx,
+  normalizeAngerPlateContent,
   normalizeAngerPlateSettings,
   plateFont,
   plateNdcRect,
