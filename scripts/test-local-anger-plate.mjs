@@ -42,6 +42,7 @@ const {
   ANGER_PLATE_SHAKE_HZ: SHAKE_HZ,
   ANGER_PLATE_SHAKE_TIERS: SHAKE_TIERS,
   ANGER_PLATE_TIMING: TIMING,
+  ANGER_PLATE_WARM: WARM,
   advancePlate,
   angerPlateHoldSecs,
   angerPlateSettings,
@@ -82,6 +83,24 @@ const {
 } = module_;
 
 const TEXT = '極・限界突破!!';
+
+/**
+ * Round 34 queues the bake on an idle callback the moment a mount is made. Here that scheduler is
+ * replaced for the whole file, so that no test inherits another's warm-up (in Node the real fallback
+ * would be a 1 s timer firing in the middle of whatever test happens to be running): callbacks are
+ * captured and only run when a test drains the queue.
+ */
+const idleQueue = [];
+globalThis.requestIdleCallback = (callback) => {
+  idleQueue.push(callback);
+  return idleQueue.length;
+};
+/** Runs every queued idle callback; answers how many there were. */
+const runIdle = () => {
+  const pending = idleQueue.splice(0);
+  for (const callback of pending) callback({ timeRemaining: () => 50, didTimeout: false });
+  return pending.length;
+};
 
 /**
  * Stand-in for the 2D context's `measureText`, with roughly Hiragino Sans proportions: CJK glyphs
@@ -1180,6 +1199,14 @@ test('anger plate: the bake paints at 4× and filters down to the texture size',
     const atBlit = blit[6];
     assert.equal(atBlit.w, plan.canvasW * 4, '内部画布不是 4× 宽');
     assert.equal(atBlit.h, plan.canvasH * 4, '内部画布不是 4× 高');
+    // …and (round 34) the blit is rasterised *before* that canvas is let go: one 1 × 1 read of the
+    // texture canvas, taken after the blit and while the 4× canvas still had its backing store. In
+    // WKWebView a source canvas resized with pending work is snapshotted whole first — measured, that
+    // is 20 ms per bake instead of 10 — and a read is the cheapest thing that forces the raster.
+    const drainIdx = ctx.calls.findIndex((c) => c[0] === 'getImageData');
+    assert.ok(drainIdx > ctx.calls.indexOf(blit), '降采样之后、释放超采样画布之前没有读像素');
+    assert.deepEqual(ctx.calls[drainIdx].slice(1, 5), [0, 0, 1, 1], '读像素的范围不是 1 × 1');
+    assert.equal(ctx.calls[drainIdx][5].srcW, plan.canvasW * 4, '读像素的时候超采样画布已经释放了');
     // …and it is handed back immediately instead of waiting for a GC to drop 8.2 MB of backing store.
     assert.equal(hi.width, 0, '超采样画布烘焙完没有释放（width 应归 0）');
     assert.equal(hi.height, 0, '超采样画布烘焙完没有释放（height 应归 0）');
@@ -1308,7 +1335,8 @@ test('anger plate: a solid #D946EF rim, zero blur, hard #7C3AED step at 0.04 × 
 });
 
 // ------------------------------------------------------------------------------------------------
-// 5. the mount: lazy bake, one texture per shout, topmost in the scene, self-hiding
+// 5. the mount: one bake (warmed up in idle time, or on the first outburst), one texture per shout,
+//    topmost in the scene, self-hiding
 // ------------------------------------------------------------------------------------------------
 
 test('anger plate: the mount bakes on the first outburst only, stays topmost, and hides itself', async () => {
@@ -1338,7 +1366,7 @@ test('anger plate: the mount bakes on the first outburst only, stays topmost, an
     const plateOf = () =>
       scene.children.find((o) => o.isMesh && o.material && o.material.map && o.material.map.image?.width === BAKE.canvasW);
 
-    // Calm: no texture, no mesh, no bake.
+    // Calm: no texture, no mesh, no bake — until an idle callback runs (the tests below).
     stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
     stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
     assert.equal(plateOf(), undefined, '不生气时就建好了字牌');
@@ -1424,6 +1452,205 @@ test('anger plate: the mount bakes on the first outburst only, stays topmost, an
   }
 });
 
+/** The fake canvas DOM, counting every canvas it is asked for: a bake asks for two (texture + 4×). */
+function installCountingCanvasDom() {
+  const restoreDom = installFakeCanvasDom();
+  let created = 0;
+  const createElement = globalThis.document.createElement;
+  globalThis.document.createElement = (tag) => {
+    created += 1;
+    return createElement(tag);
+  };
+  return { restoreDom, created: () => created };
+}
+
+/** A scene with the stand-in keyboard the mount tests use, plus the plates that are in it. */
+function plateStage(THREE) {
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(22, 420 / 440, 0.1, 100);
+  camera.position.set(0.06, 4.31, 8.01);
+  camera.lookAt(new THREE.Vector3(0.06, 0.82, 0.36));
+  const board = new THREE.Group();
+  const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
+  [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+    keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
+  });
+  keys.instanceMatrix.needsUpdate = true;
+  board.add(keys);
+  scene.add(board);
+  scene.updateMatrixWorld(true);
+  // The stand-in keys carry no texture, so "has a texture" is "is a plate".
+  const plates = () => scene.children.filter((o) => o.isMesh && o.material?.map);
+  return { scene, camera, board, plates };
+}
+
+test('anger plate: an idle slice bakes the plate ahead of the first outburst, so the first angry frame does not', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  try {
+    const { scene, camera, board, plates } = plateStage(THREE);
+    idleQueue.length = 0;
+
+    // Calm frames: nothing is baked, and exactly one idle callback is queued — never one per frame.
+    stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
+    stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
+    stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
+    assert.equal(idleQueue.length, 1, `空闲回调排了 ${idleQueue.length} 次`);
+    assert.equal(dom.created(), 0, '平静帧就烘焙了');
+
+    // The idle slice bakes it — one texture canvas and the 4× one — into a plate that is on screen
+    // for nobody: never placed, invisible, fully transparent.
+    assert.equal(runIdle(), 1, '没有排队中的空闲回调');
+    assert.equal(dom.created(), 2, '空闲回调里没有烘焙（应为贴图画布 + 超采样画布）');
+    const [mesh] = plates();
+    assert.ok(mesh, '空闲回调之后场景里没有字牌');
+    assert.equal(mesh.visible, false, '预热出来的字牌是可见的');
+    assert.equal(mesh.material.opacity, 0, '预热出来的字牌是不透明的');
+    assert.equal(mesh.material.map.image.width, BAKE.canvasW, '预热贴图宽度不对');
+
+    // Calm frames after it still cost the same and leave the plate alone.
+    assert.equal(stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT), 0);
+    assert.equal(mesh.visible, false, '平静帧把预热好的字牌显示出来了');
+
+    // The first angry frame finds the bake waiting: it places and shows that very mesh and bakes
+    // nothing — the whole point of the round.
+    const sec = stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
+    assert.equal(dom.created(), 2, '第一次生气那一帧又烘焙了一遍');
+    assert.equal(plates().length, 1);
+    assert.equal(plates()[0], mesh, '生气那一帧换了一块字牌');
+    assert.equal(mesh.visible, true, '生气那一帧没有显示预热好的字牌');
+    assert.equal(sec, (TIMING.popMs + TIMING.holdMs + TIMING.fadeMs) / 1000);
+    assert.equal(runIdle(), 0, '生气之后又排了一次预热');
+  } finally {
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: the warm-up bakes at the size the first angry frame would have asked for', async () => {
+  // Both go through the same projection (`projectPlate`). If they ever drifted, the first angry frame
+  // would find the warm bake too small for the placement (`plateBakeStale`) and bake again on its own
+  // frame — the exact cost the warm-up exists to avoid. A window wide enough to lift the texture off
+  // the 640 floor tells a wrong-sized warm bake apart from a right-sized one.
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  const prevWindow = globalThis.window;
+  try {
+    const { scene, camera, board, plates } = plateStage(THREE);
+    globalThis.window = { innerWidth: 1680, innerHeight: 1760, devicePixelRatio: 1 };
+    idleQueue.length = 0;
+    stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
+    runIdle();
+    const baked = plates()[0].material.map.image.width;
+    assert.ok(baked > BAKE.canvasW, `测试窗口没把贴图抬离 ${BAKE.canvasW}：实得 ${baked}`);
+
+    stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
+    assert.equal(dom.created(), 2, '预热出来的尺寸和生气那一帧要的不一样，又烘焙了一遍');
+    assert.equal(plates()[0].material.map.image.width, baked);
+  } finally {
+    globalThis.window = prevWindow;
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: an outburst that beats the idle slice bakes on its own frame, and the late callback does nothing', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  try {
+    const { scene, camera, board, plates } = plateStage(THREE);
+    stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
+    stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
+    const [mesh] = plates();
+    assert.equal(dom.created(), 2, '抢在空闲回调前面的生气没有在自己的那一帧烘焙');
+    assert.equal(mesh.visible, true);
+
+    // The late callback: no second bake, no second plate, and the visible one is left exactly as it
+    // is.
+    assert.equal(runIdle(), 1, '没有排队中的空闲回调');
+    assert.equal(dom.created(), 2, '迟到的空闲回调又烘焙了一遍');
+    assert.equal(plates().length, 1, '迟到的空闲回调多加了一块字牌');
+    assert.equal(plates()[0], mesh);
+    assert.equal(mesh.visible, true, '迟到的空闲回调把正在显示的字牌藏了');
+  } finally {
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: switched off before the idle slice, nothing is warmed — and the plate still bakes on its own frame later', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  try {
+    const { scene, camera, board, plates } = plateStage(THREE);
+    stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
+    setAngerPlateSettings({ angerPlateEnabled: false });
+    runIdle();
+    assert.equal(dom.created(), 0, '字牌关着的时候预热了');
+
+    // One attempt per mount: nothing is queued again…
+    setAngerPlateSettings({ angerPlateEnabled: true });
+    stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
+    assert.equal(idleQueue.length, 0, '重新打开之后又排了一次预热');
+    // …so the next outburst bakes on its own first frame, exactly as it did before round 34.
+    stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
+    assert.equal(dom.created(), 2, '没有预热时第一次生气没有在自己的那一帧烘焙');
+    assert.equal(plates()[0].visible, true);
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: text changed after the warm-up is re-baked once, on the frame that needs it', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  try {
+    const { scene, camera, board, plates } = plateStage(THREE);
+    stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
+    runIdle();
+    const [warm] = plates();
+
+    stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, 'OVERDRIVE!!');
+    assert.equal(dom.created(), 4, '换了文字却没有重新烘焙');
+    assert.equal(plates().length, 1, '旧文字的预热字牌没有从场景里摘掉');
+    assert.notEqual(plates()[0], warm, '换文字后还在用旧贴图');
+    assert.equal(plates()[0].visible, true);
+  } finally {
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: with no requestIdleCallback, the warm-up waits on a timer instead', async () => {
+  const THREE = await import('three');
+  const prevIdle = globalThis.requestIdleCallback;
+  const realSetTimeout = globalThis.setTimeout;
+  // The timer is captured rather than waited on: the fallback's delay is the thing to lock.
+  const timers = [];
+  globalThis.setTimeout = (callback, delay) => {
+    timers.push({ callback, delay });
+    return timers.length;
+  };
+  globalThis.requestIdleCallback = undefined;
+  const dom = installCountingCanvasDom();
+  try {
+    const { scene, camera, board, plates } = plateStage(THREE);
+    stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
+    assert.equal(dom.created(), 0, '计时器到点之前就烘焙了');
+    assert.deepEqual(
+      timers.map((timer) => timer.delay),
+      [WARM.timeoutMs],
+      '回退计时器的延迟不对',
+    );
+
+    timers[0].callback();
+    assert.equal(dom.created(), 2, '计时器到点后没有烘焙');
+    assert.equal(plates().length, 1);
+    assert.equal(plates()[0].visible, false);
+  } finally {
+    dom.restoreDom();
+    globalThis.requestIdleCallback = prevIdle;
+    globalThis.setTimeout = realSetTimeout;
+  }
+});
+
 // ------------------------------------------------------------------------------------------------
 // 6. projection: real three + real KeyboardAndMouse3D at the engine's default camera
 // ------------------------------------------------------------------------------------------------
@@ -1434,6 +1661,7 @@ const CANVAS_H = 440;
 function makeFakeCanvas2DContext() {
   const gradient = { addColorStop() {} };
   const calls = [];
+  let lastSource = null;
   const sizeOf = (font) => Number(/(\d+(?:\.\d+)?)px/.exec(String(font))?.[1] ?? 92);
   const target = {
     calls,
@@ -1459,11 +1687,17 @@ function makeFakeCanvas2DContext() {
     strokeText: (t, x, y) => calls.push(['strokeText', t, x, y, target.strokeStyle, target.lineWidth, target.shadowBlur, target.font]),
     fillText: (t, x, y) => calls.push(['fillText', t, x, y, target.fillStyle, target.globalAlpha]),
     clearRect: (...a) => calls.push(['clearRect', ...a]),
-    drawImage: (img, ...a) =>
+    drawImage: (img, ...a) => {
+      lastSource = img;
       // Snapshot the source canvas's size **at blit time**: since round 26 `paintBake` releases the
       // supersample canvas (`width = height = 0`) right after this call, so reading `img.width`
       // afterwards measures the release, not the drawing.
-      calls.push(['drawImage', img, ...a, { w: img?.width, h: img?.height }]),
+      calls.push(['drawImage', img, ...a, { w: img?.width, h: img?.height }]);
+    },
+    // Round 34: `paintBake` reads one pixel off the texture canvas to force the raster *before* the
+    // supersample canvas is released. The last blitted source's width at that moment is the proof of
+    // the order: its real size means "read while the 4× canvas still existed", 0 means "too late".
+    getImageData: (...a) => calls.push(['getImageData', ...a, { srcW: lastSource?.width ?? -1 }]),
     scale: (...a) => calls.push(['scale', ...a]),
   };
   return new Proxy(target, { get: (obj, prop) => (prop in obj ? obj[prop] : () => {}) });

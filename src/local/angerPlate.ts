@@ -214,13 +214,25 @@
  *   - and the size the pet really used is reported to the menu (`onAngerPlateFit`): the slider goes
  *     to 1.4×, a typical window stops near 1.25×, and until now nothing read `plateScaleFit.clamped`.
  *
+ * **Round 34** is about *when* the bake happens, and changes no pixel of the plate:
+ *
+ *   - the bake is no longer made on the first frame of the first outburst. An idle callback bakes it
+ *     ahead of time (`ANGER_PLATE_WARM`, `warmMount`), through the same projection as the angry frame
+ *     (`projectPlate`), and the outburst finds it waiting;
+ *   - `paintBake` rasterises its downscale before releasing the 4× canvas, which halves the bake in
+ *     WKWebView.
+ *
+ * The numbers that decided it are in `ANGER_PLATE_WARM`'s comment: measured in WKWebView, the first
+ * angry frame cost 48–56 ms against ~1 ms for a normal frame. With both changes it costs 2–3 ms.
+ *
  * Two halves on purpose:
  *
  *   1. everything above the mount is pure — no DOM, no THREE, no clock — so
  *      `scripts/test-local-anger-plate.mjs` can assert the typography and the lifecycle in plain
  *      Node;
- *   2. the mount at the bottom bakes once (on the first outburst, never at startup) and then
- *      projects the keyboard's top-right corner every frame while the plate is on screen.
+ *   2. the mount at the bottom bakes once — ahead of the first outburst when its idle callback gets
+ *      there first, otherwise on that outburst's first frame — and then projects the keyboard's
+ *      top-right corner every frame while the plate is on screen.
  *
  * `three` is only ever `import type`d. The menus and the OBS overlay import the `./local` barrel,
  * and a top-level `import * as THREE` here would drag the whole engine into those bundles.
@@ -556,8 +568,9 @@ export const ANGER_PLATE_BAKE_SIZE = {
    * then sampled bilinearly by the GPU. Painting at 4× and averaging down turns the GPU's bilinear
    * guess into a real area average: the outline's edge lands on 4 sub-texels that are then summed, so
    * a 0.52-CSS-px hard edge survives the reduction at the right *weight* instead of being softened by
-   * the filter. It is one extra canvas per bake, i.e. milliseconds. 4 is the shipped value; 3 is the
-   * fallback if a slow machine ever measures > 300 ms (the bake happens once, on the first outburst).
+   * the filter. It is one extra canvas per bake, i.e. milliseconds (measured in WKWebView, round 34:
+   * 9–10 ms at 640 × 200, 12–13 ms at ~880 wide). 4 is the shipped value; 3 is the
+   * fallback if a slow machine ever measures > 300 ms (the bake happens once per mount).
    *
    * Capped by `maxDrawW` below: four times a 1600-px texture is 51 MB of RGBA, which is too much to
    * allocate for one shout, so a bake that wide drops to whatever whole multiple still fits.
@@ -987,7 +1000,11 @@ export function clampAngerPlateScale(raw: unknown): number {
 
 /** The settings the plate reads, in the frontend's own units. */
 export interface AngerPlateSettings {
-  /** `false` = no mount, no bake, no texture: the feature costs nothing but this branch. */
+  /**
+   * `false` = no mount is created, no warm-up is queued, nothing is baked and nothing is projected: the
+   * feature costs nothing but this branch. (A mount baked while the plate was on keeps its invisible
+   * mesh, as it keeps it between two outbursts.)
+   */
   enabled: boolean;
   /** Relative size multiplier, 0.8…1.4 (`ANGER_PLATE_SCALE_RANGE`). */
   scale: number;
@@ -2346,7 +2363,8 @@ export function inkRectPx(
 }
 
 // ---------------------------------------------------------------------------------------------
-// The mount: lazy bake, then a per-frame billboard
+// The mount: one bake — warmed up in an idle slice when it gets there first — then a per-frame
+// billboard
 // ---------------------------------------------------------------------------------------------
 
 /** Reusable objects for the keyboard projection, so a visible plate allocates nothing per frame. */
@@ -2368,6 +2386,54 @@ export function createPlateScratch(THREE_: ThreeNamespace): PlateScratch {
     axis: [0, 0],
   };
 }
+
+/**
+ * The idle warm-up of the bake (round 34).
+ *
+ * Until round 33 the texture was baked on the first frame of the first outburst, synchronously.
+ * Measured in WKWebView — the engine the macOS app runs in — by loading this module's shipped code
+ * path in a WKWebView with a real WebGL frame behind it, at the owner's 640 × 200 bake, that frame took
+ * **48–56 ms where a normal frame takes ~1 ms**: three dropped frames at 60 Hz, landing on exactly the
+ * moment the cat snaps angry. Even with the font already warm the same frame cost 19–22 ms. (Headless
+ * Chrome — a stand-in for the Windows build's engine, not a measurement of it — is far cheaper: 24–29 ms
+ * cold, 2.5 ms for the bake once warm. Most of this round matters on macOS.)
+ *
+ * Two changes follow, and together they bring the first angry frame down to **2–3 ms**:
+ *
+ *   1. `paintBake` rasterises its downscale before it releases the 4× canvas (see the end of that
+ *      function). The bake itself goes from 19–22 ms to **9–10 ms**. Every bake pays this, warm or
+ *      not — it turned up while measuring the warm-up;
+ *   2. the bake is moved off the angry frame. The mount is made on the first calm frame; one idle
+ *      callback later the plate is baked against the same projection the first angry frame would use
+ *      (`projectPlate`), and the outburst finds it waiting. The cost is not gone — the callback holds
+ *      the main thread for the bake, 9–15 ms with the font warm and 32–34 ms when it is the process's
+ *      first — it is paid while the cat is calm instead of at the start of the shout.
+ *
+ * An outburst that gets there first still bakes on its own frame, as before: 40–42 ms in a cold
+ * process.
+ *
+ * What it does **not** cover, on purpose:
+ *
+ *   - a re-bake (the text changed, or the placement outgrew the canvas — `plateBakeStale`) still
+ *     happens on the frame that needs it. By then the font is warm, so it is a 9–10 ms bake;
+ *   - the plate's shader program is compiled the first time the mesh is drawn. That puts the first
+ *     frame in which the plate is ever drawn at 7–8 ms instead of 2–3 ms, once per process. It belongs
+ *     to the renderer, which this module never sees;
+ *   - it is one attempt per mount. The late callback after an outburst that beat it finds nothing to
+ *     do, and nothing is queued again (switching the plate off and on does not re-warm a mount whose
+ *     callback found it off).
+ *
+ * Memory: a session in which the cat never gets angry now holds one 640 × 200 canvas and its texture
+ * (~1.2 MB) that it did not before. After any outburst that memory was held anyway.
+ */
+export const ANGER_PLATE_WARM = {
+  /**
+   * Worst-case wait for the bake, ms. It is `requestIdleCallback`'s `timeout` — idle time is taken
+   * when it comes, and this is only the promise that a busy page cannot postpone it forever — and, on
+   * an engine without `requestIdleCallback`, the timer's delay.
+   */
+  timeoutMs: 1000,
+} as const;
 
 interface PlateMount {
   clock: PlateClock;
@@ -2495,10 +2561,12 @@ function readViewportCss(out: { width: number; height: number }): void {
  * `drawImage(hi, 0, 0, canvasW, canvasH)` with `imageSmoothingQuality: 'high'` is the box filter: the
  * browser averages the 4 × 4 block of painted texels behind every destination texel, so a 3.2-texel
  * hard edge keeps its weight instead of being anti-aliased *again* by the texture sample. Cost is one
- * extra canvas and one scaled blit per bake — the bake happens once, on the first outburst, and never
- * again unless the placement grows (see `plateBakeStale`).
+ * extra canvas and one scaled blit per bake — the bake happens once (ahead of the first outburst
+ * when the idle warm-up gets there first, otherwise on the frame that first needs it — round 34) and
+ * never again unless the placement grows or the text changes (see `plateBakeStale`).
  *
- * The transient canvas is **released before this returns** (round 26). Dropping the local reference is
+ * The transient canvas is **released before this returns** (round 26) — but only after the blit has
+ * been rasterised (round 34, see the end of the function). Dropping the local reference is
  * not enough on its own: the backing store is 8.2 MB at the owner's `settings.scale` 0.47 and 15.6 MB
  * at 1.0, and a WebView is free to keep a canvas that big alive until its next GC — which for a plate
  * that shows up once per outburst means megabytes held for no reason. Setting both dimensions to 0 is
@@ -2537,6 +2605,14 @@ export function paintBake(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(hi, 0, 0, plan.canvasW, plan.canvasH);
+  // Rasterise that blit *before* letting the supersample canvas go (round 34). A 2D context only
+  // records its calls — the pixels are not made until something reads the canvas — and a source
+  // canvas that is resized while its work is still pending has to be snapshotted whole first. Measured
+  // in WKWebView (the engine the macOS app runs in) that snapshot is half the bake: 20 ms with it,
+  // 10 ms without, at the owner's 640 × 200. Blink does not care either way. A 1 × 1 read is the
+  // cheapest thing that forces the raster, and it also means the texture upload on the plate's first
+  // frame is a plain copy (~1 ms) instead of the raster itself.
+  ctx.getImageData(0, 0, 1, 1);
   // Hand the supersample canvas's backing store back now: `drawImage` has copied everything the
   // texture needs, and this is the only reference anywhere. 0 × 0 is specified to drop the buffer.
   hi.width = 0;
@@ -2544,7 +2620,9 @@ export function paintBake(
 }
 
 /**
- * Bake the plate — the first outburst only, at the resolution this placement actually needs.
+ * Bake the plate — once, at the resolution this placement actually needs. Either the idle warm-up
+ * calls it ahead of the first outburst (`warmMount`, round 34), or the first frame that needs a plate
+ * and finds none does; from there the result is the same.
  *
  * Three steps, and only the last two paint:
  *
@@ -2764,9 +2842,99 @@ function placeMount(
 }
 
 /**
+ * Where the plate sits, for the camera and the keyboard as they are right now: the keyboard's
+ * projection, the plate's rect on it, and the owner's size multiplier clamped to the room there
+ * actually is.
+ *
+ * Both callers go through here — the visible path and the idle warm-up (round 34) — so a bake made
+ * ahead of an outburst is sized exactly as the first angry frame would have sized it, and the two
+ * cannot drift apart. Everything is written into the mount's own objects; this allocates nothing.
+ *
+ * `mount.layout` is `null` until something has been baked, which is the same state the first angry
+ * frame used to be in.
+ */
+function projectPlate(
+  camera: THREE.PerspectiveCamera,
+  boardGroup: THREE.Object3D,
+  mount: PlateMount,
+  settings: AngerPlateSettings,
+  timing: AngerPlateTiming,
+): NdcRect {
+  readViewportCss(mount.viewport);
+  const board = boardNdcRect(camera, boardGroup, mount.scratch, mount.boardNdc);
+  const base = plateNdcRect(board, camera.aspect, ANGER_PLATE_POLICY, ANGER_PLATE_BAKE, mount.baseNdc);
+  // Round 23's min-size floor (inert since round 24, `minInkHeightCssPx` is 0), then the owner's
+  // relative multiplier on top of it — measured against the **worst frame of the entrance**, so a
+  // 1.4× plate can never poke out of the window or climb into the cat's eyelid
+  // (`plateScaleFit`). Both write into the mount's own objects.
+  const fitted = plateFitRect(base, mount.layout, Math.max(1e-6, board.right - board.left), mount.viewport.height);
+  const fit = plateScaleFit(
+    fitted,
+    mount.layout,
+    board,
+    mount.viewport,
+    settings.scale,
+    timing,
+    ANGER_PLATE_POLICY,
+    mount.fit,
+  );
+  // The multiplier, then the (rare, small) nudge that keeps the peak frame inside the window.
+  return plateShiftRect(
+    plateScaleRect(fitted, fit.scale, mount.scaledNdc),
+    fit.shiftX,
+    fit.shiftY,
+    mount.scaledNdc,
+  );
+}
+
+/** `requestIdleCallback` where the engine has it, a timer where it does not. */
+function whenIdle(callback: () => void): void {
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(() => callback(), { timeout: ANGER_PLATE_WARM.timeoutMs });
+    return;
+  }
+  setTimeout(callback, ANGER_PLATE_WARM.timeoutMs);
+}
+
+/**
+ * The idle callback (round 34): bake the plate while the cat is calm, so the first angry frame finds
+ * it waiting. The projection is the visible path's own (`projectPlate`) and the bake is the same
+ * `bakeMount`; nothing here touches the clock, the placement or the fit report, and the mesh stays
+ * invisible until an outburst places it.
+ *
+ * It bakes nothing — and that is by design, not a retry — when an outburst already baked it (the
+ * outburst beat the idle slice), the plate was switched off in the meantime, the camera the mount was
+ * made for has been replaced, or there is no DOM to bake into (plain Node, where the visible path is
+ * never reached either). One attempt per mount.
+ */
+function warmMount(
+  THREE_: ThreeNamespace,
+  scene: THREE.Scene,
+  camera: THREE.PerspectiveCamera,
+  boardGroup: THREE.Object3D,
+  mount: PlateMount,
+  text: string,
+): void {
+  const settings = angerPlateSettings();
+  if (mount.mesh || !settings.enabled || MOUNTS.get(camera) !== mount || typeof document === 'undefined') {
+    return;
+  }
+  const rect = projectPlate(
+    camera,
+    boardGroup,
+    mount,
+    settings,
+    angerPlateTiming(settings.shake, settings.hold),
+  );
+  bakeMount(THREE_, scene, mount, text, rect);
+}
+
+/**
  * Called once per frame from the grumpy block in `catEngine3d`. When the cat is calm this is a few
- * comparisons and no allocation; the first outburst bakes the texture, and every later one reuses it
- * unless the placement outgrew the canvas it was baked at.
+ * comparisons and no allocation. The texture is baked once per mount: ahead of the first outburst, in
+ * an idle slice, whenever the idle callback gets there first (round 34, `ANGER_PLATE_WARM`); otherwise
+ * on the first frame that needs a plate. Every later outburst reuses it unless the placement outgrew
+ * the canvas it was baked at.
  *
  * **The return value is the plate's half of the anger contract (round 31):** how many seconds the run
  * this frame belongs to stays on screen — `popMs + holdMs + fadeMs`, from the **locked**
@@ -2822,6 +2990,10 @@ export function stepAngerPlate(
       quad: { x: 0, y: 0, widthUnits: 0, heightUnits: 0 },
     };
     MOUNTS.set(camera, mount);
+    // Round 34: have the bake ready before the first outburst needs it — see `ANGER_PLATE_WARM`. One
+    // idle callback per mount, and it only ever acts on a mount that still has no plate.
+    const fresh = mount;
+    whenIdle(() => warmMount(THREE_, scene, camera, boardGroup, fresh, text));
   }
   // Calm: nothing started, nothing running. This is the whole per-frame cost of the feature.
   if (mount.clock.primed && mount.clock.age < 0 && crossSince === mount.clock.seen) return 0;
@@ -2852,27 +3024,11 @@ export function stepAngerPlate(
   }
 
   // Project once: the bake size, the min-size floor, the owner's multiplier and the shake amplitude
-  // all come off it. Every buffer below belongs to the mount, so a visible frame allocates nothing
-  // (see `PlateMount`).
-  readViewportCss(mount.viewport);
-  const board = boardNdcRect(camera, boardGroup, mount.scratch, mount.boardNdc);
-  const base = plateNdcRect(board, camera.aspect, ANGER_PLATE_POLICY, ANGER_PLATE_BAKE, mount.baseNdc);
-  const keyboardWidthNdc = Math.max(1e-6, board.right - board.left);
-  // Round 23's min-size floor (inert since round 24, `minInkHeightCssPx` is 0), then the owner's
-  // relative multiplier on top of it — measured against the **worst frame of the entrance**, so a
-  // 1.4× plate can never poke out of the window or climb into the cat's eyelid
-  // (`plateScaleFit`). Both write into the mount's own objects.
-  const fitted = plateFitRect(base, mount.layout, keyboardWidthNdc, mount.viewport.height);
-  const fit = plateScaleFit(
-    fitted,
-    mount.layout,
-    board,
-    mount.viewport,
-    settings.scale,
-    runTiming,
-    ANGER_PLATE_POLICY,
-    mount.fit,
-  );
+  // all come off it. Every buffer is the mount's, so a visible frame allocates nothing (see
+  // `PlateMount`).
+  const rect = projectPlate(camera, boardGroup, mount, settings, runTiming);
+  const fit = mount.fit;
+  const keyboardWidthNdc = Math.max(1e-6, mount.boardNdc.right - mount.boardNdc.left);
   // Relay a changed answer to the menu (round 33, `onAngerPlateFit`): three comparisons, and a
   // call only on the frames where one of them flipped.
   if (
@@ -2884,13 +3040,6 @@ export function stepAngerPlate(
     REPORTED_FIT.clamped = fit.clamped;
     fitListener(REPORTED_FIT);
   }
-  // The multiplier, then the (rare, small) nudge that keeps the peak frame inside the window.
-  const rect = plateShiftRect(
-    plateScaleRect(fitted, fit.scale, mount.scaledNdc),
-    fit.shiftX,
-    fit.shiftY,
-    mount.scaledNdc,
-  );
 
   if (!mount.mesh || mount.text !== text || plateBakeStale(mount, rect)) {
     if (mount.mesh) {
