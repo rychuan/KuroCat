@@ -27,6 +27,11 @@
  *      `<details>` stays open (round 46 fixed the unconditional `replaceChildren`);
  *   6. a `kuro-settings` push that lands while `update_settings` is awaiting cannot roll the saved
  *      content back: the editor renders from the server's answer, not from a stale settings read.
+ *
+ * Round 58 adds the locks for round 57's option-A fix (each reverse-verified by reverting the
+ * product code to the pre-57 behaviour): a save completion is pinned to the locale it started
+ * for, newer in-flight edits win and stay dirty with the `savedInFlight` message, and hiding the
+ * menu window (`visibilitychange`) closes the preset dropdown.
  */
 
 import assert from 'node:assert/strict';
@@ -272,6 +277,8 @@ function installEditorDom() {
   globalThis.document = {
     body,
     activeElement: body,
+    // Round 57's closeWhenHidden reads document.hidden; the fake starts visible and tests flip it.
+    hidden: false,
     listeners: documentListeners,
     getElementById: (id) => byId[id] ?? null,
     createElement: (tag) => makeEl(tag),
@@ -312,6 +319,11 @@ function installEditorDom() {
     /** Fire a document-level event as if it happened on `target` (outside clicks / Esc). */
     fireDocument(type, target = body, extra = {}) {
       for (const fn of documentListeners[type] ?? []) fn({ target, timeStamp: performance.now() + 1000, ...extra });
+    },
+    /** The menu window was hidden (round 57): flip document.hidden and fire visibilitychange. */
+    hide() {
+      globalThis.document.hidden = true;
+      this.fireDocument('visibilitychange');
     },
     click(id) { byId[id].fire('click'); },
     restore() {
@@ -609,9 +621,19 @@ test('editor controller: a push while update_settings is in flight cannot roll t
 
     // A kuro-settings push lands mid-flight carrying the old block, exactly what `menuMain` listens
     // for. It calls sync() and, without the in-flight guard, would replace the draft on screen.
+    // Round 58: the landing itself must not redraw — row node identity and the focused input are
+    // part of the effect, not just the text (a rebuild would drop the caret and collapse panels).
+    const rowsBeforePush = dom.rows();
+    const focusedInput = rowsBeforePush[0].querySelector('[data-anger-plate-field="text"]');
+    focusedInput.focus();
     state.content = { version: 1, linesByLocale: { 'zh-CN': rowsWith('zh-CN', 'OLD PUSH!!') } };
     instance.sync();
     assert.equal(dom.rowText(0), '保存中的新句!!', '保存等待期间的推送覆盖了正在保存的草稿');
+    assert.equal(dom.rows().length, rowsBeforePush.length, '保存等待期间的推送改变了行数');
+    for (let i = 0; i < rowsBeforePush.length; i += 1) {
+      assert.equal(dom.rows()[i], rowsBeforePush[i], `保存等待期间的推送重建了第 ${i + 1} 行（焦点/光标会丢）`);
+    }
+    assert.equal(globalThis.document.activeElement, focusedInput, '保存等待期间的推送把焦点从输入框上挪走了');
 
     // The server accepted the block, but the menu's stale-sequence path leaves its local snapshot at
     // the pushed value: the editor must render the **returned** block, not re-read `getContent()`.
@@ -933,6 +955,194 @@ test('editor controller: the restore arm resets after 3 s, and a save failure is
     assert.equal(message.classList.contains('hidden'), false, '失败消息仍被 hidden 藏着');
   } finally {
     globalThis.setTimeout = realTimeout;
+    dom.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 17. Round 57: a save completion is pinned to the locale it started for. Switching language
+//     mid-flight must not let the zh-CN completion overwrite ja-JP's draft or dirty flag.
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: a locale switch mid-save keeps the other language\'s draft and dirty', async () => {
+  const dom = installEditorDom();
+  try {
+    const { state, instance } = makeController(dom);
+    // Both languages have unsaved drafts.
+    dom.type(0, '中文在途!!');
+    state.locale = 'ja-JP';
+    instance.sync();
+    dom.type(1, '日语草稿!!');
+    state.locale = 'zh-CN';
+    instance.sync();
+
+    // Start saving zh-CN and hold the request open.
+    state.defer = true;
+    dom.click('anger-plate-save-content');
+    await tick();
+    assert.equal(state.saved.length, 1, '保存没有发出');
+    assert.equal(state.saved[0].linesByLocale['zh-CN'][0].text, '中文在途!!');
+
+    // The owner switches to ja-JP while the zh-CN save is in flight.
+    state.locale = 'ja-JP';
+    instance.sync();
+    assert.equal(dom.rowText(1), '日语草稿!!', '切到 ja-JP 后草稿不在');
+    const jaRowsBefore = dom.rows();
+    const jaInput = jaRowsBefore[1].querySelector('[data-anger-plate-field="text"]');
+    jaInput.focus();
+
+    // The zh-CN save completes. Pre-57 code used the *current* locale here: it would clear
+    // ja-JP's dirty flag, rebuild ja-JP's draft from the server's zh-CN answer, and redraw.
+    state.defer = false;
+    state.release();
+    await tick();
+
+    // ja-JP's draft text, row nodes and focus are untouched.
+    assert.equal(dom.rowText(1), '日语草稿!!', 'zh-CN 的保存完成把 ja-JP 的未保存草稿覆盖了（第 57 轮修的 P0 回来了）');
+    assert.equal(dom.rows().length, jaRowsBefore.length, 'zh-CN 的保存完成改变了 ja-JP 的行数');
+    for (let i = 0; i < jaRowsBefore.length; i += 1) {
+      assert.equal(dom.rows()[i], jaRowsBefore[i], `zh-CN 的保存完成重建了 ja-JP 的第 ${i + 1} 行`);
+    }
+    assert.equal(globalThis.document.activeElement, jaInput, 'zh-CN 的保存完成把 ja-JP 输入框的焦点挪走了');
+
+    // ja-JP is still dirty: the badge shows its locale (the current locale is ja-JP, so the
+    // badge text is the plain dirty label; the other-dirty form lists zh-CN — neither may vanish).
+    const dirtyEl = dom.byId['anger-plate-content-dirty'];
+    assert.notEqual(globalThis.getComputedStyle(dirtyEl).display, 'none', '保存完成后 ja-JP 的 dirty 徽标被藏掉了（dirty 被误清）');
+    assert.equal(dirtyEl.textContent, 'dirty', 'ja-JP 当前语言的 dirty 提示文案不对');
+
+    // Switching back to zh-CN shows the server's saved content, clean (no false dirty).
+    state.locale = 'zh-CN';
+    instance.sync();
+    assert.equal(dom.rowText(0), '中文在途!!', '切回 zh-CN 显示的不是已保存内容');
+    assert.equal(dirtyEl.textContent, 'ja-JP: dirty', 'zh-CN 已保存却仍被标 dirty，或 ja-JP 的 dirty 丢了');
+    assert.notEqual(globalThis.getComputedStyle(dirtyEl).display, 'none', '只剩 ja-JP dirty 时徽标被藏掉了');
+
+    // And ja-JP's draft survived the whole round trip.
+    state.locale = 'ja-JP';
+    instance.sync();
+    assert.equal(dom.rowText(1), '日语草稿!!', '往返之后 ja-JP 的草稿丢了');
+  } finally {
+    dom.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 18. Round 57: edits made while the save is in flight win. The newer text stays, the locale
+//     stays dirty, and the message is savedInFlight — not a silent revert to the sent draft.
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: in-flight typing survives the save, stays dirty, and says savedInFlight', async () => {
+  const dom = installEditorDom();
+  try {
+    const { state } = makeController(dom);
+    dom.type(0, '保存前!!');
+    state.defer = true;
+    dom.click('anger-plate-save-content');
+    await tick();
+    assert.equal(state.saved.length, 1);
+    assert.equal(state.saved[0].linesByLocale['zh-CN'][0].text, '保存前!!');
+
+    // The owner keeps typing while the request is open.
+    const rowsBefore = dom.rows();
+    const input = rowsBefore[0].querySelector('[data-anger-plate-field="text"]');
+    input.focus();
+    dom.type(0, '保存前改!!');
+
+    state.defer = false;
+    state.release();
+    await tick();
+
+    // The newer text is on screen, the rows were not rebuilt, the caret's input kept focus.
+    assert.equal(dom.rowText(0), '保存前改!!', '保存完成把在途输入的字吞了（第 57 轮修的 P0 回来了）');
+    assert.equal(dom.rows().length, rowsBefore.length);
+    for (let i = 0; i < rowsBefore.length; i += 1) {
+      assert.equal(dom.rows()[i], rowsBefore[i], `在途编辑后的保存完成重建了第 ${i + 1} 行`);
+    }
+    assert.equal(globalThis.document.activeElement, input, '在途编辑后的保存完成把焦点挪走了');
+
+    // Still dirty, and the message says the in-flight edits are unsaved.
+    const dirtyEl = dom.byId['anger-plate-content-dirty'];
+    assert.notEqual(globalThis.getComputedStyle(dirtyEl).display, 'none', '在途编辑被保存完成误标成已保存（dirty 徽标消失）');
+    assert.equal(dirtyEl.textContent, 'dirty');
+    const message = dom.byId['anger-plate-content-message'];
+    assert.equal(message.textContent, 'savedInFlight', '在途编辑后的提示不是 savedInFlight');
+    assert.notEqual(globalThis.getComputedStyle(message).display, 'none', 'savedInFlight 提示被 hidden 藏着');
+    assert.equal(message.classList.contains('is-error'), false, 'savedInFlight 不是错误，不应标红');
+
+    // A later clean save still works: edit nothing, save again, dirty clears.
+    dom.click('anger-plate-save-content');
+    await tick();
+    assert.equal(state.saved.length, 2);
+    assert.equal(state.saved[1].linesByLocale['zh-CN'][0].text, '保存前改!!', '第二次保存送出的不是在途改后的文字');
+    assert.equal(globalThis.getComputedStyle(dirtyEl).display, 'none', '第二次干净保存后 dirty 没有清掉');
+    assert.equal(message.textContent, 'saved', '第二次干净保存的提示不是 saved');
+  } finally {
+    dom.restore();
+  }
+});
+
+test('editor controller: an in-flight preset pick survives the save and stays dirty', async () => {
+  const dom = installEditorDom();
+  try {
+    const { state } = makeController(dom);
+    state.defer = true;
+    dom.click('anger-plate-save-content');
+    await tick();
+    assert.equal(state.saved.length, 1);
+
+    // While the request is open the owner picks the red preset for row 0.
+    dom.togglePresets(0);
+    dom.pickPreset(0, 1);
+    assert.equal(dom.isOpen(0), false, '选完预设下拉没有收起');
+
+    state.defer = false;
+    state.release();
+    await tick();
+
+    // The chip paints the preset's fill, the draft is still dirty, message is savedInFlight.
+    const tint = content.ANGER_PLATE_TINTS[1];
+    assert.equal(dom.chip(0).style.background, tint.fillSolid, '保存完成把在途选的预设色吞了');
+    const dirtyEl = dom.byId['anger-plate-content-dirty'];
+    assert.notEqual(globalThis.getComputedStyle(dirtyEl).display, 'none', '在途选色被误标成已保存');
+    assert.equal(dom.byId['anger-plate-content-message'].textContent, 'savedInFlight');
+
+    // Saving again sends the preset's six colours.
+    dom.click('anger-plate-save-content');
+    await tick();
+    const row = state.saved[1].linesByLocale['zh-CN'][0];
+    for (const key of content.ANGER_PLATE_COLOR_KEYS) {
+      const expected = key === 'edge' ? content.ANGER_PLATE_EDGE : tint[key];
+      assert.equal(row[key].toLowerCase(), expected.toLowerCase(), `第二次保存的 ${key} 不是在途选的预设值`);
+    }
+  } finally {
+    dom.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 19. Round 57: hiding the menu window closes the dropdown (computed display, not just the class).
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: visibilitychange to hidden closes the dropdown with a real display:none', () => {
+  const dom = installEditorDom();
+  try {
+    makeController(dom);
+    dom.togglePresets(0);
+    assert.equal(globalThis.getComputedStyle(dom.list()).display, 'flex', '前提不对：下拉没有打开');
+    assert.equal(dom.chip(0).getAttribute('aria-expanded'), 'true');
+
+    dom.hide();
+    assert.equal(globalThis.getComputedStyle(dom.list()).display, 'none', '菜单隐藏后下拉没有真正 display:none（第 57 轮的 visibilitychange 修复回来了）');
+    assert.equal(dom.chip(0).getAttribute('aria-expanded'), 'false', '菜单隐藏后 chip 的 aria-expanded 没有复位');
+
+    // A visibilitychange while already visible must not close a freshly opened dropdown.
+    dom.togglePresets(0);
+    assert.equal(globalThis.getComputedStyle(dom.list()).display, 'flex');
+    globalThis.document.hidden = false;
+    dom.fireDocument('visibilitychange');
+    assert.equal(globalThis.getComputedStyle(dom.list()).display, 'flex', '页面可见时的 visibilitychange 不该关下拉');
+  } finally {
     dom.restore();
   }
 });
