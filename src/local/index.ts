@@ -47,8 +47,39 @@ export { createMediaGate, MEDIA_OFF_DELAY_MS, MEDIA_ON_DELAY_MS } from './media'
 export type { MediaGate } from './media';
 
 // Strings this fork adds on top of `locales/*.json`.
-export { angerPlateClampedHint, angerPlateHint, angerPlateLabel, angerPlateText, headphoneAutoLabel, orcaBridgeLabel } from './strings';
-export type { AngerPlateHintKey, AngerPlateLabelKey } from './strings';
+export {
+  angerPlateClampedHint,
+  angerPlateEditorColorError,
+  angerPlateEditorCountError,
+  angerPlateEditorLabel,
+  angerPlateEditorLine,
+  angerPlateEditorRestoreConfirm,
+  angerPlateEditorSaveFailed,
+  angerPlateEditorSaved,
+  angerPlateEditorSource,
+  angerPlateEditorTextError,
+  angerPlateHint,
+  angerPlateLabel,
+  angerPlateText,
+  headphoneAutoLabel,
+  orcaBridgeLabel,
+} from './strings';
+export type { AngerPlateEditorLabelKey, AngerPlateHintKey, AngerPlateLabelKey } from './strings';
+
+// Round 42: the content editor's draft model and DOM controller.
+export {
+  draftForLocale,
+  initAngerPlateEditor,
+  mergeLocaleDraft,
+  restoredAngerPlateContent,
+  validateAngerPlateDraft,
+} from './angerPlateEditor';
+export type {
+  AngerPlateDraftIssue,
+  AngerPlateEditor,
+  AngerPlateEditorCopy,
+  AngerPlateEditorOptions,
+} from './angerPlateEditor';
 
 // The anger plate: per-glyph typography, its lifecycle, and the lazy billboard mount.
 export {
@@ -87,6 +118,7 @@ export {
 } from './angerPlate';
 export type {
   AngerPlateBakeParams,
+  AngerPlateContentSettings,
   AngerPlateSettings,
   AngerPlateTiming,
   NdcRect,

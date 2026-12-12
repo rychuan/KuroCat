@@ -64,3 +64,105 @@
   flex: 1 1 auto;
   min-width: 0;
 }
+
+/* ---- anger plate: the round-42 content editor ------------------------------ */
+
+/*
+ * All of it is scoped by `#anger-plate-block`, so an upstream restyle of the
+ * generic rows cannot reshape this group, and nothing here reaches another card.
+ * `src/style.css` is untouched; the layout reuses the row/input primitives.
+ */
+
+#anger-plate-block .anger-plate-content {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(128, 128, 128, 0.22);
+}
+
+#anger-plate-block .anger-plate-content-title {
+  margin: 0 0 2px;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+#anger-plate-block .anger-plate-content-dirty {
+  color: #fbbf24;
+}
+
+#anger-plate-block .anger-plate-content-message.is-error {
+  color: #f87171;
+}
+
+#anger-plate-block .anger-plate-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+#anger-plate-block .anger-plate-line-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#anger-plate-block .anger-plate-line-index {
+  flex: 0 0 auto;
+  min-width: 3.4em;
+  font-size: 0.625rem;
+  opacity: 0.7;
+}
+
+#anger-plate-block .anger-plate-line-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#anger-plate-block .anger-plate-line-count {
+  flex: 0 0 auto;
+  font-size: 0.625rem;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+
+#anger-plate-block .anger-plate-line-remove {
+  flex: 0 0 auto;
+}
+
+#anger-plate-block .anger-plate-line-error {
+  margin: 2px 0 0;
+  color: #f87171;
+  font-size: 0.6875rem;
+}
+
+#anger-plate-block .anger-plate-colors {
+  margin-top: 3px;
+}
+
+#anger-plate-block .anger-plate-colors summary {
+  cursor: pointer;
+  font-size: 0.6875rem;
+  opacity: 0.8;
+}
+
+#anger-plate-block .anger-plate-color {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 10px 0 0;
+  font-size: 0.6875rem;
+}
+
+#anger-plate-block .anger-plate-color input[type="color"] {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+#anger-plate-block .anger-plate-content-actions {
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}

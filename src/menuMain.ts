@@ -10,17 +10,30 @@ import './style.css';
 // (`scripts/test-local-customizations.mjs` fails if any src/local/*.css is imported twice).
 import './local/menu-overrides.css';
 import {
+  angerPlateClampedHint,
+  angerPlateEditorColorError,
+  angerPlateEditorCountError,
+  angerPlateEditorLabel,
+  angerPlateEditorLine,
+  angerPlateEditorRestoreConfirm,
+  angerPlateEditorSaveFailed,
+  angerPlateEditorSaved,
+  angerPlateEditorSource,
+  angerPlateEditorTextError,
   angerPlateHint,
   angerPlateLabel,
   ANGER_PLATE_FIT_EVENT,
   ANGER_PLATE_HOLD_RANGE,
   ANGER_PLATE_SCALE_RANGE,
-  angerPlateClampedHint,
   clampAngerPlateHoldSec,
   clampAngerPlateScale,
   clampAngerPlateShake,
   headphoneAutoLabel,
+  initAngerPlateEditor,
   orcaBridgeLabel,
+  type AngerPlateContentSettings,
+  type AngerPlateEditor,
+  type AngerPlateEditorLabelKey,
   type AngerPlateFitPayload,
   type AngerPlateHintKey,
   type AngerPlateLabelKey,
@@ -81,6 +94,7 @@ import { isKeyboardLayoutId, normalizeKeyboardLayout, type KeyboardLayoutId } fr
 import { normalizeObsEyeAnchor, type ObsEyeAnchor } from './obsEyeAnchor';
 import {
   applyDomTranslations,
+  getActiveLocale,
   isMacPlatform,
   isWindowsPlatform,
   localizeBreedName,
@@ -123,6 +137,8 @@ interface AppSettings {
   angerPlateScale?: number;
   angerPlateShake?: number;
   angerPlateHoldSec?: number;
+  /** Round 42: per-locale text + six-colour rows; absent = follow the TS defaults. */
+  angerPlateContent?: AngerPlateContentSettings;
   keyboardOrientation: KeyboardOrientation;
   privacyPasswordGuard: boolean;
   tailKeyMode: TailKeyMode;
@@ -378,6 +394,8 @@ let builtinBreedsCollapsed = loadBuiltinBreedsCollapsed();
 let interactCollapsed: Record<InteractSectionId, boolean> = loadInteractCollapsed();
 let shouldScrollActiveBreed = true;
 let settingsPatchSeq = 0;
+/** Round 42: the plate content editor, created after the first settings load. */
+let angerPlateEditor: AngerPlateEditor | null = null;
 let padUnavailable = false;
 let adminStatus: AdminStatus = { supported: false, elevated: false, macInputDiag: false };
 let waylandGrantInFlight = false;
@@ -851,6 +869,51 @@ function syncAngerPlateControls(): void {
   document.querySelectorAll<HTMLElement>('[data-angerhold]').forEach((btn) => {
     btn.classList.toggle('active', Number(btn.dataset.angerhold) === hold);
   });
+  // Round 42: the content editor redraws from the same `settings` snapshot — unless it has a dirty
+  // (or focused) draft, in which case it keeps what the owner is typing (`sync` decides).
+  angerPlateEditor?.sync();
+}
+
+/**
+ * Round 42: save the editor's content block through the same `update_settings` path every other
+ * control uses. Unlike `applySettingsPatch`, this does **not** optimistically write `settings` first:
+ * the editor must keep its draft if the backend refuses, so `true` means the new block is really in
+ * `settings` (and in `kuro-settings`, which is what bumps the plate's revision).
+ */
+async function saveAngerPlateContent(content: AngerPlateContentSettings): Promise<boolean> {
+  if (!inTauriMode) {
+    settings = { ...settings, angerPlateContent: content };
+    return true;
+  }
+  const seq = ++settingsPatchSeq;
+  try {
+    const updated = await invoke<AppSettings>('update_settings', {
+      patch: { ...settings, angerPlateContent: content },
+    });
+    if (seq !== settingsPatchSeq) return true;
+    settings = updated;
+    syncUI();
+    return true;
+  } catch (err) {
+    console.error('Failed to save anger plate content:', err);
+    return false;
+  }
+}
+
+/** The editor's copy, keyed by the menu's active locale (never by the locale being edited). */
+function angerPlateEditorCopy() {
+  return {
+    label: (key: AngerPlateEditorLabelKey) => angerPlateEditorLabel(key),
+    source: (locale: string, from: string | null) => angerPlateEditorSource(locale, from),
+    lineLabel: (line: number) => angerPlateEditorLine(line),
+    textError: (reason: 'empty' | 'too-long' | 'control', line: number) =>
+      angerPlateEditorTextError(reason, line),
+    colorError: (line: number, fieldLabel: string) => angerPlateEditorColorError(line, fieldLabel),
+    countError: (count: number) => angerPlateEditorCountError(count),
+    saved: () => angerPlateEditorSaved(),
+    saveFailed: () => angerPlateEditorSaveFailed(),
+    restoreConfirm: () => angerPlateEditorRestoreConfirm(),
+  };
 }
 
 function normalizeOpacity(opacityVal: number | undefined): number {
@@ -3115,6 +3178,13 @@ async function bootstrap(): Promise<void> {
     },
   });
   await setActiveLocaleAsync(settings.language, resolvedBackendLocale);
+  // Round 42: bind the plate content editor once the markup and the resolved locale are both ready.
+  angerPlateEditor = initAngerPlateEditor({
+    getContent: () => settings.angerPlateContent,
+    getLocale: getActiveLocale,
+    saveContent: saveAngerPlateContent,
+    copy: angerPlateEditorCopy(),
+  });
   onLocaleLoaded(() => {
     syncUI();
     renderFooterUpdateState();

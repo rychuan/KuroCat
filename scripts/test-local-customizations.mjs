@@ -1088,3 +1088,95 @@ test('the built pet window loads only main CSS, and main CSS carries our 8.5px b
     lost(`${mainRel} 里我们的 8.5px 排在上游 11.5px 之前（同特异性下后加载的赢，气泡会变大）`),
   );
 });
+
+test('the anger plate content editor ships its controls inside the one marker block', () => {
+  const menu = read('menu.html');
+  const editorStart = menu.indexOf('id="anger-plate-content-editor"');
+  const hotkeySwitch = menu.indexOf('id="sw-emotion-hotkeys"');
+  assert.ok(editorStart >= 0, lost('menu.html 里没有字牌内容编辑器（#anger-plate-content-editor）'));
+  assert.ok(
+    editorStart < hotkeySwitch,
+    lost('字牌内容编辑器被插到了「表情快捷键」开关后面（插入点变了）'),
+  );
+  assert.ok(
+    menu.includes('id="anger-plate-line-template"'),
+    lost('menu.html 里没有行模板 #anger-plate-line-template'),
+  );
+
+  // Exactly the six layers, once each, inside the template.
+  const colors = [...menu.matchAll(/data-anger-plate-color="([A-Za-z]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(
+    new Set(colors),
+    new Set(['fillSolid', 'edge', 'hardEdge', 'glow', 'extrudeFrom', 'extrudeTo']),
+    lost(`行模板的六个颜色 input 不全（实际 ${colors.join(', ')}）`),
+  );
+  assert.equal(colors.length, 6, lost(`行模板里出现了 ${colors.length} 个颜色 input（应为 6）`));
+
+  // The 3/8 limits are attributes, so the contract is visible in the markup as well as in code.
+  const addTag = /<button[^>]*id="anger-plate-add-line"[^>]*>/.exec(menu)?.[0] ?? '';
+  assert.ok(addTag.includes('data-min-lines="3"'), lost('「添加一句」没有 data-min-lines="3"'));
+  assert.ok(addTag.includes('data-max-lines="8"'), lost('「添加一句」没有 data-max-lines="8"'));
+  const removeTag = /<button[^>]*data-action="remove-anger-plate-line"[^>]*>/.exec(menu)?.[0] ?? '';
+  assert.ok(removeTag.includes('data-min-lines="3"'), lost('「删除此句」没有 data-min-lines="3"'));
+
+  // Save and restore, plus the line input and the dirty/source hints the controller fills.
+  for (const needle of [
+    'id="anger-plate-save-content"',
+    'id="anger-plate-restore-content"',
+    'data-action="save-anger-plate-content"',
+    'data-action="restore-anger-plate-content"',
+    'data-anger-plate-field="text"',
+    'id="anger-plate-content-dirty"',
+    'id="anger-plate-content-source"',
+  ]) {
+    assert.ok(menu.includes(needle), lost(`menu.html 里没有 ${needle}（内容编辑器缺控件）`));
+  }
+
+  // Still one marker block in menu.html: the editor is an extension, not a second insertion point.
+  const markers = (menu.match(/LOCAL-FORK:/g) ?? []).length;
+  assert.equal(markers, 1, lost(`menu.html 的 LOCAL-FORK: 标记从 1 变成了 ${markers}`));
+});
+
+test('every anger plate editor style is scoped to #anger-plate-block', () => {
+  const css = stripComments(read('src/local/menu-overrides.css'));
+  // Every flat rule's selector, ignoring at-rules and stray declaration text.
+  for (const match of css.matchAll(/([^{}]+)\{/g)) {
+    const selector = match[1].trim().replace(/\s+/g, ' ');
+    if (!selector || selector.startsWith('@')) continue;
+    assert.ok(
+      selector.includes('#anger-plate-block'),
+      lost(`menu-overrides.css 的选择器没有限定在 #anger-plate-block：${selector}`),
+    );
+  }
+  // The new editor's rules really are there (otherwise the loop above would pass vacuously).
+  for (const needle of [
+    '#anger-plate-block .anger-plate-line-main',
+    '#anger-plate-block .anger-plate-colors',
+    '#anger-plate-block .anger-plate-content-actions',
+  ]) {
+    assert.ok(css.includes(needle), lost(`menu-overrides.css 里没有 ${needle}`));
+  }
+  // `src/style.css` is upstream's: no anger-plate rule may have been written there.
+  assert.ok(
+    !read('src/style.css').includes('anger-plate'),
+    lost('src/style.css 里出现了 anger-plate 规则（必须留在 menu-overrides.css）'),
+  );
+});
+
+test('the anger plate editor is bound from the local barrel, not from a deep local import', () => {
+  const menuMain = read('src/menuMain.ts');
+  assert.ok(menuMain.includes('initAngerPlateEditor'), lost('menuMain.ts 没有初始化字牌内容编辑器'));
+  assert.ok(
+    menuMain.includes('saveAngerPlateContent'),
+    lost('menuMain.ts 没有把保存接回 update_settings'),
+  );
+  assert.ok(
+    read('src/local/index.ts').includes("from './angerPlateEditor'"),
+    lost('src/local/index.ts 没有导出 angerPlateEditor（menuMain 只能从 ./local 进）'),
+  );
+  // No new command/event: the editor saves through the existing `update_settings`.
+  assert.ok(
+    !menuMain.includes("invoke('anger_plate_content'") && !menuMain.includes('invoke("anger_plate_content"'),
+    lost('menuMain.ts 新增了字牌内容专用命令（应该复用 update_settings）'),
+  );
+});
