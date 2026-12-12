@@ -297,15 +297,25 @@ test('anger plate: baseline wave, lean and baked canvas match the chosen prototy
   assert.equal(layout.canvasW, 640);
   assert.equal(layout.canvasH, 200);
   assert.ok(layout.baseSize <= BAKE.baseSizeMax && layout.baseSize >= BAKE.baseSizeMin);
-  // dy = sin(i·1.4π)·size·0.02 + cos(i·0.868π+1.1)·size·0.0088 — variant 5's wave, halved (7 % → 4 %)
-  // on round 24 with the frequency left at 1.4.
+  // dy = sin(i·1.4π)·size·0.02 + cos(i·0.868π+1.1)·size·0.0088 − rise — variant 5's wave, halved
+  // (7 % → 4 %) on round 24 with the frequency left at 1.4, plus round 42's baseline climb. The lift
+  // is centred, so the first glyph sits low and the last sits high by the same amount.
   assert.equal(BAKE.waveFreq, 1.4);
   assert.equal(BAKE.waveAmp, 0.04);
+  const n = layout.glyphs.length;
   for (const [i, g] of layout.glyphs.entries()) {
     const phase = i * 1.4 * Math.PI;
-    const expected = Math.sin(phase) * g.size * 0.02 + Math.cos(phase * 0.62 + 1.1) * g.size * 0.0088;
+    const rise = (i / (n - 1) - 0.5) * layout.baseSize * BAKE.riseFactor;
+    const expected =
+      Math.sin(phase) * g.size * 0.02 + Math.cos(phase * 0.62 + 1.1) * g.size * 0.0088 - rise;
     assert.ok(Math.abs(g.dy - expected) < 0.02 * g.size, `第 ${i} 字基线偏移 ${g.dy.toFixed(2)} ≠ ${expected.toFixed(2)}`);
   }
+  assert.ok(layout.glyphs[n - 1].dy < layout.glyphs[0].dy, '最后一个字没有比第一个字高');
+  const climb = layout.glyphs[0].dy - layout.glyphs[n - 1].dy;
+  assert.ok(
+    Math.abs(climb - layout.baseSize * BAKE.riseFactor) < 0.02 * layout.baseSize,
+    `整行升高 ${climb.toFixed(2)} ≠ ${(layout.baseSize * BAKE.riseFactor).toFixed(2)}`,
+  );
   // The whole string has to fit, glow and extrusion included.
   assert.ok(layout.ink.left >= 0 && layout.ink.right <= layout.canvasW, '字幅装不进画布');
   assert.ok(layout.ink.top >= 0 && layout.ink.bottom <= layout.canvasH, '字高装不进画布');
@@ -1070,10 +1080,11 @@ test('anger plate: the on-screen size floor is off — the plate is round 22’s
   const layout = layoutPlate(TEXT, stubMeasure);
   // The scenario that used to trigger a 1.737× growth: a big window, small keyboard, ~19 px of ink.
   const board = { left: -0.25, right: 0.25, top: -0.1, bottom: -0.4 };
-  const viewport = 900;
   const base = plateNdcRect(board, 1);
   // Let the window read like the real one (420 × 440) so the ink height is in the same league as the
-  // 0.47 projection below.
+  // 0.47 projection below. Round 42's baseline climb made the ink box ~7 px taller, so the window is
+  // 700 rather than 900 to keep the pre-growth height under the 34 px floor.
+  const viewport = 700;
   const before = plateInkHeightCss(base, layout, viewport);
   assert.ok(before > 0);
 
@@ -1092,11 +1103,13 @@ test('anger plate: the on-screen size floor is off — the plate is round 22’s
   assert.ok(Math.abs(fitted.bottom - base.bottom) < 1e-12, '下沿没锚住');
   assert.ok(fitted.left < base.left && fitted.top > base.top, '不是往左/往上长');
   assert.ok(Math.abs(fitted.width / fitted.height - base.width / base.height) < 1e-12, '放大改变了宽高比');
-  // …and when there is no room, the cap decides (round 23's shortfall, unchanged).
+  // …and when there is no room, the cap decides (round 23's shortfall, unchanged). 240 rather than the
+  // old 300: the round-42 baseline climb makes the same rect 24 px of ink at 300, so the floor alone
+  // is already satisfied and the width cap never binds.
   const tight = { left: -0.5, right: 0.5, top: -0.1, bottom: -0.4 };
   const tightRect = plateNdcRect(tight, 420 / 440);
-  const tightFit = plateFitScale(tightRect, layout, tight.right - tight.left, 300, FLOOR_POLICY);
-  assert.ok(tightFit > 1 && tightFit < 34 / plateInkHeightCss(tightRect, layout, 300), '宽度上限没夹住');
+  const tightFit = plateFitScale(tightRect, layout, tight.right - tight.left, 240, FLOOR_POLICY);
+  assert.ok(tightFit > 1 && tightFit < 34 / plateInkHeightCss(tightRect, layout, 240), '宽度上限没夹住');
   assert.equal(plateFitScale(base, layout, board.right - board.left, 0, FLOOR_POLICY), 1, '没有视口还放大');
   assert.equal(plateInkHeightCss(base, layout, 0), 0);
 });
@@ -2466,6 +2479,12 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
     const scratch = createPlateScratch(THREE);
     const layoutModel = layoutPlate(TEXT, stubMeasure);
 
+    const flatModel = layoutPlate(TEXT, stubMeasure, { ...BAKE, riseFactor: 0 });
+    // Round 42's baseline climb grows the ink box vertically without moving the quad. The historical
+    // 19.6 / 18.8 px measurements were taken flat, so scale them by the box's real growth.
+    const inkHeightRatio =
+      (layoutModel.ink.bottom - layoutModel.ink.top) / (flatModel.ink.bottom - flatModel.ink.top);
+
     /** The four scale regimes the owner can be in: `settings.scale` 1.0 (and 0.47, the reported one). */
     for (const layoutId of ['65', '108']) {
       for (const renderScale of [1.0, 0.47]) {
@@ -2587,8 +2606,8 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
             `${layoutId}: 0.47 的 quad 是 ${quad.width.toFixed(1)}×${quad.height.toFixed(1)}，回退目标 ${measured.quadW}×${measured.quadH}`,
           );
           assert.ok(
-            Math.abs(ink.height - measured.inkH) <= 1,
-            `${layoutId}: 0.47 的墨迹高 ${ink.height.toFixed(2)}px 偏离 5.2.4-22 的 ${measured.inkH}px 超过 1px`,
+            Math.abs(ink.height - measured.inkH * inkHeightRatio) <= 1,
+            `${layoutId}: 0.47 的墨迹高 ${ink.height.toFixed(2)}px 偏离 5.2.4-22 的 ${measured.inkH}px × 升高比 ${inkHeightRatio.toFixed(3)} 超过 1px`,
           );
           assert.ok(
             Math.abs(ink.width - measured.inkW) <= 2,
@@ -3111,7 +3130,9 @@ test('anger plate: the size multiplier scales the quad proportionally, about its
   // wish is what comes out: `plateScaleRect` is then the whole mapping.
   const board = { left: -0.5, right: 0.5, top: -0.55, bottom: -0.85 };
   const base = plateNdcRect(board, CANVAS_W / CANVAS_H);
-  const layoutModel = layoutPlate(TEXT, stubMeasure);
+  // Flat on purpose: this test isolates the multiplier→rect mapping, and round 42's taller ink box
+  // legitimately reaches the eyelid clearance at 1.4 (the clamp has its own coverage below).
+  const layoutModel = layoutPlate(TEXT, stubMeasure, { ...BAKE, riseFactor: 0 });
   const viewport = { width: CANVAS_W, height: CANVAS_H };
   const baseQuad = ndcRectToPx(base, CANVAS_W, CANVAS_H);
 
@@ -3320,16 +3341,17 @@ test('anger plate: the size the pet really used is reported once per answer, for
 
     // The slider is at 1.4×, which this window cannot give. A fresh mount answers twice on its first
     // outburst: the first visible frame measures against the layout it was created with, the next
-    // against the one the bake really laid out — and that second answer is the honest one, 1.25×,
-    // exactly the ceiling the owner's window shows. (The menu keeps the latest.)
+    // against the one the bake really laid out — and that second answer is the honest one, 1.15×,
+    // the ceiling the owner's window shows now that round 42's baseline climb made the ink box taller.
+    // (The menu keeps the latest.)
     setAngerPlateSettings({ angerPlateScale: 1.4 });
     for (let i = 0; i < 60; i += 1) frame(3.5);
     const settled = reported.at(-1);
     assert.equal(settled.requested, 1.4);
     assert.equal(settled.clamped, true, '1.4× 在 420×220 的窗口里应该被钳制');
     assert.ok(
-      Math.abs(settled.scale - 1.25) < 0.005,
-      `钳制后的倍率是 ${settled.scale}，不是注释说的 1.25×`,
+      Math.abs(settled.scale - 1.15) < 0.005,
+      `钳制后的倍率是 ${settled.scale}，不是注释说的 1.15×`,
     );
     assert.ok(reported.length >= 1 && reported.length <= 2, `一次生气里汇报了 ${reported.length} 次`);
     const afterSettling = reported.length;
@@ -4066,11 +4088,11 @@ test('anger plate: the measured clamp reaches the menu readout — relay, withdr
     const settled = fits.at(-1).payload;
     assert.equal(settled.requested, 1.4);
     assert.equal(settled.clamped, true, '1.4× 在 420×220 的窗口里应该被钳制');
-    assert.ok(Math.abs(settled.scale - 1.25) < 0.005, `钳制后的倍率是 ${settled.scale}，不是 ~1.25×`);
+    assert.ok(Math.abs(settled.scale - 1.15) < 0.005, `钳制后的倍率是 ${settled.scale}，不是 ~1.15×`);
     // The three numbers are copied out of the module's scratch object, not the object itself.
     assert.deepEqual(Object.keys(settled).sort(), ['clamped', 'requested', 'scale']);
 
-    // Resizing the pet window withdraws the answer: a 「最多 1.25×」 measured at another window size
+    // Resizing the pet window withdraws the answer: a 「最多 1.15×」 measured at another window size
     // is a wrong sentence, so the wiring sends null.
     const beforeResize = fitEvents().length;
     resizeHandlers[0]();
@@ -4091,7 +4113,7 @@ test('anger plate: the measured clamp reaches the menu readout — relay, withdr
     const settledSecond = second.filter((e) => e.payload && e.payload.clamped).at(-1);
     assert.ok(settledSecond, '撤回之后新的一次生气没有重新量出被钳制的答案');
     assert.equal(settledSecond.payload.requested, 1.4);
-    assert.ok(Math.abs(settledSecond.payload.scale - 1.25) < 0.005);
+    assert.ok(Math.abs(settledSecond.payload.scale - 1.15) < 0.005);
 
     handle.dispose();
     assert.equal(resizeHandlers.length, 0, 'dispose 没有摘掉 resize 监听');

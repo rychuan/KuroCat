@@ -449,6 +449,14 @@ export interface AngerPlateBakeParams {
   charRotDeg: number;
   /** Whole-string lean, degrees. Negative leans right-hand-side up. */
   skewDeg: number;
+  /**
+   * Baseline lift, as a fraction of the fitted base size **across the whole string** (0.55 = the
+   * rightmost glyph sits 0.55 × base above the leftmost). The lift is centred on the string, so the
+   * line pivots around its middle instead of climbing out of the top of the bake; each glyph's
+   * share is `(i / (n − 1) − 0.5) × base × riseFactor`, subtracted from `dy` (canvas y grows down).
+   * `measureInk` sees the shifted `dy`, so the ink box — and therefore the fit — stays honest.
+   */
+  riseFactor: number;
   /** Outline width, as a fraction of the glyph size (0.13 ≈ **10.31 px** at the shipped Hiragino fit of
    * 79.30 px; the prototype's 21 px at 92 px thinned twice, rounds 21 and 22). */
   strokeWidthFactor: number;
@@ -572,6 +580,9 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
   overlap: 0.05,
   charRotDeg: 2,
   skewDeg: -4,
+  // Round 42: the owner asked for the line to climb to the right. 0.55 × the fitted base across the
+  // whole string is about as much as the 200 px canvas can take once the glow band is counted.
+  riseFactor: 0.55,
   strokeWidthFactor: 0.13,
   strokePasses: 1,
   strokeJitterFactor: 0,
@@ -1352,9 +1363,14 @@ export function layoutPlate(
       const jitter = 1 + (rnd() * 2 - 1) * params.sizeJitter;
       const size = baseSize * small * jitter;
       const phase = i * params.waveFreq * Math.PI;
+      // Canvas y grows down, so the rightmost glyph gets the most negative dy and the string climbs.
+      const rise = chars.length > 1
+        ? (i / (chars.length - 1) - 0.5) * baseSize * params.riseFactor
+        : 0;
       const dy =
         Math.sin(phase) * size * params.waveAmp * 0.5 +
-        Math.cos(phase * 0.62 + 1.1) * size * params.waveAmp * 0.22;
+        Math.cos(phase * 0.62 + 1.1) * size * params.waveAmp * 0.22 -
+        rise;
       const rot = (rnd() * 2 - 1) * params.charRotDeg + Math.sin(phase * 0.5) * params.charRotDeg * 0.35;
       const w = Math.max(1, measure(ch, size));
       glyphs.push({ ch, size, dy, rot, x: totalW + w / 2, w });
