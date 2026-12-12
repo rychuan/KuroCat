@@ -443,7 +443,7 @@ export interface AngerPlateBakeParams {
   /** dy = sin(i·waveFreq·π)·size·waveAmp/2 + cos(i·waveFreq·π·0.62 + 1.1)·size·waveAmp·0.22. */
   waveAmp: number;
   waveFreq: number;
-  /** Each advance keeps (1 − overlap) of its width, so neighbours overlap. */
+  /** Each advance keeps (1 − overlap) of its width; negative overlap opens a real gap (round 42: −0.05). */
   overlap: number;
   /** Per-glyph rotation: ±charRotDeg, plus sin(phase/2)·charRotDeg·0.35. */
   charRotDeg: number;
@@ -554,9 +554,11 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
   baseSizeMax: 92,
   baseSizeMin: 34,
   // Variant 5 "收敛", opened up twice: round 21 took the advances from 80 % to 87 %, round 22 to
-  // **95 %** (overlap 0.05) because 「重叠还是太多」 — neighbouring strokes now stand clear of each
-  // other at pet size. The outline is one hard pass, twice thinned (0.23 → 0.17 → **0.13** ≈ 10 px at
-  // the shipped 79.30 px Hiragino fit), ringed
+  // **95 %** (overlap 0.05) because 「重叠还是太多」. Round 42's 「重叠度太高，造成文字难辨认」 opens
+  // them past the em box to **105 %** (overlap −0.05 — a real 5 % gap), paid for by the fit loop's
+  // padding (0.70 → 0.50) instead of by the glyphs (89.2 → 86.5 px on the stub metrics).
+  // The outline is one hard pass, twice thinned (0.23 → 0.17 → **0.13** ≈ 10 px at the shipped
+  // 79.30 px Hiragino fit), ringed
   // since round 24 by a solid **0.10 × size** `#D946EF` band
   // instead of round 23's 0.08 × size blur (and round 22's 0.2 × size one), and stepped by a
   // **0.040 × size** `#7C3AED` edge inside it (round 23: 0.012, sub-pixel). The extrusion count is
@@ -577,7 +579,7 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
   smallFactor: 0.82,
   waveAmp: 0.04,
   waveFreq: 1.4,
-  overlap: 0.05,
+  overlap: -0.05,
   charRotDeg: 2,
   skewDeg: -4,
   // Round 42: the owner asked for the line to climb to the right. 0.55 × the fitted base across the
@@ -598,7 +600,9 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
   highlightDxFactor: 0.012,
   highlightDyFactor: 0.05,
   fillMode: 'solid',
-  padFactor: 0.7,
+  // Round 42: the spacing gap is paid for out of this margin. 0.50 × size is still ~43 px at the
+  // fitted size — five times the 0.10 × size glow band — so nothing visible moves.
+  padFactor: 0.5,
 };
 
 /**
