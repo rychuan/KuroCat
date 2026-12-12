@@ -65,6 +65,14 @@ export interface RageLevelLook {
   /** Manga focus-line burst behind the head. */
   burstScale: number;
   burstOpacity: number;
+  /** Rising embers (max `RAGE_FX_EMBER_SLOTS`). */
+  emberCount: number;
+  /** Multiplier on every shout word, so MAX reads from across the room. */
+  wordScale: number;
+  /** Screen-space violet bloom at the edges (additive, behind the UI). */
+  screenGlowOpacity: number;
+  /** White screen flash on each tier-up. */
+  flashStrength: number;
   badgeScale: number;
   /** Camera kick amplitude in world units, and its roll in radians. */
   shakeAmp: number;
@@ -79,64 +87,78 @@ export interface RageLevelLook {
 export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
   1: {
     label: 'LV:1',
-    flameCount: 6,
-    flameHeight: 0.52,
-    flameWidth: 0.58,
-    flameOpacity: 0.55,
-    catGlowScale: 2.1,
-    catGlowOpacity: 0.1,
-    boardGlowOpacity: 0.15,
+    flameCount: 10,
+    flameHeight: 0.9,
+    flameWidth: 0.66,
+    flameOpacity: 0.68,
+    catGlowScale: 2.6,
+    catGlowOpacity: 0.16,
+    boardGlowOpacity: 0.22,
     boltCount: 0,
     boltOpacity: 0,
-    burstScale: 2.2,
-    burstOpacity: 0,
-    badgeScale: 0.28,
-    shakeAmp: 0.004,
-    shakeRoll: 0.0015,
-    textOpacity: 0.82,
+    burstScale: 4.2,
+    burstOpacity: 0.08,
+    emberCount: 12,
+    wordScale: 1.1,
+    screenGlowOpacity: 0.12,
+    flashStrength: 0.1,
+    badgeScale: 0.34,
+    shakeAmp: 0.006,
+    shakeRoll: 0.0022,
+    textOpacity: 0.9,
   },
   2: {
     label: 'LV:2',
-    flameCount: 9,
-    flameHeight: 0.84,
-    flameWidth: 0.6,
-    flameOpacity: 0.72,
-    catGlowScale: 2.75,
-    catGlowOpacity: 0.2,
-    boardGlowOpacity: 0.28,
-    boltCount: 3,
-    boltOpacity: 0.68,
-    burstScale: 3.2,
-    burstOpacity: 0.16,
-    badgeScale: 0.31,
-    shakeAmp: 0.012,
-    shakeRoll: 0.0042,
-    textOpacity: 0.94,
+    flameCount: 15,
+    flameHeight: 1.5,
+    flameWidth: 0.7,
+    flameOpacity: 0.84,
+    catGlowScale: 3.6,
+    catGlowOpacity: 0.3,
+    boardGlowOpacity: 0.4,
+    boltCount: 5,
+    boltOpacity: 0.82,
+    burstScale: 7,
+    burstOpacity: 0.24,
+    emberCount: 24,
+    wordScale: 1.28,
+    screenGlowOpacity: 0.2,
+    flashStrength: 0.22,
+    badgeScale: 0.38,
+    shakeAmp: 0.018,
+    shakeRoll: 0.006,
+    textOpacity: 1,
   },
   3: {
     label: 'LV:3 MAX',
-    flameCount: 12,
-    flameHeight: 1.18,
-    flameWidth: 0.62,
-    flameOpacity: 0.92,
-    catGlowScale: 3.4,
-    catGlowOpacity: 0.32,
-    boardGlowOpacity: 0.42,
-    boltCount: 6,
+    flameCount: 20,
+    flameHeight: 2.1,
+    flameWidth: 0.74,
+    flameOpacity: 1,
+    catGlowScale: 5.0,
+    catGlowOpacity: 0.46,
+    boardGlowOpacity: 0.58,
+    boltCount: 10,
     boltOpacity: 1,
-    burstScale: 4.6,
-    burstOpacity: 0.34,
-    badgeScale: 0.35,
-    shakeAmp: 0.026,
-    shakeRoll: 0.0085,
+    burstScale: 10,
+    burstOpacity: 0.44,
+    emberCount: 36,
+    wordScale: 1.5,
+    screenGlowOpacity: 0.3,
+    flashStrength: 0.36,
+    badgeScale: 0.44,
+    shakeAmp: 0.04,
+    shakeRoll: 0.012,
     textOpacity: 1,
   },
 };
 
 /** Number of flame sprites the rig allocates once (one shared pool across levels). */
-export const RAGE_FX_FLAME_SLOTS = 12;
+export const RAGE_FX_FLAME_SLOTS = 20;
 /** Number of lightning bolts the line buffer holds. */
-export const RAGE_FX_BOLT_SLOTS = 6;
+export const RAGE_FX_BOLT_SLOTS = 10;
+/** Number of rising embers the rig allocates once. */
+export const RAGE_FX_EMBER_SLOTS = 36;
 /** Segments per bolt. */
 const BOLT_SEGMENTS = 5;
 
@@ -195,8 +217,16 @@ interface RageTextures {
   flame: THREE.CanvasTexture;
   glow: THREE.CanvasTexture;
   burst: THREE.CanvasTexture;
+  vignette: THREE.CanvasTexture;
+  flash: THREE.CanvasTexture;
   texts: Record<'chant' | 'spark' | 'ring' | 'limit', TextBake>;
   badges: Record<RageLevel, TextBake>;
+}
+
+interface EmberSlot {
+  sprite: THREE.Sprite;
+  seed: number;
+  tint: THREE.Color;
 }
 
 interface FlameSlot {
@@ -346,6 +376,26 @@ function buildTextures(THREE_: ThreeNamespace): RageTextures {
     ctx.fillRect(0, 0, w, h);
   });
 
+  const vignette = makeTexture(THREE_, 512, 512, (ctx, w, h) => {
+    const g = ctx.createRadialGradient(w / 2, h / 2, w * 0.24, w / 2, h / 2, w * 0.52);
+    g.addColorStop(0, 'rgba(168,85,247,0)');
+    g.addColorStop(0.55, 'rgba(168,85,247,0.16)');
+    g.addColorStop(0.82, 'rgba(126,34,206,0.42)');
+    g.addColorStop(1, 'rgba(76,29,149,0.62)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  });
+
+  const flash = makeTexture(THREE_, 256, 256, (ctx, w, h) => {
+    const g = ctx.createRadialGradient(w / 2, h / 2, 4, w / 2, h / 2, w / 2);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.35, 'rgba(245,208,254,0.72)');
+    g.addColorStop(0.7, 'rgba(192,132,252,0.26)');
+    g.addColorStop(1, 'rgba(168,85,247,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  });
+
   const burst = makeTexture(THREE_, 512, 512, (ctx, w, h) => {
     const cx = w / 2;
     const cy = h / 2;
@@ -418,7 +468,7 @@ function buildTextures(THREE_: ThreeNamespace): RageTextures {
     }),
   } as Record<RageLevel, TextBake>;
 
-  return { flame, glow, burst, texts, badges };
+  return { flame, glow, burst, vignette, flash, texts, badges };
 }
 
 /** Quiet synthesised rumble + a crackle on every level-up. Best effort: failures are silent. */
@@ -566,11 +616,15 @@ class RageRig {
   private readonly textures: RageTextures;
 
   private readonly flames: FlameSlot[] = [];
+  private readonly embers: EmberSlot[] = [];
   private readonly texts: Record<'chant' | 'spark' | 'ring' | 'limit', TextSlot>;
   private readonly badge: TextSlot;
   private readonly boardGlow: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   private readonly ambient: THREE.Sprite;
   private readonly burst: THREE.Sprite;
+  private readonly burst2: THREE.Sprite;
+  private readonly screenGlow: THREE.Sprite;
+  private readonly screenFlash: THREE.Sprite;
   private readonly boltOuter: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>;
   private readonly boltInner: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>;
   private readonly boltPositions = new Float32Array(RAGE_FX_BOLT_SLOTS * BOLT_SEGMENTS * 2 * 3);
@@ -584,7 +638,7 @@ class RageRig {
   private shownBadge: RageLevel | 0 = 0;
   private boltLevel: RageLevel | 0 = 0;
   private lastBoltAt = -1;
-  private lastT = -1;
+  private pulse = 0;
 
   private readonly sound = new RageSound();
   private readonly basePos: THREE.Vector3;
@@ -593,6 +647,7 @@ class RageRig {
   private camApplied = false;
 
   private readonly tmpV: THREE.Vector3;
+  private readonly tmpDir: THREE.Vector3;
   private readonly tmpQ: THREE.Quaternion;
   private readonly tmpQ2: THREE.Quaternion;
   private readonly axisX: THREE.Vector3;
@@ -603,6 +658,7 @@ class RageRig {
     this.scene = scene;
     this.box = new THREE_.Box3();
     this.tmpV = new THREE_.Vector3();
+    this.tmpDir = new THREE_.Vector3();
     this.tmpQ = new THREE_.Quaternion();
     this.tmpQ2 = new THREE_.Quaternion();
     this.axisX = new THREE_.Vector3(1, 0, 0);
@@ -650,6 +706,28 @@ class RageRig {
 
     this.burst = this.makeSprite(this.textures.burst, 0.2, '#c084fc');
     this.group.add(this.burst);
+    this.burst2 = this.makeSprite(this.textures.burst, 0.12, '#f0abfc');
+    this.group.add(this.burst2);
+
+    for (let i = 0; i < RAGE_FX_EMBER_SLOTS; i += 1) {
+      const sprite = this.makeSprite(this.textures.glow, 0);
+      this.group.add(sprite);
+      this.embers.push({
+        sprite,
+        seed: hash01(i * 3.7 + 0.5),
+        tint: new THREE_.Color(i % 3 === 0 ? '#ffffff' : i % 3 === 1 ? '#e9d5ff' : '#c084fc'),
+      });
+    }
+
+    this.screenGlow = this.makeSprite(this.textures.vignette, 0, '#a855f7');
+    this.screenGlow.material.depthTest = false;
+    this.screenGlow.renderOrder = 90;
+    this.group.add(this.screenGlow);
+
+    this.screenFlash = this.makeSprite(this.textures.flash, 0, '#ffffff');
+    this.screenFlash.material.depthTest = false;
+    this.screenFlash.renderOrder = 91;
+    this.group.add(this.screenFlash);
 
     const boltGeo = new THREE_.BufferGeometry();
     boltGeo.setAttribute('position', new THREE_.BufferAttribute(this.boltPositions, 3));
@@ -679,10 +757,10 @@ class RageRig {
     this.group.add(this.boltOuter, this.boltInner);
 
     const textDefs = [
-      ['chant', new THREE_.Vector3(-0.92, 0.06, 0.34), 0.62, 0.6],
-      ['spark', new THREE_.Vector3(0.98, -0.16, 0.4), 0.34, 1.4],
-      ['ring', new THREE_.Vector3(0.96, 0.64, 0.32), 0.42, 2.2],
-      ['limit', new THREE_.Vector3(0, 0.98, 0.28), 0.5, 3.1],
+      ['chant', new THREE_.Vector3(-1.08, 0.12, 0.36), 0.72, 0.6],
+      ['spark', new THREE_.Vector3(1.1, -0.2, 0.42), 0.44, 1.4],
+      ['ring', new THREE_.Vector3(1.06, 0.74, 0.34), 0.52, 2.2],
+      ['limit', new THREE_.Vector3(0, 1.16, 0.3), 0.6, 3.1],
     ] as const;
     const texts = {} as Record<'chant' | 'spark' | 'ring' | 'limit', TextSlot>;
     for (const [key, base, height, bob] of textDefs) {
@@ -699,7 +777,7 @@ class RageRig {
     this.badge = {
       sprite: badgeSprite,
       bake: badgeBake,
-      base: new THREE_.Vector3(0.76, 0.8, 0.34),
+      base: new THREE_.Vector3(0.88, 0.94, 0.36),
       height: RAGE_FX_LEVELS[1].badgeScale,
       bob: 4.2,
     };
@@ -812,11 +890,11 @@ class RageRig {
     const t = frame.t;
     const cfg = RAGE_FX_LEVELS[level];
     const pulse = this.levelPulse(this.age);
+    this.pulse = pulse;
 
     if (!this.boxReady || this.boardRef !== boardGroup) this.refreshBoardBox(boardGroup);
 
     this.group.visible = true;
-    this.lastT = t;
     this.level = level;
 
     this.applyCamera(camera, t, level, intensity, true);
@@ -845,23 +923,23 @@ class RageRig {
         continue;
       }
       sprite.visible = true;
-      const tall = i >= 8;
-      const side = (i - 8) % 2 === 0 ? -1 : 1;
-      const row = Math.floor((i - 8) / 2);
+      const tall = i >= 10;
+      const side = (i - 10) % 2 === 0 ? -1 : 1;
+      const row = Math.floor((i - 10) / 2);
       let x: number;
       let z: number;
       let baseY: number;
       let hMul: number;
       if (!tall) {
-        x = this.box.min.x + sizeX * (0.06 + (0.88 * i) / 7);
+        x = this.box.min.x + sizeX * (0.04 + (0.92 * i) / 9);
         z = this.box.max.z - sizeZ * 0.04;
         baseY = this.box.max.y;
-        hMul = 0.78 + 0.34 * hash01(i + 5);
+        hMul = 0.42 + 0.18 * hash01(i + 5);
       } else {
-        x = cx + side * sizeX * 0.6;
-        z = cz - sizeZ * 0.12 + row * sizeZ * 0.14;
-        baseY = this.box.min.y + 0.02;
-        hMul = 1.15 + 0.25 * hash01(i + 9);
+        x = cx + side * sizeX * (0.62 + row * 0.05);
+        z = this.box.min.z + row * sizeZ * 0.26;
+        baseY = this.box.min.y + 0.015;
+        hMul = 1.02 + 0.22 * hash01(i + 9) + row * 0.08;
       }
       const flicker =
         0.82 +
@@ -874,6 +952,27 @@ class RageRig {
       sprite.material.color.copy(slot.tint);
       sprite.material.opacity = cfg.flameOpacity * intensity * (0.78 + 0.22 * flicker);
       sprite.material.rotation = Math.sin(t * 2.4 + slot.phase) * 0.1;
+    }
+
+    // --- rising embers -------------------------------------------------------------------------
+    for (let i = 0; i < this.embers.length; i += 1) {
+      const slot = this.embers[i];
+      const sprite = slot.sprite;
+      if (i >= cfg.emberCount) {
+        sprite.visible = false;
+        continue;
+      }
+      sprite.visible = true;
+      const cycle = (t * (0.16 + 0.06 * hash01(i + 11)) + slot.seed) % 1;
+      const sway = Math.sin(t * 1.7 + slot.seed * 9) * 0.16;
+      const x = this.box.min.x + sizeX * (0.08 + 0.84 * hash01(i * 2.3 + 1)) + sway;
+      const z = this.box.min.z + sizeZ * (0.1 + 0.8 * hash01(i * 3.1 + 2));
+      const y = this.box.min.y + 0.05 + cycle * (1.7 + 0.9 * hash01(i + 4));
+      const size = (0.035 + 0.055 * hash01(i * 5.7 + 3)) * (0.85 + 0.35 * intensity);
+      sprite.position.set(x, y, z);
+      sprite.scale.setScalar(size);
+      sprite.material.color.copy(slot.tint);
+      sprite.material.opacity = cfg.flameOpacity * 0.72 * Math.sin(Math.PI * cycle) * intensity;
     }
 
     // --- lightning -----------------------------------------------------------------------------
@@ -898,20 +997,42 @@ class RageRig {
     this.ambient.scale.setScalar(cfg.catGlowScale * (0.94 + 0.06 * Math.sin(t * 9.1)));
     this.ambient.material.opacity = cfg.catGlowOpacity * intensity * (0.85 + 0.15 * Math.sin(t * 7.3));
 
-    this.burst.visible = cfg.burstOpacity > 0;
-    if (this.burst.visible) {
+    const showBurst = cfg.burstOpacity > 0;
+    this.burst.visible = showBurst;
+    this.burst2.visible = showBurst;
+    if (showBurst) {
       this.headLocal(this.tmpV, headMount, 0, 0.16, -0.62);
       this.burst.position.copy(this.tmpV);
-      this.burst.scale.setScalar(cfg.burstScale * (1 + 0.05 * Math.sin(t * 5.3) + pulse * 0.12));
+      this.burst.scale.setScalar(cfg.burstScale * (1 + 0.05 * Math.sin(t * 5.3) + pulse * 0.16));
       this.burst.material.rotation = t * 0.45;
       this.burst.material.opacity = cfg.burstOpacity * intensity * (0.8 + 0.2 * Math.sin(t * 11.2));
+
+      this.headLocal(this.tmpV, headMount, 0, 0.1, -0.7);
+      this.burst2.position.copy(this.tmpV);
+      this.burst2.scale.setScalar(cfg.burstScale * 0.74 * (1 + pulse * 0.1));
+      this.burst2.material.rotation = -t * 0.32;
+      this.burst2.material.opacity = cfg.burstOpacity * intensity * 0.55;
     }
 
+    // --- full-screen bloom + tier-up flash ----------------------------------------------------
+    const screenDist = 1.2;
+    this.tmpDir.set(0, 0, -1).applyQuaternion(camera.quaternion);
+    this.tmpV.copy(camera.position).addScaledVector(this.tmpDir, screenDist);
+    const screenH = 2 * Math.tan((camera.fov * Math.PI) / 360) * screenDist * 1.28;
+    const screenW = screenH * Math.max(0.6, camera.aspect) * 1.28;
+    this.screenGlow.position.copy(this.tmpV);
+    this.screenGlow.scale.set(screenW, screenH, 1);
+    this.screenGlow.material.opacity =
+      cfg.screenGlowOpacity * intensity * (0.75 + 0.25 * Math.sin(t * 6.2)) + pulse * 0.1;
+    this.screenFlash.position.copy(this.tmpV);
+    this.screenFlash.scale.set(screenW, screenH, 1);
+    this.screenFlash.material.opacity = Math.min(0.6, cfg.flashStrength * pulse * 1.6 + (level === 3 ? 0.03 * intensity : 0));
+
     // --- words & badge -------------------------------------------------------------------------
-    this.placeText(this.texts.chant, headMount, t, cfg.textOpacity * intensity, true);
-    this.placeText(this.texts.spark, headMount, t, cfg.textOpacity * intensity, level >= 2);
-    this.placeText(this.texts.ring, headMount, t, cfg.textOpacity * intensity, level >= 2);
-    this.placeText(this.texts.limit, headMount, t, cfg.textOpacity * intensity, level === 3);
+    this.placeText(this.texts.chant, headMount, t, cfg.textOpacity * intensity, true, cfg.wordScale);
+    this.placeText(this.texts.spark, headMount, t, cfg.textOpacity * intensity, level >= 2, cfg.wordScale);
+    this.placeText(this.texts.ring, headMount, t, cfg.textOpacity * intensity, level >= 2, cfg.wordScale);
+    this.placeText(this.texts.limit, headMount, t, cfg.textOpacity * intensity, level === 3, cfg.wordScale);
 
     if (this.shownBadge !== level) {
       this.shownBadge = level;
@@ -925,20 +1046,27 @@ class RageRig {
     this.sound.update(level, intensity);
   }
 
-  private placeText(slot: TextSlot, headMount: THREE.Object3D, t: number, opacity: number, show: boolean): void {
+  private placeText(
+    slot: TextSlot,
+    headMount: THREE.Object3D,
+    t: number,
+    opacity: number,
+    show: boolean,
+    scale = 1,
+  ): void {
     const sprite = slot.sprite;
     if (!show || opacity <= 0.01) {
       sprite.visible = false;
       return;
     }
     sprite.visible = true;
-    const bob = 0.02 * Math.sin(t * 9.2 + slot.bob);
+    const bob = 0.025 * Math.sin(t * 9.2 + slot.bob);
     this.headLocal(this.tmpV, headMount, slot.base.x, slot.base.y + bob, slot.base.z);
     sprite.position.copy(this.tmpV);
-    const h = slot.height;
+    const h = slot.height * scale * (1 + this.pulse * 0.16 + 0.03 * Math.sin(t * 12 + slot.bob));
     sprite.scale.set(h * slot.bake.aspect, h, 1);
     sprite.material.opacity = opacity;
-    sprite.material.rotation = Math.sin(t * 5.4 + slot.bob) * 0.055;
+    sprite.material.rotation = Math.sin(t * 5.4 + slot.bob) * 0.07;
   }
 
   private headLocal(out: THREE.Vector3, headMount: THREE.Object3D, x: number, y: number, z: number): void {
@@ -1019,7 +1147,13 @@ class RageRig {
       const geo = (obj as THREE.Mesh).geometry;
       if (geo) geo.dispose();
     });
-    const texKeys: Array<keyof RageTextures> = ['flame', 'glow', 'burst'];
+    const texKeys: Array<'flame' | 'glow' | 'burst' | 'vignette' | 'flash'> = [
+      'flame',
+      'glow',
+      'burst',
+      'vignette',
+      'flash',
+    ];
     for (const key of texKeys) {
       (this.textures[key] as THREE.CanvasTexture).dispose();
     }

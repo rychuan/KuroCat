@@ -76,6 +76,10 @@ test('every tier escalates the spectacle', () => {
       'boltOpacity',
       'burstScale',
       'burstOpacity',
+      'emberCount',
+      'wordScale',
+      'screenGlowOpacity',
+      'flashStrength',
       'badgeScale',
       'shakeAmp',
       'shakeRoll',
@@ -86,7 +90,8 @@ test('every tier escalates the spectacle', () => {
   }
   assert.ok(RAGE_FX_LEVELS[3].shakeAmp > RAGE_FX_LEVELS[1].shakeAmp * 3, 'MAX 的镜头震动要明显更狠');
   assert.equal(RAGE_FX_LEVELS[1].boltCount, 0, 'LV:1 还没有闪电');
-  assert.equal(RAGE_FX_LEVELS[1].burstOpacity, 0, '星爆只在升级后出现');
+  assert.ok(RAGE_FX_LEVELS[1].burstOpacity <= 0.1, 'LV:1 只有极淡的星爆底子');
+  assert.ok(RAGE_FX_LEVELS[3].burstOpacity >= RAGE_FX_LEVELS[2].burstOpacity * 1.5, 'MAX 的星爆要压过 LV:2');
   assert.equal(RAGE_FX_LEVELS[3].flameCount, RAGE_FX_FLAME_SLOTS, 'MAX 用满所有火苗槽位');
 });
 
