@@ -22,6 +22,11 @@ jobs:
     name: 锁定测试 / 类型检查 / 安装戳自检
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # build MUST run before the lock tests: `test-local-customizations.mjs` carries the only
+    # build-artifact-level gate (dist/index.html CSS load order + main-*.css font-size:8.5px —
+    # the guardian of the "bubble 8.5px crushed back to 11.5px" regression). When `dist/` is
+    # absent it skips explicitly instead of failing green, so tests-before-build means that gate
+    # silently never runs. Do not reorder to save time.
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -43,6 +48,11 @@ jobs:
       - name: Type-check the frontend
         run: npx tsc --noEmit
 
+      - name: Frontend build (produces dist/ for the build-artifact-level lock test)
+        # The command the release uses. Must precede "Run every lock test": without dist/,
+        # test-local-customizations.mjs skips its build-artifact assertions (see job comment).
+        run: npm run build
+
       - name: Run every lock test
         # `--test` matters: without it Node runs the first file and passes the rest to it as `argv`,
         # so CI would quietly check 1 of 18 lock files — the exact "green because it did not run"
@@ -54,9 +64,6 @@ jobs:
         # No app installed on a runner, so this only runs the checker's own three fixtures
         # (0 = identical, 2 = one character changed, 3 = --strict with no copy).
         run: node scripts/verify-installed-bridge.mjs --self-test
-
-      - name: Frontend build (the command the release uses)
-        run: npm run build
 
   rust:
     name: Rust 单元测试（cargo test --lib）
