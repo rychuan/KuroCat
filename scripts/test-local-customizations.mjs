@@ -1099,6 +1099,24 @@ test('the anger plate content editor ships its compact controls inside the one m
     editorStart < hotkeySwitch,
     lost('字牌内容编辑器被插到了「表情快捷键」开关后面（插入点变了）'),
   );
+  // Round 59 (gap 10): the editor must sit INSIDE #anger-plate-block — every editor rule is
+  // scoped by that id, so moving the markup out (still before hotkeys) silently kills the
+  // styling while the insertion-point check above stays green. Decide by the block's text span.
+  const blockOpen = menu.search(/<div\b[^>]*\bid="anger-plate-block"/);
+  assert.ok(blockOpen >= 0, lost('menu.html 里没有 id="anger-plate-block"（编辑器样式失去作用域）'));
+  const blockSpan = divSpan(menu, blockOpen);
+  assert.ok(blockSpan, lost('#anger-plate-block 的 div 没有闭合（文本区间算不出来）'));
+  assert.ok(
+    editorStart >= blockSpan[0] && editorStart < blockSpan[1],
+    lost('字牌内容编辑器不在 #anger-plate-block 内（块内样式够不到它：行不排版、hidden 失效、确认态宽度失效）'),
+  );
+  for (const tplId of ['anger-plate-line-template', 'anger-plate-preset-list-template']) {
+    const tplAt = menu.indexOf(`id="${tplId}"`);
+    assert.ok(
+      tplAt >= blockSpan[0] && tplAt < blockSpan[1],
+      lost(`${tplId} 不在 #anger-plate-block 内（模板契约与块作用域脱节）`),
+    );
+  }
   assert.ok(
     menu.includes('id="anger-plate-line-template"'),
     lost('menu.html 里没有行模板 #anger-plate-line-template'),
@@ -1174,6 +1192,12 @@ test('the anger plate content editor ships its compact controls inside the one m
   const listRule = /\.anger-plate-preset-list\s*\{([^}]*)\}/.exec(menuCss)?.[1] ?? '';
   assert.match(listRule, /position:\s*fixed/, lost('下拉浮层不是 position: fixed（会撑开菜单布局）'));
   assert.match(listRule, /width:\s*168px/, lost('下拉浮层宽度不是 168px（控制器按这个数避让右边界）'));
+  // Round 59 (gap 1): the armed restore button must widen past the 24px icon box, or the confirm
+  // text is clipped and the owner cannot see that a second click is needed. The effect side is
+  // locked by editor-dom's computed-width test; this locks the rule's existence.
+  const armedRule = /#anger-plate-block\s+\.anger-plate-icon-btn\.is-armed\s*\{([^}]*)\}/.exec(menuCss)?.[1] ?? '';
+  assert.ok(armedRule, lost('menu-overrides.css 没有 .anger-plate-icon-btn.is-armed 规则（确认态文字放不下）'));
+  assert.match(armedRule, /width:\s*auto/, lost('.is-armed 规则没有 width: auto（确认态仍是 24px 图标盒）'));
 
   // One action row, three icon buttons, dirty/message at its tail.
   const actionsAt = menu.indexOf('id="anger-plate-content-actions"');

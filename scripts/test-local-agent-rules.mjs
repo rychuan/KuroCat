@@ -234,7 +234,14 @@ test('agent playbook: AGENTS.override.md is short, names the four docs and the h
   }
   assert.match(raw, /单一写者/, lost('AGENTS.override.md 没有「单一写者」'));
   assert.match(raw, /反向验证/, lost('AGENTS.override.md 没有「反向验证」'));
-  assert.match(raw, /22/, lost('AGENTS.override.md 没有标记预算 22'));
+  // Round 59 (gap 8): the budget must be the number ON THE LOCAL-FORK marker rule's own line,
+  // in the「保持 **22**」shape — not any stray 22 elsewhere (a date, a comment, a parenthetical
+  // "旧预算 22" used to satisfy /22/). Same line only ([^\n]) so a later line cannot pair either.
+  assert.match(
+    raw,
+    /LOCAL-FORK[^\n]*保持\s*\*\*22\*\*/,
+    lost('AGENTS.override.md 的 LOCAL-FORK 标记预算不是「保持 **22**」（数字被改或只剩杂散 22）'),
+  );
 });
 
 test('agent playbook: LOCAL_GOTCHAS.md has the A–F sections and the scar keywords', () => {

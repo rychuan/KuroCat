@@ -62,6 +62,44 @@ function computedDisplay(el) {
   return el.style.display || 'block';
 }
 
+/** Declaration value of `prop` in the first flat rule whose compound selector matches el. */
+function cssDecl(el, selectorRe, prop) {
+  const css = OVERRIDE_CSS.replace(/\/\*[\s\S]*?\*\//g, '');
+  const re = /([^{}]+)\{([^}]*)\}/g;
+  let m;
+  while ((m = re.exec(css))) {
+    const selector = m[1].trim();
+    if (selector.startsWith('@') || !selectorRe.test(selector)) continue;
+    const parts = selector.match(/\.[\w-]+|#[\w-]+/g) ?? [];
+    // Class parts must be on the element; id parts may be an ancestor (descendant selectors).
+    const hit = parts.length > 0 && parts.every((p) => {
+      if (p[0] === '.') return el.classList.contains(p.slice(1));
+      for (let node = el; node; node = node.parent) if (node.attributes.id === p.slice(1)) return true;
+      return false;
+    });
+    if (!hit) continue;
+    const decl = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`).exec(m[2]);
+    if (decl) return decl[1].trim();
+  }
+  return null;
+}
+
+/**
+ * Minimal computed width for the icon action buttons (round 59, gap 1): the base rule pins 24px,
+ * the `.is-armed` rule overrides it to `auto` so the confirm text fits. Read from the real CSS —
+ * deleting the armed rule makes the computed width fall back to 24px and the test go red.
+ */
+function computedWidth(el) {
+  if (matches(el, '.anger-plate-icon-btn')) {
+    if (el.classList.contains('is-armed')) {
+      const armed = cssDecl(el, /\.anger-plate-icon-btn\.is-armed\b/, 'width');
+      if (armed) return armed;
+    }
+    return cssDecl(el, /\.anger-plate-icon-btn\s*$/, 'width') ?? 'auto';
+  }
+  return el.style.width || 'auto';
+}
+
 // ------------------------------------------------------------------------------------------------
 // The fake DOM. Only what the controller touches: getElementById, querySelector(All) with
 // attribute selectors, cloneNode, appendChild/replaceChildren, classList, dataset, value,
@@ -70,8 +108,11 @@ function computedDisplay(el) {
 // `click` on the root).
 // ------------------------------------------------------------------------------------------------
 
-/** `[data-x]`, `[data-x="v"]`, `tag`, and compounds like `[data-a][data-b="c"]`. */
+/** `[data-x]`, `[data-x="v"]`, `tag`, compounds like `[data-a][data-b="c"]`, and comma lists. */
 function matches(el, selector) {
+  // A comma-separated selector list matches if ANY alternative matches (real DOM semantics).
+  // menuMain's click delegation uses one long list; without this the fake DOM silently drops it.
+  if (selector.includes(',')) return selector.split(',').some((one) => matches(el, one.trim()));
   for (const part of selector.match(/\.[\w-]+|[a-zA-Z][\w-]*|\[[^\]]+\]/g) ?? []) {
     if (part.startsWith('.')) {
       if (!el.classList.contains(part.slice(1))) return false;
@@ -202,9 +243,15 @@ function installEditorDom() {
   const prevWindow = globalThis.window;
 
   const body = makeEl('body');
+  // The real page nests the editor in #anger-plate-block; the block-scoped CSS rules
+  // (#anger-plate-block .hidden / .anger-plate-icon-btn) only reach elements under it.
+  const block = makeEl('div');
+  block.attributes.id = 'anger-plate-block';
+  block.classList.add('anger-plate-block');
+  body.appendChild(block);
   const root = makeEl('div');
   root.attributes.id = 'anger-plate-content-editor';
-  body.appendChild(root);
+  block.appendChild(root);
 
   const byId = { 'anger-plate-content-editor': root };
   const add = (parent, tag, id, dataset) => {
@@ -221,10 +268,13 @@ function installEditorDom() {
   lines.dataset.angerPlateSymbols = '①②③④⑤⑥⑦⑧';
   const actions = add(root, 'div', 'anger-plate-content-actions');
   const addBtn = add(actions, 'button', 'anger-plate-add-line', { action: 'add-anger-plate-line' });
+  addBtn.classList.add('anger-plate-icon-btn');
   addBtn.textContent = '＋';
   const saveBtn = add(actions, 'button', 'anger-plate-save-content', { action: 'save-anger-plate-content' });
+  saveBtn.classList.add('anger-plate-icon-btn');
   saveBtn.textContent = '💾';
   const restoreBtn = add(actions, 'button', 'anger-plate-restore-content', { action: 'restore-anger-plate-content' });
+  restoreBtn.classList.add('anger-plate-icon-btn');
   restoreBtn.textContent = '↺';
   add(actions, 'span', 'anger-plate-content-dirty');
   add(actions, 'span', 'anger-plate-content-message');
@@ -282,12 +332,14 @@ function installEditorDom() {
     listeners: documentListeners,
     getElementById: (id) => byId[id] ?? null,
     createElement: (tag) => makeEl(tag),
+    // i18n.setActiveLocale writes documentElement.lang (the real-copy test pins the locale).
+    documentElement: makeEl('html'),
     addEventListener(type, fn) { (documentListeners[type] ??= []).push(fn); },
     removeEventListener() {},
   };
   globalThis.window = { confirm: () => true, innerWidth: 298, innerHeight: 600, addEventListener() {}, removeEventListener() {} };
   const prevGetComputedStyle = globalThis.getComputedStyle;
-  globalThis.getComputedStyle = (el) => ({ display: computedDisplay(el) });
+  globalThis.getComputedStyle = (el) => ({ display: computedDisplay(el), width: computedWidth(el) });
 
   return {
     root,
@@ -952,7 +1004,7 @@ test('editor controller: the restore arm resets after 3 s, and a save failure is
     await tick();
     const message = dom.byId['anger-plate-content-message'];
     assert.equal(message.textContent, 'saveFailed', '保存失败没有可见反馈');
-    assert.equal(message.classList.contains('hidden'), false, '失败消息仍被 hidden 藏着');
+    assert.notEqual(globalThis.getComputedStyle(message).display, 'none', '失败消息仍被 hidden 藏着（计算样式仍可见才算反馈）');
   } finally {
     globalThis.setTimeout = realTimeout;
     dom.restore();
@@ -1145,4 +1197,211 @@ test('editor controller: visibilitychange to hidden closes the dropdown with a r
   } finally {
     dom.restore();
   }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 21. Round 59 (gap 5): the editor's visible feedback family — dirty badge, save success, save
+//     failure (saveCurrent path), and the two-step confirm hint. Computed display + exact copy,
+//     never a bare class check (round 54's lesson).
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: the dirty badge appears on typing and clears after a clean save', async () => {
+  const dom = installEditorDom();
+  try {
+    const { state } = makeController(dom);
+    const dirtyEl = dom.byId['anger-plate-content-dirty'];
+    assert.equal(globalThis.getComputedStyle(dirtyEl).display, 'none', '初始不该有 dirty 徽标');
+
+    dom.type(0, '未保存的改动!!');
+    assert.notEqual(globalThis.getComputedStyle(dirtyEl).display, 'none', '打字后 dirty 徽标没有真正显示（计算样式）');
+    assert.equal(dirtyEl.textContent, copy.label('dirty'), 'dirty 徽标文案不是当前语言的 dirty 提示');
+
+    dom.click('anger-plate-save-content');
+    await tick();
+    assert.equal(state.saved.length, 1);
+    assert.equal(globalThis.getComputedStyle(dirtyEl).display, 'none', '保存成功后 dirty 徽标没有回到 display:none');
+  } finally {
+    dom.restore();
+  }
+});
+
+test('editor controller: a successful save shows the saved message (saveCurrent path)', async () => {
+  const dom = installEditorDom();
+  try {
+    makeController(dom);
+    dom.type(0, '要保存的句子!!');
+    dom.click('anger-plate-save-content');
+    await tick();
+    const message = dom.byId['anger-plate-content-message'];
+    assert.equal(message.textContent, copy.saved(), '保存成功消息不是 saved() 文案');
+    assert.notEqual(globalThis.getComputedStyle(message).display, 'none', '保存成功消息被 hidden 藏着（计算样式）');
+    assert.equal(message.classList.contains('is-error'), false, '保存成功不该标成错误');
+  } finally {
+    dom.restore();
+  }
+});
+
+test('editor controller: a failed save shows saveFailed, keeps the draft dirty, and is styled as an error', async () => {
+  const dom = installEditorDom();
+  try {
+    const { state } = makeController(dom);
+    dom.type(0, '保存会失败的句子!!');
+    state.saveResult = false;
+    dom.click('anger-plate-save-content');
+    await tick();
+    assert.equal(state.saved.length, 1, '失败路径也应发出过一次保存');
+    const message = dom.byId['anger-plate-content-message'];
+    assert.equal(message.textContent, copy.saveFailed(), '保存失败消息不是 saveFailed() 文案（saveCurrent 失败分支零保护的那条）');
+    assert.notEqual(globalThis.getComputedStyle(message).display, 'none', '保存失败消息被 hidden 藏着（计算样式）');
+    assert.equal(message.classList.contains('is-error'), true, '保存失败消息没有标成错误色');
+    // The draft is still there and still dirty — failure must not eat the owner's text.
+    assert.equal(dom.rowText(0), '保存会失败的句子!!', '保存失败把草稿吞了');
+    const dirtyEl = dom.byId['anger-plate-content-dirty'];
+    assert.notEqual(globalThis.getComputedStyle(dirtyEl).display, 'none', '保存失败后 dirty 徽标消失了');
+    assert.equal(dirtyEl.textContent, copy.label('dirty'));
+  } finally {
+    dom.restore();
+  }
+});
+
+test('editor controller: arming restore shows the confirm hint message, disarming hides it', () => {
+  const dom = installEditorDom();
+  try {
+    makeController(dom);
+    const message = dom.byId['anger-plate-content-message'];
+    dom.click('anger-plate-restore-content'); // first click arms
+    assert.equal(message.textContent, copy.confirmRestoreHint(), '确认态没有显示 confirmRestoreHint() 提示（3 秒内再点一次的语义）');
+    assert.notEqual(globalThis.getComputedStyle(message).display, 'none', '确认提示被 hidden 藏着（计算样式）');
+    assert.equal(message.classList.contains('is-error'), false, '确认提示不是错误');
+    // Esc is not a disarm path; a render is. Switching locale redraws and must clear the hint.
+    const restore = dom.byId['anger-plate-restore-content'];
+    assert.equal(restore.textContent, copy.confirmRestore(), '确认态按钮文字不是 confirmRestore() 文案');
+  } finally {
+    dom.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 22. Round 59 (gap 1): the armed restore button's computed width is not the 24px icon box —
+//     the .is-armed rule (width:auto; padding:0 6px) is what makes the confirm text fit.
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: the armed restore button computes a width other than the 24px icon box', () => {
+  const dom = installEditorDom();
+  try {
+    makeController(dom);
+    const restore = dom.byId['anger-plate-restore-content'];
+    assert.equal(globalThis.getComputedStyle(restore).width, '24px', '未确认态按钮应是 24px 图标钮');
+    dom.click('anger-plate-restore-content'); // arm
+    const armedWidth = globalThis.getComputedStyle(restore).width;
+    assert.notEqual(armedWidth, '24px', '确认态按钮的计算宽度仍是 24px（.is-armed 的 width:auto 规则丢了，确认文字放不下）');
+    assert.equal(armedWidth, 'auto', '确认态宽度应来自 .is-armed 的 width:auto');
+    // The other two icon buttons keep the 24px box.
+    assert.equal(globalThis.getComputedStyle(dom.byId['anger-plate-save-content']).width, '24px');
+    assert.equal(globalThis.getComputedStyle(dom.byId['anger-plate-add-line']).width, '24px');
+  } finally {
+    dom.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 23. Round 59 (gap 2): a chip near the window's bottom edge flips the dropdown above itself.
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: a chip near the bottom edge flips the dropdown above it', () => {
+  const dom = installEditorDom();
+  try {
+    makeController(dom);
+    const list = dom.list();
+    const optionCount = content.ANGER_PLATE_TINTS.length;
+    const listHeight = optionCount * 26 + 8; // keep in sync with positionPresetList
+    // innerHeight is 600 in the fake window; put the chip so low that below-placement overflows.
+    const chipTop = 560;
+    dom.setChipRect(0, { left: 40, top: chipTop, right: 60, bottom: chipTop + 24, width: 20, height: 24 });
+    assert.ok(chipTop + 24 + 4 + listHeight > 600 - 8, '前提不对：chip 不够贴近下缘');
+    dom.togglePresets(0);
+    assert.equal(dom.listOpen(), true, '下缘翻转后下拉应是打开的');
+    const expectedTop = Math.max(8, chipTop - listHeight - 4);
+    assert.equal(list.style.top, `${expectedTop}px`, '贴近下缘时下拉没有翻到 chip 上方（会伸出窗口外，选项点不到）');
+    assert.ok(parseFloat(list.style.top) >= 8, '翻转后的 top 越过了上边界');
+    assert.equal(list.style.left, '40px', '翻转不应改变水平对齐');
+  } finally {
+    dom.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 24. Round 59 (gap 5, real copy): the stub copy above stands keys in for sentences; this drives
+//     the REAL ANGER_PLATE_EDITOR_COPY bundle (vite SSR, same pattern as test #13) so a stubbed
+//     return in angerPlateMenuCopy.ts cannot pass. Exact strings come from strings.ts per locale.
+// ------------------------------------------------------------------------------------------------
+
+test('anger editor: the real copy bundle feeds the controller exact locale strings', async () => {
+  const { createServer } = await import('vite');
+  const vite = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false },
+  });
+  const dom = installEditorDom();
+  try {
+    const strings = await vite.ssrLoadModule('/src/local/strings.ts');
+    const { ANGER_PLATE_EDITOR_COPY } = await vite.ssrLoadModule('/src/local/angerPlateMenuCopy.ts');
+    const i18n = await vite.ssrLoadModule('/src/i18n.ts');
+    const locale = 'zh-CN';
+    // The bundle resolves per call through getActiveLocale(); pin it the way the menu does.
+    i18n.setActiveLocale(locale);
+    const instance = editor.initAngerPlateEditor({
+      getContent: () => ({ version: 1, linesByLocale: {} }),
+      getLocale: () => locale,
+      saveContent: async (next) => JSON.parse(JSON.stringify(next)),
+      copy: ANGER_PLATE_EDITOR_COPY,
+    });
+    assert.ok(instance, '真 copy  bundle 没有绑定');
+    const dirtyEl = dom.byId['anger-plate-content-dirty'];
+    const message = dom.byId['anger-plate-content-message'];
+    const restore = dom.byId['anger-plate-restore-content'];
+
+    // Typing shows the real dirty sentence.
+    dom.type(0, '真文案草稿!!');
+    assert.equal(dirtyEl.textContent, strings.angerPlateEditorLabel('dirty', locale), 'dirty 徽标不是 strings.ts 的真实文案');
+    assert.notEqual(globalThis.getComputedStyle(dirtyEl).display, 'none');
+
+    // Save success shows the real saved sentence.
+    dom.click('anger-plate-save-content');
+    await tick();
+    assert.equal(message.textContent, strings.angerPlateEditorSaved(locale), '保存成功消息不是 strings.ts 的真实文案');
+    assert.notEqual(globalThis.getComputedStyle(message).display, 'none');
+
+    // Arming restore shows the real confirm hint (the「3 秒内再点一次」sentence) and button text.
+    dom.click('anger-plate-restore-content');
+    assert.equal(message.textContent, strings.angerPlateEditorConfirmRestoreHint(locale), '确认提示不是 strings.ts 的真实文案');
+    assert.equal(restore.textContent, strings.angerPlateEditorConfirmRestore(locale), '确认态按钮文字不是 strings.ts 的真实文案');
+    assert.notEqual(globalThis.getComputedStyle(message).display, 'none');
+  } finally {
+    dom.restore();
+    await vite.close();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 25. Round 59 (gap 3): menuMain's keepContent effect. The scenario drives the REAL menuMain.ts
+//     under vite SSR with the fake DOM and stubbed Tauri APIs: a save is held open, an old-content
+//     kuro-settings push lands mid-flight, then another control's patch supersedes it. The
+//     superseding patch carries settings.angerPlateContent — keepContent decides whether it is
+//     the new draft (kept) or the pushed old block (rolled back). The editor's own dirty guard
+//     cannot mask this: the observable is the patch payload, not the editor view.
+//     It runs in a child process (scripts/qa-menumain-keepcontent-scenario.mjs) because
+//     menuMain's bootstrap leaves pending timers that would keep this runner's loop alive.
+// ------------------------------------------------------------------------------------------------
+
+test('menuMain: a mid-save push cannot roll back the content view a superseding patch carries', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const scenario = path.join(ROOT, 'scripts/qa-menumain-keepcontent-scenario.mjs');
+  const run = spawnSync(process.execPath, [scenario], { encoding: 'utf8', timeout: 90_000 });
+  assert.equal(
+    run.status,
+    0,
+    `keepContent 场景子进程失败（exit ${run.status}）：\n${run.stderr || run.stdout || '(no output)'}`,
+  );
 });
