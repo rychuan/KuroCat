@@ -429,16 +429,21 @@ export function angerPlateEditorRestoreConfirm(locale: string = getActiveLocale(
   return editorSentence(locale).restoreConfirm;
 }
 
-/** The round-51 preset dropdown's labels (zh-CN / zh-TW / en-US, others fall back). */
-const ANGER_PLATE_EDITOR_PRESET_LABEL: Record<string, (n: number) => string> = {
-  'zh-CN': (n) => `样式 ${n}`,
-  'zh-TW': (n) => `樣式 ${n}`,
-  'en-US': (n) => `Style ${n}`,
-};
+/**
+ * The five preset names (round 52), in `ANGER_PLATE_TINTS` order: 白 / 红 / 金 / 绿 / 蓝.
+ * They are the design's own four-character names, the same in every language (like the plate's CJK
+ * lettering); the colours are still read from the tints, so name↔colour order has one source.
+ */
+export const ANGER_PLATE_PRESET_NAMES: readonly string[] = [
+  '素白紫焰',
+  '赤红烈炎',
+  '流金炽光',
+  '翠绿疾风',
+  '冰蓝雷击',
+];
 
 export function angerPlateEditorPresetLabel(index: number, locale: string = getActiveLocale()): string {
-  const build = pickValue(ANGER_PLATE_EDITOR_PRESET_LABEL, locale);
-  return build(index + 1);
+  return ANGER_PLATE_PRESET_NAMES[index] ?? `样式 ${index + 1}`;
 }
 
 const ANGER_PLATE_EDITOR_CUSTOM_LABEL: Record<string, string> = {

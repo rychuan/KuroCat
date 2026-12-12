@@ -1171,9 +1171,9 @@ test('the anger plate content editor ships its compact controls inside the one m
   assert.match(removeRule, /border:\s*0/, lost('删除按钮还有边框（应 border: 0）'));
   assert.match(removeRule, /min-width:\s*24px/, lost('删除按钮点击区没有 min-width: 24px'));
   assert.match(removeRule, /min-height:\s*24px/, lost('删除按钮点击区没有 min-height: 24px'));
-  const listRule = /#anger-plate-block\s+\.anger-plate-preset-list\s*\{([^}]*)\}/.exec(menuCss)?.[1] ?? '';
+  const listRule = /\.anger-plate-preset-list\s*\{([^}]*)\}/.exec(menuCss)?.[1] ?? '';
   assert.match(listRule, /position:\s*fixed/, lost('下拉浮层不是 position: fixed（会撑开菜单布局）'));
-  assert.match(listRule, /width:\s*144px/, lost('下拉浮层宽度不是 144px（控制器按这个数避让右边界）'));
+  assert.match(listRule, /width:\s*168px/, lost('下拉浮层宽度不是 168px（控制器按这个数避让右边界）'));
 
   // One action row, three icon buttons, dirty/message at its tail.
   const actionsAt = menu.indexOf('id="anger-plate-content-actions"');
@@ -1200,17 +1200,20 @@ test('every anger plate editor style is scoped to #anger-plate-block', () => {
   for (const match of css.matchAll(/([^{}]+)\{/g)) {
     const selector = match[1].trim().replace(/\s+/g, ' ');
     if (!selector || selector.startsWith('@')) continue;
+    // Round 52: the preset popup is appended to document.body (outside the block), so its own
+    // class-prefixed selectors are the allowed second scope.
+    const scoped = selector.includes('#anger-plate-block') || /^\.anger-plate-preset-(list|option|dot|text)\b/.test(selector);
     assert.ok(
-      selector.includes('#anger-plate-block'),
-      lost(`menu-overrides.css 的选择器没有限定在 #anger-plate-block：${selector}`),
+      scoped,
+      lost(`menu-overrides.css 的选择器没有限定在 #anger-plate-block 或 .anger-plate-preset-* 下：${selector}`),
     );
   }
   // The new editor's rules really are there (otherwise the loop above would pass vacuously).
   for (const needle of [
     '#anger-plate-block .anger-plate-line-main',
     '#anger-plate-block .plate-preset-chip',
-    '#anger-plate-block .anger-plate-preset-list',
-    '#anger-plate-block .anger-plate-preset-option.is-selected',
+    '.anger-plate-preset-list',
+    '.anger-plate-preset-option.is-selected',
     '#anger-plate-block .anger-plate-icon-btn',
     '#anger-plate-block .anger-plate-content-actions',
   ]) {

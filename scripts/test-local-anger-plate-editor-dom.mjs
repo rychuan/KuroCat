@@ -102,6 +102,7 @@ function makeEl(tag = 'div', dataset = {}) {
       el.children = [];
       for (const child of kids) el.appendChild(child);
     },
+    get parentElement() { return el.parent; },
     contains(other) {
       for (let node = other; node; node = node.parent) if (node === el) return true;
       return false;
@@ -150,10 +151,12 @@ function makeEl(tag = 'div', dataset = {}) {
     addEventListener(type, fn) { (el.listeners[type] ??= []).push(fn); },
     /** Dispatch on this node and bubble to ancestors, like the real delegated listeners expect. */
     fire(type, event = {}) {
-      const ev = { target: el, ...event };
+      const ev = { target: el, timeStamp: performance.now() + 1000, ...event };
       for (let node = el; node; node = node.parent) {
         for (const fn of node.listeners[type] ?? []) fn(ev);
       }
+      // The real document is the root of the bubble path (and the capture target for `pointerdown`).
+      for (const fn of globalThis.document?.listeners?.[type] ?? []) fn(ev);
     },
     getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; },
     focus() { globalThis.document.activeElement = el; },
@@ -261,9 +264,9 @@ function installEditorDom() {
     rowText: (i) => lines.children[i].querySelector('[data-anger-plate-field="text"]').value,
     rowSymbol(i) { return lines.children[i].querySelector('[data-anger-plate-line-index]').textContent; },
     chip(i) { return lines.children[i].querySelector('[data-action="toggle-anger-plate-presets"]'); },
-    list() { return root.querySelector('[data-anger-plate-preset-list]'); },
-    listOpen() { return !root.querySelector('[data-anger-plate-preset-list]').classList.contains('hidden'); },
-    option(preset) { return root.querySelector(`[data-anger-plate-preset="${preset}"]`); },
+    list() { return body.querySelector('[data-anger-plate-preset-list]'); },
+    listOpen() { return !body.querySelector('[data-anger-plate-preset-list]').classList.contains('hidden'); },
+    option(preset) { return body.querySelector(`[data-anger-plate-preset="${preset}"]`); },
     isOpen(i) { return this.chip(i).getAttribute('aria-expanded') === 'true' && this.listOpen(); },
     setChipRect(i, rect) { this.chip(i).getBoundingClientRect = () => rect; },
     /** Type into row i's text input and bubble `input` to the lines box, like a real keystroke. */
@@ -274,14 +277,15 @@ function installEditorDom() {
     },
     /** Open/close row i's preset tray by clicking its chip. */
     togglePresets(i) { lines.children[i].querySelector('[data-action="toggle-anger-plate-presets"]').fire('click'); },
-    /** Click preset `preset` in the shared dropdown (the row argument documents which row is open). */
+    /** A real pointer sequence on preset `preset` in the shared dropdown. */
     pickPreset(i, preset) {
-      root.querySelector(`[data-anger-plate-preset="${preset}"]`).fire('click');
+      const option = body.querySelector(`[data-anger-plate-preset="${preset}"]`);
+      for (const type of ['pointerdown', 'pointerup', 'click']) option.fire(type);
     },
     clickRowAction(i, selector) { lines.children[i].querySelector(selector).fire('click'); },
     /** Fire a document-level event as if it happened on `target` (outside clicks / Esc). */
     fireDocument(type, target = body, extra = {}) {
-      for (const fn of documentListeners[type] ?? []) fn({ target, ...extra });
+      for (const fn of documentListeners[type] ?? []) fn({ target, timeStamp: performance.now() + 1000, ...extra });
     },
     click(id) { byId[id].fire('click'); },
     restore() {
@@ -537,6 +541,7 @@ test('editor controller: an unchanged push keeps row nodes and the open preset t
     const rowsBefore = dom.rows();
     dom.togglePresets(0); // the owner opened row 0's preset tray
     assert.equal(dom.isOpen(0), true, '点了 chip 之后预设托盘没有展开');
+    assert.equal(dom.list().parentElement, globalThis.document.body, '下拉浮层没有挂到 document.body（会被 overflow 裁掉）');
     const listBefore = dom.list();
 
     // An unrelated setting changed: the menu pushes kuro-settings, the content is identical.
@@ -660,8 +665,8 @@ test('editor controller: only one preset tray is open, and outside click / Esc c
     assert.equal(dom.isOpen(1), false, '再点同一个 chip 没有收起');
 
     dom.togglePresets(0);
-    dom.fireDocument('click', dom.rows()[2], {});
-    assert.equal(dom.isOpen(0), false, '点外部没有收起预设托盘');
+    dom.fireDocument('pointerdown', dom.rows()[2], {});
+    assert.equal(dom.isOpen(0), false, '点外部（pointerdown）没有收起预设托盘');
 
     dom.togglePresets(0);
     dom.fireDocument('keydown', dom.rows()[0], { key: 'Escape' });
@@ -705,7 +710,7 @@ test('editor controller: row numbers are ①…⑧, renumber after add/remove, a
 // 11. Round 51: the dropdown is out of flow, follows the chip, and clamps inside a 298px menu.
 // ------------------------------------------------------------------------------------------------
 
-test('editor controller: the fixed dropdown follows the chip and avoids the right edge', () => {
+test('editor controller: the fixed dropdown follows the chip and avoids the right edge', async () => {
   const dom = installEditorDom();
   try {
     makeController(dom);
@@ -714,7 +719,7 @@ test('editor controller: the fixed dropdown follows the chip and avoids the righ
 
     dom.setChipRect(0, { left: 280, top: 300, right: 300, bottom: 324, width: 20, height: 24 });
     dom.togglePresets(0);
-    assert.equal(list.style.left, '146px', '右边界没有避让（298 - 144 - 8）');
+    assert.equal(list.style.left, '122px', '右边界没有避让（298 - 168 - 8）');
     assert.equal(list.style.top, '328px', '下拉没有贴在 chip 下沿');
     assert.equal(dom.listOpen(), true);
 
@@ -724,9 +729,59 @@ test('editor controller: the fixed dropdown follows the chip and avoids the righ
     assert.equal(list.style.left, '40px', '有空间时下拉没有对齐 chip 左边');
     assert.equal(list.style.top, '128px', '有空间时下拉没有贴在 chip 下沿');
 
+    // Scroll must only reposition (rAF-throttled), never close.
+    dom.setChipRect(0, { left: 10, top: 100, right: 30, bottom: 124, width: 20, height: 24 });
     dom.fireDocument('scroll', dom.rows()[0], {});
-    assert.equal(dom.listOpen(), false, '滚动没有收起下拉');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(dom.listOpen(), true, '滚动把下拉关掉了（round 51 的真机 bug 回来了）');
+    assert.equal(list.style.left, '10px', '滚动后没有按 chip 重新定位');
+    assert.equal(list.style.top, '128px', '滚动后没有贴在 chip 下沿');
   } finally {
     dom.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 12. Round 52: the opening pointerdown is ignored; only a later outside pointerdown dismisses.
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: the pointerdown that opened the dropdown does not close it', () => {
+  const dom = installEditorDom();
+  try {
+    makeController(dom);
+    dom.togglePresets(0);
+    assert.equal(dom.listOpen(), true);
+    // Same tick as the open (performance.now() timeline) — must be ignored.
+    dom.fireDocument('pointerdown', globalThis.document.body, { timeStamp: 0 });
+    assert.equal(dom.listOpen(), true, '打开时的那一次 pointerdown 把下拉立刻关掉了');
+    // A later outside pointerdown does close it.
+    dom.fireDocument('pointerdown', globalThis.document.body, { timeStamp: performance.now() + 1000 });
+    assert.equal(dom.listOpen(), false, '之后的点外部没有关掉下拉');
+  } finally {
+    dom.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 13. Round 52: the five names are four characters each, in ANGER_PLATE_TINTS order.
+// ------------------------------------------------------------------------------------------------
+
+test('anger editor: the five preset names are four characters, in tint order', async () => {
+  const { createServer } = await import('vite');
+  const vite = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false },
+  });
+  try {
+    const strings = await vite.ssrLoadModule('/src/local/strings.ts');
+    const names = strings.ANGER_PLATE_PRESET_NAMES;
+    assert.equal(names.length, content.ANGER_PLATE_TINTS.length, '预设名字数量与配色数量不一致');
+    assert.deepEqual([...names], ['素白紫焰', '赤红烈炎', '流金炽光', '翠绿疾风', '冰蓝雷击']);
+    for (const name of names) {
+      assert.equal([...name].length, 4, `「${name}」不是四个字`);
+    }
+  } finally {
+    await vite.close();
   }
 });

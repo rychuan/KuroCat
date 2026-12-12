@@ -198,7 +198,10 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
     '[data-anger-plate-preset-list]',
   ) as HTMLElement | null;
   if (!presetList) return null;
-  root.appendChild(presetList);
+  // Round 52: append to `document.body`, not the editor. `body.menu-window-body` is
+  // `overflow: hidden` and any transformed ancestor would become the containing block for a fixed
+  // element; body is the one parent that cannot clip it.
+  document.body.appendChild(presetList);
   const presetOptions = [...presetList.querySelectorAll<HTMLElement>('[role="option"]')];
   /** One unsaved draft per locale; a language switch keeps the old one here. */
   const drafts = new Map<string, AngerPlateLine[]>();
@@ -208,6 +211,10 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
   let saving = false;
   /** Round 51: which row's preset dropdown is open (`null` = none). One at a time. */
   let openRowIndex: number | null = null;
+  /** Round 52: the chip that opened it, and when — the opening pointerdown must not close it. */
+  let openChip: HTMLElement | null = null;
+  let openedAt = 0;
+  let scrollRaf = 0;
 
   const draftNow = (): AngerPlateLine[] | undefined => drafts.get(currentLocale);
 
@@ -401,13 +408,13 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
 
   /** Round 51: close the shared dropdown and clear the open chip's expanded state. */
   function closePresetList(): void {
-    if (openRowIndex !== null) {
-      const rowEl = linesEl!.querySelector<HTMLElement>(
-        `[data-anger-plate-line][data-line-index="${openRowIndex}"]`,
-      );
-      rowEl?.querySelector<HTMLElement>('[data-action="toggle-anger-plate-presets"]')?.setAttribute('aria-expanded', 'false');
-    }
+    openChip?.setAttribute('aria-expanded', 'false');
+    openChip = null;
     openRowIndex = null;
+    if (scrollRaf !== 0) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(scrollRaf);
+      scrollRaf = 0;
+    }
     presetList!.classList.add('hidden');
   }
 
@@ -415,7 +422,7 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
   function positionPresetList(chip: HTMLElement): void {
     const rect = typeof chip.getBoundingClientRect === 'function' ? chip.getBoundingClientRect() : null;
     if (!rect) return;
-    const listWidth = 144; // keep in sync with `.anger-plate-preset-list { width }`
+    const listWidth = 168; // keep in sync with `.anger-plate-preset-list { width }`
     const listHeight = presetOptions.length * 26 + 8;
     const viewportWidth =
       typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
@@ -454,6 +461,8 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
       option.classList.toggle('is-selected', selected);
     }
     openRowIndex = index;
+    openChip = chip;
+    openedAt = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
     chip.setAttribute('aria-expanded', 'true');
     presetList!.classList.remove('hidden');
     positionPresetList(chip);
@@ -527,9 +536,16 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
     }
   });
 
-  // Click outside the dropdown (or its chip), Esc, scroll and resize all close it.
-  function closeOnOutside(event: Event): void {
+  // Round 52 — the real-browser bug: `scroll` (capture) closed the list the moment it opened, so
+  // the menu appeared to "not close" (it was toggling) and options could not be clicked. Now:
+  //   - outside dismissal is `pointerdown` in the capture phase, and the opening event is ignored;
+  //   - scroll re-positions on the next frame instead of closing;
+  //   - only resize / Esc / outside pointerdown close it.
+  function onPointerDownOutside(event: Event): void {
     if (openRowIndex === null) return;
+    const stamp = (event as PointerEvent).timeStamp;
+    // Events from the tick that opened it (same performance.now() timeline) must not dismiss it.
+    if (typeof stamp === 'number' && stamp <= openedAt) return;
     const target = event.target as HTMLElement | null;
     if (
       target &&
@@ -543,16 +559,24 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
   function closeOnEscape(event: Event): void {
     if ((event as KeyboardEvent).key === 'Escape') closePresetList();
   }
-  function closeOnViewportChange(): void {
+  function repositionOnScroll(): void {
+    if (openRowIndex === null || !openChip || scrollRaf !== 0) return;
+    const run = (): void => {
+      scrollRaf = 0;
+      if (openRowIndex !== null && openChip) positionPresetList(openChip);
+    };
+    scrollRaf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : (setTimeout(run, 0) as unknown as number);
+  }
+  function closeOnResize(): void {
     if (openRowIndex !== null) closePresetList();
   }
   if (typeof document.addEventListener === 'function') {
-    document.addEventListener('click', closeOnOutside);
+    document.addEventListener('pointerdown', onPointerDownOutside, true);
     document.addEventListener('keydown', closeOnEscape);
-    document.addEventListener('scroll', closeOnViewportChange, true);
+    document.addEventListener('scroll', repositionOnScroll, true);
   }
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('resize', closeOnViewportChange);
+    window.addEventListener('resize', closeOnResize);
   }
 
   // A locale change is a redraw; the old locale's draft stays in `drafts`/`dirty` untouched.
