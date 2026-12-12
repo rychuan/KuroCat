@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { angerPerSecond, angerPlateText, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate } from './local'
+import { angerPerSecond, angerPlateText, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, stepRageFx } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -9880,6 +9880,17 @@ export class KuroCatEngine3D {
     } else {
       this.angerSprite.visible = false;
     }
+
+    // Fork rage FX: the LV tiers, fire, bolts, shouts and the camera kick ride the same anger
+    // signal the plate uses, so the two can never disagree about when the cat is cross.
+    stepRageFx(THREE, this.scene, this.camera, this.desk.boardGroup, this.headMount, {
+      active: !isNaiwa && !this.privacyMode && !this.asleep && this.scruffAmt < 0.05,
+      cross,
+      anger: this.annoy,
+      ageSec: t - this.crossSince,
+      t,
+      dt,
+    });
 
     if (!isNaiwa && dizzy > 0.08 && !this.privacyMode) {
       this.headMount.updateMatrixWorld(false);

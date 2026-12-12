@@ -137,6 +137,20 @@ export type {
 // Anger tuning for both cat engines.
 export { angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './grumpy';
 
+// The full-body rage gag: LV tiers, fire, bolts, shouts, starburst and the camera kick.
+export {
+  rageIntensity,
+  rageLevelAt,
+  rageLevelLabel,
+  RAGE_FX_FLAME_SLOTS,
+  RAGE_FX_LEVELS,
+  RAGE_FX_SOUND,
+  RAGE_FX_TEXT,
+  RAGE_FX_TIMING,
+  stepRageFx,
+} from './rageFx';
+export type { RageFxFrame, RageLevel, RageLevelLook } from './rageFx';
+
 // Wiring: the few aggregate hooks the upstream hot files keep as call sites.
 export { localAfterBubbleShown, localGuardEvent } from './companionWiring';
 export type { LocalBubbleEntry, LocalBubbleShownHost } from './companionWiring';
