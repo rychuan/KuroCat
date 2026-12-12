@@ -107,9 +107,9 @@ export interface AngerPlateEditorCopy {
   label(key: AngerPlateEditorLabelKey): string;
   source(locale: string, from: string | null): string;
   lineLabel(line: number): string;
-  /** Round 50: the round chip's tooltip/aria-label and one preset swatch's label. */
-  chipLabel(): string;
+  /** Round 50/51: one preset option's label, and the chip's label when no preset matches. */
   presetLabel(index: number): string;
+  customLabel(): string;
   textError(reason: 'empty' | 'too-long' | 'control', line: number): string;
   colorError(line: number, fieldLabel: string): string;
   countError(count: number): string;
@@ -158,6 +158,14 @@ function rowMatchesPreset(line: AngerPlateLine, index: number): boolean {
   return preset ? ANGER_PLATE_COLOR_KEYS.every((key) => sameHex(line[key], preset[key])) : false;
 }
 
+/** The preset index whose six colours equal this row's, or `null` for a custom row. */
+function matchingPreset(line: AngerPlateLine): number | null {
+  for (let index = 0; index < ANGER_PLATE_TINTS.length; index += 1) {
+    if (rowMatchesPreset(line, index)) return index;
+  }
+  return null;
+}
+
 /**
  * Bind the editor. Returns `null` when the markup is not on the page (the pet window never loads
  * `menu.html`), which keeps every caller a single `angerPlateEditor?.sync()`.
@@ -166,13 +174,14 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
   if (typeof document === 'undefined') return null;
   const root = document.getElementById('anger-plate-content-editor') as HTMLElement | null;
   const template = document.getElementById('anger-plate-line-template') as HTMLTemplateElement | null;
+  const presetTemplate = document.getElementById('anger-plate-preset-list-template') as HTMLTemplateElement | null;
   const linesEl = document.getElementById('anger-plate-lines');
   const dirtyEl = document.getElementById('anger-plate-content-dirty');
   const messageEl = document.getElementById('anger-plate-content-message');
   const addBtn = document.getElementById('anger-plate-add-line') as HTMLButtonElement | null;
   const saveBtn = document.getElementById('anger-plate-save-content') as HTMLButtonElement | null;
   const restoreBtn = document.getElementById('anger-plate-restore-content') as HTMLButtonElement | null;
-  if (!root || !template || !linesEl || !dirtyEl || !messageEl || !addBtn || !saveBtn || !restoreBtn) {
+  if (!root || !template || !presetTemplate || !linesEl || !dirtyEl || !messageEl || !addBtn || !saveBtn || !restoreBtn) {
     return null;
   }
   // The page owns the symbol list so a merge can see it; the module keeps a fallback for old markup.
@@ -182,14 +191,23 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
   const symbols = lineSymbols.length >= 8 ? lineSymbols : [...LINE_SYMBOLS];
 
   const { copy } = options;
+  // Round 51: one fixed-position dropdown for the whole editor, cloned once from the page template.
+  // It lives inside the root only so every rule in `menu-overrides.css` can stay under
+  // `#anger-plate-block`; `position: fixed` keeps it out of the menu's layout.
+  const presetList = (presetTemplate.content.cloneNode(true) as DocumentFragment).querySelector(
+    '[data-anger-plate-preset-list]',
+  ) as HTMLElement | null;
+  if (!presetList) return null;
+  root.appendChild(presetList);
+  const presetOptions = [...presetList.querySelectorAll<HTMLElement>('[role="option"]')];
   /** One unsaved draft per locale; a language switch keeps the old one here. */
   const drafts = new Map<string, AngerPlateLine[]>();
   /** Locales whose draft differs from what is saved. Per-locale, so switching never clears it. */
   const dirty = new Set<string>();
   let currentLocale = '';
   let saving = false;
-  /** Round 50: which row's preset tray is open (`null` = none). One at a time. */
-  let expandedIndex: number | null = null;
+  /** Round 51: which row's preset dropdown is open (`null` = none). One at a time. */
+  let openRowIndex: number | null = null;
 
   const draftNow = (): AngerPlateLine[] | undefined => drafts.get(currentLocale);
 
@@ -209,31 +227,20 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
     input.setAttribute('aria-label', lineLabel);
     const counter = row.querySelector('[data-anger-plate-count]');
     if (counter) counter.textContent = `${[...line.text].length}/${ANGER_PLATE_CONTENT.maxTextCodepoints}`;
-    // The round chip shows this row's real colours; the tray holds the five shipped presets.
+    // Round 51: the chip shows this row's real colours and opens the one shared dropdown.
     const chip = row.querySelector('[data-action="toggle-anger-plate-presets"]') as HTMLButtonElement;
+    const match = matchingPreset(line);
+    const chipLabel = match === null ? copy.customLabel() : copy.presetLabel(match);
     chip.style.background = line.fillSolid;
     chip.style.borderColor = line.glow;
-    chip.setAttribute('aria-label', copy.chipLabel());
-    chip.setAttribute('title', copy.chipLabel());
-    chip.setAttribute('aria-expanded', expandedIndex === index ? 'true' : 'false');
+    chip.setAttribute('aria-haspopup', 'listbox');
+    chip.setAttribute('aria-label', chipLabel);
+    chip.setAttribute('title', chipLabel);
+    chip.setAttribute('aria-expanded', openRowIndex === index ? 'true' : 'false');
     const remove = row.querySelector('[data-action="remove-anger-plate-line"]') as HTMLButtonElement;
     remove.disabled = count <= ANGER_PLATE_CONTENT.minLines;
     remove.setAttribute('aria-label', copy.label('remove'));
     remove.setAttribute('title', copy.label('remove'));
-    const presets = row.querySelector('[data-anger-plate-presets]') as HTMLElement | null;
-    if (presets) {
-      presets.classList.toggle('hidden', expandedIndex !== index);
-      for (let preset = 0; preset < ANGER_PLATE_TINTS.length; preset += 1) {
-        const tint = ANGER_PLATE_TINTS[preset];
-        const swatch = presets.querySelector(`[data-anger-plate-preset="${preset}"]`) as HTMLButtonElement | null;
-        if (!tint || !swatch) continue;
-        swatch.style.background = tint.fillSolid;
-        swatch.style.borderColor = tint.glow;
-        swatch.setAttribute('aria-label', copy.presetLabel(preset));
-        swatch.setAttribute('title', copy.presetLabel(preset));
-        swatch.classList.toggle('active', rowMatchesPreset(line, preset));
-      }
-    }
     return row;
   }
 
@@ -261,7 +268,7 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
   function render(): void {
     const draft = draftNow();
     if (!draft) return;
-    expandedIndex = null;
+    closePresetList();
     linesEl!.replaceChildren();
     draft.forEach((line, index) => linesEl!.appendChild(buildRow(line, index, draft.length)));
     // Round 50: icon-only actions; the words live in aria-label / title.
@@ -392,19 +399,67 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
 
   // ---- events ---------------------------------------------------------------------------------
 
-  /** Round 50: exactly one preset tray open at a time (`null` closes them all). */
-  function setExpanded(index: number | null): void {
-    expandedIndex = index;
-    linesEl!.querySelectorAll<HTMLElement>('[data-anger-plate-line]').forEach((rowEl) => {
-      const rowIndex = Number(rowEl.dataset.lineIndex);
-      const presets = rowEl.querySelector<HTMLElement>('[data-anger-plate-presets]');
-      presets?.classList.toggle('hidden', rowIndex !== index);
-      const chip = rowEl.querySelector<HTMLElement>('[data-action="toggle-anger-plate-presets"]');
-      chip?.setAttribute('aria-expanded', rowIndex === index ? 'true' : 'false');
-    });
+  /** Round 51: close the shared dropdown and clear the open chip's expanded state. */
+  function closePresetList(): void {
+    if (openRowIndex !== null) {
+      const rowEl = linesEl!.querySelector<HTMLElement>(
+        `[data-anger-plate-line][data-line-index="${openRowIndex}"]`,
+      );
+      rowEl?.querySelector<HTMLElement>('[data-action="toggle-anger-plate-presets"]')?.setAttribute('aria-expanded', 'false');
+    }
+    openRowIndex = null;
+    presetList!.classList.add('hidden');
   }
 
-  /** Write one preset's six colours into the row, close the tray, and redraw. */
+  /** `position: fixed` from the chip's box; the right edge is clamped to the menu window. */
+  function positionPresetList(chip: HTMLElement): void {
+    const rect = typeof chip.getBoundingClientRect === 'function' ? chip.getBoundingClientRect() : null;
+    if (!rect) return;
+    const listWidth = 144; // keep in sync with `.anger-plate-preset-list { width }`
+    const listHeight = presetOptions.length * 26 + 8;
+    const viewportWidth =
+      typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+        ? window.innerWidth
+        : 298;
+    const viewportHeight =
+      typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0
+        ? window.innerHeight
+        : 600;
+    const left = Math.max(8, Math.min(rect.left, viewportWidth - listWidth - 8));
+    let top = rect.bottom + 4;
+    if (top + listHeight > viewportHeight - 8) top = Math.max(8, rect.top - listHeight - 4);
+    presetList!.style.left = `${left}px`;
+    presetList!.style.top = `${top}px`;
+  }
+
+  function openPresetList(index: number, chip: HTMLElement): void {
+    const draft = draftNow();
+    const line = draft?.[index];
+    if (!line) return;
+    closePresetList();
+    const match = matchingPreset(line);
+    for (const [preset, option] of presetOptions.entries()) {
+      const tint = ANGER_PLATE_TINTS[preset];
+      if (!tint) continue;
+      option.dataset.angerPlatePreset = String(preset);
+      const dot = option.querySelector<HTMLElement>('.anger-plate-preset-dot');
+      if (dot) {
+        dot.style.background = tint.fillSolid;
+        dot.style.borderColor = tint.glow;
+      }
+      const text = option.querySelector<HTMLElement>('.anger-plate-preset-text');
+      if (text) text.textContent = copy.presetLabel(preset);
+      const selected = preset === match;
+      option.setAttribute('aria-selected', selected ? 'true' : 'false');
+      option.classList.toggle('is-selected', selected);
+    }
+    openRowIndex = index;
+    chip.setAttribute('aria-expanded', 'true');
+    presetList!.classList.remove('hidden');
+    positionPresetList(chip);
+  }
+
+  /** Write one preset's six colours into the row, close the dropdown, and redraw. */
   function applyPreset(index: number, preset: number): void {
     const draft = draftNow();
     const colours = presetLine(preset);
@@ -418,7 +473,7 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
       extrudeFrom: colours.extrudeFrom,
       extrudeTo: colours.extrudeTo,
     };
-    expandedIndex = null;
+    closePresetList();
     markDirty();
     render();
   }
@@ -441,13 +496,15 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
     markDirty();
   });
 
+  // The dropdown is a sibling of the rows (still inside #anger-plate-block), so it handles its own
+  // option clicks; root only sees data-action buttons.
+  presetList!.addEventListener('click', (event) => {
+    const option = (event.target as HTMLElement).closest('[data-anger-plate-preset]') as HTMLElement | null;
+    if (!option || openRowIndex === null) return;
+    applyPreset(openRowIndex, Number(option.dataset.angerPlatePreset));
+  });
+
   root.addEventListener('click', (event) => {
-    const swatch = (event.target as HTMLElement).closest('[data-anger-plate-preset]') as HTMLElement | null;
-    if (swatch) {
-      const row = swatch.closest('[data-anger-plate-line]') as HTMLElement | null;
-      if (row) applyPreset(Number(row.dataset.lineIndex), Number(swatch.dataset.angerPlatePreset));
-      return;
-    }
     const button = (event.target as HTMLElement).closest('[data-action]') as HTMLElement | null;
     if (!button) return;
     const action = button.dataset.action;
@@ -455,7 +512,8 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
       const row = button.closest('[data-anger-plate-line]') as HTMLElement | null;
       if (row) {
         const index = Number(row.dataset.lineIndex);
-        setExpanded(expandedIndex === index ? null : index);
+        if (openRowIndex === index) closePresetList();
+        else openPresetList(index, button);
       }
     } else if (action === 'add-anger-plate-line') {
       addLine();
@@ -469,21 +527,32 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
     }
   });
 
-  // A click outside the open tray (or Esc) closes it — the chip itself is handled above.
+  // Click outside the dropdown (or its chip), Esc, scroll and resize all close it.
   function closeOnOutside(event: Event): void {
-    if (expandedIndex === null) return;
+    if (openRowIndex === null) return;
     const target = event.target as HTMLElement | null;
-    if (target && (target.closest('[data-anger-plate-presets]') || target.closest('[data-action="toggle-anger-plate-presets"]'))) {
+    if (
+      target &&
+      (target.closest('[data-anger-plate-preset-list]') ||
+        target.closest('[data-action="toggle-anger-plate-presets"]'))
+    ) {
       return;
     }
-    setExpanded(null);
+    closePresetList();
   }
   function closeOnEscape(event: Event): void {
-    if ((event as KeyboardEvent).key === 'Escape') setExpanded(null);
+    if ((event as KeyboardEvent).key === 'Escape') closePresetList();
+  }
+  function closeOnViewportChange(): void {
+    if (openRowIndex !== null) closePresetList();
   }
   if (typeof document.addEventListener === 'function') {
     document.addEventListener('click', closeOnOutside);
     document.addEventListener('keydown', closeOnEscape);
+    document.addEventListener('scroll', closeOnViewportChange, true);
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('resize', closeOnViewportChange);
   }
 
   // A locale change is a redraw; the old locale's draft stays in `drafts`/`dirty` untouched.

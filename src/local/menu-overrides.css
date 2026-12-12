@@ -128,6 +128,25 @@
 
 #anger-plate-block .anger-plate-line-remove {
   flex: 0 0 auto;
+  /* Round 51: icon only — no button chrome, but a real 24×24 hit area. */
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+#anger-plate-block .anger-plate-line-remove:hover {
+  background: transparent;
+  border: 0;
+  opacity: 1;
+  transform: scale(1.1);
 }
 
 #anger-plate-block .anger-plate-line-error {
@@ -136,7 +155,7 @@
   font-size: 0.6875rem;
 }
 
-/* Round 50: one round chip per row + five preset swatches (the collar-bell look). */
+/* Round 50: one round chip per row; round 51 turns it into the preset dropdown trigger. */
 #anger-plate-block .plate-preset-chip {
   flex: 0 0 auto;
   width: 20px;
@@ -147,26 +166,56 @@
   cursor: pointer;
 }
 
-#anger-plate-block .anger-plate-presets {
+/*
+ * The dropdown is `position: fixed` (not in flow) and lives inside #anger-plate-content-editor so
+ * every rule here stays under `#anger-plate-block`. Fixed positioning is what keeps the menu layout
+ * from growing; the controller positions it from the chip's `getBoundingClientRect()` and clamps
+ * `left` to `innerWidth - 144 - 8` so the narrow (≈298px) menu cannot clip its right edge.
+ * Scroll or resize closes it rather than leaving a stale fixed box behind.
+ */
+#anger-plate-block .anger-plate-preset-list {
+  position: fixed;
+  z-index: 9999;
+  width: 144px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #23232b;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+#anger-plate-block .anger-plate-preset-option {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 4px;
-  padding-left: 1.1em;
-}
-
-#anger-plate-block .plate-preset-swatch {
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border-radius: 50%;
-  border: 1.5px solid rgba(255, 255, 255, 0.2);
+  gap: 7px;
+  padding: 4px 6px;
+  border-radius: 6px;
   cursor: pointer;
+  font-size: 0.6875rem;
 }
 
-#anger-plate-block .plate-preset-swatch.active {
-  border-color: #ffffff;
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+#anger-plate-block .anger-plate-preset-option:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+#anger-plate-block .anger-plate-preset-option.is-selected {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+#anger-plate-block .anger-plate-preset-dot {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.25);
+}
+
+#anger-plate-block .anger-plate-preset-text {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 #anger-plate-block .anger-plate-content-actions {

@@ -45,14 +45,18 @@ const content = await import('../src/local/angerPlateContent.ts');
 
 /** `[data-x]`, `[data-x="v"]`, `tag`, and compounds like `[data-a][data-b="c"]`. */
 function matches(el, selector) {
-  for (const part of selector.match(/[a-zA-Z][\w-]*|\[[^\]]+\]/g) ?? []) {
-    if (part.startsWith('[')) {
-      const m = /^\[data-([\w-]+)(?:="([^"]*)")?\]$/.exec(part);
+  for (const part of selector.match(/\.[\w-]+|[a-zA-Z][\w-]*|\[[^\]]+\]/g) ?? []) {
+    if (part.startsWith('.')) {
+      if (!el.classList.contains(part.slice(1))) return false;
+    } else if (part.startsWith('[')) {
+      const m = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(part);
       if (!m) return false;
-      const key = m[1].replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-      if (!(key in el.dataset)) return false;
-      // A valueless `[data-x]` matches any value, including the empty string (real DOM semantics).
-      if (m[2] !== undefined && String(el.dataset[key]) !== m[2]) return false;
+      const name = m[1];
+      const key = name.startsWith('data-') ? name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase()) : null;
+      const present = key ? key in el.dataset : name in el.attributes;
+      if (!present) return false;
+      // A valueless `[x]` matches any value, including the empty string (real DOM semantics).
+      if (m[2] !== undefined && String(key ? el.dataset[key] : el.attributes[name]) !== m[2]) return false;
     } else if (el.tag !== part.toLowerCase()) {
       return false;
     }
@@ -151,6 +155,7 @@ function makeEl(tag = 'div', dataset = {}) {
         for (const fn of node.listeners[type] ?? []) fn(ev);
       }
     },
+    getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; },
     focus() { globalThis.document.activeElement = el; },
     blur() { if (globalThis.document.activeElement === el) globalThis.document.activeElement = globalThis.document.body; },
   };
@@ -210,15 +215,31 @@ function installEditorDom() {
   removeBtn.textContent = '❌';
   main.appendChild(removeBtn);
   row.appendChild(makeEl('p', { angerPlateLineError: '' }));
-  const presets = makeEl('div', { angerPlatePresets: '' });
-  for (let i = 0; i < content.ANGER_PLATE_TINTS.length; i += 1) {
-    presets.appendChild(makeEl('button', { angerPlatePreset: String(i) }));
-  }
-  row.appendChild(presets);
   // `template.content` is a fragment whose children cloneNode(true) copies.
   const fragment = makeEl('fragment');
   fragment.appendChild(row);
   template.content = fragment;
+
+  // Round 51: one shared listbox template; the controller clones it into the root at init.
+  const listTemplate = makeEl('template');
+  listTemplate.attributes.id = 'anger-plate-preset-list-template';
+  byId['anger-plate-preset-list-template'] = listTemplate;
+  const listBox = makeEl('div', { angerPlatePresetList: '' });
+  listBox.attributes.role = 'listbox';
+  for (let i = 0; i < content.ANGER_PLATE_TINTS.length; i += 1) {
+    const option = makeEl('div', { angerPlatePreset: String(i) });
+    option.attributes.role = 'option';
+    const dot = makeEl('span');
+    dot.classList.add('anger-plate-preset-dot');
+    option.appendChild(dot);
+    const label = makeEl('span');
+    label.classList.add('anger-plate-preset-text');
+    option.appendChild(label);
+    listBox.appendChild(option);
+  }
+  const listFragment = makeEl('fragment');
+  listFragment.appendChild(listBox);
+  listTemplate.content = listFragment;
 
   const documentListeners = {};
   globalThis.document = {
@@ -230,7 +251,7 @@ function installEditorDom() {
     addEventListener(type, fn) { (documentListeners[type] ??= []).push(fn); },
     removeEventListener() {},
   };
-  globalThis.window = { confirm: () => true };
+  globalThis.window = { confirm: () => true, innerWidth: 298, innerHeight: 600, addEventListener() {}, removeEventListener() {} };
 
   return {
     root,
@@ -240,8 +261,11 @@ function installEditorDom() {
     rowText: (i) => lines.children[i].querySelector('[data-anger-plate-field="text"]').value,
     rowSymbol(i) { return lines.children[i].querySelector('[data-anger-plate-line-index]').textContent; },
     chip(i) { return lines.children[i].querySelector('[data-action="toggle-anger-plate-presets"]'); },
-    presets(i) { return lines.children[i].querySelector('[data-anger-plate-presets]'); },
-    isOpen(i) { return !lines.children[i].querySelector('[data-anger-plate-presets]').classList.contains('hidden'); },
+    list() { return root.querySelector('[data-anger-plate-preset-list]'); },
+    listOpen() { return !root.querySelector('[data-anger-plate-preset-list]').classList.contains('hidden'); },
+    option(preset) { return root.querySelector(`[data-anger-plate-preset="${preset}"]`); },
+    isOpen(i) { return this.chip(i).getAttribute('aria-expanded') === 'true' && this.listOpen(); },
+    setChipRect(i, rect) { this.chip(i).getBoundingClientRect = () => rect; },
     /** Type into row i's text input and bubble `input` to the lines box, like a real keystroke. */
     type(i, text) {
       const input = lines.children[i].querySelector('[data-anger-plate-field="text"]');
@@ -250,10 +274,9 @@ function installEditorDom() {
     },
     /** Open/close row i's preset tray by clicking its chip. */
     togglePresets(i) { lines.children[i].querySelector('[data-action="toggle-anger-plate-presets"]').fire('click'); },
-    /** Click preset `preset` in row i (the tray must be open in the real UI; the click works either way). */
+    /** Click preset `preset` in the shared dropdown (the row argument documents which row is open). */
     pickPreset(i, preset) {
-      const swatch = lines.children[i].querySelector(`[data-anger-plate-preset="${preset}"]`);
-      swatch.fire('click');
+      root.querySelector(`[data-anger-plate-preset="${preset}"]`).fire('click');
     },
     clickRowAction(i, selector) { lines.children[i].querySelector(selector).fire('click'); },
     /** Fire a document-level event as if it happened on `target` (outside clicks / Esc). */
@@ -273,8 +296,8 @@ const copy = {
   label: (key) => key,
   source: (locale, from) => (from ? `${locale}<-${from}` : locale),
   lineLabel: (n) => `L${n}`,
-  chipLabel: () => 'chip',
   presetLabel: (i) => `P${i + 1}`,
+  customLabel: () => 'custom',
   textError: (reason, n) => `${reason}@${n}`,
   colorError: (n, field) => `color@${n}:${field}`,
   countError: (count) => `count:${count}`,
@@ -514,7 +537,7 @@ test('editor controller: an unchanged push keeps row nodes and the open preset t
     const rowsBefore = dom.rows();
     dom.togglePresets(0); // the owner opened row 0's preset tray
     assert.equal(dom.isOpen(0), true, '点了 chip 之后预设托盘没有展开');
-    const presetsBefore = dom.presets(0);
+    const listBefore = dom.list();
 
     // An unrelated setting changed: the menu pushes kuro-settings, the content is identical.
     state.content = JSON.parse(JSON.stringify(state.content));
@@ -525,7 +548,7 @@ test('editor controller: an unchanged push keeps row nodes and the open preset t
     for (let i = 0; i < rowsBefore.length; i += 1) {
       assert.equal(dom.rows()[i], rowsBefore[i], `第 ${i + 1} 行被无谓重建`);
     }
-    assert.equal(dom.presets(0), presetsBefore, '预设托盘的节点被换掉了');
+    assert.equal(dom.list(), listBefore, '下拉浮层的节点被换掉了');
     assert.equal(dom.isOpen(0), true, '内容没变，已展开的预设托盘被收起了');
   } finally {
     dom.restore();
@@ -599,11 +622,11 @@ test('editor controller: the swatch matching the six colours is active; custom c
   const dom = installEditorDom();
   try {
     const { state, instance } = makeController(dom);
-    const swatch = (i) => dom.presets(0).querySelector(`[data-anger-plate-preset="${i}"]`);
+    const selected = (i) => dom.option(i).getAttribute('aria-selected') === 'true';
     dom.togglePresets(0);
-    assert.ok(swatch(0).classList.contains('active'), '默认第 1 行没有把预设 1 标成 active');
+    assert.equal(selected(0), true, '默认第 1 行没有把样式 1 标成选中');
     for (let i = 1; i < content.ANGER_PLATE_TINTS.length; i += 1) {
-      assert.ok(!swatch(i).classList.contains('active'), `预设 ${i + 1} 不该是 active`);
+      assert.equal(selected(i), false, `样式 ${i + 1} 不该被选中`);
     }
 
     // A stored row with custom colours: no preset matches, and the chip paints the real colour.
@@ -614,9 +637,11 @@ test('editor controller: the swatch matching the six colours is active; custom c
     instance.sync();
     dom.togglePresets(0);
     for (let i = 0; i < content.ANGER_PLATE_TINTS.length; i += 1) {
-      assert.ok(!swatch(i).classList.contains('active'), '自定义颜色下仍标了某个预设 active');
+      assert.equal(selected(i), false, '自定义颜色下仍选中了某个样式');
     }
     assert.equal(dom.chip(0).style.background, '#010203', 'chip 没有显示这一行的真实填充色');
+    assert.equal(dom.chip(0).getAttribute('title'), 'custom', '自定义色的 chip 标题没有带「自定义」');
+    assert.equal(dom.chip(0).getAttribute('aria-label'), 'custom', '自定义色的 chip aria-label 没有带「自定义」');
   } finally {
     dom.restore();
   }
@@ -671,6 +696,36 @@ test('editor controller: row numbers are ①…⑧, renumber after add/remove, a
     for (const id of ['anger-plate-add-line', 'anger-plate-save-content', 'anger-plate-restore-content']) {
       assert.ok(dom.byId[id].getAttribute('aria-label'), `${id} 没有 aria-label`);
     }
+  } finally {
+    dom.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 11. Round 51: the dropdown is out of flow, follows the chip, and clamps inside a 298px menu.
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: the fixed dropdown follows the chip and avoids the right edge', () => {
+  const dom = installEditorDom();
+  try {
+    makeController(dom);
+    const list = dom.list();
+    assert.equal(dom.chip(0).getAttribute('aria-haspopup'), 'listbox');
+
+    dom.setChipRect(0, { left: 280, top: 300, right: 300, bottom: 324, width: 20, height: 24 });
+    dom.togglePresets(0);
+    assert.equal(list.style.left, '146px', '右边界没有避让（298 - 144 - 8）');
+    assert.equal(list.style.top, '328px', '下拉没有贴在 chip 下沿');
+    assert.equal(dom.listOpen(), true);
+
+    dom.togglePresets(0); // close
+    dom.setChipRect(0, { left: 40, top: 100, right: 60, bottom: 124, width: 20, height: 24 });
+    dom.togglePresets(0);
+    assert.equal(list.style.left, '40px', '有空间时下拉没有对齐 chip 左边');
+    assert.equal(list.style.top, '128px', '有空间时下拉没有贴在 chip 下沿');
+
+    dom.fireDocument('scroll', dom.rows()[0], {});
+    assert.equal(dom.listOpen(), false, '滚动没有收起下拉');
   } finally {
     dom.restore();
   }

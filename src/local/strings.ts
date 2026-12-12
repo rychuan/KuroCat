@@ -429,24 +429,25 @@ export function angerPlateEditorRestoreConfirm(locale: string = getActiveLocale(
   return editorSentence(locale).restoreConfirm;
 }
 
-/** The round-50 preset chooser's two short labels (zh-CN / zh-TW / en-US, others fall back). */
-const ANGER_PLATE_EDITOR_CHIP_LABEL: Record<string, string> = {
-  'zh-CN': '当前样式',
-  'zh-TW': '目前樣式',
-  'en-US': 'Current style',
-};
-
-export function angerPlateEditorChipLabel(locale: string = getActiveLocale()): string {
-  return pickValue(ANGER_PLATE_EDITOR_CHIP_LABEL, locale);
-}
-
+/** The round-51 preset dropdown's labels (zh-CN / zh-TW / en-US, others fall back). */
 const ANGER_PLATE_EDITOR_PRESET_LABEL: Record<string, (n: number) => string> = {
-  'zh-CN': (n) => `预设 ${n}`,
-  'zh-TW': (n) => `預設 ${n}`,
-  'en-US': (n) => `Preset ${n}`,
+  'zh-CN': (n) => `样式 ${n}`,
+  'zh-TW': (n) => `樣式 ${n}`,
+  'en-US': (n) => `Style ${n}`,
 };
 
 export function angerPlateEditorPresetLabel(index: number, locale: string = getActiveLocale()): string {
   const build = pickValue(ANGER_PLATE_EDITOR_PRESET_LABEL, locale);
   return build(index + 1);
+}
+
+const ANGER_PLATE_EDITOR_CUSTOM_LABEL: Record<string, string> = {
+  'zh-CN': '自定义',
+  'zh-TW': '自訂',
+  'en-US': 'Custom',
+};
+
+/** The chip's label when the row's six colours match none of the five presets. */
+export function angerPlateEditorCustomLabel(locale: string = getActiveLocale()): string {
+  return pickValue(ANGER_PLATE_EDITOR_CUSTOM_LABEL, locale);
 }

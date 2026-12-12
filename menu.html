@@ -1120,23 +1120,30 @@
                         class="plate-preset-chip"
                         type="button"
                         data-action="toggle-anger-plate-presets"
+                        aria-haspopup="listbox"
                         aria-expanded="false"
                       ></button>
                       <button
-                        class="inline-wardrobe-mini-btn anger-plate-line-remove"
+                        class="anger-plate-line-remove"
                         type="button"
                         data-action="remove-anger-plate-line"
                         data-min-lines="3"
                       ><span aria-hidden="true">❌</span></button>
                     </div>
                     <p class="anger-plate-line-error hidden" data-anger-plate-line-error></p>
-                    <div class="anger-plate-presets hidden" data-anger-plate-presets>
-                      <button class="plate-preset-swatch" type="button" data-anger-plate-preset="0"></button>
-                      <button class="plate-preset-swatch" type="button" data-anger-plate-preset="1"></button>
-                      <button class="plate-preset-swatch" type="button" data-anger-plate-preset="2"></button>
-                      <button class="plate-preset-swatch" type="button" data-anger-plate-preset="3"></button>
-                      <button class="plate-preset-swatch" type="button" data-anger-plate-preset="4"></button>
-                    </div>
+                  </div>
+                </template>
+                <template id="anger-plate-preset-list-template">
+                  <div
+                    class="anger-plate-preset-list hidden"
+                    role="listbox"
+                    data-anger-plate-preset-list
+                  >
+                    <div class="anger-plate-preset-option" role="option" aria-selected="false" data-anger-plate-preset="0"><span class="anger-plate-preset-dot"></span><span class="anger-plate-preset-text"></span></div>
+                    <div class="anger-plate-preset-option" role="option" aria-selected="false" data-anger-plate-preset="1"><span class="anger-plate-preset-dot"></span><span class="anger-plate-preset-text"></span></div>
+                    <div class="anger-plate-preset-option" role="option" aria-selected="false" data-anger-plate-preset="2"><span class="anger-plate-preset-dot"></span><span class="anger-plate-preset-text"></span></div>
+                    <div class="anger-plate-preset-option" role="option" aria-selected="false" data-anger-plate-preset="3"><span class="anger-plate-preset-dot"></span><span class="anger-plate-preset-text"></span></div>
+                    <div class="anger-plate-preset-option" role="option" aria-selected="false" data-anger-plate-preset="4"><span class="anger-plate-preset-dot"></span><span class="anger-plate-preset-text"></span></div>
                   </div>
                 </template>
               </div>

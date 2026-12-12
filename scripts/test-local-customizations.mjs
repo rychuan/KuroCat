@@ -1125,8 +1125,24 @@ test('the anger plate content editor ships its compact controls inside the one m
   assert.ok(removeAt > chipAt, lost('预设 chip 必须在删除按钮之前（DOM 顺序）'));
   const chips = (menu.match(/data-action="toggle-anger-plate-presets"/g) ?? []).length;
   assert.equal(chips, 1, lost(`行模板里出现了 ${chips} 个预设 chip（应为 1）`));
-  const swatches = [...menu.matchAll(/data-anger-plate-preset="(\d)"/g)].map((m) => m[1]);
-  assert.deepEqual(swatches, ['0', '1', '2', '3', '4'], lost(`行模板的五个预设 swatch 不全（实际 ${swatches.join(',')}）`));
+  // Round 51: the per-row tray is gone; one shared listbox template holds the five options.
+  assert.ok(
+    !menu.includes('plate-preset-swatch') && !editor.includes('plate-preset-swatch'),
+    lost('行内预设托盘（plate-preset-swatch）又回来了'),
+  );
+  const chipTag = /<button[^>]*data-action="toggle-anger-plate-presets"[^>]*>/.exec(menu)?.[0] ?? '';
+  assert.ok(chipTag.includes('aria-haspopup="listbox"'), lost('chip 没有 aria-haspopup="listbox"'));
+  assert.ok(
+    menu.includes('id="anger-plate-preset-list-template"'),
+    lost('menu.html 里没有共享下拉模板 #anger-plate-preset-list-template'),
+  );
+  const options = [...menu.matchAll(/<div[^>]*role="option"[^>]*data-anger-plate-preset="(\d)"/g)].map((m) => m[1]);
+  assert.deepEqual(options, ['0', '1', '2', '3', '4'], lost(`下拉模板的五个 role=option 不全（实际 ${options.join(',')}）`));
+  assert.match(
+    menu,
+    /role="listbox"[\s\S]*?data-anger-plate-preset-list/,
+    lost('下拉模板没有 role="listbox" 容器'),
+  );
 
   // The delete button is icon-only; the words live in aria-label/title (set by the controller).
   const removeTag = /<button[^>]*data-action="remove-anger-plate-line"[^>]*>[\s\S]*?<\/button>/.exec(menu)?.[0] ?? '';
@@ -1149,6 +1165,15 @@ test('the anger plate content editor ships its compact controls inside the one m
   assert.ok(addTag.includes('data-min-lines="3"'), lost('「添加一句」没有 data-min-lines="3"'));
   assert.ok(addTag.includes('data-max-lines="8"'), lost('「添加一句」没有 data-max-lines="8"'));
   assert.ok(removeTag.includes('data-min-lines="3"'), lost('「删除此句」没有 data-min-lines="3"'));
+  const menuCss = stripComments(read('src/local/menu-overrides.css'));
+  const removeRule = /#anger-plate-block\s+\.anger-plate-line-remove\s*\{([^}]*)\}/.exec(menuCss)?.[1] ?? '';
+  assert.match(removeRule, /background:\s*transparent/, lost('删除按钮还有背景（应 transparent）'));
+  assert.match(removeRule, /border:\s*0/, lost('删除按钮还有边框（应 border: 0）'));
+  assert.match(removeRule, /min-width:\s*24px/, lost('删除按钮点击区没有 min-width: 24px'));
+  assert.match(removeRule, /min-height:\s*24px/, lost('删除按钮点击区没有 min-height: 24px'));
+  const listRule = /#anger-plate-block\s+\.anger-plate-preset-list\s*\{([^}]*)\}/.exec(menuCss)?.[1] ?? '';
+  assert.match(listRule, /position:\s*fixed/, lost('下拉浮层不是 position: fixed（会撑开菜单布局）'));
+  assert.match(listRule, /width:\s*144px/, lost('下拉浮层宽度不是 144px（控制器按这个数避让右边界）'));
 
   // One action row, three icon buttons, dirty/message at its tail.
   const actionsAt = menu.indexOf('id="anger-plate-content-actions"');
@@ -1184,7 +1209,8 @@ test('every anger plate editor style is scoped to #anger-plate-block', () => {
   for (const needle of [
     '#anger-plate-block .anger-plate-line-main',
     '#anger-plate-block .plate-preset-chip',
-    '#anger-plate-block .plate-preset-swatch.active',
+    '#anger-plate-block .anger-plate-preset-list',
+    '#anger-plate-block .anger-plate-preset-option.is-selected',
     '#anger-plate-block .anger-plate-icon-btn',
     '#anger-plate-block .anger-plate-content-actions',
   ]) {
