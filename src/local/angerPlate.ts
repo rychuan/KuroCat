@@ -225,6 +225,18 @@
  * The numbers that decided it are in `ANGER_PLATE_WARM`'s comment: measured in WKWebView, the first
  * angry frame cost 48–56 ms against ~1 ms for a normal frame. With both changes it costs 2–3 ms.
  *
+ * **Round 35** moves the plate out of the 3D scene. Until now it was a textured quad in the scene
+ * (`CanvasTexture` on a billboard 1.2 units in front of the camera), which meant it was drawn at
+ * whatever pixel ratio the engine renders the *cat* at: `catEngine3d` caps the whole scene at
+ * `min(1.25, devicePixelRatio)`, so on a Retina display 104.7 CSS px of plate came to ~131 device px
+ * no matter how fine the bake was. The plate is not 3D — it never occludes anything and nothing
+ * occludes it — so it is now painted by a plain 2D `<canvas>` laid over the engine's own canvas, at
+ * the screen's real pixel ratio (`ANGER_PLATE_OVERLAY`): the same quad is ~209 device px wide there.
+ * The bake, the placement, the timing and every visual constant are untouched; what changed is only
+ * the last step between the baked pixels and the screen. `ANGER_PLATE_SAMPLING` went with the
+ * texture (mipmaps and premultiplied upload are WebGL ideas; a 2D canvas composites that way by
+ * default), and so did `renderOrder` (document order and `pointer-events` do that job now).
+ *
  * Two halves on purpose:
  *
  *   1. everything above the mount is pure — no DOM, no THREE, no clock — so
@@ -365,8 +377,8 @@ export interface AngerPlateBakeParams {
    *     `canvasW − 2 × padFactor × size`, so round 22's looser spacing (overlap 0.05) needed 640 px
    *     to keep the fitted size at 79.30 px instead of 66.89 px;
    *   - **size** is the sampling ratio: the quad is ~235 × 73 px on the pet at `settings.scale` 1.0,
-   *     so 640 × 200 is a 2.7× bake. How those texels are averaged down to screen pixels — mip
-   *     chain or four-tap bilinear — is `ANGER_PLATE_SAMPLING`'s decision (round 33).
+   *     so 640 × 200 is a 2.7× bake. How those texels are averaged down to screen pixels is the
+   *     display copy's job (round 35, `makeCopy`; until round 34 it was `ANGER_PLATE_SAMPLING`'s).
    *
    * Since round 23 these are the **reference** numbers, not the pair every bake uses: the mount
    * derives the real one from the projection with `plateBakeSize` (≈ 3 × the plate's device pixels,
@@ -540,12 +552,15 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
  *
  *     bakeW = ceil(oversample × devicesPerCss × displayedCssWidth)     clamped to [minW, maxW]
  *
- * `devicesPerCss` is not a free number: `catEngine3d.ts` caps the whole scene's pixel ratio at
- * `min(1.25, devicePixelRatio)`, so a CSS pixel is worth at most 1.25 render pixels no matter what
- * the display does. That cap is an upstream performance decision and this file deliberately does not
- * touch it — the plate just stops pretending CSS pixels are free. `oversample` 3 is what the owner
- * asked for: three texture texels per device pixel, so the bilinear filter has something to work
- * with and the downscale cannot smear an edge.
+ * `devicesPerCss` 1.25 was the scene's pixel ratio: `catEngine3d.ts` caps the whole scene at
+ * `min(1.25, devicePixelRatio)`, so when the plate was a quad in that scene a CSS pixel was worth at
+ * most 1.25 render pixels. **Since round 35 the plate is no longer in the scene** — it is painted by
+ * its own canvas at the real `devicePixelRatio` (`ANGER_PLATE_OVERLAY`) — and the number is kept
+ * as it was so the bake, and therefore the fitted type size, is byte-identical to rounds 24–34. The
+ * consequence, stated plainly: at the owner's 0.47 the bake is 640 wide behind ~209 device px,
+ * i.e. 3.06 texels per device pixel; a plate wider than ~171 CSS px gets 1.875, because the bake
+ * rule still counts 1.25 where the screen has 2. `oversample` is what the owner asked for at the
+ * time: three texels per device pixel.
  *
  * `minW` 640 is round 22's proven canvas (below that the fit loop starts shrinking the type, and
  * `baseSizeMin` eventually clips it); `maxW` 1600 is the memory ceiling — 1600 × 500 RGBA is 3.2 MB,
@@ -598,36 +613,34 @@ export const ANGER_PLATE_BAKE_SIZE = {
  * grid slides over them and the edges crawl. The painter's 4× box filter cannot help — it averages
  * *before* the texture exists, and the GPU still throws 24 texels into 4.
  */
-export const ANGER_PLATE_SAMPLING = {
+export const ANGER_PLATE_OVERLAY = {
   /**
-   * Upload the bake **premultiplied** and blend it as such (`ONE / ONE_MINUS_SRC_ALPHA`).
+   * The engine's own canvas, by `id`, in the order they are looked up: the pet window's and the OBS
+   * overlay's. The first one that is in the document is the plate's host.
    *
-   * Not a taste, so it is not the experiment. A cleared canvas is transparent *black*; filtering
-   * straight-alpha texels averages a white one with a black transparent one into (0.5, 0.5, 0.5, 0.5),
-   * which `SRC_ALPHA` blending then paints at half weight — a dark, under-weighted fringe on every
-   * edge the filter touches. Premultiplied, that same texel is (0.5, 0.5, 0.5, 0.5) composited at full
-   * weight, which is what the browser's own canvas compositor would have drawn. It is also the only
-   * way a mip chain is honest: the GPU averages texels to build the mips, and in straight alpha that
-   * average drags the black of the transparent padding into every outline.
-   *
-   * One visible consequence: the fade now blends in linear light (the shader scales the texel by the
-   * opacity, then encodes) where it used to scale and *also* multiply the blend factor, so a
-   * half-faded glyph is brighter than it was — it reads as holding on a little longer.
+   * Looked up again on every visible frame, never cached: `main.ts` replaces `#pet-canvas-3d` with a
+   * brand-new element when it switches between the 2D and the 3D pet, so a reference kept from an
+   * earlier frame would point at a canvas that is no longer on screen. Without one of these — plain
+   * Node, the wardrobe's offscreen thumbnail engine — there is no plate: nothing is baked and
+   * `stepAngerPlate` answers `0`.
    */
-  premultiplyAlpha: true,
+  hostIds: ['pet-canvas-3d', 'obs-canvas-3d'] as const,
   /**
-   * **The experiment.** `true` (shipped): the GPU builds the mip chain and samples it trilinearly,
-   * so a screen pixel is a real average of all ~24 texels behind it and the edges stop crawling. The
-   * price is softness: details thinner than a screen pixel (the hard `#7C3AED` edge) are averaged
-   * into their neighbours and read as a tint rather than a line, so if the plate looks 「糊」 with this
-   * on, flip it to `false` — one line, no other change, and `bakeMount` goes back to a plain
-   * `LinearFilter`. The unit test asserts whichever value is shipped, so both answers stay green.
-   *
-   * Needs WebGL 2: the bake is 640 × 200, not a power of two, and only WebGL 2 lets such a texture
-   * carry mips. The Linux/Kylin build aliases `three` to 0.162 for its WebGL 1 fallback (same
-   * `REVISION` test as `catEngine3d.ts`'s `createResilientWebGLRenderer`) and simply gets no mips.
+   * Backing pixels per device pixel of the **display copy** (see `makeCopy`). 2, so that the copy
+   * is never the coarsest link when the plate breathes (its scale moves a little every frame) and
+   * the entrance rolls it: the per-frame draw is then always a slight *downscale* of a picture that
+   * was filtered once with `imageSmoothingQuality: 'high'`, instead of a 3× downscale of the bake
+   * re-filtered by the browser on every frame — which, on a GPU-backed canvas, is plain bilinear and
+   * makes a hard 1-px outline shimmer as the sampling grid slides over it. Clamped to the bake's own
+   * width: when the bake is already finer than this, it is drawn directly.
    */
-  mipmaps: true,
+  oversample: 2,
+  /**
+   * A wider display copy is made only when the plate has grown past `copySlack` × the width the
+   * current one was filtered for — the same 1.2 the bake keeps (`plateBakeStale`), so a window drag
+   * cannot rebuild it on every pixel.
+   */
+  copySlack: 1.2,
 } as const;
 
 /**
@@ -712,7 +725,12 @@ export const ANGER_PLATE_POLICY = {
   rightMarginNdc: 0.005,
   /** Nothing may cross this NDC bound, so the plate is always fully on screen. */
   viewportInset: 0.99,
-  /** Camera-local distance in front of the camera. Everything in the scene is ≥4 units away. */
+  /**
+   * Camera-local distance in front of the camera at which `plateLocalQuad` measures the plate. Until
+   * round 35 the plate hung there, as a quad in the scene; since then it is painted on its own
+   * canvas and this is only the unit the projection tests (`scripts/test-local-anger-plate.mjs`)
+   * measure the on-screen size in.
+   */
   distance: 1.2,
   /**
    * The floor under the on-screen size, in **CSS px of ink height**. **0 since round 24** — off, and
@@ -746,8 +764,6 @@ export const ANGER_PLATE_POLICY = {
    * `viewportInset` can move the quad.
    */
   maxInkWidthVsKeyboard: 1.0,
-  /** Above every renderOrder the engine uses (paws 20/21, anger sprite 45, click marker 150). */
-  renderOrder: 200,
   /**
    * How far the plate's ink may rise **above the keyboard's top edge**, as a fraction of the
    * keyboard's projected width — the cat's lower eyelid, expressed as a number this file can check
@@ -771,7 +787,8 @@ export const ANGER_PLATE_POLICY = {
    * No step for this long while visible → hide. Privacy / sleep / being scruffed stop the driver
    * inside `catEngine3d`, and this is the backstop that takes the plate off screen instead of
    * leaving it frozen. 400 ms is ~24 frames at 60 Hz: long enough to ride out a compile hitch,
-   * short enough to vanish before the privacy paws finish closing.
+   * short enough to vanish before the privacy paws finish closing. Since round 35 (no scene to
+   * render, so no render hook) it is a timer — see `armStale`.
    */
   staleMs: 400,
 };
@@ -2435,36 +2452,85 @@ export const ANGER_PLATE_WARM = {
   timeoutMs: 1000,
 } as const;
 
-interface PlateMount {
+/** The engine canvas's box on screen, CSS px, refreshed in place every visible frame. */
+export interface PlateHostBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * What the last visible frame painted (round 35), in the overlay's own CSS px. The plate's whole
+ * position and motion in one plain object — which is what the tests read instead of looking for an
+ * object in the scene.
+ */
+export interface PlateDraw {
+  /** Centre of the plate, jitter included. */
+  x: number;
+  y: number;
+  /** Roll in degrees, counter-clockwise positive; 0 outside the jitter window. */
+  rotDeg: number;
+  /** Drawn size: the placement × the phase's own scale (the pop, the breath). */
+  width: number;
+  height: number;
+  scale: number;
+  opacity: number;
+}
+
+export interface PlateMount {
   clock: PlateClock;
   advance: PlateAdvance;
   lastStepMs: number;
   text: string;
-  mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null;
-  texture: THREE.CanvasTexture | null;
+  /** The baked plate. `null` until something has been baked. */
+  canvas: HTMLCanvasElement | null;
+  /** The bake filtered down to the display size (`makeCopy`), or `null` when the bake itself is drawn. */
+  copy: HTMLCanvasElement | null;
   layout: PlateLayout | null;
   /** Width of the canvas `mount.layout` was fitted to — the bake's half of `plateBakeStale`. */
   canvasW: number;
+  /** Width of whichever of the two canvases is drawn — the display copy's half of `plateCopyStale`. */
+  copyW: number;
+  /** How many times this mount has baked — "the bake was reused" is `bakes` not moving. */
+  bakes: number;
+  /** True from the first frame that painted the plate until `hideMount`. */
+  visible: boolean;
+  /** The 2D canvas laid over the engine's, made on the first visible frame. */
+  overlay: HTMLCanvasElement | null;
+  /** The engine canvas `overlay` currently sits after. */
+  host: HTMLCanvasElement | null;
+  box: PlateHostBox;
+  /** Device pixels per CSS px the overlay was last drawn at. */
+  dpr: number;
+  draw: PlateDraw;
+  /** The one-shot staleness timer (`armStale`), while a plate is on screen. */
+  staleTimer: ReturnType<typeof setTimeout> | null;
   /** The engine viewport in CSS px, refreshed in place every visible frame (no allocation). */
   viewport: { width: number; height: number };
   scratch: PlateScratch;
-  quaternion: THREE.Quaternion;
-  scaleOut: THREE.Vector3;
   /**
    * The objects a visible frame would otherwise allocate. `board` is the keyboard's projection,
    * `base` the plate's un-fitted NDC rect, `scaled` the same rect after the owner's size multiplier
-   * (`plateScaleRect`), `fit` the clamp's answer, `quad` its camera-local size — all written in place
-   * by `boardNdcRect` / `plateNdcRect` / `plateScaleRect` / `plateScaleFit` / `plateLocalQuad` via
-   * their optional `out` argument.
+   * (`plateScaleRect`), `fit` the clamp's answer — all written in place by `boardNdcRect` /
+   * `plateNdcRect` / `plateScaleRect` / `plateScaleFit` via their optional `out` argument.
    */
   boardNdc: PlateBox;
   baseNdc: NdcRect;
   scaledNdc: NdcRect;
   fit: PlateScaleFit;
-  quad: PlateLocalQuad;
 }
 
 const MOUNTS = new WeakMap<object, PlateMount>();
+
+/**
+ * The mount a camera's plate lives in, read-only — for the tests, and for anything that wants to ask
+ * where the plate is without painting one. `undefined` until `stepAngerPlate` has been called for
+ * that camera with the switch on.
+ */
+export function angerPlateMount(camera: object): Readonly<PlateMount> | undefined {
+  return MOUNTS.get(camera);
+}
 
 function nowMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
@@ -2521,17 +2587,18 @@ export function boardNdcRect(
   return rect;
 }
 
-/** WebGL 2 only: only there may a non-power-of-two texture (640 × 200) carry a mip chain. */
-function supportsMips(THREE_: ThreeNamespace): boolean {
-  // `three` dropped WebGL 1 in r163; the Linux/Kylin build aliases it to 0.162 for that fallback.
-  return Number.parseInt(String(THREE_.REVISION), 10) >= 163;
-}
-
 function hideMount(mount: PlateMount): void {
   mount.clock.age = -1;
-  if (mount.mesh) {
-    mount.mesh.visible = false;
-    mount.mesh.material.opacity = 0;
+  clearStaleTimer(mount);
+  mount.visible = false;
+  const overlay = mount.overlay;
+  if (overlay) {
+    // Empty, then 0 × 0 — the one portable way to hand the backing store back. A full-window
+    // overlay at the screen's pixel ratio is ~3 MB on a Retina display, and it is now held for the
+    // length of a shout and no longer.
+    overlay.width = 0;
+    overlay.height = 0;
+    overlay.style.visibility = 'hidden';
   }
   // A hidden plate has no size to report, so make the next visible frame answer again (round 33).
   // Without this the fit listener would only fire on a *change*, and a menu opened while the cat was
@@ -2594,7 +2661,7 @@ export function paintBake(
   //
   // This is the whole trick: `hiCtx.scale(s, s)` then `drawPlate` renders every glyph outline and
   // every stroke width in vector form at s times the sample rate, so the big canvas is a genuine
-  // supersampled version of the texture rather than a second fit of the same string (a second
+  // supersampled version of the picture rather than a second fit of the same string (a second
   // `layoutPlate` would have hit `baseSizeMax` / `extrudeStepsMax` and produced different type at a
   // different extrusion reach). The one thing the transform does not scale is `shadowBlur`, which the
   // spec applies in device space — irrelevant while `glowBlurFactor` is 0 (round 24's solid rim), and
@@ -2610,11 +2677,11 @@ export function paintBake(
   // canvas that is resized while its work is still pending has to be snapshotted whole first. Measured
   // in WKWebView (the engine the macOS app runs in) that snapshot is half the bake: 20 ms with it,
   // 10 ms without, at the owner's 640 × 200. Blink does not care either way. A 1 × 1 read is the
-  // cheapest thing that forces the raster, and it also means the texture upload on the plate's first
-  // frame is a plain copy (~1 ms) instead of the raster itself.
+  // cheapest thing that forces the raster, and it also means the display copy's one downscale
+  // (round 35, `makeCopy`) reads pixels that are already there.
   ctx.getImageData(0, 0, 1, 1);
   // Hand the supersample canvas's backing store back now: `drawImage` has copied everything the
-  // texture needs, and this is the only reference anywhere. 0 × 0 is specified to drop the buffer.
+  // plate needs, and this is the only reference anywhere. 0 × 0 is specified to drop the buffer.
   hi.width = 0;
   hi.height = 0;
 }
@@ -2627,29 +2694,26 @@ export function paintBake(
  * Three steps, and only the last two paint:
  *
  *   1. `layoutPlate` at the reference size, purely to learn the ink's share of the canvas. The ratio is
- *      size-invariant — the fit loop scales the whole layout with the canvas — so the probe's answer
- *      is the final layout's answer to within the fit loop's rounding. It is what turns a displayed
- *      width into a texture size, which is what `plateBakeSize` wants;
- *   2. `plateBakePlan` → the **texture** size (round 23's device-pixel rule) and the **drawing** size
- *      (`supersample ×` the texture, round 24);
- *   3. paint the drawing canvas, then `drawImage` it down onto the texture with high-quality smoothing.
- *      That final reduction is a real area average, which is what stops the GPU's bilinear read from
- *      slurring the outline; the stored `mount.layout` is still the **texture-sized** one, because
- *      every fraction the placement uses is relative to the canvas it was laid out for.
+ *      size-invariant — the fit loop scales the whole layout with the canvas — so the probe's answer is
+ *      the final layout's answer to within the fit loop's rounding. It is what turns a displayed
+ *      width into a canvas size, which is what `plateBakeSize` wants;
+ *   2. `plateBakePlan` → the **bake** size (round 23's rule) and the **drawing** size
+ *      (`supersample ×` the bake, round 24);
+ *   3. paint the drawing canvas, then `drawImage` it down onto the bake with high-quality smoothing.
+ *      That final reduction is a real area average, which is what keeps the outline from being
+ *      slurried; the stored `mount.layout` is still the **bake-sized** one, because every fraction the
+ *      placement uses is relative to the canvas it was laid out for.
  *
  * `rect` arrives **finished** (round 27): the min-size floor and the owner's size multiplier are both
- * already in it, so this function only has to turn its width into a texture size. That is deliberate —
+ * already in it, so this function only has to turn its width into a bake size. That is deliberate —
  * the multiplier is a property of the placement, and a size change that does not cross a resolution
  * threshold must not re-bake.
+ *
+ * `deviceWidth` is the width the plate is about to be drawn at, in device px: it sizes the display
+ * copy (round 35). `0` means "not known yet" and simply makes no copy.
  */
-function bakeMount(
-  THREE_: ThreeNamespace,
-  scene: THREE.Scene,
-  mount: PlateMount,
-  text: string,
-  rect: NdcRect,
-): void {
-  // No `canvasW`/`canvasH` here on purpose: the texture size is not known until the projection has
+function bakeMount(mount: PlateMount, text: string, rect: NdcRect, deviceWidth: number): void {
+  // No `canvasW`/`canvasH` here on purpose: the bake size is not known until the projection has
   // been read below, and sizing the canvas twice (640 × 200, then the real size, which clears it) is a
   // wasted allocation. `measureText` does not depend on the canvas's size, only on `ctx.font`.
   const canvas = document.createElement('canvas');
@@ -2668,10 +2732,10 @@ function bakeMount(
 
   // 1) `rect` already carries the size: the owner's multiplier (`plateScaleFit` + `plateScaleRect`)
   //    and, if it is ever switched back on, the min-size floor (`plateFitRect`). So the first thing
-  //    this function needs is the width that lands on screen, in display CSS px: NDC → CSS, because 2
-  //    NDC units span the viewport.
+  //    this function needs is the width that lands on screen, in CSS px: NDC → CSS, because 2 NDC
+  //    units span the viewport.
   const displayCssWidth = (rect.width / 2) * mount.viewport.width;
-  // 3) the texture's size (round 23's rule) plus the painting multiplier (round 24).
+  // 2) the bake's size (round 23's rule) plus the painting multiplier (round 24).
   const plan = plateBakePlan(displayCssWidth);
   const { canvasW, canvasH } = plan;
   canvas.width = canvasW;
@@ -2681,90 +2745,116 @@ function bakeMount(
       ? ANGER_PLATE_BAKE
       : { ...ANGER_PLATE_BAKE, canvasW, canvasH };
   const layout = layoutPlate(text, measure, params);
+  // 3) paint it.
   paintBake(ctx, text, measure, params, plan);
 
-  const texture = new THREE_.CanvasTexture(canvas);
-  texture.colorSpace = THREE_.SRGBColorSpace;
-  // How the quad reads the bake (round 33, `ANGER_PLATE_SAMPLING`). Always premultiplied on the way
-  // up and always blended as premultiplied: a transparent texel of this canvas is black, and
-  // filtering straight alpha would drag that black into every edge. Mips only on WebGL 2 (640 × 200
-  // is not a power of two), which is every build except the Linux/Kylin WebGL 1 fallback.
-  const mips = ANGER_PLATE_SAMPLING.mipmaps && supportsMips(THREE_);
-  texture.premultiplyAlpha = ANGER_PLATE_SAMPLING.premultiplyAlpha;
-  texture.minFilter = mips ? THREE_.LinearMipmapLinearFilter : THREE_.LinearFilter;
-  texture.magFilter = THREE_.LinearFilter;
-  texture.generateMipmaps = mips;
-
-  const material = new THREE_.MeshBasicMaterial({
-    map: texture,
-    transparent: true,
-    // The texture arrives premultiplied, so the material must neither un-premultiply nor pre-multiply
-    // it again: plain `ONE / ONE_MINUS_SRC_ALPHA` on both the colour and the alpha, which is the
-    // canvas compositor's rule. (`material.premultipliedAlpha` is left false on purpose — that flag
-    // makes the shader multiply rgb by alpha *again*.)
-    blending: THREE_.CustomBlending,
-    blendEquation: THREE_.AddEquation,
-    blendSrc: THREE_.OneFactor,
-    blendDst: THREE_.OneMinusSrcAlphaFactor,
-    blendSrcAlpha: THREE_.OneFactor,
-    blendDstAlpha: THREE_.OneMinusSrcAlphaFactor,
-    depthTest: false,
-    depthWrite: false,
-    toneMapped: false,
-    opacity: 0,
-  });
-  const mesh = new THREE_.Mesh(new THREE_.PlaneGeometry(1, 1), material);
-  mesh.frustumCulled = false;
-  // Topmost thing in the scene. The cat is not opaque: paws/toes are alpha-blended at renderOrder
-  // 20/21, the anger sprite 45, the dizzy stars 46, the keyboard's click marker 150 — anything at or
-  // below those paints straight over the plate, and the plate hangs in front of the camera, so it
-  // has to come last.
-  mesh.renderOrder = ANGER_PLATE_POLICY.renderOrder;
-  mesh.visible = false;
-  // Privacy, sleep and being scruffed all stop the driver inside `catEngine3d`; this is the
-  // backstop that takes a frozen plate off screen instead of leaving it hanging there.
-  mesh.onBeforeRender = () => {
-    if (plateStale(mount.clock.age, mount.lastStepMs, nowMs())) hideMount(mount);
-  };
-
-  scene.add(mesh);
-  mount.mesh = mesh;
-  mount.texture = texture;
+  mount.canvas = canvas;
   mount.layout = layout;
   mount.canvasW = canvasW;
   mount.text = text;
+  mount.bakes += 1;
+  makeCopy(mount, deviceWidth);
+}
+
+/** Hand the bake's and the display copy's backing stores back, and forget both. */
+function releaseBake(mount: PlateMount): void {
+  for (const canvas of [mount.canvas, mount.copy]) {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }
+  mount.canvas = null;
+  mount.copy = null;
+  mount.layout = null;
+  mount.canvasW = 0;
+  mount.copyW = 0;
 }
 
 /**
- * True when the baked canvas has become materially too small for the placement — i.e. the owner opened
- * the pet window, or turned `settings.scale` up, since the shout was baked. Only *growth* counts: a
+ * The **display copy** (round 35): the bake, filtered down once to `ANGER_PLATE_OVERLAY.oversample ×`
+ * the plate's width in device px, so that the draw every frame makes is a small, well-behaved
+ * resample instead of a 3× downscale.
+ *
+ * Why it exists. The bake is deliberately over-resolved — 640 px behind a plate ~209 device px wide
+ * at the owner's `settings.scale` 0.47 — and a canvas `drawImage` that shrinks by that much is, on a
+ * GPU-backed canvas, a 2 × 2 bilinear pick: it looks at four texels out of every ~9 it should
+ * average. On a still picture that only costs a little crispness; on this plate, which breathes,
+ * rolls and is drawn at a fractional offset every frame, the sampling grid slides and a 1-device-px
+ * outline starts to crawl — the same failure the mip chain was added for in round 33, back when the
+ * plate was a texture. One high-quality downscale ahead of time (`imageSmoothingQuality: 'high'`,
+ * rasterised on the spot the way `paintBake` does it) leaves the per-frame draw a ~2:1 reduction of
+ * an already smooth picture.
+ *
+ * Nothing is made when the bake is already finer than asked for: then the bake itself is drawn.
+ * `mount.copyW` is the width of whichever of the two is drawn, which is what `plateCopyStale` reads.
+ */
+function makeCopy(mount: PlateMount, deviceWidth: number): void {
+  const bake = mount.canvas;
+  if (mount.copy) {
+    mount.copy.width = 0;
+    mount.copy.height = 0;
+    mount.copy = null;
+  }
+  mount.copyW = mount.canvasW;
+  if (!bake || !(deviceWidth > 0)) return;
+  const wanted = Math.ceil(ANGER_PLATE_OVERLAY.oversample * deviceWidth);
+  // Clamped to the bake: an upscaled copy would be a blurrier bake plus a canvas.
+  if (wanted >= bake.width) return;
+  const copy = document.createElement('canvas');
+  copy.width = wanted;
+  copy.height = Math.max(1, Math.round((wanted * bake.height) / bake.width));
+  const ctx = copy.getContext('2d');
+  if (!ctx) return;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bake, 0, 0, copy.width, copy.height);
+  // Rasterise now rather than on the first frame that draws from it — same reason as `paintBake`.
+  ctx.getImageData(0, 0, 1, 1);
+  mount.copy = copy;
+  mount.copyW = wanted;
+}
+
+/**
+ * True when the display copy has become too coarse for the plate — the window was dragged to a
+ * denser display, or the plate grew more than the `copySlack`. Never true while the bake itself is
+ * what is drawn (`copyW === canvasW`), because there is nothing finer to filter.
+ */
+function plateCopyStale(mount: PlateMount, deviceWidth: number): boolean {
+  return (
+    mount.copyW < mount.canvasW &&
+    Math.ceil(ANGER_PLATE_OVERLAY.oversample * deviceWidth) > mount.copyW * ANGER_PLATE_OVERLAY.copySlack
+  );
+}
+
+/**
+ * True when the baked canvas has become materially too small for the placement — i.e. the owner opened the
+ * pet window, or turned `settings.scale` up, since the shout was baked. Only *growth* counts: a
  * bake that is now over-sampled than asked is still sharp, and re-baking it would only cost a frame.
  * The 1.2 slack keeps a window drag from re-baking on every pixel.
  *
- * **What this does and does not cover (measured for round 26).** The plate's *geometry* — where it sits
- * and how big it is on screen — is recomputed every visible frame from the live projection
- * (`boardNdcRect` → `plateNdcRect` → `plateLocalQuad`), so changing the keyboard layout (65 ↔ 98 ↔ 108),
- * `settings.scale`, the window size or the DPR **can never leave a wrongly-sized plate on screen**. Only
- * the *texture's resolution* is cached, and it is cached deliberately:
+ * **What this does and does not cover.** The plate's *geometry* — where it sits and how big it is on
+ * screen — is recomputed every visible frame from the live projection (`boardNdcRect` →
+ * `plateNdcRect` → the overlay's draw), so changing the keyboard layout (65 ↔ 98 ↔ 108),
+ * `settings.scale` or the window size **can never leave a wrongly-sized plate on screen**. Only the
+ * bake's resolution is cached, and it is cached deliberately:
  *
- *   - **DPR cannot stale it at all**: `ANGER_PLATE_BAKE_SIZE.devicesPerCss` is the constant 1.25 that
- *     `catEngine3d` caps its own pixel ratio at, and that cap is read once in the engine's constructor,
- *     so a DPR change does not move the renderer either — the two agree by construction;
+ *   - **the pixel ratio cannot stale it**: the rule that sizes the bake (`ANGER_PLATE_BAKE_SIZE`) does
+ *     not read it. The screen's ratio moves what the display copy is filtered for
+ *     (`plateCopyStale`), not the bake;
  *   - **a layout or scale change does not re-bake while the plate is under ~205 CSS px wide**, because
  *     `plateBakeSize` clamps to `minW` 640 and this test needs `want > 768`. Above that it re-bakes
  *     once per crossing, which is the case round 23 wrote it for;
- *   - **shrinking never re-bakes**, by design: a 640-px texture on a now-100-px quad is sharper than
+ *   - **shrinking never re-bakes**, by design: a 640-px bake on a now-100-px plate is sharper than
  *     asked, not blurrier.
  *
- * The cost of that clamp is the only honest gap: at the owner's 0.47 the quad is 104.7 CSS px, so the
- * texture is pinned at 640 and gives 640 / (104.7 × 1.25) = **4.89 texels per device pixel** — well over
- * the 3 the rule asks for. Only between roughly 171 and 205 CSS px could the ratio sag toward 2.5 before
- * this test fires, and no layout/scale combination the owner can pick lands there.
+ * At the owner's 0.47 the plate is 104.7 CSS px, so the bake is pinned at 640 whatever the display:
+ * 6.11 px per CSS px, i.e. **3.06 per device px on a 2× display**.
  */
 function plateBakeStale(mount: PlateMount, rect: NdcRect): boolean {
   if (!mount.layout) return true;
   // `rect` is the final placement (floor + the owner's multiplier), so this asks the only question
-  // that matters: is the texture we baked too coarse for the quad we are about to draw it into?
+  // that matters: is the picture we baked too coarse for the plate we are about to draw it into?
   const want = plateBakeWidth((rect.width / 2) * mount.viewport.width);
   return want > mount.canvasW * 1.2;
 }
@@ -2783,6 +2873,10 @@ export interface PlateLocalQuad {
  * fov/aspect, so the Magic Trackpad's `setViewOffset` frustum and any future zoom keep working:
  * clip.x = e[0]·X + e[8]·Z with Z = −d and a w divide of exactly `d`, hence
  * X = (ndc + e[8])·d / e[0] and ΔX = Δndc·d / e[0] (same for y).
+ *
+ * Round 35: nothing in the plate is drawn in camera space any more — `drawOverlay` goes straight from
+ * NDC to the overlay's pixels — so this is kept for the projection tests, which measure the plate's
+ * on-screen size through it.
  */
 export function plateLocalQuad(
   camera: THREE.PerspectiveCamera,
@@ -2798,47 +2892,6 @@ export function plateLocalQuad(
   quad.widthUnits = (rect.width * distance) / e[0];
   quad.heightUnits = (rect.height * distance) / e[5];
   return quad;
-}
-
-function placeMount(
-  camera: THREE.PerspectiveCamera,
-  mount: PlateMount,
-  phase: PlatePhase,
-  rect: NdcRect,
-  keyboardWidthNdc: number,
-  timing: AngerPlateTiming,
-): void {
-  const mesh = mount.mesh;
-  if (!mesh || !mount.layout) return;
-  // `rect` arrives final: the round-23 min-size floor (`plateFitRect`, inert since round 24 —
-  // `minInkHeightCssPx` is 0) and the owner's size multiplier (`plateScaleRect`) are both in it. So
-  // the only work left is the projection and the entrance's own scale/roll/jitter.
-  const quad = plateLocalQuad(camera, rect, ANGER_PLATE_POLICY.distance, mount.quad);
-  const d = ANGER_PLATE_POLICY.distance;
-
-  camera.matrixWorld.decompose(mesh.position, mount.quaternion, mount.scaleOut);
-  mesh.quaternion.copy(mount.quaternion);
-  mesh.translateX(quad.x);
-  mesh.translateY(quad.y);
-  mesh.translateZ(-d);
-  mesh.scale.set(quad.widthUnits * phase.scale, quad.heightUnits * phase.scale, 1);
-  if (phase.shake > 0) {
-    // Entrance jitter, in this billboard's own (screen-aligned) axes: `timing.shakeFactor` × the
-    // keyboard's projected width — 0.022 at the shipped 「中」 tier, 0.011 at 低 and 0.034 at 高
-    // (`ANGER_PLATE_SHAKE_TIERS`). The keyboard is measured in the same camera-local space the plate
-    // lives in — ΔX = Δndc·d/e[0], the same identity `plateLocalQuad` uses — which is ~0.356 units at
-    // `distance` 1.2, so the shipped amplitude is ~0.0078 units ≈ 7.4 px, i.e. the 2.2 % of the board
-    // the owner asked for on round 22. Multiplying the phase's −1…1 offsets by it keeps the
-    // arithmetic here.
-    const e = camera.projectionMatrix.elements;
-    const kbWidthUnits = (keyboardWidthNdc * d) / e[0];
-    const amp = timing.shakeFactor * kbWidthUnits;
-    mesh.translateX(phase.shakeX * amp);
-    mesh.translateY(phase.shakeY * amp);
-    mesh.rotateZ((phase.rotDeg * Math.PI) / 180);
-  }
-  mesh.material.opacity = phase.opacity;
-  mesh.visible = true;
 }
 
 /**
@@ -2897,28 +2950,184 @@ function whenIdle(callback: () => void): void {
 }
 
 /**
+ * The engine's canvas — the plate's host — and its box on screen in CSS px (written into
+ * `mount.box`), or `null` when there is none to paint on. See `ANGER_PLATE_OVERLAY.hostIds` for
+ * which element that is and why it is looked up every time instead of kept.
+ *
+ * A host that is in the document but has no box (`display: none`, i.e. the 2D pet is showing)
+ * counts as absent.
+ */
+function readHost(mount: PlateMount): HTMLCanvasElement | null {
+  const doc = typeof document === 'undefined' ? undefined : document;
+  if (!doc || typeof doc.getElementById !== 'function') return null;
+  const box = mount.box;
+  for (const id of ANGER_PLATE_OVERLAY.hostIds) {
+    const host = doc.getElementById(id) as HTMLCanvasElement | null;
+    if (!host || !host.isConnected) continue;
+    const rect = host.getBoundingClientRect();
+    box.left = rect.left;
+    box.top = rect.top;
+    box.width = rect.width;
+    box.height = rect.height;
+    return box.width > 0 && box.height > 0 ? host : null;
+  }
+  return null;
+}
+
+/** The screen's device pixels per CSS px; 1 where there is no screen. */
+function readDpr(): number {
+  const dpr = typeof devicePixelRatio === 'number' ? devicePixelRatio : 1;
+  return Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+}
+
+/**
+ * Make sure the overlay canvas sits exactly over the host, is backed by host-size × dpr pixels, and
+ * is empty; answer its 2D context. Called on every visible frame; it reallocates the backing store
+ * only when the window's size or the display's pixel ratio actually changed.
+ *
+ * The overlay is inserted **right after** the host in document order, not appended to the stage: the
+ * HUD canvases that follow the engine's canvas in `index.html` (fishing, café) keep painting over the
+ * plate, exactly as they did when the plate lived inside the engine's canvas.
+ */
+function syncOverlay(mount: PlateMount, host: HTMLCanvasElement): CanvasRenderingContext2D | null {
+  let overlay = mount.overlay;
+  if (!overlay) {
+    overlay = document.createElement('canvas');
+    overlay.style.position = 'fixed';
+    overlay.style.pointerEvents = 'none';
+    mount.overlay = overlay;
+  }
+  // The engine's canvas was replaced since the last frame (`main.ts` does so on a 2D ↔ 3D switch):
+  // move, do not recreate.
+  if (mount.host !== host) {
+    host.after(overlay);
+    mount.host = host;
+  }
+  const { left, top, width, height } = mount.box;
+  const style = overlay.style;
+  style.left = `${left}px`;
+  style.top = `${top}px`;
+  style.width = `${width}px`;
+  style.height = `${height}px`;
+  const pw = Math.max(1, Math.round(width * mount.dpr));
+  const ph = Math.max(1, Math.round(height * mount.dpr));
+  // Assigning the same value is specified to be a no-op, so this is safe to do every frame.
+  if (overlay.width !== pw) overlay.width = pw;
+  if (overlay.height !== ph) overlay.height = ph;
+  const ctx = overlay.getContext('2d');
+  if (!ctx) return null;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, pw, ph);
+  return ctx;
+}
+
+/**
+ * Paint one frame of the plate: the display copy (or the bake), centred on the placement, with the
+ * entrance's own jitter, roll, scale and the phase's opacity. The same arithmetic the billboard used
+ * to do in camera space, done in the overlay's CSS px instead — same order, so the motion is the same
+ * motion: centre, then the jitter offset, then the roll and the scale about that centre.
+ *
+ * Nothing here allocates: the numbers are written into `mount.draw`, which is also what the tests
+ * read back.
+ */
+function drawOverlay(
+  ctx: CanvasRenderingContext2D,
+  mount: PlateMount,
+  phase: PlatePhase,
+  rect: NdcRect,
+  keyboardWidthNdc: number,
+  timing: AngerPlateTiming,
+): void {
+  const boxW = mount.box.width;
+  const boxH = mount.box.height;
+  const draw = mount.draw;
+  // NDC → the overlay's CSS px. The overlay is exactly the engine canvas, so the engine's NDC square
+  // is the overlay's box: x = (ndc + 1) / 2 × width, y = (1 − ndc) / 2 × height (window px run down).
+  draw.x = ((rect.left + rect.right) * 0.25 + 0.5) * boxW;
+  draw.y = (0.5 - (rect.top + rect.bottom) * 0.25) * boxH;
+  draw.rotDeg = 0;
+  if (phase.shake > 0) {
+    // Entrance jitter: `timing.shakeFactor` × the keyboard's projected width — 0.022 at the shipped
+    // 「中」 tier, 0.011 at 低 and 0.034 at 高 (`ANGER_PLATE_SHAKE_TIERS`). Half the keyboard's NDC
+    // width is its share of the box's width, so ~0.356 × 105 ≈ 7.4 px at the owner's window, i.e. the
+    // 2.2 % of the board the owner asked for on round 22.
+    const amp = (timing.shakeFactor * keyboardWidthNdc * 0.5) * boxW;
+    draw.x += phase.shakeX * amp;
+    // NDC y is up, the overlay's y is down.
+    draw.y -= phase.shakeY * amp;
+    // And a positive roll is counter-clockwise on screen, which is negative here for the same reason.
+    draw.rotDeg = phase.rotDeg;
+  }
+  const w = (rect.width / 2) * boxW * phase.scale;
+  const h = (rect.height / 2) * boxH * phase.scale;
+  draw.width = w;
+  draw.height = h;
+  draw.scale = phase.scale;
+  draw.opacity = phase.opacity;
+
+  ctx.setTransform(mount.dpr, 0, 0, mount.dpr, 0, 0);
+  ctx.translate(draw.x, draw.y);
+  if (phase.shake > 0) ctx.rotate((-draw.rotDeg * Math.PI) / 180);
+  ctx.globalAlpha = phase.opacity;
+  const source = mount.copy ?? mount.canvas;
+  if (source) ctx.drawImage(source, -w / 2, -h / 2, w, h);
+  ctx.globalAlpha = 1;
+}
+
+/**
+ * The plate's backstop (round 35). Privacy, sleep and being scruffed stop the grumpy block inside
+ * `catEngine3d`, so `stepAngerPlate` stops being called — but the overlay is not part of the scene
+ * any more, so there is no render hook to notice. Instead, the first visible frame of a stretch
+ * starts one timer, due exactly when the gap since the last step reaches `staleMs`; if it fires and
+ * the plate really has not been stepped since, the plate is hidden, otherwise it re-arms. So while
+ * the cat is being driven it ticks about every `staleMs` (never per frame), and the moment the driver
+ * stops, the plate is gone within `staleMs`. Hiding the plate any other way clears the timer.
+ */
+function armStale(mount: PlateMount): void {
+  if (mount.staleTimer !== null) return;
+  const timer = setTimeout(() => {
+    mount.staleTimer = null;
+    if (plateStale(mount.clock.age, mount.lastStepMs, nowMs())) {
+      hideMount(mount);
+      return;
+    }
+    if (mount.visible) armStale(mount);
+  }, Math.max(0, mount.lastStepMs + ANGER_PLATE_POLICY.staleMs - nowMs()));
+  // Under Node (the tests) a live timer would hold the process open for a shout it never shows.
+  (timer as unknown as { unref?: () => void }).unref?.();
+  mount.staleTimer = timer;
+}
+
+function clearStaleTimer(mount: PlateMount): void {
+  const timer = mount.staleTimer;
+  if (timer !== null) {
+    clearTimeout(timer);
+    mount.staleTimer = null;
+  }
+}
+
+/**
  * The idle callback (round 34): bake the plate while the cat is calm, so the first angry frame finds
  * it waiting. The projection is the visible path's own (`projectPlate`) and the bake is the same
- * `bakeMount`; nothing here touches the clock, the placement or the fit report, and the mesh stays
- * invisible until an outburst places it.
+ * `bakeMount`; nothing here touches the clock, the placement or the fit report, and the overlay is
+ * left untouched until an outburst draws into it.
  *
  * It bakes nothing — and that is by design, not a retry — when an outburst already baked it (the
  * outburst beat the idle slice), the plate was switched off in the meantime, the camera the mount was
- * made for has been replaced, or there is no DOM to bake into (plain Node, where the visible path is
- * never reached either). One attempt per mount.
+ * made for has been replaced, or there is no engine canvas to paint on (plain Node, the wardrobe's
+ * thumbnail engine — round 35). One attempt per mount.
  */
 function warmMount(
-  THREE_: ThreeNamespace,
-  scene: THREE.Scene,
   camera: THREE.PerspectiveCamera,
   boardGroup: THREE.Object3D,
   mount: PlateMount,
   text: string,
 ): void {
   const settings = angerPlateSettings();
-  if (mount.mesh || !settings.enabled || MOUNTS.get(camera) !== mount || typeof document === 'undefined') {
+  if (mount.canvas || !settings.enabled || MOUNTS.get(camera) !== mount || typeof document === 'undefined') {
     return;
   }
+  if (!readHost(mount)) return;
   const rect = projectPlate(
     camera,
     boardGroup,
@@ -2926,22 +3135,27 @@ function warmMount(
     settings,
     angerPlateTiming(settings.shake, settings.hold),
   );
-  bakeMount(THREE_, scene, mount, text, rect);
+  mount.dpr = readDpr();
+  bakeMount(mount, text, rect, (rect.width / 2) * mount.box.width * mount.dpr);
 }
 
 /**
  * Called once per frame from the grumpy block in `catEngine3d`. When the cat is calm this is a few
- * comparisons and no allocation. The texture is baked once per mount: ahead of the first outburst, in
+ * comparisons and no allocation. The plate is baked once per mount: ahead of the first outburst, in
  * an idle slice, whenever the idle callback gets there first (round 34, `ANGER_PLATE_WARM`); otherwise
  * on the first frame that needs a plate. Every later outburst reuses it unless the placement outgrew
- * the canvas it was baked at.
+ * the canvas it was baked at. While a plate is on screen, every frame paints it into the overlay
+ * canvas (round 35, `ANGER_PLATE_OVERLAY`).
+ *
+ * `scene` has not been used since round 35 — the plate is no longer an object in it — and stays in
+ * the signature because the engine's call site does not change.
  *
  * **The return value is the plate's half of the anger contract (round 31):** how many seconds the run
  * this frame belongs to stays on screen — `popMs + holdMs + fadeMs`, from the **locked**
  * `PlateClock.timing` of the run, not from the setting in force right now — or **0** when no plate is in
- * play, i.e. the switch is off or the plate was never built. The caller hands it straight to
- * `outburstOver(…, plateSec)`, which is what makes the cat stop being angry on the very frame the plate
- * finishes its fade instead of on a cap of its own.
+ * play, i.e. the switch is off, the plate was never built, or there is no canvas to show it on. The
+ * caller hands it straight to `outburstOver(…, plateSec)`, which is what makes the cat stop being
+ * angry on the very frame the plate finishes its fade instead of on a cap of its own.
  *
  * One number, one source: the engine never re-adds the three durations, and this function is the only
  * place that knows which table a run is walking (a 「持续」 changed mid-shout keeps the old value, so
@@ -2949,7 +3163,7 @@ function warmMount(
  */
 export function stepAngerPlate(
   THREE_: ThreeNamespace,
-  scene: THREE.Scene,
+  _scene: THREE.Scene,
   camera: THREE.PerspectiveCamera,
   boardGroup: THREE.Object3D,
   crossSince: number,
@@ -2957,12 +3171,12 @@ export function stepAngerPlate(
   text: string,
 ): number {
   // The switch is read **before** the mount is looked up, let alone created: with the plate off there
-  // is no mount, no texture, no bake and no projection — the whole feature is this branch, plus one
+  // is no mount, no bake and no projection — the whole feature is this branch, plus one
   // `hideMount` if it was switched off while a plate was still on screen (LOCAL_FORK.md #23).
   const settings = angerPlateSettings();
   const existing = MOUNTS.get(camera);
   if (!settings.enabled) {
-    if (existing && existing.mesh && existing.mesh.visible) hideMount(existing);
+    if (existing && existing.visible) hideMount(existing);
     // `0` = "the plate has no say": `outburstOver` runs its own cap/early rules, which are exactly the
     // pre-plate rules, so switching the plate off leaves the outburst length untouched.
     return 0;
@@ -2975,31 +3189,37 @@ export function stepAngerPlate(
       advance: { phase: createPlatePhase(), started: false, age: -1, timing: ANGER_PLATE_TIMING },
       lastStepMs: 0,
       text: '',
-      mesh: null,
-      texture: null,
+      canvas: null,
+      copy: null,
       layout: null,
       canvasW: 0,
+      copyW: 0,
+      bakes: 0,
+      visible: false,
+      overlay: null,
+      host: null,
+      box: { left: 0, top: 0, width: 0, height: 0 },
+      dpr: 1,
+      draw: { x: 0, y: 0, rotDeg: 0, width: 0, height: 0, scale: 0, opacity: 0 },
+      staleTimer: null,
       viewport: { width: 0, height: 0 },
       scratch: createPlateScratch(THREE_),
-      quaternion: new THREE_.Quaternion(),
-      scaleOut: new THREE_.Vector3(),
       boardNdc: { left: 0, right: 0, top: 0, bottom: 0 },
       baseNdc: { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
       scaledNdc: { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
       fit: { scale: 1, requested: 1, clamped: false, shiftX: 0, shiftY: 0 },
-      quad: { x: 0, y: 0, widthUnits: 0, heightUnits: 0 },
     };
     MOUNTS.set(camera, mount);
     // Round 34: have the bake ready before the first outburst needs it — see `ANGER_PLATE_WARM`. One
     // idle callback per mount, and it only ever acts on a mount that still has no plate.
     const fresh = mount;
-    whenIdle(() => warmMount(THREE_, scene, camera, boardGroup, fresh, text));
+    whenIdle(() => warmMount(camera, boardGroup, fresh, text));
   }
   // Calm: nothing started, nothing running. This is the whole per-frame cost of the feature.
   if (mount.clock.primed && mount.clock.age < 0 && crossSince === mount.clock.seen) return 0;
 
-  // 「强度」 picks the timing table and 「持续」 its hold; index 1 is `ANGER_PLATE_TIMING` itself at the
-  // default 3 s, so the shipped look is byte-identical to rounds 22–28 and the lookup allocates
+  // 「强度」 picks the timing table and 「持续」 its hold; index 1 is `ANGER_PLATE_TIMING` itself at
+  // the default 3 s, so the shipped look is byte-identical to rounds 22–28 and the lookup allocates
   // nothing (the (tier, hold) matrix is built once at module load).
   const timing = angerPlateTiming(settings.shake, settings.hold);
   // Read *before* `advancePlate` primes the clock: the very first call for this mount only remembers
@@ -3015,8 +3235,8 @@ export function stepAngerPlate(
   const runTiming = advance.timing;
   const runSec = (runTiming.popMs + runTiming.holdMs + runTiming.fadeMs) / 1000;
   if (!advance.phase.visible) {
-    if (mount.mesh && mount.mesh.visible) hideMount(mount);
-    // Two ways in. The frame the fade ends: the mount is gone, but the caller still needs this run's
+    if (mount.visible) hideMount(mount);
+    // Two ways in. The frame the fade ends: the plate is gone, but the caller still needs this run's
     // length to close the outburst on this very frame (`runSec`, not 0 — 0 would hand the ending back
     // to the cap and leave the cat angry with nothing on screen). Or the priming call, which has no
     // run at all and therefore has no say (`0`).
@@ -3041,21 +3261,31 @@ export function stepAngerPlate(
     fitListener(REPORTED_FIT);
   }
 
-  if (!mount.mesh || mount.text !== text || plateBakeStale(mount, rect)) {
-    if (mount.mesh) {
-      scene.remove(mount.mesh);
-      mount.mesh.geometry.dispose();
-      mount.mesh.material.dispose();
-      mount.texture?.dispose();
-      mount.mesh = null;
-      mount.texture = null;
-    }
-    bakeMount(THREE_, scene, mount, text, rect);
-    // No mesh means no plate on screen (no 2d context) — the outburst is not held hostage to it.
-    if (!mount.mesh) return 0;
+  // The engine canvas this plate is painted on (round 35). Without one — no document, or the 2D pet
+  // is showing — there is no plate, and nothing is baked for it either.
+  const host = readHost(mount);
+  if (!host) {
+    if (mount.visible) hideMount(mount);
+    return 0;
+  }
+  mount.dpr = readDpr();
+  const deviceWidth = (rect.width / 2) * mount.box.width * mount.dpr;
+  if (!mount.canvas || mount.text !== text || plateBakeStale(mount, rect)) {
+    releaseBake(mount);
+    bakeMount(mount, text, rect, deviceWidth);
+    // No bake means no plate on screen (no 2d context) — the outburst is not held hostage to it.
+    if (!mount.canvas) return 0;
+  } else if (plateCopyStale(mount, deviceWidth)) {
+    makeCopy(mount, deviceWidth);
   }
 
+  const ctx = syncOverlay(mount, host);
+  // No 2d context on the overlay: same answer as no bake.
+  if (!ctx) return 0;
   mount.lastStepMs = nowMs();
-  placeMount(camera, mount, advance.phase, rect, keyboardWidthNdc, runTiming);
+  drawOverlay(ctx, mount, advance.phase, rect, keyboardWidthNdc, runTiming);
+  mount.overlay!.style.visibility = 'visible';
+  mount.visible = true;
+  armStale(mount);
   return runSec;
 }

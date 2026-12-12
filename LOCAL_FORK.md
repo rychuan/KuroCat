@@ -47,7 +47,7 @@
 | 20 | `LOCAL-FORK:` 标记预算（合并时的重放清单）：总数 **22**（曾经 32），`agentCompanion.ts` ≤ 4、`main.ts` ≤ 6、`lib.rs` ≤ 5、`catEngine.ts` ≤ 2、`catEngine3d.ts` ≤ 2、`menuMain.ts` ≤ 1、`mcp.rs` ≤ 1、`obs.rs` ≤ 1、`obsMain.ts` ≤ 2（当前 0） | 上游热文件里的注释；我们自己的目录里一个都没有 | **手合**（超预算说明新逻辑该搬进我们自己的文件，不是继续往上堆；掉到 0 说明调用点被上游吃掉了）。**22 只数 `src/` 与 `src-tauri/src/` 里那 9 个上游热文件**：`menu.html` 里第 27 轮新增的那 1 个块不在预算内，`grep -rn 'LOCAL-FORK:' src src-tauri/src \| wc -l` 仍然是 22 | `test-local-customizations.mjs` #7 | — |
 | 21 | 只用我们自己的样式：气泡的悬停/点击回执不新增上游选择器，全在 `src/local/overrides.css`（菜单窗口那一份是独立的 `src/local/menu-overrides.css`，只由 `src/menuMain.ts` 导入，里面**不复制**气泡规则） | `src/local/overrides.css`、`src/local/menu-overrides.css` | **ours** | #1、#17、`test-local-bubble-features.mjs` #1 | — |
 | 22 | **locale 语义分歧**（MERGE_PLAYBOOK 指出的账本缺口）：`locale_base` / `is_locale_unset` / `LocaleProbe` 三个判定 + 重构后的 `resolve_locale_tag`——显式 env 优先、剥掉 `.UTF-8`/`@euro` 后缀、macOS 上回落 `AppleLocale`，只为修「`C.UTF-8` 被当成英文」（9ce1bf0） | `src-tauri/src/i18n.rs`（**上游也会改的共享文件**，不是我们的目录） | **手合**（保留 `locale_base` / `is_locale_unset` / `LocaleProbe` 语义；上游若重构 `resolve_locale_tag`，用 shim 把新接口映射到这三个判定，别丢它们） | `scripts/test-compat-surface.mjs`「i18n semantics」 | 上游每版整片重写 `locales/*.json`；`i18n.rs` 偶发改动（本轮 #275 未碰） |
-| 23 | **生气字牌**：猫翻脸时在键盘右上角掸出「極・限界突破!!」——逐字抖动+单遍硬描边+4× 超采样的 `CanvasTexture`，贴在相机前 1.2 单位的公告牌上。外观参数（`overlap` 0.05、`strokeWidthFactor` 0.13、`hardEdgeFactor` 0.040、`glowBandFactor` 0.10 零模糊、`waveAmp`/`charRotDeg`/`skewDeg`、220+3000+260 ms、抖动 0.022×/0.60 s、过冲 1.20、`renderOrder` 200）全在 `ANGER_PLATE_*` 常量表里，**字体是 Hiragino Sans**（`ANGER_PLATE_FONT_FAMILY` 一处改完；Toppan 第 25 轮试过、WKWebView 看不见 `AssetsV2` 里的下载字体，已评估并搁置）。烘焙一次、之后只改 `position/scale/rotation/opacity`。**第 27 轮起可在菜单里配**：开关 / 尺寸倍率（0.8–1.4，1.0 = 跟随宠物缩放）/ 强度三档（低/中/高）；**第 29 轮起还有「持续」三档**（停留段 2 / 3 / 5 秒，默认 3 秒 = 原来的样子；总时长 2.48 / 3.48 / 5.48 秒，弹入 220 ms 与淡出 260 ms 是手感、不是设置项），四项都是 `AppSettings` 字段（见下）；**第 33 轮**调了四项观感：纯色填充不再叠高光、贴图采样（mip 实验）、入场抖动与淡出的曲线、菜单里如实显示被钳制后的尺寸（见下方「第 33 轮」） | `src/local/angerPlate.ts`（新文件，整份归我们）+ `src/local/angerPlateWiring.ts`（新文件：`kuro-settings` 订阅 + 启动拉一次）+ `src/local/strings.ts` 的 `angerPlateText`（9 语言，CJK 一律「極・限界突破!!」）与 `angerPlateLabel`（「生气字牌/尺寸/强度/低中高」，9 语言）+ `src/local/index.ts` 的 re-export 块；调用点：`src/catEngine3d.ts` 里**复用第 15 项那个** `LOCAL-FORK: every number below comes from src/local/grumpy.ts.` 块内的 `stepAngerPlate(...)`（**仍然是同一行，不加参数**：设置走模块状态，不扩这个调用点）+ `src/main.ts` 启动那个已标记的 `Promise.all` 里一行 `attachAngerPlateSettings(),` + `src/obsMain.ts` 一行同名调用（**无标记**，因为标记总数必须保持 22；合并后 `grep -rn attachAngerPlateSettings src` 应为 2 处，`test-local-customizations.mjs` 第 12 条盯着它） | **ours**（字牌整份保留；合并后只要那**一行调用**还在生气块里，功能就完整——所以 `catEngine3d.ts` **不新增标记**，总数仍是 22） | `scripts/test-local-anger-plate.mjs`（43 项：排版/图层顺序/生命周期/三档持续的总时长与钳制/显示中改设置/提示文案/投影表/不重烘焙/开关/倍率映射/钳制/三档/位移）、`test-local-customizations.mjs` #11（调用点还在标记块里、只出现一次、落在隐私守卫内）与 #12（菜单插入点 + 四个设置字段 + 持续三档按钮 + `menuMain.ts` 标记数仍为 1 + 两个挂接点 + 文案不在语言包里） | 无对应（新功能）。上游每版重写 `catEngine3d.ts` 的生气块，`grumpyParams()` 那一行和这一行要一起补回 |
+| 23 | **生气字牌**：猫翻脸时在键盘右上角掸出「極・限界突破!!」——逐字抖动+单遍硬描边+4× 超采样；第 35 轮起画在盖住引擎画布的 2D 画布上（按屏幕原生像素比），此前是贴在相机前 1.2 单位公告牌上的 `CanvasTexture`。外观参数（`overlap` 0.05、`strokeWidthFactor` 0.13、`hardEdgeFactor` 0.040、`glowBandFactor` 0.10 零模糊、`waveAmp`/`charRotDeg`/`skewDeg`、220+3000+260 ms、抖动 0.022×/0.60 s、过冲 1.20、`renderOrder` 200，第 35 轮起已无此字段）全在 `ANGER_PLATE_*` 常量表里，**字体是 Hiragino Sans**（`ANGER_PLATE_FONT_FAMILY` 一处改完；Toppan 第 25 轮试过、WKWebView 看不见 `AssetsV2` 里的下载字体，已评估并搁置）。烘焙一次、之后只改 `position/scale/rotation/opacity`。**第 27 轮起可在菜单里配**：开关 / 尺寸倍率（0.8–1.4，1.0 = 跟随宠物缩放）/ 强度三档（低/中/高）；**第 29 轮起还有「持续」三档**（停留段 2 / 3 / 5 秒，默认 3 秒 = 原来的样子；总时长 2.48 / 3.48 / 5.48 秒，弹入 220 ms 与淡出 260 ms 是手感、不是设置项），四项都是 `AppSettings` 字段（见下）；**第 33 轮**调了四项观感：纯色填充不再叠高光、贴图采样（mip 实验）、入场抖动与淡出的曲线、菜单里如实显示被钳制后的尺寸（见下方「第 33 轮」） | `src/local/angerPlate.ts`（新文件，整份归我们）+ `src/local/angerPlateWiring.ts`（新文件：`kuro-settings` 订阅 + 启动拉一次）+ `src/local/strings.ts` 的 `angerPlateText`（9 语言，CJK 一律「極・限界突破!!」）与 `angerPlateLabel`（「生气字牌/尺寸/强度/低中高」，9 语言）+ `src/local/index.ts` 的 re-export 块；调用点：`src/catEngine3d.ts` 里**复用第 15 项那个** `LOCAL-FORK: every number below comes from src/local/grumpy.ts.` 块内的 `stepAngerPlate(...)`（**仍然是同一行，不加参数**：设置走模块状态，不扩这个调用点）+ `src/main.ts` 启动那个已标记的 `Promise.all` 里一行 `attachAngerPlateSettings(),` + `src/obsMain.ts` 一行同名调用（**无标记**，因为标记总数必须保持 22；合并后 `grep -rn attachAngerPlateSettings src` 应为 2 处，`test-local-customizations.mjs` 第 12 条盯着它） | **ours**（字牌整份保留；合并后只要那**一行调用**还在生气块里，功能就完整——所以 `catEngine3d.ts` **不新增标记**，总数仍是 22） | `scripts/test-local-anger-plate.mjs`（43 项：排版/图层顺序/生命周期/三档持续的总时长与钳制/显示中改设置/提示文案/投影表/不重烘焙/开关/倍率映射/钳制/三档/位移）、`test-local-customizations.mjs` #11（调用点还在标记块里、只出现一次、落在隐私守卫内）与 #12（菜单插入点 + 四个设置字段 + 持续三档按钮 + `menuMain.ts` 标记数仍为 1 + 两个挂接点 + 文案不在语言包里） | 无对应（新功能）。上游每版重写 `catEngine3d.ts` 的生气块，`grumpyParams()` 那一行和这一行要一起补回 |
 
 ### 第 23 项的菜单插入点与合并规则（第 27 轮补）
 
@@ -208,6 +208,59 @@ WKWebView 和无头 Chrome 里加载，420×440 的窗口、和宠物窗口里�
 预热尺寸与生气帧一致 / 生气抢在前面 / 关开关 / 文案变了重新烘焙 / 没有 `requestIdleCallback` 时退回计时器），
 `paintBake` 那条加了「先读像素、后释放」的断言。测试文件把空闲调度器整体替换成「只排队、不自动执行」，
 免得 Node 里的 1 秒计时器在别的测试跑到一半时触发。
+
+### 第 35 轮：字牌按屏幕原生像素比绘制（第三批 ①）
+
+**这一轮不动烘焙出来的任何像素**：烘焙画布、排版、位置、时长、所有外观常量都和第 34 轮一样。改的只有
+「烘焙好的像素怎么到屏幕上」这最后一步。
+
+**为什么**：第 34 轮为止，字牌是 3D 场景里的一块贴图网格（`CanvasTexture` 贴在相机前 1.2 单位的公告牌上）。
+引擎为了猫的性能把整个场景的像素比钳在 `min(1.25, devicePixelRatio)`，字牌在场景里，所以也只好跟着被钳：
+Retina 屏上 104.7 CSS px 宽的字牌只有约 131 个设备像素宽，烘焙再细（640 宽）也用不上。
+
+**改成了什么**：
+
+- 字牌不再进 3D 场景。它画在一张自己的 2D `<canvas>` 上，这张画布盖在引擎画布正上方
+  （`position: fixed`、`pointer-events: none`、尺寸取引擎画布的 `getBoundingClientRect()`），后备存储按
+  屏幕真实的 `devicePixelRatio` 分配。位置换算和原来一样（NDC → 视口像素），顺序也一样（先定位、再抖动偏移、
+  再绕中心旋转缩放），所以运动轨迹不变。
+- 宿主画布按 id 找（`pet-canvas-3d`、`obs-canvas-3d`），**每帧重查、不缓存**：`main.ts` 在 2D/3D 切换时会换一个
+  新的 `#pet-canvas-3d`。找不到（纯 Node、衣橱缩略图引擎、当前显示的是 2D 猫）就没有字牌，也不为它烘焙。
+- **显示副本**：每帧直接把 640 宽的烘焙缩到 227 个设备像素，在 GPU 画布上只是 2×2 双线性取样，字牌每帧又都在
+  抖，细边会「爬」——第 33 轮给贴图加 mip 链就是为了这个。现在改成烘焙之后用一次高质量降采样做一张
+  「2 × 设备像素宽」的副本，每帧画的是这张副本。烘焙本身已经比这更细时就不做副本，直接画烘焙。
+- 过期兜底从「场景还在渲染但驱动停了」的渲染钩子改成一个计时器：驱动停了（隐私模式、睡觉、被拎起来）之后最多
+  `staleMs` 就把字牌藏起来；正常显示期间每 `staleMs` 才检查一次，不是每帧。
+- 删除了只对 WebGL 贴图有意义的两张表：`ANGER_PLATE_SAMPLING`（mip、预乘）和 `ANGER_PLATE_POLICY.renderOrder`。
+  `stepAngerPlate` 的签名不变，`scene` 参数保留但不再使用；引擎调用点那一行没有动。
+
+**量出来的**（方法同第 34 轮：仓库外的一次性基准页，把 HEAD 上的旧模块和这一轮的新模块打进同一个页面，
+420×440 窗口、和宠物窗口差不多大的键盘、真的渲染 WebGL，各跑 2 次并交换先后顺序；不是在宠物应用里量的）：
+
+| | WKWebView（macOS 版用的引擎，2× 屏） | 无头 Chrome 2× |
+| --- | --- | --- |
+| 字牌在屏幕上的宽度 | 新 **227** 设备像素（实测）；旧按同一位置 × 1.25 换算是 142，旧模块的宽度没有单独量 | 同左 |
+| 空闲预热（烘焙 + 副本） | 新 14 ms，旧 13 ms（先跑的那一方多付 10–20 ms 的进程冷启动） | 新 20–39 ms，旧 23–25 ms |
+| 第一次生气那一帧 | 新 **2–3 ms**，旧 8–10 ms（旧版本要上传贴图） | 新 6–7 ms，旧 9 ms |
+| 稳定期每帧（含等 WebGL 画完） | 新旧都是中位数 1 ms | 新 0.7 ms，旧 0.7 ms |
+| 稳定期每帧（额外强制读回 2D 画布） | 新中位数 1 ms（最大 2） | 新中位数 3.3 ms（最大 28），旧 0.7 ms |
+
+最后一行要说明：应用里没有任何代码读回这张 2D 画布，这一行是故意加的同步点，用来看「把这张画布真正画出来」
+要花多少。WKWebView 里几乎不要钱；无头 Chrome 里每帧多 2–3 ms，而且有一次 28 ms 的尖峰。**Windows 版用的
+WebView2 和无头 Chrome 是同一族引擎，所以这是一个需要 owner 在 Windows 上看一眼的信号**；它不等于应用里的
+实际帧耗时，合成器是否也付这笔钱没有量。
+
+**没有验证的**：
+
+- 没有在宠物应用里看过实际画面：边缘是否更清楚、有没有变糊或闪动，只有 owner 能判断。
+- 第 34 轮「基准用的 WKWebView 里没有 `requestIdleCallback`」的情况未变。
+- 烘焙尺寸的规则没改（仍按每 CSS 像素 1.25 算）。字牌宽度超过约 171 CSS px 时（窗口更大或滑块调大），烘焙
+  640–1600 宽对应到 2× 屏幕上只剩每设备像素 1.875 个纹理；owner 现在的窗口是 3.06。要改就是改
+  `ANGER_PLATE_BAKE_SIZE.devicesPerCss` 一个数，但它会让烘焙画布变大，这一轮没有动。
+
+锁定测试 `test-local-anger-plate.mjs` 57 条（56 → 57）：原来在场景里找网格的断言全部改为读模块导出的
+`angerPlateMount(camera)`（烘焙画布、显示副本、覆盖层的样式和后备尺寸、上一帧画的位置 / 旋转 / 透明度）。
+新增一条「没有引擎画布时既不烘焙也不建覆盖层」；原来锁 `ANGER_PLATE_SAMPLING` 的断言随表一起删除。
 
 ### 第 23 项的四个设置字段（`src-tauri/src/config.rs`）
 

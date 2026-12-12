@@ -37,7 +37,7 @@ const {
   ANGER_PLATE_PALETTE: PALETTE,
   ANGER_PLATE_POLICY: POLICY,
   ANGER_PLATE_SCALE_RANGE: SCALE_RANGE,
-  ANGER_PLATE_SAMPLING: SAMPLING,
+  ANGER_PLATE_OVERLAY: OVERLAY,
   ANGER_PLATE_SHAKE_BURST: SHAKE_BURST,
   ANGER_PLATE_SHAKE_HZ: SHAKE_HZ,
   ANGER_PLATE_SHAKE_TIERS: SHAKE_TIERS,
@@ -45,6 +45,7 @@ const {
   ANGER_PLATE_WARM: WARM,
   advancePlate,
   angerPlateHoldSecs,
+  angerPlateMount,
   angerPlateSettings,
   angerPlateTiming,
   boardNdcRect,
@@ -1141,7 +1142,7 @@ test('anger plate: the bake is 3 device pixels per displayed pixel, capped at 16
   }
 });
 
-test('anger plate: the bake paints at 4× and filters down to the texture size', () => {
+test('anger plate: the bake paints at 4× and filters down to the bake size', () => {
   // (1) the table says 4, and the plan keeps the texture exactly where round 23's rule puts it.
   assert.equal(ANGER_PLATE_BAKE_SIZE.supersample, 4);
   for (const css of [104.7, 234.9, 300]) {
@@ -1339,11 +1340,32 @@ test('anger plate: a solid #D946EF rim, zero blur, hard #7C3AED step at 0.04 × 
 //    topmost in the scene, self-hiding
 // ------------------------------------------------------------------------------------------------
 
-test('anger plate: the mount bakes on the first outburst only, stays topmost, and hides itself', async () => {
+test('anger plate: the mount bakes on the first outburst only, paints on its own canvas at the screen\'s pixel ratio, and hides itself', async () => {
   const THREE = await import('three');
-  const restoreDom = installFakeCanvasDom();
+  const host = makeFakeHost();
+  const restoreDom = installFakeCanvasDom(host);
   const realPerformance = globalThis.performance;
+  const prevDpr = globalThis.devicePixelRatio;
+  const realSetTimeout = globalThis.setTimeout;
   const clock = { now: 1000 };
+  // The staleness backstop is a timer since round 35. Captured rather than waited on, like the idle one.
+  const timers = [];
+  const realClearTimeout = globalThis.clearTimeout;
+  const live = () => timers.filter((timer) => !timer.dead);
+  globalThis.setTimeout = (callback, delay) => {
+    const timer = { callback, delay, dead: false };
+    timer.callback = (...args) => {
+      timer.dead = true;
+      return callback(...args);
+    };
+    timers.push(timer);
+    return timers.length;
+  };
+  globalThis.clearTimeout = (id) => {
+    if (timers[id - 1]) timers[id - 1].dead = true;
+    return realClearTimeout(id);
+  };
+  globalThis.devicePixelRatio = 2;
   try {
     globalThis.performance = { now: () => clock.now };
 
@@ -1352,10 +1374,11 @@ test('anger plate: the mount bakes on the first outburst only, stays topmost, an
     camera.position.set(0.06, 4.31, 8.01);
     camera.lookAt(new THREE.Vector3(0.06, 0.82, 0.36));
 
-    // A stand-in keyboard: one instanced mesh whose instances span a board-shaped box.
+    // A stand-in keyboard: one instanced mesh whose instances span a board-shaped box — kept as
+    // wide on screen as the real one, so the plate lands at the owner's ~105 px and not at the cap.
     const board = new THREE.Group();
     const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
-    [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+    [[-0.47, 0.7], [-0.47, 1.5], [0.47, 0.7], [0.47, 1.5]].forEach(([x, z], i) => {
       keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
     });
     keys.instanceMatrix.needsUpdate = true;
@@ -1363,98 +1386,148 @@ test('anger plate: the mount bakes on the first outburst only, stays topmost, an
     scene.add(board);
     scene.updateMatrixWorld(true);
 
-    const plateOf = () =>
-      scene.children.find((o) => o.isMesh && o.material && o.material.map && o.material.map.image?.width === BAKE.canvasW);
-
-    // Calm: no texture, no mesh, no bake — until an idle callback runs (the tests below).
+    // Calm: no bake, no overlay — until an idle callback runs (the tests below).
     stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
     stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
-    assert.equal(plateOf(), undefined, '不生气时就建好了字牌');
+    const mount = angerPlateMount(camera);
+    assert.ok(mount, '驱动跑过了却没有挂载点');
+    assert.equal(mount.canvas, null, '不生气时就建好了字牌');
+    assert.equal(mount.overlay, null, '不生气时就建了覆盖层');
 
-    // Anger starts: the plate appears, on top, with the sampled-at-2.7x texture.
+    // Anger starts: the plate is baked, and painted by a 2D canvas of its own — nothing is added to
+    // the scene (round 35).
     stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
-    const mesh = plateOf();
-    assert.ok(mesh, '生气时没有出现字牌');
-    assert.equal(mesh.visible, true);
-    assert.equal(mesh.renderOrder, POLICY.renderOrder);
-    assert.ok(POLICY.renderOrder > 150, 'renderOrder 没压过引擎里最高的 150（键盘点击标记）');
-    assert.equal(mesh.material.depthTest, false);
-    assert.equal(mesh.material.depthWrite, false);
-    assert.equal(mesh.material.transparent, true);
-    assert.equal(mesh.material.toneMapped, false);
-    // Sampling (round 33): whatever `ANGER_PLATE_SAMPLING.mipmaps` says is what the texture does, so
-    // the experiment can be A/B'd by flipping that one line without touching this test.
-    assert.equal(mesh.material.map.generateMipmaps, SAMPLING.mipmaps, 'mip 开关没有落到贴图上');
-    assert.equal(
-      mesh.material.map.minFilter,
-      SAMPLING.mipmaps ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter,
-      'minFilter 与 mip 开关不一致',
+    assert.ok(mount.canvas, '生气时没有烘焙字牌');
+    assert.equal(mount.canvas.width, BAKE.canvasW);
+    assert.equal(mount.canvas.height, BAKE.canvasH);
+    assert.equal(mount.bakes, 1);
+    assert.equal(mount.visible, true);
+    assert.equal(scene.children.length, 1, '字牌又被加回场景里了');
+
+    // The overlay: fixed, exactly over the engine canvas, blind to the pointer, and backed by the
+    // box × the **screen's** pixel ratio — the whole point of the round. Under the old scene quad the
+    // engine capped this at 1.25 render pixels per CSS px; here it is the real 2.
+    const overlay = mount.overlay;
+    assert.ok(overlay, '没有建覆盖层');
+    assert.equal(host.aftered, overlay, '覆盖层没有紧跟在引擎画布后面');
+    assert.equal(overlay.style.position, 'fixed');
+    assert.equal(overlay.style.pointerEvents, 'none', '覆盖层会挡住鼠标');
+    assert.deepEqual(
+      [overlay.style.left, overlay.style.top, overlay.style.width, overlay.style.height],
+      ['0px', '0px', `${CANVAS_W}px`, `${CANVAS_H}px`],
+      '覆盖层没有盖住整块引擎画布',
     );
-    assert.equal(mesh.material.map.magFilter, THREE.LinearFilter, '放大不该用 mip（会先糊掉再发虚）');
-    // …and mips are only asked for where they exist: the bake is 640 × 200, not a power of two, which
-    // is a WebGL 2 texture. (This suite runs on the shipped `three`; the Linux/Kylin 0.162 alias is
-    // covered by the `REVISION` branch being the same one `catEngine3d.ts` tests.)
-    if (SAMPLING.mipmaps) assert.ok(Number.parseInt(String(THREE.REVISION), 10) >= 163, '这个 three 不支持 NPOT mip');
-    assert.equal(mesh.material.map.premultiplyAlpha, SAMPLING.premultiplyAlpha, '贴图没有按预乘上传');
-    // A premultiplied texture is blended as one — `ONE / ONE_MINUS_SRC_ALPHA` on colour *and* alpha —
-    // and the material must not pre-multiply it a second time.
-    assert.equal(mesh.material.blending, THREE.CustomBlending);
-    assert.equal(mesh.material.blendSrc, THREE.OneFactor);
-    assert.equal(mesh.material.blendDst, THREE.OneMinusSrcAlphaFactor);
-    assert.equal(mesh.material.blendSrcAlpha, THREE.OneFactor);
-    assert.equal(mesh.material.blendDstAlpha, THREE.OneMinusSrcAlphaFactor);
-    assert.equal(mesh.material.premultipliedAlpha, false, '材质又预乘了一次（边缘会变暗）');
-    assert.equal(mesh.material.map.colorSpace, THREE.SRGBColorSpace);
-    assert.equal(mesh.material.map.image.width, BAKE.canvasW);
-    assert.equal(mesh.material.map.image.height, BAKE.canvasH);
-    assert.ok(mesh.scale.x > 0 && mesh.scale.y > 0);
+    assert.deepEqual([overlay.width, overlay.height], [CANVAS_W * 2, CANVAS_H * 2], '覆盖层不是按屏幕像素比分配的');
+    assert.equal(overlay.style.visibility, 'visible');
 
-    // The entrance jitter really reaches the sprite. The frames so far are inside the 0.45 s
-    // window, so two consecutive frames must place it differently and roll it; the keyboard
-    // underneath has not moved, so position can only differ because of the jitter.
-    const firstPosition = mesh.position.clone();
-    const firstQuaternion = mesh.quaternion.clone();
+    // The display copy: the 640-px bake filtered down once to 2× the plate's device width. The
+    // placement's own width (the phase's pop/breath divided back out) is what it is sized for.
+    const placementCssW = mount.draw.width / mount.draw.scale;
+    const copyW = Math.ceil(OVERLAY.oversample * placementCssW * 2);
+    assert.ok(mount.copy, '没有做显示副本');
+    assert.equal(mount.copy.width, copyW, '显示副本不是按 2 × 设备像素宽做的');
+    assert.ok(mount.copy.width < mount.canvas.width, '显示副本不该比烘焙还宽');
+    assert.equal(mount.copyW, copyW);
+    assert.equal(mount.copy.height, Math.round((copyW * BAKE.canvasH) / BAKE.canvasW));
+    // …and it is the copy — not the 640-px bake — that every frame draws, at the drawn size.
+    const ctx = overlay.getContext('2d');
+    const blit = ctx.calls.filter((call) => call[0] === 'drawImage').at(-1);
+    assert.equal(blit[1], mount.copy, '每帧画的不是显示副本');
+    assert.deepEqual([blit[4], blit[5]], [mount.draw.width, mount.draw.height]);
+
+    // The entrance jitter really reaches the plate. The frames so far are inside the shake window,
+    // so two consecutive frames must place it differently and roll it; the keyboard underneath has
+    // not moved, so the centre can only differ because of the jitter.
+    const first = { x: mount.draw.x, y: mount.draw.y, rot: mount.draw.rotDeg };
     stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
-    assert.ok(mesh.position.distanceTo(firstPosition) > 0, '入场抖动没有作用到 position 上');
-    assert.ok(mesh.quaternion.angleTo(firstQuaternion) > 0, '入场抖动没有作用到 rotation 上');
+    assert.notDeepEqual(
+      [mount.draw.x, mount.draw.y],
+      [first.x, first.y],
+      '入场抖动没有作用到位置上',
+    );
+    assert.notEqual(mount.draw.rotDeg, first.rot, '入场抖动没有作用到旋转上');
+    // A positive roll is counter-clockwise on screen, which on a canvas (y down) is a negative rotate.
+    const roll = ctx.calls.filter((call) => call[0] === 'rotate').at(-1);
+    assert.equal(roll[1], (-mount.draw.rotDeg * Math.PI) / 180, '旋转方向反了');
 
-    // …and it is spent by 0.60 s: steady position, no roll at all, only the breath on scale.
+    // …and it is spent by 0.60 s: steady position, no roll at all, only the breath on size.
     for (let i = 0; i < 40; i += 1) stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
-    const steadyPosition = mesh.position.clone();
+    const steady = { x: mount.draw.x, y: mount.draw.y };
     stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
-    assert.ok(mesh.position.distanceTo(steadyPosition) < 1e-9, '抖动窗口过后还在抖');
-    assert.ok(mesh.quaternion.angleTo(camera.quaternion) < 1e-9, '抖动窗口过后还有旋转');
+    assert.deepEqual([mount.draw.x, mount.draw.y], [steady.x, steady.y], '抖动窗口过后还在抖');
+    assert.equal(mount.draw.rotDeg, 0, '抖动窗口过后还有旋转');
 
-    // Held for the whole 3.0 s hold, then faded at 3.18–3.44 s and gone.
+    // Held for the whole 3.0 s hold, then faded at 3.18–3.44 s and gone — and "gone" means the
+    // overlay is empty and its backing store handed back.
     for (let i = 0; i < 150; i += 1) stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
-    assert.equal(mesh.visible, true);
-    assert.equal(mesh.material.opacity, 1);
+    assert.equal(mount.visible, true);
+    assert.equal(mount.draw.opacity, 1);
     for (let i = 0; i < 60; i += 1) stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
-    assert.equal(mesh.visible, false, '停留结束后没有淡出');
+    assert.equal(mount.visible, false, '停留结束后没有淡出');
+    assert.deepEqual([overlay.width, overlay.height], [0, 0], '隐藏后覆盖层还占着像素');
+    assert.equal(overlay.style.visibility, 'hidden', '隐藏后覆盖层还可见');
+    assert.equal(live().length, 0, '隐藏之后过期兜底的计时器还挂着');
 
-    // The next outburst reuses the same bake.
-    const texture = mesh.material.map;
+    // The next outburst reuses the same bake, and the same overlay.
+    const canvas = mount.canvas;
     stepAngerPlate(THREE, scene, camera, board, 9.25, 1 / 60, TEXT);
-    assert.equal(mesh.visible, true);
-    assert.equal(mesh.material.map, texture, '第二次生气重新烘焙了纹理');
-    assert.equal(scene.children.filter((o) => o.isMesh && o.material?.map?.image?.width === BAKE.canvasW).length, 1);
+    assert.equal(mount.visible, true);
+    assert.equal(mount.canvas, canvas, '第二次生气重新烘焙了');
+    assert.equal(mount.bakes, 1);
+    assert.equal(mount.overlay, overlay);
+    assert.deepEqual([overlay.width, overlay.height], [CANVAS_W * 2, CANVAS_H * 2]);
 
-    // Privacy / sleep / scruff: the grumpy block stops calling step, and the render hook takes the
-    // stranded plate off screen.
-    mesh.onBeforeRender();
-    assert.equal(mesh.visible, true, '正常的 16 ms 帧间隔不该把它藏起来');
+    // Privacy / sleep / scruff: the grumpy block stops calling step. The plate is no longer in the
+    // scene, so there is no render hook — a timer is what takes the stranded plate off screen, and
+    // there is exactly one, due one stale interval after the last step.
+    assert.equal(live().length, 1, `可见期间挂了 ${live().length} 个计时器`);
+    assert.equal(live()[0].delay, POLICY.staleMs);
+    live()[0].callback();
+    assert.equal(mount.visible, true, '还在正常驱动的时候就把它藏起来了');
+    assert.equal(live().length, 1, '没有重新挂计时器');
     clock.now += 600;
-    mesh.onBeforeRender();
-    assert.equal(mesh.visible, false, '失去驱动的字牌没有自己消失');
+    live()[0].callback();
+    assert.equal(mount.visible, false, '失去驱动的字牌没有自己消失');
   } finally {
     globalThis.performance = realPerformance;
+    globalThis.devicePixelRatio = prevDpr;
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
     restoreDom();
   }
 });
 
-/** The fake canvas DOM, counting every canvas it is asked for: a bake asks for two (texture + 4×). */
-function installCountingCanvasDom() {
-  const restoreDom = installFakeCanvasDom();
+/**
+ * The fake canvas DOM, counting every canvas it asks for. A bake asks for three — the bake, the 4×
+ * painting canvas and the display copy — and the first visible frame asks for a fourth, the overlay.
+ * `host` is the engine canvas; `null` means there is none.
+ */
+test('anger plate: with no engine canvas to paint on there is no plate, and nothing is baked for one', async () => {
+  const THREE = await import('three');
+  // Plain Node, or the wardrobe's thumbnail engine: a document with neither of the engine canvases in it.
+  const dom = installCountingCanvasDom(null);
+  try {
+    const { scene, camera, board, mount } = plateStage(THREE);
+    stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
+    // The warm-up does not bake either: a bake nobody can show is a bake wasted.
+    assert.ok(idleQueue.length >= 1, '没有排队中的空闲回调');
+    runIdle();
+    assert.equal(dom.created(), 0, '没有引擎画布时空闲回调还是烘焙了');
+    assert.equal(mount().canvas, null);
+
+    assert.equal(stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT), 0, '没有引擎画布时不该有字牌时长');
+    assert.equal(dom.created(), 0, '没有引擎画布时生气那一帧还是烘焙了');
+    assert.equal(mount().canvas, null);
+    assert.equal(mount().overlay, null, '没有引擎画布时还是建了覆盖层');
+    assert.equal(mount().visible, false);
+  } finally {
+    dom.restoreDom();
+  }
+});
+
+const BAKE_CANVASES = 3;
+function installCountingCanvasDom(host = makeFakeHost()) {
+  const restoreDom = installFakeCanvasDom(host);
   let created = 0;
   const createElement = globalThis.document.createElement;
   globalThis.document.createElement = (tag) => {
@@ -1464,7 +1537,7 @@ function installCountingCanvasDom() {
   return { restoreDom, created: () => created };
 }
 
-/** A scene with the stand-in keyboard the mount tests use, plus the plates that are in it. */
+/** A scene with the stand-in keyboard the mount tests use, plus a reader for its plate's mount. */
 function plateStage(THREE) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(22, 420 / 440, 0.1, 100);
@@ -1479,16 +1552,16 @@ function plateStage(THREE) {
   board.add(keys);
   scene.add(board);
   scene.updateMatrixWorld(true);
-  // The stand-in keys carry no texture, so "has a texture" is "is a plate".
-  const plates = () => scene.children.filter((o) => o.isMesh && o.material?.map);
-  return { scene, camera, board, plates };
+  // Round 35: the plate is not an object in the scene any more; its state is the camera's mount.
+  const mount = () => angerPlateMount(camera);
+  return { scene, camera, board, mount };
 }
 
 test('anger plate: an idle slice bakes the plate ahead of the first outburst, so the first angry frame does not', async () => {
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
   try {
-    const { scene, camera, board, plates } = plateStage(THREE);
+    const { scene, camera, board, mount } = plateStage(THREE);
     idleQueue.length = 0;
 
     // Calm frames: nothing is baked, and exactly one idle callback is queued — never one per frame.
@@ -1498,27 +1571,27 @@ test('anger plate: an idle slice bakes the plate ahead of the first outburst, so
     assert.equal(idleQueue.length, 1, `空闲回调排了 ${idleQueue.length} 次`);
     assert.equal(dom.created(), 0, '平静帧就烘焙了');
 
-    // The idle slice bakes it — one texture canvas and the 4× one — into a plate that is on screen
-    // for nobody: never placed, invisible, fully transparent.
+    // The idle slice bakes it — the bake, the 4× painting canvas and the display copy — and builds no
+    // overlay: the plate is on screen for nobody.
     assert.equal(runIdle(), 1, '没有排队中的空闲回调');
-    assert.equal(dom.created(), 2, '空闲回调里没有烘焙（应为贴图画布 + 超采样画布）');
-    const [mesh] = plates();
-    assert.ok(mesh, '空闲回调之后场景里没有字牌');
-    assert.equal(mesh.visible, false, '预热出来的字牌是可见的');
-    assert.equal(mesh.material.opacity, 0, '预热出来的字牌是不透明的');
-    assert.equal(mesh.material.map.image.width, BAKE.canvasW, '预热贴图宽度不对');
+    assert.equal(dom.created(), BAKE_CANVASES, '空闲回调里没有烘焙（应为烘焙画布 + 超采样画布 + 显示副本）');
+    const baked = mount();
+    assert.ok(baked.canvas, '空闲回调之后还没有烘焙好的字牌');
+    assert.equal(baked.visible, false, '预热出来的字牌是可见的');
+    assert.equal(baked.overlay, null, '预热就建了覆盖层');
+    assert.equal(baked.canvas.width, BAKE.canvasW, '预热画布宽度不对');
 
     // Calm frames after it still cost the same and leave the plate alone.
     assert.equal(stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT), 0);
-    assert.equal(mesh.visible, false, '平静帧把预热好的字牌显示出来了');
+    assert.equal(baked.visible, false, '平静帧把预热好的字牌显示出来了');
 
-    // The first angry frame finds the bake waiting: it places and shows that very mesh and bakes
-    // nothing — the whole point of the round.
+    // The first angry frame finds the bake waiting: it shows that very bake and paints it into the
+    // one canvas that round 35 adds — the overlay — and bakes nothing. The whole point of the round.
     const sec = stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
-    assert.equal(dom.created(), 2, '第一次生气那一帧又烘焙了一遍');
-    assert.equal(plates().length, 1);
-    assert.equal(plates()[0], mesh, '生气那一帧换了一块字牌');
-    assert.equal(mesh.visible, true, '生气那一帧没有显示预热好的字牌');
+    assert.equal(dom.created(), BAKE_CANVASES + 1, '第一次生气那一帧又烘焙了一遍（应只多建覆盖层）');
+    assert.equal(mount().bakes, 1);
+    assert.equal(mount(), baked, '生气那一帧换了一个挂载点');
+    assert.equal(baked.visible, true, '生气那一帧没有显示预热好的字牌');
     assert.equal(sec, (TIMING.popMs + TIMING.holdMs + TIMING.fadeMs) / 1000);
     assert.equal(runIdle(), 0, '生气之后又排了一次预热');
   } finally {
@@ -1532,20 +1605,31 @@ test('anger plate: the warm-up bakes at the size the first angry frame would hav
   // frame — the exact cost the warm-up exists to avoid. A window wide enough to lift the texture off
   // the 640 floor tells a wrong-sized warm bake apart from a right-sized one.
   const THREE = await import('three');
-  const dom = installCountingCanvasDom();
+  const dom = installCountingCanvasDom(makeFakeHost(1680, 1760));
   const prevWindow = globalThis.window;
   try {
-    const { scene, camera, board, plates } = plateStage(THREE);
+    const { scene, camera, board, mount } = plateStage(THREE);
     globalThis.window = { innerWidth: 1680, innerHeight: 1760, devicePixelRatio: 1 };
     idleQueue.length = 0;
     stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
     runIdle();
-    const baked = plates()[0].material.map.image.width;
+    const baked = mount().canvas.width;
+    // This plate is ~976 CSS px on a 1× display and the bake is capped at 1600: a copy at 2 × its
+    // device width would be wider than the bake itself, so none is made and the bake is what every
+    // frame draws.
+    assert.equal(baked, ANGER_PLATE_BAKE_SIZE.maxW);
+    assert.equal(mount().copy, null, '比烘焙还宽的显示副本不该做出来');
+    assert.equal(mount().copyW, baked, '没有显示副本时画的应当就是烘焙本身');
     assert.ok(baked > BAKE.canvasW, `测试窗口没把贴图抬离 ${BAKE.canvasW}：实得 ${baked}`);
 
     stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
-    assert.equal(dom.created(), 2, '预热出来的尺寸和生气那一帧要的不一样，又烘焙了一遍');
-    assert.equal(plates()[0].material.map.image.width, baked);
+    // Two canvases for this warm bake (no display copy, see above) and one for the overlay.
+    assert.equal(dom.created(), BAKE_CANVASES, '预热出来的尺寸和生气那一帧要的不一样，又烘焙了一遍');
+    assert.equal(mount().canvas.width, baked);
+    assert.equal(mount().copy, null, '生气那一帧又去做显示副本了');
+    // …and it is the bake every frame draws.
+    const blit = mount().overlay.getContext('2d').calls.filter((call) => call[0] === 'drawImage').at(-1);
+    assert.equal(blit[1], mount().canvas);
   } finally {
     globalThis.window = prevWindow;
     dom.restoreDom();
@@ -1556,20 +1640,19 @@ test('anger plate: an outburst that beats the idle slice bakes on its own frame,
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
   try {
-    const { scene, camera, board, plates } = plateStage(THREE);
+    const { scene, camera, board, mount } = plateStage(THREE);
     stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
     stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
-    const [mesh] = plates();
-    assert.equal(dom.created(), 2, '抢在空闲回调前面的生气没有在自己的那一帧烘焙');
-    assert.equal(mesh.visible, true);
+    const plate = mount();
+    assert.equal(dom.created(), BAKE_CANVASES + 1, '抢在空闲回调前面的生气没有在自己的那一帧烘焙');
+    assert.equal(plate.visible, true);
 
     // The late callback: no second bake, no second plate, and the visible one is left exactly as it
     // is.
     assert.equal(runIdle(), 1, '没有排队中的空闲回调');
-    assert.equal(dom.created(), 2, '迟到的空闲回调又烘焙了一遍');
-    assert.equal(plates().length, 1, '迟到的空闲回调多加了一块字牌');
-    assert.equal(plates()[0], mesh);
-    assert.equal(mesh.visible, true, '迟到的空闲回调把正在显示的字牌藏了');
+    assert.equal(dom.created(), BAKE_CANVASES + 1, '迟到的空闲回调又烘焙了一遍');
+    assert.equal(plate.bakes, 1, '迟到的空闲回调又烘焙了一次');
+    assert.equal(plate.visible, true, '迟到的空闲回调把正在显示的字牌藏了');
   } finally {
     dom.restoreDom();
   }
@@ -1579,7 +1662,7 @@ test('anger plate: switched off before the idle slice, nothing is warmed — and
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
   try {
-    const { scene, camera, board, plates } = plateStage(THREE);
+    const { scene, camera, board, mount } = plateStage(THREE);
     stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
     setAngerPlateSettings({ angerPlateEnabled: false });
     runIdle();
@@ -1591,8 +1674,8 @@ test('anger plate: switched off before the idle slice, nothing is warmed — and
     assert.equal(idleQueue.length, 0, '重新打开之后又排了一次预热');
     // …so the next outburst bakes on its own first frame, exactly as it did before round 34.
     stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
-    assert.equal(dom.created(), 2, '没有预热时第一次生气没有在自己的那一帧烘焙');
-    assert.equal(plates()[0].visible, true);
+    assert.equal(dom.created(), BAKE_CANVASES + 1, '没有预热时第一次生气没有在自己的那一帧烘焙');
+    assert.equal(mount().visible, true);
   } finally {
     setAngerPlateSettings(null);
     dom.restoreDom();
@@ -1603,16 +1686,19 @@ test('anger plate: text changed after the warm-up is re-baked once, on the frame
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
   try {
-    const { scene, camera, board, plates } = plateStage(THREE);
+    const { scene, camera, board, mount } = plateStage(THREE);
     stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
     runIdle();
-    const [warm] = plates();
+    const warm = mount().canvas;
 
     stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, 'OVERDRIVE!!');
-    assert.equal(dom.created(), 4, '换了文字却没有重新烘焙');
-    assert.equal(plates().length, 1, '旧文字的预热字牌没有从场景里摘掉');
-    assert.notEqual(plates()[0], warm, '换文字后还在用旧贴图');
-    assert.equal(plates()[0].visible, true);
+    // A re-bake is the same three canvases again, and the overlay is the fourth.
+    assert.equal(dom.created(), BAKE_CANVASES * 2 + 1, '换了文字却没有重新烘焙');
+    assert.equal(mount().bakes, 2, '旧文字的烘焙没有被替换');
+    assert.equal(warm.width, 0, '旧文字的画布没有被释放');
+    assert.notEqual(mount().canvas, warm, '换文字后还在用旧的烘焙');
+    assert.equal(mount().text, 'OVERDRIVE!!');
+    assert.equal(mount().visible, true);
   } finally {
     dom.restoreDom();
   }
@@ -1631,7 +1717,7 @@ test('anger plate: with no requestIdleCallback, the warm-up waits on a timer ins
   globalThis.requestIdleCallback = undefined;
   const dom = installCountingCanvasDom();
   try {
-    const { scene, camera, board, plates } = plateStage(THREE);
+    const { scene, camera, board, mount } = plateStage(THREE);
     stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
     assert.equal(dom.created(), 0, '计时器到点之前就烘焙了');
     assert.deepEqual(
@@ -1641,9 +1727,9 @@ test('anger plate: with no requestIdleCallback, the warm-up waits on a timer ins
     );
 
     timers[0].callback();
-    assert.equal(dom.created(), 2, '计时器到点后没有烘焙');
-    assert.equal(plates().length, 1);
-    assert.equal(plates()[0].visible, false);
+    assert.equal(dom.created(), BAKE_CANVASES, '计时器到点后没有烘焙');
+    assert.equal(mount().bakes, 1);
+    assert.equal(mount().visible, false);
   } finally {
     dom.restoreDom();
     globalThis.requestIdleCallback = prevIdle;
@@ -1699,20 +1785,44 @@ function makeFakeCanvas2DContext() {
     // the order: its real size means "read while the 4× canvas still existed", 0 means "too late".
     getImageData: (...a) => calls.push(['getImageData', ...a, { srcW: lastSource?.width ?? -1 }]),
     scale: (...a) => calls.push(['scale', ...a]),
+    translate: (...a) => calls.push(['translate', ...a]),
+    rotate: (...a) => calls.push(['rotate', ...a]),
+    setTransform: (...a) => calls.push(['setTransform', ...a]),
   };
   return new Proxy(target, { get: (obj, prop) => (prop in obj ? obj[prop] : () => {}) });
 }
 
-function installFakeCanvasDom() {
+/**
+ * The engine's own canvas as far as the plate is concerned (round 35): in the document, with a box on
+ * screen, and able to take a sibling. `aftered` is whatever was last inserted after it.
+ */
+function makeFakeHost(width = CANVAS_W, height = CANVAS_H) {
+  return {
+    isConnected: true,
+    aftered: null,
+    after(el) {
+      this.aftered = el;
+      el.isConnected = true;
+    },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width, height }),
+  };
+}
+
+/**
+ * The fake document. `host` is the engine canvas the plate paints over; pass `null` for "there is
+ * none" (plain Node, the wardrobe's thumbnail engine).
+ */
+function installFakeCanvasDom(host = makeFakeHost()) {
   const prev = globalThis.document;
   globalThis.document = {
     createElement(tag) {
       assert.equal(tag, 'canvas');
       const ctx = makeFakeCanvas2DContext();
-      const canvas = { width: 0, height: 0, getContext: () => ctx };
+      const canvas = { width: 0, height: 0, style: {}, isConnected: false, getContext: () => ctx };
       ctx.canvas = canvas;
       return canvas;
     },
+    getElementById: (id) => (host && OVERLAY.hostIds.includes(id) ? host : null),
   };
   return () => {
     globalThis.document = prev;
@@ -2643,8 +2753,8 @@ test('anger plate: switched off, the plate builds no mount and bakes nothing', a
     assert.equal(created.canvases, 0, '关了开关还在烘纹理');
     assert.equal(scene.children.length, 1, `关了开关还往场景里加了东西（${scene.children.length} 个对象）`);
     assert.ok(
-      !scene.children.some((o) => o.isMesh && o.material?.map),
-      '关了开关还是建出了字牌的 mesh',
+      angerPlateMount(camera) === undefined,
+      '关了开关还是建出了字牌的挂载点',
     );
   } finally {
     globalThis.document.createElement = realCreateElement;
@@ -2746,7 +2856,8 @@ test('anger plate: the size the pet really used is reported once per answer, for
   }
 });
 
-test('anger plate: a settings change re-places the quad and does not re-bake the texture', async () => {
+test('anger plate: a settings change re-places the plate and does not re-bake', async () => {
+  let mount;
   const THREE = await import('three');
   const restoreDom = installFakeCanvasDom();
   const realCreateElement = globalThis.document.createElement;
@@ -2774,9 +2885,7 @@ test('anger plate: a settings change re-places the quad and does not re-bake the
     board.add(keys);
     scene.add(board);
     scene.updateMatrixWorld(true);
-
-    const plateOf = () =>
-      scene.children.find((o) => o.isMesh && o.material && o.material.map && o.material.map.image?.width);
+    mount = () => angerPlateMount(camera);
 
     /**
      * One outburst, stopped in the hold (where the scale is just the breath, so two runs at the same
@@ -2789,43 +2898,47 @@ test('anger plate: a settings change re-places the quad and does not re-bake the
     const runToHold = () => {
       cross += 3.5;
       for (let i = 0; i < 40; i += 1) stepAngerPlate(THREE, scene, camera, board, cross, 1 / 60, TEXT);
-      return plateOf();
+      return mount();
     };
 
-    const mesh = runToHold();
-    const texture = mesh.material.map;
-    const canvasW = texture.image.width;
-    const scaleAtOne = mesh.scale.x;
-    const bakesAtOne = created.canvases;
-    assert.ok(canvasW > BAKE.canvasW, `这个视口下纹理本该大于 640（实际 ${canvasW}）`);
+    const bakedCanvas = runToHold().canvas;
+    const canvasW = bakedCanvas.width;
+    const widthAtOne = mount().draw.width;
+    // At this window the plate is 244 CSS px on a 1× display, so the copy is filtered for 2 × 244.
+    const copyWAtOne = mount().copyW;
+    assert.ok(mount().copy, '这个尺寸下没有做显示副本');
+    const canvasesAtOne = created.canvases;
+    assert.ok(canvasW > BAKE.canvasW, `这个视口下烘焙本该大于 640（实际 ${canvasW}）`);
 
-    // 1.15×: the quad follows the multiplier and the texture is left alone — 1.15 is inside the 1.2
-    // slack `plateBakeStale` keeps, so the baked resolution is still enough and re-baking would only
-    // cost a frame.
+    // 1.15×: the plate follows the multiplier and the bake is left alone — 1.15 is inside the 1.2
+    // slack `plateBakeStale` keeps (and the display copy's `copySlack` is the same number), so the
+    // baked resolution is still enough and re-baking would only cost a frame.
     setAngerPlateSettings({ angerPlateScale: 1.15 });
     const wider = runToHold();
-    assert.equal(wider.material.map, texture, '改尺寸把纹理重烘了一遍');
-    assert.equal(created.canvases, bakesAtOne, '改尺寸又去建画布了');
+    assert.equal(wider.canvas, bakedCanvas, '改尺寸把烘焙重做了一遍');
+    assert.equal(wider.copyW, copyWAtOne, '1.15× 在余量之内，显示副本不该重做');
+    assert.equal(created.canvases, canvasesAtOne, '改尺寸又去建画布了');
+    const widthAtWider = mount().draw.width;
     assert.ok(
-      Math.abs(wider.scale.x / scaleAtOne - 1.15) < 0.012,
-      `1.15× 时 quad 宽度变成 ${(wider.scale.x / scaleAtOne).toFixed(3)}×（应为 1.15）`,
+      Math.abs(widthAtWider / widthAtOne - 1.15) < 0.012,
+      `1.15× 时字牌宽度变成 ${(widthAtWider / widthAtOne).toFixed(3)}×（应为 1.15）`,
     );
 
     // The intensity tier does not touch the geometry at all, only the entrance's own amplitudes.
     setAngerPlateSettings({ angerPlateScale: 1.15, angerPlateShake: 2 });
     const high = runToHold();
-    assert.equal(high.material.map, texture, '改强度把纹理重烘了一遍');
-    assert.ok(Math.abs(high.scale.x - wider.scale.x) < 1e-9, '改强度动了 quad 尺寸');
+    assert.equal(high.canvas, bakedCanvas, '改强度把烘焙重做了一遍');
+    assert.ok(Math.abs(mount().draw.width - widthAtWider) < 1e-6, '改强度动了字牌尺寸');
 
     // …whereas a setting that really does need more pixels re-bakes, exactly once.
     setAngerPlateSettings({ angerPlateScale: 1.4, angerPlateShake: 2 });
     const biggest = runToHold();
-    assert.ok(created.canvases > bakesAtOne, '放大到上限之后纹理分辨率不够了，却没有重烘');
+    assert.ok(created.canvases > canvasesAtOne, '放大到上限之后烘焙分辨率不够了，却没有重烘');
     assert.ok(
-      biggest.material.map.image.width > canvasW,
-      `重烘后的纹理 ${biggest.material.map.image.width} 没有比原来 ${canvasW} 大`,
+      biggest.canvas.width > canvasW,
+      `重烘后的画布 ${biggest.canvas.width} 没有比原来 ${canvasW} 大`,
     );
-    assert.ok(biggest.scale.x > wider.scale.x, '放大没有生效');
+    assert.ok(mount().draw.width > widthAtWider, '放大没有生效');
   } finally {
     globalThis.window = realWindow;
     globalThis.document.createElement = realCreateElement;
@@ -2835,6 +2948,7 @@ test('anger plate: a settings change re-places the quad and does not re-bake the
 });
 
 test('anger plate: a hold picked while the plate is up does not stretch or cut this appearance', async () => {
+  let mount;
   // The end-to-end version of the clock test above: the real `stepAngerPlate`, the real mount, and the
   // only thing a user can observe — how many frames the plate is actually on screen. A setting change
   // is simulated the way the app delivers one: `setAngerPlateSettings`, which every `kuro-settings`
@@ -2856,8 +2970,9 @@ test('anger plate: a hold picked while the plate is up does not stretch or cut t
     board.add(keys);
     scene.add(board);
     scene.updateMatrixWorld(true);
+    mount = () => angerPlateMount(camera);
 
-    const plateOf = () => scene.children.find((o) => o.isMesh && o.material && o.material.map);
+    const visible = () => mount().visible;
     /** One outburst at 60 fps; counts every frame the plate is actually visible. */
     const visibleFrames = (cross, onChange) => {
       let frames = 0;
@@ -2865,7 +2980,7 @@ test('anger plate: a hold picked while the plate is up does not stretch or cut t
         // „the owner clicks 5 s while it is on screen” — frame 30 = 0.5 s in, inside the hold.
         if (i === 30 && onChange) onChange();
         stepAngerPlate(THREE, scene, camera, board, cross, 1 / 60, TEXT);
-        if (plateOf()?.visible) frames += 1;
+        if (visible()) frames += 1;
       }
       return frames;
     };
@@ -3030,7 +3145,7 @@ test('anger plate: at every tier and every multiplier the peak frame stays in fr
 async function outburstRun(THREE, scene, camera, board, { cross, frames = 700, dt = 1 / 60, onFrame } = {}) {
   const { grumpyParams, outburstOver } = await import('../src/local/grumpy.ts');
   const params = grumpyParams();
-  const plateOf = () => scene.children.find((o) => o.isMesh && o.material?.map);
+  const visible = () => angerPlateMount(camera)?.visible === true;
   const previousCross = outburstRun.previousCross ?? -100;
   stepAngerPlate(THREE, scene, camera, board, previousCross, dt, TEXT);
   outburstRun.previousCross = cross;
@@ -3050,8 +3165,7 @@ async function outburstRun(THREE, scene, camera, board, { cross, frames = 700, d
     const plateSec = stepAngerPlate(THREE, scene, camera, board, cross, dt, TEXT);
     if (onFrame) onFrame(i);
     if (isCross && plateSec > anyPlateSec) anyPlateSec = plateSec;
-    const visible = plateOf()?.visible === true;
-    if (visible) {
+    if (visible()) {
       plateFrames += 1;
       if (!isCross) sawVisibleWhileCalm = true;
       if (plateSecWhileUp === null) plateSecWhileUp = plateSec;
@@ -3248,8 +3362,8 @@ test('anger plate: switched off, the drive answers 0 and the outburst keeps its 
     }
     assert.equal(run.angerEndedAt, capFrames, `关了开关，生气在 ${run.angerEndedAt} 帧结束（应为 ${capFrames}）`);
     assert.ok(
-      !scene.children.some((o) => o.isMesh && o.material?.map),
-      '关了开关还建出了字牌的 mesh',
+      angerPlateMount(camera) === undefined,
+      '关了开关还建出了字牌的挂载点',
     );
   } finally {
     setAngerPlateSettings(null);
