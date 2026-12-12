@@ -37,8 +37,9 @@ fn default_anger_plate_enabled() -> bool {
 }
 
 /// **Relative** multiplier on the plate's final size, 1.0 = follow the pet's own scaling.
-/// Clamped to 0.8…1.4 by the frontend whenever it is read (`normalizeAngerPlateSettings`), because
-/// a hand-edited `settings.json` is the only way a value outside the slider's range can get here.
+/// Clamped to 0.8…1.4 by `normalize_anger_plate_scale` on load and by the frontend whenever it is
+/// read (`normalizeAngerPlateSettings` in `src/local/angerPlate.ts`), because a hand-edited
+/// `settings.json` is the only way a value outside the slider's range can get here.
 fn default_anger_plate_scale() -> f32 {
     1.0
 }
@@ -110,6 +111,58 @@ where
         _ => f32::NAN,
     };
     Ok(normalize_anger_plate_hold_sec(secs))
+}
+
+/// The frontend's slider range (`ANGER_PLATE_SCALE_RANGE` in `src/local/angerPlate.ts`).
+const ANGER_PLATE_SCALE_MIN: f32 = 0.8;
+const ANGER_PLATE_SCALE_MAX: f32 = 1.4;
+
+/// Pull a stored scale into what the menu can express, exactly like `clampAngerPlateScale`:
+/// anything that is not a number is the default, the range is the slider's, and the result keeps
+/// the frontend's two decimals.
+fn normalize_anger_plate_scale(raw: f32) -> f32 {
+    if !raw.is_finite() {
+        return default_anger_plate_scale();
+    }
+    let clamped = raw.clamp(ANGER_PLATE_SCALE_MIN, ANGER_PLATE_SCALE_MAX);
+    (clamped * 100.0).round() / 100.0
+}
+
+/// The shake tier, the way `clampAngerPlateShake` reads it: 0 / 1 / 2 (rounded) or the default.
+fn normalize_anger_plate_shake(raw: f64) -> u8 {
+    let rounded = raw.round();
+    if rounded.is_finite() && (0.0..=2.0).contains(&rounded) {
+        rounded as u8
+    } else {
+        default_anger_plate_shake()
+    }
+}
+
+/// `anger_plate_scale`'s own deserializer, for the same reason as the hold's above: a hand-edited
+/// `null` or a wrong type must cost this one setting, not every preference in the file.
+fn deserialize_anger_plate_scale<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    let value = match raw {
+        serde_json::Value::Number(n) => n.as_f64().unwrap_or(f64::NAN) as f32,
+        _ => f32::NAN,
+    };
+    Ok(normalize_anger_plate_scale(value))
+}
+
+/// `anger_plate_shake`'s own deserializer: same protection, same fallback.
+fn deserialize_anger_plate_shake<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    let value = match raw {
+        serde_json::Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+        _ => f64::NAN,
+    };
+    Ok(normalize_anger_plate_shake(value))
 }
 
 pub fn default_pause_hotkey() -> String {
@@ -753,9 +806,15 @@ pub struct AppSettings {
     pub white_keyboard: bool,
     #[serde(default = "default_anger_plate_enabled")]
     pub anger_plate_enabled: bool,
-    #[serde(default = "default_anger_plate_scale")]
+    #[serde(
+        default = "default_anger_plate_scale",
+        deserialize_with = "deserialize_anger_plate_scale"
+    )]
     pub anger_plate_scale: f32,
-    #[serde(default = "default_anger_plate_shake")]
+    #[serde(
+        default = "default_anger_plate_shake",
+        deserialize_with = "deserialize_anger_plate_shake"
+    )]
     pub anger_plate_shake: u8,
     #[serde(
         default = "default_anger_plate_hold_sec",
@@ -941,10 +1000,12 @@ pub fn load_settings() -> AppSettings {
             parsed.fps_cap = normalize_fps_cap(parsed.fps_cap);
             parsed.language = normalize_language(&parsed.language);
             parsed.pause_hotkey = normalize_pause_hotkey(&parsed.pause_hotkey);
-            // The plate's hold is a *setting with three tiers*, not a free number: a hand-edited or
-            // stale `settings.json` cannot put the plate on a hold the menu cannot express. Read
-            // next to the other `normalize_*` passes on purpose — this file is where a stored value
-            // stops being the file's and starts being the app's.
+            // The plate's settings are *menu settings*, not free numbers: a hand-edited or stale
+            // `settings.json` cannot put the plate on a size, shake tier or hold the menu cannot
+            // express. Read next to the other `normalize_*` passes on purpose — this file is where
+            // a stored value stops being the file's and starts being the app's.
+            parsed.anger_plate_scale = normalize_anger_plate_scale(parsed.anger_plate_scale);
+            parsed.anger_plate_shake = normalize_anger_plate_shake(parsed.anger_plate_shake as f64);
             parsed.anger_plate_hold_sec = normalize_anger_plate_hold_sec(parsed.anger_plate_hold_sec);
             parsed.treat_flavor = normalize_treat_flavor(&parsed.treat_flavor);
             return parsed;
@@ -1367,6 +1428,87 @@ mod tests {
             .remove("angerPlateHoldSec");
         let parsed: AppSettings = serde_json::from_value(wire).expect("a legacy file should parse");
         assert_eq!(parsed.anger_plate_hold_sec, 3.0);
+        assert_eq!(parsed.scale, 0.47);
+    }
+
+    /// The other two plate settings get the hold's protection: a hand-edited `null` (or any wrong
+    /// type) costs that one value, not every preference in the file; numbers outside the menu are
+    /// pulled back to what the menu can express.
+    #[test]
+    fn anger_plate_scale_and_shake_fall_back_without_resetting_the_file() {
+        // Helpers follow the frontend (`clampAngerPlateScale` / `clampAngerPlateShake`).
+        assert_eq!(default_anger_plate_scale(), 1.0);
+        assert_eq!(default_anger_plate_shake(), 1);
+        assert_eq!(normalize_anger_plate_scale(0.5), 0.8);
+        assert_eq!(normalize_anger_plate_scale(9.0), 1.4);
+        assert_eq!(normalize_anger_plate_scale(1.234), 1.23);
+        assert_eq!(normalize_anger_plate_scale(1.35), 1.35);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(normalize_anger_plate_scale(bad), 1.0, "非法尺寸 {bad}");
+        }
+        assert_eq!(normalize_anger_plate_shake(0.0), 0);
+        assert_eq!(normalize_anger_plate_shake(2.0), 2);
+        assert_eq!(normalize_anger_plate_shake(1.6), 2);
+        for bad in [5.0, -1.0, 2.5, f64::NAN, f64::INFINITY] {
+            assert_eq!(normalize_anger_plate_shake(bad), 1, "非法强度 {bad}");
+        }
+
+        // Through the wire: junk lands on the defaults and leaves the rest of the file alone.
+        let mut base = AppSettings::default();
+        base.scale = 0.47;
+        for raw in [
+            serde_json::json!(null),
+            serde_json::json!("1.2"),
+            serde_json::json!(true),
+            serde_json::json!({ "x": 1 }),
+            serde_json::json!([]),
+        ] {
+            let mut wire = serde_json::to_value(&base).expect("default should serialize");
+            wire["angerPlateScale"] = raw.clone();
+            wire["angerPlateShake"] = raw.clone();
+            let parsed: AppSettings = serde_json::from_value(wire)
+                .unwrap_or_else(|e| panic!("{raw} 让整个文件解析失败：{e}"));
+            assert_eq!(parsed.anger_plate_scale, 1.0, "{raw} 没有落到默认尺寸");
+            assert_eq!(parsed.anger_plate_shake, 1, "{raw} 没有落到默认强度");
+            assert_eq!(parsed.scale, 0.47, "{raw} 把别的设置一起吃掉了");
+        }
+
+        // Numbers are normalized on load, not just snapped on write.
+        for (raw, want) in [
+            (serde_json::json!(0.5), 0.8f32),
+            (serde_json::json!(9), 1.4),
+            (serde_json::json!(1.234), 1.23),
+        ] {
+            let mut wire = serde_json::to_value(&base).expect("default should serialize");
+            wire["angerPlateScale"] = raw.clone();
+            let parsed: AppSettings =
+                serde_json::from_value(wire).unwrap_or_else(|e| panic!("{raw} 解析失败：{e}"));
+            assert_eq!(parsed.anger_plate_scale, want, "{raw} 没有归到 {want}");
+        }
+        for (raw, want) in [
+            (serde_json::json!(0), 0u8),
+            (serde_json::json!(2), 2),
+            (serde_json::json!(5), 1),
+            (serde_json::json!(-1), 1),
+            (serde_json::json!(1.6), 2),
+        ] {
+            let mut wire = serde_json::to_value(&base).expect("default should serialize");
+            wire["angerPlateShake"] = raw.clone();
+            let parsed: AppSettings =
+                serde_json::from_value(wire).unwrap_or_else(|e| panic!("{raw} 解析失败：{e}"));
+            assert_eq!(parsed.anger_plate_shake, want, "{raw} 没有归到 {want}");
+        }
+
+        // A file that simply does not have the keys keeps every other preference.
+        let mut wire = serde_json::to_value(&base).expect("default should serialize");
+        {
+            let object = wire.as_object_mut().expect("settings are an object");
+            object.remove("angerPlateScale");
+            object.remove("angerPlateShake");
+        }
+        let parsed: AppSettings = serde_json::from_value(wire).expect("a legacy file should parse");
+        assert_eq!(parsed.anger_plate_scale, 1.0);
+        assert_eq!(parsed.anger_plate_shake, 1);
         assert_eq!(parsed.scale, 0.47);
     }
 

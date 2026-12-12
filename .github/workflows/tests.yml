@@ -92,3 +92,47 @@ jobs:
       - name: cargo test --lib
         working-directory: src-tauri
         run: cargo test --lib
+
+  bridge:
+    name: Orca 桥插件单测（orca plugin test）
+    # `kurocat.test.ts` / `worker.test.ts` import `orca/testing`, a harness that ships with the
+    # Orca app and has no npm equivalent. Until this job existed they only ever ran on a
+    # developer's machine, so a bridge regression could ride a fully green pipeline
+    # (2026-12-12 audit, F2). Pinned to one public release so a green run means the same CLI a
+    # developer tested against; bump `ORCA_VERSION` deliberately, together with the plugin.
+    runs-on: macos-latest
+    timeout-minutes: 25
+    env:
+      ORCA_VERSION: 1.4.306
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache the Orca CLI
+        id: orca-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/orca
+          key: orca-cli-${{ runner.os }}-${{ runner.arch }}-${{ env.ORCA_VERSION }}
+
+      - name: Download Orca (the plugin test harness)
+        if: steps.orca-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          if [ "$(uname -m)" = "arm64" ]; then
+            asset="Orca-${ORCA_VERSION}-arm64-mac.zip"
+          else
+            asset="Orca-${ORCA_VERSION}-mac.zip"
+          fi
+          mkdir -p "$RUNNER_TEMP/orca"
+          curl -fsSL --retry 3 --retry-delay 2 \
+            -o "$RUNNER_TEMP/orca.zip" \
+            "https://github.com/stablyai/orca/releases/download/v${ORCA_VERSION}/${asset}"
+          unzip -q "$RUNNER_TEMP/orca.zip" -d "$RUNNER_TEMP/orca"
+          rm -f "$RUNNER_TEMP/orca.zip"
+
+      - name: Run the bridge's unit tests
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/orca/Orca.app/Contents/Resources/bin/orca" \
+            plugin test ./orca-plugin/kurocat-bridge

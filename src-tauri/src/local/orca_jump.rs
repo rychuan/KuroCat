@@ -10,8 +10,8 @@
 //! followed by a clipboard copy of the bubble's own label, so the owner still gets something
 //! pasteable instead of a dead click. The frontend shows which of the two happened.
 //!
-//! Everything runs off the Tauri thread with a hard deadline: a hung Orca must never freeze the
-//! pet's click handler.
+//! The command is async and the CLI wait runs on the async runtime's blocking pool, with a hard
+//! deadline: a hung Orca must never freeze the pet's click handler or the Tauri event loop.
 
 #[cfg(target_os = "macos")]
 use std::io::Write;
@@ -185,8 +185,18 @@ fn copy_to_clipboard(_text: &str) -> bool {
 }
 
 /// `jumped` | `copied` | `failed` | `none` — the frontend only uses it for a short ring on the pill.
+///
+/// Async on purpose: the CLI wait (`recv_timeout`, up to 900 ms) would otherwise run on the Tauri
+/// event-loop thread and freeze the pet for as long as a hung `orca` takes.
 #[tauri::command]
-pub fn local_orca_jump(session_key: String, tip: String) -> String {
+pub async fn local_orca_jump(session_key: String, tip: String) -> String {
+    tauri::async_runtime::spawn_blocking(move || jump_blocking(session_key, tip))
+        .await
+        .unwrap_or_else(|_| "failed".to_string())
+}
+
+/// The blocking half: everything that may wait on a process or the clipboard.
+fn jump_blocking(session_key: String, tip: String) -> String {
     if jump_kind(&session_key).is_none() {
         return "none".to_string();
     }

@@ -333,4 +333,4 @@ scripts/sync-upstream.sh --check             # 只看漂移与预演结果，不
 scripts/sync-upstream.sh                     # 按 SOP 走完整合并
 ```
 
-`.github/workflows/tests.yml` 用 `node --test scripts/test-*.mjs` 全量跑，新增脚本自动接进 CI，无需改 workflow。
+`.github/workflows/tests.yml` 用 `node --test scripts/test-*.mjs` 全量跑，新增脚本自动接进 CI，无需改 workflow。桥插件自己的 `orca plugin test ./orca-plugin/kurocat-bridge` 由 `bridge` job 在 macOS runner 上执行（下载固定版本的 Orca 并缓存），桥插件单测因此也进入门禁。

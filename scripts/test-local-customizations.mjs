@@ -485,6 +485,9 @@ test('the anger plate is configurable from the menu, and the settings survive an
   );
 
   // 2) The three settings fields, each with its own serde default so an old settings.json loads.
+  //    Scale and shake also carry their own deserializer (2026-12-12 audit F4): a hand-edited
+  //    `null` must cost that one value, not every preference in the file — the same protection the
+  //    hold has below.
   for (const [field, ty] of [
     ['anger_plate_enabled', 'bool'],
     ['anger_plate_scale', 'f32'],
@@ -492,8 +495,22 @@ test('the anger plate is configurable from the menu, and the settings survive an
   ]) {
     assert.match(
       config,
-      new RegExp(`#\\[serde\\(default = "default_${field}"\\)\\]\\s*\\n\\s*pub ${field}: ${ty},`),
+      new RegExp(
+        `#\\[serde\\(\\s*default = "default_${field}"(?:,\\s*deserialize_with = "deserialize_${field}")?\\s*\\)\\]\\s*\\n\\s*pub ${field}: ${ty},`,
+      ),
       lost(`config.rs 的 ${field} 没有 serde 默认值（旧的 settings.json 会加载失败）`),
+    );
+  }
+  for (const field of ['anger_plate_scale', 'anger_plate_shake']) {
+    assert.match(
+      config,
+      new RegExp(`fn deserialize_${field}<`),
+      lost(`config.rs 的 ${field} 没有自己的反序列化器（手改的 null 会重置整份设置）`),
+    );
+    assert.match(
+      config,
+      new RegExp(`parsed\\.${field} = normalize_${field}\\(`),
+      lost(`config.rs 加载时不再归一化 ${field}（手改的值会原样进来）`),
     );
   }
   assert.match(config, /fn default_anger_plate_enabled\(\) -> bool \{\s*true\s*\}/, lost('字牌默认不是开着的'));
