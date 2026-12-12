@@ -37,6 +37,9 @@ const {
   ANGER_PLATE_PALETTE: PALETTE,
   ANGER_PLATE_POLICY: POLICY,
   ANGER_PLATE_SCALE_RANGE: SCALE_RANGE,
+  ANGER_PLATE_SAMPLING: SAMPLING,
+  ANGER_PLATE_SHAKE_BURST: SHAKE_BURST,
+  ANGER_PLATE_SHAKE_HZ: SHAKE_HZ,
   ANGER_PLATE_SHAKE_TIERS: SHAKE_TIERS,
   ANGER_PLATE_TIMING: TIMING,
   advancePlate,
@@ -55,6 +58,7 @@ const {
   mixHex,
   ndcRectToPx,
   normalizeAngerPlateSettings,
+  onAngerPlateFit,
   plateBakePlan,
   plateBakeSize,
   plateBakeWidth,
@@ -112,8 +116,8 @@ function recordingContext() {
     globalAlpha: 1,
     clearRect: (...a) => calls.push(['clearRect', ...a]),
     // `save`/`restore` really do carry `globalAlpha`, `shadowBlur` and `shadowColor` here — the
-    // highlight paints at 0.28 and the glow sets a blur, so a recording-only pair would poison the
-    // log (and would make the "the hard edge carries no blur" assertion meaningless).
+    // gradient look's highlight paints at 0.28 and the glow sets a blur, so a recording-only pair would
+    // poison the log (and would make the "the hard edge carries no blur" assertion meaningless).
     save: () => {
       alphaStack.push([ctx.globalAlpha, ctx.shadowBlur, ctx.shadowColor]);
       calls.push(['save']);
@@ -313,8 +317,8 @@ test('anger plate: the layers are painted in order — extrusion, solid band, ou
     const fills = calls.filter((c) => c[0] === 'fillText');
     // extrusion ×steps + band ×1 + outline ×1 + hard edge ×1
     assert.equal(strokes.length, steps + 1 + BAKE.strokePasses + 1, `第 ${i} 字的描边次数不对`);
-    // extrusion ×steps + fill ×1 + highlight ×1
-    assert.equal(fills.length, steps + 2, `第 ${i} 字的填充次数不对`);
+    // extrusion ×steps + fill ×1 — no highlight on a solid fill (round 33; it used to be +1)
+    assert.equal(fills.length, steps + 1, `第 ${i} 字的填充次数不对`);
 
     // 1) extrusion first: a `#160628 → #3B0764` ramp climbing down-right, `layout.extrudeSteps`
     //    (= 5 at this bake's base size, derived from the font size rather than pinned) copies deep.
@@ -363,18 +367,45 @@ test('anger plate: the layers are painted in order — extrusion, solid band, ou
     assert.ok(strokes.at(-1)[5] < outline[0][5], '硬紫边比描边还粗（它会盖掉描边）');
     assert.equal(strokes.filter((c) => c[4] === PALETTE.edgeInner).length, 0, '内圈紫线还在画');
 
-    // 5) the fill is flat white (see the dedicated test below for the no-gradient lock).
-    const glyphFill = fills.at(-2);
+    // 5) the fill is flat white (see the dedicated test below for the no-gradient lock) — and it is
+    //    the last thing painted on the glyph.
+    const glyphFill = fills.at(-1);
     assert.equal(glyphFill[4], PALETTE.fillSolid);
     assert.deepEqual([glyphFill[1], glyphFill[2], glyphFill[3]], [TEXT[i] ?? glyphFill[1], 0, 0]);
     assert.equal(glyphFill[5], 1);
 
-    // 6) the white highlight, at 0.28 alpha, nudged up-left.
-    const highlight = fills.at(-1);
-    assert.equal(highlight[4], '#FFFFFF');
-    assert.equal(highlight[5], 0.28);
-    assert.ok(highlight[3] < 0, '高光没有往上偏');
-    assert.ok(highlight[2] < 0, '高光没有往左偏');
+    // 6) no white highlight on a solid fill (round 33): a 28 % white copy nudged up-left painted
+    //    over the hard edge and the navy outline's top-left, and nothing else. Every fill is opaque.
+    const translucent = fills.filter((c) => c[5] !== 1);
+    assert.equal(translucent.length, 0, `第 ${i} 字还有 ${translucent.length} 次半透明填充（高光又回来了）`);
+  }
+});
+
+test('anger plate: the white highlight belongs to the gradient fill — solid paints none, gradient keeps it', () => {
+  assert.equal(BAKE.fillMode, 'solid');
+  assert.equal(BAKE.highlightAlpha, 0.28);
+
+  const layout = layoutPlate(TEXT, stubMeasure);
+  const solid = recordingContext();
+  drawPlate(solid, layout, BAKE, PALETTE);
+  // A white fill at any alpha other than the glyph's own opaque one would be the highlight.
+  assert.equal(
+    solid.calls.filter((c) => c[0] === 'fillText' && c[5] > 0 && c[5] < 1).length,
+    0,
+    '纯色填充上还在画半透明高光',
+  );
+
+  // …but the gradient look is still reachable with the highlight it was designed around: one 0.28
+  // white copy per glyph, nudged up-left, painted after the glyph's own fill.
+  const gradient = recordingContext();
+  drawPlate(gradient, layout, { ...BAKE, fillMode: 'gradient' }, PALETTE);
+  const highlights = gradient.calls.filter((c) => c[0] === 'fillText' && c[4] === '#FFFFFF');
+  assert.equal(highlights.length, layout.glyphs.length, '渐变填充不是每字一道高光');
+  for (const [i, call] of highlights.entries()) {
+    const size = layout.glyphs[i].size;
+    assert.equal(call[5], BAKE.highlightAlpha);
+    assert.ok(Math.abs(call[2] + size * BAKE.highlightDxFactor) < 1e-9, `第 ${i} 字高光横向偏移不对`);
+    assert.ok(Math.abs(call[3] + size * BAKE.highlightDyFactor) < 1e-9, `第 ${i} 字高光纵向偏移不对`);
   }
 });
 
@@ -436,7 +467,7 @@ test('anger plate: the fill is flat #FFFFFF — no gradient is built at all', ()
   assert.equal(ctx.calls.filter((c) => c[0] === 'createLinearGradient').length, 0, '还在建渐变');
   assert.equal(ctx.calls.filter((c) => c[0] === 'addColorStop').length, 0, '还在给渐变加色标');
 
-  // The glyph's own fill — the `fillText` before the highlight — is opaque white at the origin.
+  // The glyph's own fill is opaque white at the origin (a solid plate paints nothing after it).
   const fills = ctx.calls.filter((c) => c[0] === 'fillText');
   const glyphFills = fills.filter((c) => c[4] === PALETTE.fillSolid && c[5] === 1 && c[2] === 0 && c[3] === 0);
   assert.equal(glyphFills.length, layout.glyphs.length, '不是每个字都用了纯白填充');
@@ -640,10 +671,13 @@ test('anger plate: 220 ms pop + 3.0 s hold + 260 ms fade — that is the whole l
     assert.ok(Math.abs(hold.scale - 1) <= TIMING.breathAmp + 1e-12, `${ms} ms 的呼吸幅度超了`);
   }
 
-  // The fade really is 260 ms and really is linear in opacity.
+  // The fade really is 260 ms, and since round 33 it eases in: `1 − t²`, so the plate is still 94 %
+  // opaque a quarter of the way in, 75 % at the half — it holds, then goes — and reaches exactly 0.
   const fadeStart = (TIMING.popMs + TIMING.holdMs) / 1000;
   assert.equal(platePhase(fadeStart).opacity, 1);
-  assert.ok(Math.abs(platePhase(fadeStart + TIMING.fadeMs / 2000).opacity - 0.5) < 1e-9);
+  assert.ok(Math.abs(platePhase(fadeStart + TIMING.fadeMs / 4000).opacity - 0.9375) < 1e-9);
+  assert.ok(Math.abs(platePhase(fadeStart + TIMING.fadeMs / 2000).opacity - 0.75) < 1e-9, '淡出中点不是 0.75');
+  assert.equal(platePhase(fadeStart + TIMING.fadeMs / 1000).visible, false);
 });
 
 test('anger plate: the entrance overshoots past 1.18 and is back on 1.00 by 220 ms', () => {
@@ -683,7 +717,8 @@ test('anger plate: the entrance overshoots past 1.18 and is back on 1.00 by 220 
 });
 
 test('anger plate: the entrance jitter decays monotonically and is gone by 0.60 s', () => {
-  // (3) envelope: 1 at the first frame, 0 from 0.60 s on, never rising in between.
+  // (3) envelope: 1 at the first frame, 0 from 0.60 s on, never rising in between (squared since
+  // round 33; the first 100 ms also rattle — both are locked after the peak assertions below).
   assert.equal(TIMING.shakeMs, 600);
   assert.equal(TIMING.shakeFactor, 0.022);
   assert.equal(TIMING.shakeRotDeg, 3.5);
@@ -739,14 +774,73 @@ test('anger plate: the entrance jitter decays monotonically and is gone by 0.60 
   assert.ok(peakY > 0.7, `纵向抖动峰值只有 ${peakY.toFixed(3)}`);
   assert.ok(peakRot > 2.4 && peakRot <= 3.5, `旋转抖动峰值 ${peakRot.toFixed(2)}° 不在 (2.4, 3.5]`);
 
+  // Round 33, first half — the envelope is **squared**: full strength at the hit, a quarter of it
+  // at the half-way mark (the old straight line was still at a half: a faint tremor for most of the
+  // window), and the hard 0 is still at 0.60 s.
+  assert.equal(plateShakeEnvelope(0), 1);
+  assert.ok(Math.abs(plateShakeEnvelope(TIMING.shakeMs / 2000) - 0.25) < 1e-9, '抖动窗口中点的包络不是 0.25');
+  assert.ok(Math.abs(plateShakeEnvelope(0.1) - (1 - 100 / TIMING.shakeMs) ** 2) < 1e-12, '100 ms 的包络不是 (1 − t)²');
+
+  // Round 33, second half — the first 100 ms **rattle** (`ANGER_PLATE_SHAKE_BURST`). Three pure
+  // sines all start on 0, so until now the very first frame was the calmest of the whole shiver;
+  // the rattle is what makes the frame the plate lands on the hit.
+  assert.deepEqual([SHAKE_BURST.ms, SHAKE_BURST.weight, SHAKE_BURST.cellsPerSec], [100, 0.6, 45]);
+  const hit = platePhase(0);
+  assert.ok(Math.abs(hit.shakeX) > 0.3, `落点那一帧的横向抖动只有 ${hit.shakeX}`);
+  assert.ok(Math.abs(hit.shakeY) > 0.1, `落点那一帧的纵向抖动只有 ${hit.shakeY}`);
+  assert.ok(Math.abs(hit.rotDeg) > 0.1, `落点那一帧的滚转只有 ${hit.rotDeg}`);
+  // The rattle is noise, not the sine in disguise: inside the window some frame of every axis sits a
+  // long way off where the sine alone would have put it.
+  let offSine = [0, 0, 0];
+  for (let ms = 0; ms < SHAKE_BURST.ms; ms += 1) {
+    const phase = platePhase(ms / 1000);
+    const sec = ms / 1000;
+    offSine[0] = Math.max(offSine[0], Math.abs(phase.shakeX - phase.shake * Math.sin(2 * Math.PI * SHAKE_HZ.x * sec)));
+    offSine[1] = Math.max(
+      offSine[1],
+      Math.abs(phase.shakeY - phase.shake * Math.sin(2 * Math.PI * SHAKE_HZ.y * sec + 1.7)),
+    );
+    offSine[2] = Math.max(
+      offSine[2],
+      Math.abs(phase.rotDeg - TIMING.shakeRotDeg * phase.shake * Math.sin(2 * Math.PI * SHAKE_HZ.rot * sec)),
+    );
+  }
+  assert.deepEqual(
+    offSine.map((v) => v > 0.2),
+    [true, true, true],
+    `抖动前 100 ms 里有一条轴还是纯正弦：${offSine.map((v) => v.toFixed(3))}`,
+  );
+  // Deterministic — the same age is the same frame (no `Math.random` on the frame path)…
+  assert.deepEqual([platePhase(0).shakeX, platePhase(0).shakeY, platePhase(0).rotDeg], [
+    hit.shakeX,
+    hit.shakeY,
+    hit.rotDeg,
+  ]);
+  // …and once the rattle is over it is exactly round 22's sine on every axis, so the tail of the
+  // shiver is the look the owner already approved.
+  for (let ms = SHAKE_BURST.ms; ms <= TIMING.shakeMs; ms += 0.5) {
+    const phase = platePhase(ms / 1000);
+    const sec = ms / 1000;
+    assert.ok(Math.abs(phase.shakeX - phase.shake * Math.sin(2 * Math.PI * SHAKE_HZ.x * sec)) < 1e-12, `${ms} ms 横向不是纯正弦`);
+    assert.ok(
+      Math.abs(phase.shakeY - phase.shake * Math.sin(2 * Math.PI * SHAKE_HZ.y * sec + 1.7)) < 1e-12,
+      `${ms} ms 纵向不是纯正弦`,
+    );
+    assert.ok(
+      Math.abs(phase.rotDeg - TIMING.shakeRotDeg * phase.shake * Math.sin(2 * Math.PI * SHAKE_HZ.rot * sec)) < 1e-12,
+      `${ms} ms 滚转不是纯正弦`,
+    );
+  }
+
   // Amplitude in world terms: 0.022 × the keyboard's projected width. The mount applies it in the
   // plate's camera-local space; section 6 prints the resulting units/px for the real projections.
   assert.ok(TIMING.shakeMs > TIMING.popMs, '抖动窗口短于弹入，入场就没抖劲了');
 });
 
 test('anger plate: while it fades only opacity moves — scale frozen, no jitter, no breath', () => {
-  // (4) the fade is 260 ms of pure alpha: a breathing or shrinking plate reads as "it changed its
-  // mind", which is exactly what the owner did not want.
+  // (4) the fade is 260 ms of pure alpha, easing in since round 33: a breathing or shrinking plate
+  // reads as "it changed its mind", which is exactly what the owner did not want, so the *shape* of
+  // the alpha changed and nothing else did.
   const fadeStart = (TIMING.popMs + TIMING.holdMs) / 1000;
   let frozen = null;
   // Every frame of the fade except its very last one, which is the frame the plate goes away.
@@ -1259,9 +1353,29 @@ test('anger plate: the mount bakes on the first outburst only, stays topmost, an
     assert.equal(mesh.material.depthTest, false);
     assert.equal(mesh.material.depthWrite, false);
     assert.equal(mesh.material.transparent, true);
-    assert.equal(mesh.material.map.generateMipmaps, false);
-    assert.equal(mesh.material.map.minFilter, THREE.LinearFilter);
-    assert.equal(mesh.material.map.magFilter, THREE.LinearFilter);
+    assert.equal(mesh.material.toneMapped, false);
+    // Sampling (round 33): whatever `ANGER_PLATE_SAMPLING.mipmaps` says is what the texture does, so
+    // the experiment can be A/B'd by flipping that one line without touching this test.
+    assert.equal(mesh.material.map.generateMipmaps, SAMPLING.mipmaps, 'mip 开关没有落到贴图上');
+    assert.equal(
+      mesh.material.map.minFilter,
+      SAMPLING.mipmaps ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter,
+      'minFilter 与 mip 开关不一致',
+    );
+    assert.equal(mesh.material.map.magFilter, THREE.LinearFilter, '放大不该用 mip（会先糊掉再发虚）');
+    // …and mips are only asked for where they exist: the bake is 640 × 200, not a power of two, which
+    // is a WebGL 2 texture. (This suite runs on the shipped `three`; the Linux/Kylin 0.162 alias is
+    // covered by the `REVISION` branch being the same one `catEngine3d.ts` tests.)
+    if (SAMPLING.mipmaps) assert.ok(Number.parseInt(String(THREE.REVISION), 10) >= 163, '这个 three 不支持 NPOT mip');
+    assert.equal(mesh.material.map.premultiplyAlpha, SAMPLING.premultiplyAlpha, '贴图没有按预乘上传');
+    // A premultiplied texture is blended as one — `ONE / ONE_MINUS_SRC_ALPHA` on colour *and* alpha —
+    // and the material must not pre-multiply it a second time.
+    assert.equal(mesh.material.blending, THREE.CustomBlending);
+    assert.equal(mesh.material.blendSrc, THREE.OneFactor);
+    assert.equal(mesh.material.blendDst, THREE.OneMinusSrcAlphaFactor);
+    assert.equal(mesh.material.blendSrcAlpha, THREE.OneFactor);
+    assert.equal(mesh.material.blendDstAlpha, THREE.OneMinusSrcAlphaFactor);
+    assert.equal(mesh.material.premultipliedAlpha, false, '材质又预乘了一次（边缘会变暗）');
     assert.equal(mesh.material.map.colorSpace, THREE.SRGBColorSpace);
     assert.equal(mesh.material.map.image.width, BAKE.canvasW);
     assert.equal(mesh.material.map.image.height, BAKE.canvasH);
@@ -1901,11 +2015,12 @@ test('anger plate: 2 / 3 / 5 s of hold are 2.48 / 3.48 / 5.48 s of lifetime, pop
       assert.ok(Math.abs(hold.scale - 1) <= TIMING.breathAmp + 1e-12, `${label}: ${ms.toFixed(0)} ms 呼吸超幅`);
     }
 
-    // Fade: still exactly 260 ms, linear in opacity, and the breath lands back on 1.00 because the
-    // 3 Hz breath runs a whole number of cycles over every tier (6 / 9 / 15).
+    // Fade: still exactly 260 ms, easing in (`1 − t²`, round 33 — the midpoint is 75 % opaque, not
+    // 50 %), and the breath lands back on 1.00 because the 3 Hz breath runs a whole number of cycles
+    // over every tier (6 / 9 / 15).
     assert.ok(
-      Math.abs(platePhase((fadeStart + timing.fadeMs / 2) / 1000, timing).opacity - 0.5) < 1e-9,
-      `${label}: 淡出中点不是 0.5`,
+      Math.abs(platePhase((fadeStart + timing.fadeMs / 2) / 1000, timing).opacity - 0.75) < 1e-9,
+      `${label}: 淡出中点不是 0.75`,
     );
     assert.equal(fadeStart + timing.fadeMs, totalMs);
 
@@ -1931,6 +2046,37 @@ test('anger plate: 2 / 3 / 5 s of hold are 2.48 / 3.48 / 5.48 s of lifetime, pop
       assert.equal(a.shakeRotDeg, b.shakeRotDeg, `档${tier}/${holdSec}s: 抖动旋转被持续带跑了`);
       assert.equal(a.popPeak, b.popPeak, `档${tier}/${holdSec}s: 过冲被持续带跑了`);
     }
+  }
+});
+
+test('anger plate: the clamped-size tooltip names both numbers — what is shown and what was asked', async () => {
+  // Round 33. The readout is the only place the owner can learn that the slider went past what the
+  // window allows; its tooltip has to say what is on screen *and* what the thumb points at, in the
+  // menu's own language, with the same 「one decimal unless the slider's step needs two」 rule as the
+  // readout itself.
+  const { createServer } = await import('vite');
+  const vite = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false },
+  });
+  try {
+    const strings = await vite.ssrLoadModule('/src/local/strings.ts');
+    assert.equal(strings.angerPlateClampedHint(1.25, 1.4, 'zh-CN'), '当前窗口最多显示到 1.25（你设的是 1.4，已自动缩小）');
+    assert.equal(strings.angerPlateClampedHint(1.25, 1.4, 'zh-TW'), '目前視窗最多顯示到 1.25（你設的是 1.4，已自動縮小）');
+    assert.equal(
+      strings.angerPlateClampedHint(1.25, 1.4, 'en-US'),
+      'This window shows it at 1.25 at most; you set 1.4, so it is scaled down',
+    );
+    // Every other catalog falls back to English rather than showing a key or an empty tooltip.
+    assert.equal(
+      strings.angerPlateClampedHint(1.25, 1.4, 'fr-FR'),
+      strings.angerPlateClampedHint(1.25, 1.4, 'en-US'),
+    );
+    // Both numbers really come from the arguments: swap them and the sentence follows.
+    assert.match(strings.angerPlateClampedHint(1.2, 1.4, 'en-US'), /at 1\.2 at most; you set 1\.4/);
+  } finally {
+    await vite.close();
   }
 });
 
@@ -2269,6 +2415,99 @@ test('anger plate: switched off, the plate builds no mount and bakes nothing', a
   } finally {
     globalThis.document.createElement = realCreateElement;
     setAngerPlateSettings(null);
+    restoreDom();
+  }
+});
+
+test('anger plate: the size the pet really used is reported once per answer, for the menu to show (round 33)', async () => {
+  const THREE = await import('three');
+  const restoreDom = installFakeCanvasDom();
+  const realWindow = globalThis.window;
+  // A short window — 420 × 220 — where 1.4× does not fit but 1.25× does: the owner's own ceiling.
+  globalThis.window = { innerWidth: 420, innerHeight: 220 };
+  const reported = [];
+  const snapshot = (fit) => reported.push({ scale: fit.scale, requested: fit.requested, clamped: fit.clamped });
+  onAngerPlateFit(snapshot);
+  const prevSettings = angerPlateSettings();
+  // One frame = one tick of a hand-turned clock: the plate's life is measured in real time.
+  const realPerformance = globalThis.performance;
+  const clock = { now: 1000 };
+  globalThis.performance = { now: () => clock.now };
+  try {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(22, 420 / 220, 0.1, 100);
+    camera.position.set(0.06, 4.31, 8.01);
+    camera.lookAt(new THREE.Vector3(0.06, 0.82, 0.36));
+    const board = new THREE.Group();
+    const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
+    [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+      keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
+    });
+    keys.instanceMatrix.needsUpdate = true;
+    board.add(keys);
+    scene.add(board);
+    scene.updateMatrixWorld(true);
+
+    const frame = (anger) => {
+      clock.now += 1000 / 60;
+      stepAngerPlate(THREE, scene, camera, board, anger, 1 / 60, TEXT);
+    };
+
+    // Calm frames report nothing: there is no plate to measure.
+    for (let i = 0; i < 5; i += 1) frame(-100);
+    assert.equal(reported.length, 0);
+
+    // The slider is at 1.4×, which this window cannot give. A fresh mount answers twice on its first
+    // outburst: the first visible frame measures against the layout it was created with, the next
+    // against the one the bake really laid out — and that second answer is the honest one, 1.25×,
+    // exactly the ceiling the owner's window shows. (The menu keeps the latest.)
+    setAngerPlateSettings({ angerPlateScale: 1.4 });
+    for (let i = 0; i < 60; i += 1) frame(3.5);
+    const settled = reported.at(-1);
+    assert.equal(settled.requested, 1.4);
+    assert.equal(settled.clamped, true, '1.4× 在 420×220 的窗口里应该被钳制');
+    assert.ok(
+      settled.scale < 1.4 && settled.scale >= SCALE_RANGE.min,
+      `钳制后的倍率 ${settled.scale} 不在范围内`,
+    );
+    assert.ok(reported.length >= 1 && reported.length <= 2, `一次生气里汇报了 ${reported.length} 次`);
+    const afterSettling = reported.length;
+
+    // …and the rest of the outburst says nothing new: the report is a change, not a per-frame event.
+    for (let i = 0; i < 120; i += 1) frame(3.5);
+    assert.equal(reported.length, afterSettling, '答案没变却在逐帧汇报');
+
+    // A different slider value is a different answer — here one this window can give.
+    setAngerPlateSettings({ angerPlateScale: 1.0 });
+    frame(3.5);
+    assert.deepEqual(reported.at(-1), { scale: 1.0, requested: 1.0, clamped: false });
+    assert.equal(reported.length, afterSettling + 1);
+
+    // Dropping the listener stops the reports.
+    onAngerPlateFit(null);
+    setAngerPlateSettings({ angerPlateScale: 1.4 });
+    frame(3.5);
+    assert.equal(reported.length, afterSettling + 1, '撤掉监听后还在汇报');
+
+    // Once the plate has gone — 4.4 s into the run, past its 3.48 s life — its size is no longer an
+    // answer. The engine's `crossSince` stays put after an outburst, so a calm frame is one that
+    // passes the same value again: nothing starts, and nothing reports.
+    for (let i = 0; i < 80; i += 1) frame(3.5);
+    onAngerPlateFit(snapshot);
+    frame(3.5);
+    assert.equal(reported.length, afterSettling + 1, '不生气时还在汇报');
+
+    // A fresh outburst — a new `crossSince` — reports the same answer again: that is how a menu opened
+    // while the cat was calm gets told. Without it an answer that has not *changed* would never be
+    // spoken a second time.
+    frame(7.5);
+    assert.equal(reported.length, afterSettling + 2, '新的一次生气没有重新汇报同一个答案');
+    assert.deepEqual(reported.at(-1), { scale: settled.scale, requested: 1.4, clamped: true });
+  } finally {
+    globalThis.performance = realPerformance;
+    setAngerPlateSettings(prevSettings);
+    onAngerPlateFit(null);
+    globalThis.window = realWindow;
     restoreDom();
   }
 });

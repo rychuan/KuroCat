@@ -12,13 +12,16 @@ import './local/menu-overrides.css';
 import {
   angerPlateHint,
   angerPlateLabel,
+  ANGER_PLATE_FIT_EVENT,
   ANGER_PLATE_HOLD_RANGE,
   ANGER_PLATE_SCALE_RANGE,
+  angerPlateClampedHint,
   clampAngerPlateHoldSec,
   clampAngerPlateScale,
   clampAngerPlateShake,
   headphoneAutoLabel,
   orcaBridgeLabel,
+  type AngerPlateFitPayload,
   type AngerPlateHintKey,
   type AngerPlateLabelKey,
 } from './local';
@@ -805,11 +808,28 @@ function angerPlateScaleText(value: number): string {
   return `${value.toFixed(2).replace(/(\.\d)0$/, '$1')}×`;
 }
 
+/**
+ * What the **pet window measured** for the size slider (round 33): `{ scale, requested, clamped }`,
+ * `null` while there is no valid measurement. It arrives on `ANGER_PLATE_FIT_EVENT` — the pet
+ * computes the clamp on a visible frame, in its own engine context — and is withdrawn on `null` when
+ * the pet window is resized (the answer then belongs to a window size that no longer exists).
+ */
+let angerPlateFit: AngerPlateFitPayload | null = null;
+
 function updateAngerPlateScaleVisual(value: number): void {
   const { min, max } = ANGER_PLATE_SCALE_RANGE;
   const fillPct = ((value - min) / (max - min)) * 100;
   if (angerPlateScaleEl) angerPlateScaleEl.style.setProperty('--pct', `${fillPct.toFixed(1)}%`);
-  if (angerPlateScaleValueEl) angerPlateScaleValueEl.textContent = angerPlateScaleText(value);
+  // The readout tells the truth about the screen, not the thumb (round 33): when the pet measured
+  // that this window cannot give the slider what it asks for, the readout shows the size that is
+  // really drawn, turns muted, and carries the reason as its tooltip. A measurement only counts for
+  // the slider value it was taken at — drag elsewhere and the readout follows the thumb again.
+  const measured = angerPlateFit?.clamped && angerPlateFit.requested === value ? angerPlateFit : null;
+  if (angerPlateScaleValueEl) {
+    angerPlateScaleValueEl.textContent = angerPlateScaleText(measured ? measured.scale : value);
+    angerPlateScaleValueEl.title = measured ? angerPlateClampedHint(measured.scale, measured.requested) : '';
+    angerPlateScaleValueEl.classList.toggle('is-muted', Boolean(measured));
+  }
 }
 
 /** Reads the four settings out of `settings` and draws them. Called from `syncUI`. */
@@ -3370,6 +3390,13 @@ async function bootstrap(): Promise<void> {
     };
     slider.addEventListener('change', commitPlateScale);
   }
+  // …and what the pet then did with it (round 33): re-draw the readout against the new measurement.
+  void listen<AngerPlateFitPayload | null>(ANGER_PLATE_FIT_EVENT, (ev) => {
+    angerPlateFit = ev.payload ?? null;
+    updateAngerPlateScaleVisual(
+      clampAngerPlateScale(angerPlateScaleEl?.value ?? settings.angerPlateScale ?? 1),
+    );
+  });
 
   await listen<AppSettings>('kuro-settings', (ev) => {
     const prevWinDisplayId = settings.windowsDisplayId ?? null;

@@ -22,9 +22,22 @@
  *
  * `@tauri-apps/api` is imported lazily inside the function, so importing `src/local` never pulls the
  * Tauri bridge into a Node test or the OBS browser source.
+ *
+ * Round 33 added the one thing that flows the *other* way: the pet window measures what the size slider
+ * actually got (`plateScaleFit`), and `ANGER_PLATE_FIT_EVENT` carries that answer to the menu.
  */
 
-import { setAngerPlateSettings, type AngerPlateSettings } from './angerPlate'
+import { onAngerPlateFit, setAngerPlateSettings, type AngerPlateSettings } from './angerPlate'
+
+/** What one visible frame measured for the size slider, as the menu reads it. */
+export interface AngerPlateFitPayload {
+  scale: number
+  requested: number
+  clamped: boolean
+}
+
+/** The event the measured size travels on; `null` means 「the last answer is no longer valid」. */
+export const ANGER_PLATE_FIT_EVENT = 'kuro-anger-plate-fit'
 
 /** The `kuro-settings` payload's four fields, in the camelCase the Rust side serializes. */
 export interface AngerPlateSettingsPayload {
@@ -71,10 +84,33 @@ export async function attachAngerPlateSettings(): Promise<AngerPlateSettingsHand
     // older backend or non-Tauri
   }
 
+  // Round 33: what the size slider actually got. The clamp is only ever measured here, in this
+  // window's engine context, on a visible frame — so each new answer is relayed to the menu, which
+  // shows the size that is really on screen instead of the one the thumb points at. `fit` is the
+  // plate module's scratch object, so the three numbers are copied out before anything async runs.
+  let reported: AngerPlateFitPayload | null = null
+  const report = (fit: AngerPlateFitPayload | null): void => {
+    reported = fit
+    void import('@tauri-apps/api/event')
+      .then(({ emit }) => emit(ANGER_PLATE_FIT_EVENT, fit))
+      .catch(() => {
+        // No Tauri bridge (the OBS browser source, a Node test): the menu is not listening anyway.
+      })
+  }
+  onAngerPlateFit((fit) => report({ scale: fit.scale, requested: fit.requested, clamped: fit.clamped }))
+  // A measurement belongs to the window size it was taken at. Resizing makes it stale until the
+  // next outburst, and a stale 「最多 1.25×」 is a wrong sentence, so it is withdrawn.
+  const onResize = (): void => {
+    if (reported) report(null)
+  }
+  globalThis.window?.addEventListener('resize', onResize)
+
   return {
     dispose(): void {
       unlisten?.()
       unlisten = null
+      globalThis.window?.removeEventListener('resize', onResize)
+      onAngerPlateFit(null)
     },
   }
 }

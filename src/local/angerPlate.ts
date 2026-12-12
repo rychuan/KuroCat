@@ -198,6 +198,22 @@
  * 0.08, the wave/rotation/lean, `fillMode` solid, the 220 + 3000 + 260 ms life and the 0.022 ×
  * keyboard-width shiver are all round 22's.
  *
+ * **Round 33** kept every one of those numbers and changed how four of them *land*:
+ *
+ *   - the white top highlight is painted in `gradient` mode only — on the solid white fill it could do
+ *     nothing inside the glyph, so all it did was wash out the hard edge and the outline's top-left
+ *     (`drawPlate`, step 6);
+ *   - the quad samples its texture through a mip chain, uploaded and blended premultiplied
+ *     (`ANGER_PLATE_SAMPLING`) — the bake is 640 texels wide behind a quad ~131 device px wide, and
+ *     four-tap bilinear made its thin edges crawl. The mips are the experiment (one flag to undo);
+ *     the premultiplied alpha is not;
+ *   - the fade eases in (`1 − t²`) instead of dissolving on a straight line (`platePhase`, step 4);
+ *   - the shiver's envelope is squared, and its first 100 ms are part noise (`plateShakeEnvelope`,
+ *     `ANGER_PLATE_SHAKE_BURST`) — three pure sines all start at zero, so the frame the plate lands
+ *     on used to be its calmest;
+ *   - and the size the pet really used is reported to the menu (`onAngerPlateFit`): the slider goes
+ *     to 1.4×, a typical window stops near 1.25×, and until now nothing read `plateScaleFit.clamped`.
+ *
  * Two halves on purpose:
  *
  *   1. everything above the mount is pure — no DOM, no THREE, no clock — so
@@ -337,8 +353,8 @@ export interface AngerPlateBakeParams {
    *     `canvasW − 2 × padFactor × size`, so round 22's looser spacing (overlap 0.05) needed 640 px
    *     to keep the fitted size at 79.30 px instead of 66.89 px;
    *   - **size** is the sampling ratio: the quad is ~235 × 73 px on the pet at `settings.scale` 1.0,
-   *     so 640 × 200 is a 2.7× bake and `LinearFilter` without mips shows no aliasing at that
-   *     reduction.
+   *     so 640 × 200 is a 2.7× bake. How those texels are averaged down to screen pixels — mip
+   *     chain or four-tap bilinear — is `ANGER_PLATE_SAMPLING`'s decision (round 33).
    *
    * Since round 23 these are the **reference** numbers, not the pair every bake uses: the mount
    * derives the real one from the projection with `plateBakeSize` (≈ 3 × the plate's device pixels,
@@ -434,7 +450,11 @@ export interface AngerPlateBakeParams {
    * `shadowBlur` while the shipped table ships 0.
    */
   glowBlurFactor: number;
-  /** White top highlight: alpha, and how far up-left it sits (× glyph size). */
+  /**
+   * White top highlight: alpha, and how far up-left it sits (× glyph size). Painted in `gradient`
+   * mode only — a white highlight on the `solid` white fill is a no-op inside the glyph and only
+   * lightens the outline's top-left, so `drawPlate` skips it there (round 33).
+   */
   highlightAlpha: number;
   highlightDxFactor: number;
   highlightDyFactor: number;
@@ -552,6 +572,49 @@ export const ANGER_PLATE_BAKE_SIZE = {
   maxDrawW: 4096,
   minW: 640,
   maxW: 1600,
+} as const;
+
+/**
+ * How the quad **reads** the bake (round 33). Independent of how it is painted: nothing above changes.
+ *
+ * The bake is a 640-texel-wide picture of a quad that is only ~131 device px wide at the owner's
+ * `settings.scale` 0.47 — 4.89 texels per screen pixel, i.e. ~24 texels behind every pixel — and until
+ * now the GPU chose 4 of them (bilinear, no mip chain). Thin details then land on whatever those 4
+ * happen to be: the 0.65-device-px hard edge and the 1.6-device-px outline break into irregular
+ * light and dark steps, and because the plate jitters, breathes and rolls every frame, the sampling
+ * grid slides over them and the edges crawl. The painter's 4× box filter cannot help — it averages
+ * *before* the texture exists, and the GPU still throws 24 texels into 4.
+ */
+export const ANGER_PLATE_SAMPLING = {
+  /**
+   * Upload the bake **premultiplied** and blend it as such (`ONE / ONE_MINUS_SRC_ALPHA`).
+   *
+   * Not a taste, so it is not the experiment. A cleared canvas is transparent *black*; filtering
+   * straight-alpha texels averages a white one with a black transparent one into (0.5, 0.5, 0.5, 0.5),
+   * which `SRC_ALPHA` blending then paints at half weight — a dark, under-weighted fringe on every
+   * edge the filter touches. Premultiplied, that same texel is (0.5, 0.5, 0.5, 0.5) composited at full
+   * weight, which is what the browser's own canvas compositor would have drawn. It is also the only
+   * way a mip chain is honest: the GPU averages texels to build the mips, and in straight alpha that
+   * average drags the black of the transparent padding into every outline.
+   *
+   * One visible consequence: the fade now blends in linear light (the shader scales the texel by the
+   * opacity, then encodes) where it used to scale and *also* multiply the blend factor, so a
+   * half-faded glyph is brighter than it was — it reads as holding on a little longer.
+   */
+  premultiplyAlpha: true,
+  /**
+   * **The experiment.** `true` (shipped): the GPU builds the mip chain and samples it trilinearly,
+   * so a screen pixel is a real average of all ~24 texels behind it and the edges stop crawling. The
+   * price is softness: details thinner than a screen pixel (the hard `#7C3AED` edge) are averaged
+   * into their neighbours and read as a tint rather than a line, so if the plate looks 「糊」 with this
+   * on, flip it to `false` — one line, no other change, and `bakeMount` goes back to a plain
+   * `LinearFilter`. The unit test asserts whichever value is shipped, so both answers stay green.
+   *
+   * Needs WebGL 2: the bake is 640 × 200, not a power of two, and only WebGL 2 lets such a texture
+   * carry mips. The Linux/Kylin build aliases `three` to 0.162 for its WebGL 1 fallback (same
+   * `REVISION` test as `catEngine3d.ts`'s `createResilientWebGLRenderer`) and simply gets no mips.
+   */
+  mipmaps: true,
 } as const;
 
 /**
@@ -994,6 +1057,31 @@ export function angerPlateSettings(): AngerPlateSettings {
   return activeSettings;
 }
 
+/**
+ * Who is told what the size slider **actually got** (round 33), and the last answer they were told.
+ *
+ * `plateScaleFit` measures `clamped` on every visible frame, but until round 33 nothing read it: the
+ * owner's window tops out near 1.25× while the slider goes to 1.4×, so dragging past that moved the
+ * thumb and changed nothing on screen — a dead stretch of slider with no way to know. The number is
+ * only ever known here, inside the pet window's engine context, while a plate is visible; the menu
+ * is a separate window, so `angerPlateWiring.ts` relays this callback as a Tauri event.
+ *
+ * The listener is called on the first visible frame of every outburst — a hidden plate invalidates the
+ * previous answer, so a menu opened later hears it on the next outburst — and on any later frame where
+ * the answer changed, e.g. a resize or a new slider value while the plate is up. It receives the
+ * module's own scratch object, valid only until the next call: read the three numbers, do not keep the
+ * object. With no listener registered the check is one null test per visible frame.
+ */
+let fitListener: ((fit: PlateScaleFit) => void) | null = null;
+const REPORTED_FIT: PlateScaleFit = { scale: 1, requested: 1, clamped: false, shiftX: 0, shiftY: 0 };
+
+/** Registers (or, with `null`, drops) the fit listener. The next visible frame reports unconditionally. */
+export function onAngerPlateFit(listener: ((fit: PlateScaleFit) => void) | null): void {
+  fitListener = listener;
+  // `NaN` differs from every number, so a listener attached mid-life is not left waiting for a change.
+  REPORTED_FIT.requested = NaN;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Typography (pure)
 // ---------------------------------------------------------------------------------------------
@@ -1268,7 +1356,8 @@ export function mixHex(from: string, to: string, t: number): string {
 /**
  * Paint the plate. Round 24's layer order per glyph, and it matters:
  *
- *     extrusion → solid #D946EF band → dark outline → hard #7C3AED edge → flat white fill → highlight
+ *     extrusion → solid #D946EF band → dark outline → hard #7C3AED edge → flat white fill
+ *     (→ white highlight, in `gradient` mode only: see step 6)
  *
  * so the boundary a pixel travels is 「白 → #7C3AED → #1B0833 → #D946EF」: three *hard* steps on the way
  * out, and then nothing. Round 23 had the same four colours but painted the outermost one as a
@@ -1392,7 +1481,14 @@ export function drawPlate(
       ctx.fillText(g.ch, 0, 0);
     }
 
-    // 6) white top highlight.
+    // 6) white top highlight — **gradient fill only** (round 33). On a flat `#FFFFFF` fill a white copy
+    //    changes nothing inside the glyph; all it can do is what it did until now — sit 0.05 × size
+    //    further up, so its 28 % white landed on the hard edge and the inner half of the navy outline
+    //    along every glyph's top-left and washed out exactly the edge round 24 hardened.
+    if (params.fillMode === 'solid') {
+      ctx.restore();
+      continue;
+    }
     ctx.save();
     ctx.globalAlpha = params.highlightAlpha;
     ctx.fillStyle = '#FFFFFF';
@@ -1457,17 +1553,66 @@ function easeInOutQuad(t: number): number {
 }
 
 /**
- * The entrance jitter's envelope: 1 at the first frame, a straight line down to 0 at `shakeMs`, then
- * 0 for the rest of the plate's life.
+ * The entrance jitter's envelope: 1 at the first frame, `(1 − t)²` down to 0 at `shakeMs`, then 0 for
+ * the rest of the plate's life.
  *
- * Linear on purpose: it is the one shape that is unambiguously "monotonically decaying to zero", so
- * the unit test can assert exactly that, and an exponential tail would leave a wobble on screen long
- * after the eye stopped seeing it as a shiver (it would read as bad tracking).
+ * Squared since round 33 (it was a straight line): a linear decay still shakes at half amplitude
+ * 300 ms in and a tenth at 540 ms, so three quarters of the window was a faint, tired tremor — what
+ * reads as bad tracking rather than temper. The square spends the same 600 ms the way an impact does:
+ * full strength at the hit, a quarter at 300 ms, gone from perception well before 0.60 s. It is still
+ * monotonically decaying to exactly 0 (the unit test asserts both), and never negative.
+ *
+ * (Not an exponential: that leaves a wobble on screen long after the eye stopped seeing it as a
+ * shiver, and it never reaches a hard 0.)
  */
 export function plateShakeEnvelope(ageSec: number, timing = ANGER_PLATE_TIMING): number {
   const ms = ageSec * 1000;
   if (!(ms >= 0) || ms >= timing.shakeMs) return 0;
-  return 1 - ms / timing.shakeMs;
+  const linear = 1 - ms / timing.shakeMs;
+  return linear * linear;
+}
+
+/**
+ * The impact rattle (round 33): the first `ms` of the shiver are part sine, part **noise**.
+ *
+ * Rounds 22–32 shook along three pure sines (12.5 / 9.5 / 7.5 Hz), which is a wobble — smooth,
+ * periodic, the same on every frame of every outburst, and at its *calmest* on the one frame that
+ * should hit hardest (every sine starts at zero). A plate that has just been slapped is not hit by a
+ * wobble; it rattles. So for a tenth of a second each axis is `(1 − b) × sine + b × noise`, where `b`
+ * falls from `weight` to 0 — the rattle is the whole blow at the first frame and is gone by `ms`,
+ * leaving exactly the round-22 shiver for the remaining 500 ms.
+ *
+ * The "noise" is a pure function of age — a hash of the time cell, smooth-stepped between cells — so
+ * `platePhase` stays deterministic (no `Math.random`), allocates nothing, and a test can assert the
+ * same frame twice. At `cellsPerSec` 45 a new random target every 22 ms is, at 60 fps, a different
+ * offset on every frame: what a hand-held camera calls a shake.
+ */
+export const ANGER_PLATE_SHAKE_BURST = { ms: 100, weight: 0.6, cellsPerSec: 45 } as const;
+
+/** −1…1 from an integer: the same cell always answers the same value. */
+function shakeCell(cell: number, axis: number): number {
+  let h = Math.imul(cell ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(axis + 1, 0x27d4eb2d);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return ((h >>> 0) / 4294967295) * 2 - 1;
+}
+
+/** Smooth-stepped value noise in −1…1 at `ageSec`, a different stream per axis. */
+function shakeNoise(ageSec: number, axis: number): number {
+  const t = ageSec * ANGER_PLATE_SHAKE_BURST.cellsPerSec;
+  const cell = Math.floor(t);
+  const f = t - cell;
+  const s = f * f * (3 - 2 * f);
+  return lerp(shakeCell(cell, axis), shakeCell(cell + 1, axis), s);
+}
+
+/** How much of the rattle is left at `ageSec`: `weight` at the hit, 0 from `ms` on. */
+function shakeBurstWeight(ageSec: number): number {
+  const { ms, weight } = ANGER_PLATE_SHAKE_BURST;
+  if (!(ageSec >= 0) || ageSec * 1000 >= ms) return 0;
+  const left = 1 - (ageSec * 1000) / ms;
+  return weight * left * left;
 }
 
 /**
@@ -1484,8 +1629,10 @@ function breathScale(elapsedMs: number, timing = ANGER_PLATE_TIMING): number {
  *
  *   pop    0 → 220 ms : scale 0.62 → **1.20** → 1.00 (overshoot at 70 % of the pop, then settle)
  *   hold   220 ms → 3.22 s : scale 1 ± 1.5 % at 3 Hz, opacity 1
- *   fade   3.22 s → 3.48 s : opacity 1 → 0, scale frozen at 1, no jitter, no breathing
- *   jitter 0 → 600 ms : ±(0.022 × keyboard width) position and ±3.5° roll, envelope ×(1 − t/0.60 s)
+ *   fade   3.22 s → 3.48 s : opacity 1 → 0 along `1 − t²` (still opaque, then gone), scale frozen at
+ *          1, no jitter, no breathing
+ *   jitter 0 → 600 ms : ±(0.022 × keyboard width) position and ±3.5° roll, envelope (1 − t/0.60 s)²;
+ *          the first 100 ms of it is 60 % rattle (`ANGER_PLATE_SHAKE_BURST`)
  *
  * The jitter deliberately outlives the pop by 380 ms — the plate is still shivering as it lands.
  * Nothing is allocated here; the caller's `out` object is reused.
@@ -1505,9 +1652,20 @@ export function platePhase(
   //    for 2.62 s, and the explicit `ms < holdEnd` guard keeps that true if the numbers are retuned.
   out.shake = ms < holdEnd ? plateShakeEnvelope(ageSec, timing) : 0;
   if (out.shake > 0) {
-    out.shakeX = out.shake * Math.sin(2 * Math.PI * ANGER_PLATE_SHAKE_HZ.x * ageSec);
-    out.shakeY = out.shake * Math.sin(2 * Math.PI * ANGER_PLATE_SHAKE_HZ.y * ageSec + 1.7);
-    out.rotDeg = timing.shakeRotDeg * out.shake * Math.sin(2 * Math.PI * ANGER_PLATE_SHAKE_HZ.rot * ageSec);
+    // Part sine, part rattle for the first `ANGER_PLATE_SHAKE_BURST.ms` (round 33). A convex mix of
+    // two signals that each stay inside −1…1 stays inside −1…1, so the envelope is still the bound on
+    // every axis and `plateScaleFit`'s measurement of the peak frame still holds.
+    const burst = shakeBurstWeight(ageSec);
+    const sine = 1 - burst;
+    out.shakeX =
+      out.shake * (sine * Math.sin(2 * Math.PI * ANGER_PLATE_SHAKE_HZ.x * ageSec) + burst * shakeNoise(ageSec, 0));
+    out.shakeY =
+      out.shake *
+      (sine * Math.sin(2 * Math.PI * ANGER_PLATE_SHAKE_HZ.y * ageSec + 1.7) + burst * shakeNoise(ageSec, 1));
+    out.rotDeg =
+      timing.shakeRotDeg *
+      out.shake *
+      (sine * Math.sin(2 * Math.PI * ANGER_PLATE_SHAKE_HZ.rot * ageSec) + burst * shakeNoise(ageSec, 2));
   } else {
     out.shakeX = 0;
     out.shakeY = 0;
@@ -1535,10 +1693,16 @@ export function platePhase(
     return out;
   }
 
-  // 4) fade: opacity only. `scale` is constant — frozen at the hold's last value, which is exactly 1
-  //    because the breath runs a whole number of cycles across the hold.
+  // 4) fade (round 33): 260 ms in which **opacity eases in** — `1 − t²`, so the plate is still 94 %
+  //    opaque a quarter of the way in, 75 % at the half and then drops away; it was a straight line,
+  //    which spends the first half of its time taking the plate from invisible-to-the-eye to
+  //    noticeably thinner, i.e. a slow dissolve. `scale` is still constant — frozen at the hold's last
+  //    value, which is exactly 1 because the breath runs a whole number of cycles across the hold —
+  //    and nothing else moves: a plate that shrinks or breathes on its way out reads as "it changed
+  //    its mind".
   out.scale = breathScale(timing.holdMs, timing);
-  out.opacity = 1 - (ms - holdEnd) / timing.fadeMs;
+  const fadeT = (ms - holdEnd) / timing.fadeMs;
+  out.opacity = 1 - fadeT * fadeT;
   return out;
 }
 
@@ -2291,12 +2455,22 @@ export function boardNdcRect(
   return rect;
 }
 
+/** WebGL 2 only: only there may a non-power-of-two texture (640 × 200) carry a mip chain. */
+function supportsMips(THREE_: ThreeNamespace): boolean {
+  // `three` dropped WebGL 1 in r163; the Linux/Kylin build aliases it to 0.162 for that fallback.
+  return Number.parseInt(String(THREE_.REVISION), 10) >= 163;
+}
+
 function hideMount(mount: PlateMount): void {
   mount.clock.age = -1;
   if (mount.mesh) {
     mount.mesh.visible = false;
     mount.mesh.material.opacity = 0;
   }
+  // A hidden plate has no size to report, so make the next visible frame answer again (round 33).
+  // Without this the fit listener would only fire on a *change*, and a menu opened while the cat was
+  // calm would never hear an answer that had not changed since the previous outburst.
+  REPORTED_FIT.requested = NaN;
 }
 
 /**
@@ -2433,13 +2607,29 @@ function bakeMount(
 
   const texture = new THREE_.CanvasTexture(canvas);
   texture.colorSpace = THREE_.SRGBColorSpace;
-  texture.minFilter = THREE_.LinearFilter;
+  // How the quad reads the bake (round 33, `ANGER_PLATE_SAMPLING`). Always premultiplied on the way
+  // up and always blended as premultiplied: a transparent texel of this canvas is black, and
+  // filtering straight alpha would drag that black into every edge. Mips only on WebGL 2 (640 × 200
+  // is not a power of two), which is every build except the Linux/Kylin WebGL 1 fallback.
+  const mips = ANGER_PLATE_SAMPLING.mipmaps && supportsMips(THREE_);
+  texture.premultiplyAlpha = ANGER_PLATE_SAMPLING.premultiplyAlpha;
+  texture.minFilter = mips ? THREE_.LinearMipmapLinearFilter : THREE_.LinearFilter;
   texture.magFilter = THREE_.LinearFilter;
-  texture.generateMipmaps = false;
+  texture.generateMipmaps = mips;
 
   const material = new THREE_.MeshBasicMaterial({
     map: texture,
     transparent: true,
+    // The texture arrives premultiplied, so the material must neither un-premultiply nor pre-multiply
+    // it again: plain `ONE / ONE_MINUS_SRC_ALPHA` on both the colour and the alpha, which is the
+    // canvas compositor's rule. (`material.premultipliedAlpha` is left false on purpose — that flag
+    // makes the shader multiply rgb by alpha *again*.)
+    blending: THREE_.CustomBlending,
+    blendEquation: THREE_.AddEquation,
+    blendSrc: THREE_.OneFactor,
+    blendDst: THREE_.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE_.OneFactor,
+    blendDstAlpha: THREE_.OneMinusSrcAlphaFactor,
     depthTest: false,
     depthWrite: false,
     toneMapped: false,
@@ -2683,6 +2873,17 @@ export function stepAngerPlate(
     ANGER_PLATE_POLICY,
     mount.fit,
   );
+  // Relay a changed answer to the menu (round 33, `onAngerPlateFit`): three comparisons, and a
+  // call only on the frames where one of them flipped.
+  if (
+    fitListener &&
+    (REPORTED_FIT.scale !== fit.scale || REPORTED_FIT.requested !== fit.requested || REPORTED_FIT.clamped !== fit.clamped)
+  ) {
+    REPORTED_FIT.scale = fit.scale;
+    REPORTED_FIT.requested = fit.requested;
+    REPORTED_FIT.clamped = fit.clamped;
+    fitListener(REPORTED_FIT);
+  }
   // The multiplier, then the (rare, small) nudge that keeps the peak frame inside the window.
   const rect = plateShiftRect(
     plateScaleRect(fitted, fit.scale, mount.scaledNdc),

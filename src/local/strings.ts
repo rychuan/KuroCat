@@ -200,3 +200,26 @@ export function angerPlateHint(
   const table = pickValue(ANGER_PLATE_HINTS, locale) ?? {};
   return table[key] ?? ANGER_PLATE_HINTS['en-US'][key] ?? '';
 }
+
+/**
+ * The size readout's tooltip when the window could not give the slider what it asked for (round 33).
+ *
+ * The slider goes to 1.4× but a typical window tops out near 1.25×; past that, the plate is silently
+ * scaled down (`plateScaleFit`). The readout then shows the size that is really on screen, and this
+ * sentence — which only appears then — says why. Both numbers come from the measurement, so the two
+ * can never disagree with the pet. Same three-catalog policy as the hints above.
+ *
+ * @param shown What the plate is really drawn at (`fit.scale`).
+ * @param requested What the slider is set to (`fit.requested`).
+ */
+const ANGER_PLATE_CLAMPED_HINTS: Record<string, (shown: string, requested: string) => string> = {
+  'zh-CN': (shown, requested) => `当前窗口最多显示到 ${shown}（你设的是 ${requested}，已自动缩小）`,
+  'zh-TW': (shown, requested) => `目前視窗最多顯示到 ${shown}（你設的是 ${requested}，已自動縮小）`,
+  'en-US': (shown, requested) => `This window shows it at ${shown} at most; you set ${requested}, so it is scaled down`,
+};
+
+/** `angerPlateClampedHint(1.25, 1.4)` → the readout's tooltip for a clamped plate. */
+export function angerPlateClampedHint(shown: number, requested: number, locale: string = getActiveLocale()): string {
+  const build = pickValue(ANGER_PLATE_CLAMPED_HINTS, locale) ?? ANGER_PLATE_CLAMPED_HINTS['en-US'];
+  return build(shown.toFixed(2).replace(/(\.\d)0$/, '$1'), requested.toFixed(2).replace(/(\.\d)0$/, '$1'));
+}
