@@ -301,26 +301,58 @@ mod tests {
         assert!(long.chars().count() <= CLIPBOARD_MAX_CHARS);
     }
 
+    /// Strips `//` and `/* ... */` comments, so a commented-out call cannot satisfy an assertion.
+    /// Only ASCII needles are matched, so copying bytes as chars is enough and cannot panic.
+    fn code_without_comments(source: &str) -> String {
+        let bytes = source.as_bytes();
+        let mut out = String::with_capacity(source.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            } else {
+                out.push(bytes[i] as char);
+                i += 1;
+            }
+        }
+        out
+    }
+
     /// The wait inside `jump_blocking` is up to 900 ms. If the Tauri command loses its `async` wrapper
     /// or its `spawn_blocking`, that wait comes back onto the event-loop thread and freezes the pet;
     /// the tests above only cover the blocking half, so pin the wrapper's shape at the source.
     #[test]
     fn local_orca_jump_is_async_and_runs_on_the_blocking_pool() {
-        let source = include_str!("orca_jump.rs");
+        // Comments are stripped first: a commented-out call is the regression this must catch.
+        let source = code_without_comments(include_str!("orca_jump.rs"));
         // Built by concatenation so this test's own text cannot satisfy the search.
-        let needle = ["fn local_orca_jump", "(session_key: String, tip: String)"].concat();
+        let needle = ["fn local_orca_", "jump"].concat();
         let start = source.find(&needle).expect("local_orca_jump is gone");
-        let signature = &source[start.saturating_sub(24)..start];
+        let open = start + source[start..].find('{').expect("local_orca_jump has no body");
+        // rustfmt may wrap the parameter list; compare the signature with every run of whitespace
+        // folded to one space so a wrapped `pub async fn` still reads as one signature.
+        let signature = source[..open].split_whitespace().collect::<Vec<_>>().join(" ");
+        let fn_at = signature.rfind("fn local_orca_jump").expect("local_orca_jump is gone");
         assert!(
-            signature.contains("async "),
-            "local_orca_jump lost its `async` signature: ...{signature}"
+            signature[..fn_at].ends_with("pub async "),
+            "local_orca_jump is not `pub async fn` (found a synchronous signature): ...{}",
+            &signature[fn_at.saturating_sub(40)..]
         );
-        let body = &source[start..];
+        let body = &source[open..];
         let end = body.find("\n}").expect("local_orca_jump has no closing brace");
         let body = &body[..end];
         assert!(
-            body.contains("spawn_blocking"),
-            "local_orca_jump no longer hands the blocking wait to spawn_blocking"
+            body.lines()
+                .any(|line| line.trim_start().starts_with("tauri::async_runtime::spawn_blocking(")),
+            "local_orca_jump has no `tauri::async_runtime::spawn_blocking(` call"
         );
     }
 }

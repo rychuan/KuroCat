@@ -684,8 +684,13 @@ test('the worker clears a session with cancelSession, not just its deadline', ()
   const end = worker.indexOf('\n  }', start)
   assert.ok(end > start, 'clearSession has no closing brace')
   const body = worker.slice(start, end)
-  assert.match(body, /bridge\.cancelSession\(key\)/, 'clearSession no longer cancels the session')
-  assert.doesNotMatch(body, /cancelExpiry\(/, 'clearSession only cancels the deadline, so the session can be revived')
+  // Comments must not be able to satisfy this: `// bridge.cancelSession(key)` is exactly the
+  // regression (round 38). Strip them, then demand the call form at the start of a line.
+  const code = body
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/[^\n]*/g, '$1')
+  assert.match(code, /^\s*bridge\.cancelSession\s*\(/m, 'clearSession no longer calls cancelSession(key)')
+  assert.doesNotMatch(code, /\bcancelExpiry\s*\(/, 'clearSession only cancels the deadline, so the session can be revived')
 })
 
 test('a working session renews its own TTL instead of vanishing during a long tool', async () => {

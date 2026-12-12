@@ -2663,13 +2663,25 @@ export interface PlateMount {
 const MOUNTS = new WeakMap<object, PlateMount>();
 
 /**
- * The overlays currently in the document, each with the host it was inserted after and the mount it
- * belongs to (round 37). A 2D ↔ 3D switch replaces the engine canvas (`main.ts` `replaceCanvas3d`),
- * and the overlay is a sibling of that canvas, so replacing the host does not take the overlay with
- * it — and the old mount belongs to a camera nobody steps again. Without this list the element would
- * stay in the DOM forever, one hidden canvas per switch. `stepAngerPlate` sweeps it on every call.
+ * The overlays currently in the document, each with the host it was inserted after and a reference to
+ * the mount it belongs to (round 37). A 2D ↔ 3D switch replaces the engine canvas (`main.ts`
+ * `replaceCanvas3d`), and the overlay is a sibling of that canvas, so replacing the host does not take
+ * the overlay with it — and the old mount belongs to a camera nobody steps again. Without this list the
+ * element would stay in the DOM forever, one hidden canvas per switch. `stepAngerPlate` sweeps it on
+ * every call, which is also the only time the element is actually taken out: while the pet stays in
+ * 2D, the overlay stays in the document (the round-38 doc note).
+ *
+ * The mount is a weak reference (round 38): a strong one would pin the old pool — five bakes plus
+ * their display copies — until the next 3D frame, which may never come. Weak, the pool goes back to
+ * being reachable only from the disposed engine's camera, exactly as it was before round 37.
  */
-const OVERLAYS: Array<{ overlay: HTMLCanvasElement; host: HTMLCanvasElement; mount: PlateMount }> = [];
+type MountLink = { deref: () => PlateMount | undefined };
+const OVERLAYS: Array<{ overlay: HTMLCanvasElement; host: HTMLCanvasElement; mount: MountLink }> = [];
+
+/** A `WeakRef` where the WebView has one; the strong fallback is the pre-round-38 lifetime. */
+function linkMount(mount: PlateMount): MountLink {
+  return typeof WeakRef === 'function' ? new WeakRef(mount) : { deref: () => mount };
+}
 
 /** Remove every overlay whose host has left the document. Called from `stepAngerPlate`. */
 function reclaimDetachedOverlays(): void {
@@ -2677,9 +2689,10 @@ function reclaimDetachedOverlays(): void {
     const entry = OVERLAYS[i];
     if (entry.host.isConnected) continue;
     OVERLAYS.splice(i, 1);
-    if (entry.mount.overlay === entry.overlay) {
-      entry.mount.overlay = null;
-      entry.mount.host = null;
+    const owner = entry.mount.deref();
+    if (owner && owner.overlay === entry.overlay) {
+      owner.overlay = null;
+      owner.host = null;
     }
     entry.overlay.remove();
   }
@@ -2692,7 +2705,7 @@ function trackOverlay(overlay: HTMLCanvasElement, host: HTMLCanvasElement, mount
     known.host = host;
     return;
   }
-  OVERLAYS.push({ overlay, host, mount });
+  OVERLAYS.push({ overlay, host, mount: linkMount(mount) });
 }
 
 /**

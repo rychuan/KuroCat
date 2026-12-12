@@ -1942,6 +1942,14 @@ test('anger plate: replacing the engine canvas does not leave the old overlay in
     assert.equal(runIdle(), 1);
     stepAngerPlate(THREE, second.scene, second.camera, second.board, 3.5, 1 / 60, TEXT);
     assert.equal(dom.inDocument(), afterFirst, '每换一次宿主，文档里就多留一块 canvas');
+
+    // …and switching back to 3D rebuilds a working plate from scratch (round 38: the old pool is no
+    // longer held alive by the overlay list, so this mount is the only owner of its bakes).
+    const mount2 = angerPlateMount(second.camera);
+    assert.equal(mount2.visible, true, '再切回 3D 后没有重新显示');
+    assert.ok(mount2.overlay, '再切回 3D 后没有建覆盖层');
+    assert.equal(mount2.bakes, 1, '再切回 3D 后没有重新烘焙');
+    assert.equal(mount2.pool.size, 1, '再切回 3D 后文案池没有重建');
   } finally {
     setAngerPlateTextSource(null);
     dom.restore();
