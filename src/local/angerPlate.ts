@@ -259,7 +259,15 @@ import type * as THREE from 'three';
 
 // Round 40: the default text and colours now live in `angerPlateContent.ts` (the only copy); these
 // re-exports keep the plate's public surface — and every existing caller/test — unchanged.
-import { ANGER_PLATE_EDGE, ANGER_PLATE_TINTS, type AngerPlateTint } from './angerPlateContent.ts';
+import {
+  ANGER_PLATE_EDGE,
+  ANGER_PLATE_TINTS,
+  angerPlateLineAt,
+  expandAngerPlateLines,
+  resolveAngerPlateLines,
+  type AngerPlateLine,
+  type AngerPlateTint,
+} from './angerPlateContent.ts';
 export { ANGER_PLATE_TINTS };
 export type { AngerPlateTint };
 
@@ -315,6 +323,23 @@ const TINT_PALETTES: readonly AngerPlatePalette[] = ANGER_PLATE_TINTS.map((tint)
 export function platePalette(line: number): AngerPlatePalette {
   const n = TINT_PALETTES.length;
   return TINT_PALETTES[((line % n) + n) % n];
+}
+
+/**
+ * Round 41: the palette of one **row**, with that row's six colours over the shared base. This is what
+ * `bakeMount` paints with now — the line's own colours move with the line, so two rows that say the same
+ * text in different colours are two different bakes.
+ */
+export function platePaletteForLine(line: AngerPlateLine): AngerPlatePalette {
+  return {
+    ...ANGER_PLATE_PALETTE,
+    fillSolid: line.fillSolid,
+    edge: line.edge,
+    hardEdge: line.hardEdge,
+    glow: line.glow,
+    extrudeFrom: line.extrudeFrom,
+    extrudeTo: line.extrudeTo,
+  };
 }
 
 /**
@@ -1090,6 +1115,73 @@ export function normalizeAngerPlateSettings(
 let activeSettings: AngerPlateSettings = { ...ANGER_PLATE_DEFAULT_SETTINGS };
 
 /**
+ * Round 41: the owner's per-locale content overrides, as the `kuro-settings` payload carries them.
+ * Only the locales in `linesByLocale` are overrides; the rest resolve through
+ * `angerPlateContent.ts`'s defaults.
+ */
+export interface AngerPlateContentSettings {
+  version: number;
+  linesByLocale: Record<string, readonly AngerPlateLine[]>;
+}
+
+const EMPTY_CONTENT: AngerPlateContentSettings = { version: 1, linesByLocale: {} };
+
+function contentString(raw: unknown, key: string): string {
+  if (!raw || typeof raw !== 'object') return '';
+  const value = (raw as Record<string, unknown>)[key];
+  return typeof value === 'string' ? value : '';
+}
+
+/**
+ * Defensive: a hand-edited payload never throws. Invalid rows are kept (with whatever text/colours
+ * they carry) so `resolveAngerPlateLines` can reject or repair them by position.
+ */
+export function normalizeAngerPlateContent(raw: unknown): AngerPlateContentSettings {
+  if (!raw || typeof raw !== 'object') return { version: 1, linesByLocale: {} };
+  const obj = raw as Record<string, unknown>;
+  const version = Number.isFinite(Number(obj.version)) ? Math.max(0, Math.trunc(Number(obj.version))) : 1;
+  const linesByLocale: Record<string, AngerPlateLine[]> = {};
+  const map = obj.linesByLocale;
+  if (map && typeof map === 'object' && !Array.isArray(map)) {
+    for (const [locale, rows] of Object.entries(map as Record<string, unknown>)) {
+      if (!Array.isArray(rows)) continue;
+      linesByLocale[locale] = rows.map((row) => ({
+        text: contentString(row, 'text'),
+        fillSolid: contentString(row, 'fillSolid'),
+        edge: contentString(row, 'edge'),
+        hardEdge: contentString(row, 'hardEdge'),
+        glow: contentString(row, 'glow'),
+        extrudeFrom: contentString(row, 'extrudeFrom'),
+        extrudeTo: contentString(row, 'extrudeTo'),
+      }));
+    }
+  }
+  return { version, linesByLocale };
+}
+
+let activeContent: AngerPlateContentSettings = EMPTY_CONTENT;
+let activeContentSignature = JSON.stringify(EMPTY_CONTENT);
+
+/**
+ * Monotonic generation of the content block (round 41). It bumps only when the **canonical content**
+ * changes — saving the same rows again, or changing `enabled`/`scale`/`shake`/`hold`, does not clear
+ * a pool. Those four keep their own paths: `plateBakeStale` handles the size, the switch has its
+ * branch, and the clock reads shake/hold, so bumping here would only re-bake text nobody changed (and
+ * would contradict the locked "a settings change does not re-bake" test).
+ */
+let contentRevision = 0;
+
+/** The normalized content overrides in force. Read-only; change them through `setAngerPlateSettings`. */
+export function angerPlateContent(): AngerPlateContentSettings {
+  return activeContent;
+}
+
+/** The current content generation — for tests and for anything that wants to cache by it. */
+export function angerPlateContentRevision(): number {
+  return contentRevision;
+}
+
+/**
  * Apply a settings snapshot (partial or not) to the plate. Called from `angerPlateWiring.ts` on
  * every `kuro-settings` event and once at startup, in both windows that own a 3D scene — the pet
  * and the OBS overlay each have their own JS context, so each has to be told.
@@ -1100,8 +1192,17 @@ export function setAngerPlateSettings(
     angerPlateScale?: unknown;
     angerPlateShake?: unknown;
     angerPlateHoldSec?: unknown;
+    angerPlateContent?: unknown;
   } | null,
 ): AngerPlateSettings {
+  const nextContent = normalizeAngerPlateContent(raw?.angerPlateContent);
+  const signature = JSON.stringify(nextContent);
+  if (signature !== activeContentSignature) {
+    activeContentSignature = signature;
+    activeContent = nextContent;
+    contentRevision += 1;
+    rowsCache = null;
+  }
   activeSettings = normalizeAngerPlateSettings(raw);
   return activeSettings;
 }
@@ -2537,7 +2638,11 @@ export const ANGER_PLATE_POOL = {
 
 /** One baked line: the bake, the layout it was fitted with, and its display copy (round 35). */
 export interface PlateBake {
+  /** The pool key this bake is stored under (the text, or a de-duplicated composite for duplicates). */
+  key: string;
   text: string;
+  /** The full row this bake was painted from — its six colours, not an index into a static table. */
+  line: AngerPlateLine;
   canvas: HTMLCanvasElement;
   /** The bake filtered down to the display size (`makeCopy`), or `null` when the bake itself is drawn. */
   copy: HTMLCanvasElement | null;
@@ -2548,15 +2653,33 @@ export interface PlateBake {
   copyW: number;
 }
 
+/** One row of the effective rotation, with the pool key it is stored under. */
+export interface PlateRow {
+  key: string;
+  line: AngerPlateLine;
+  index: number;
+}
+
 let plateTextSource: (() => readonly string[]) | null = null;
+let plateLocaleSource: (() => string) | null = null;
 let plateLine = 0;
 
 /**
- * Hand the plate the lines it may shout, in rotation order. Called once at load by `strings.ts`; see
- * `ANGER_PLATE_POOL` for why it is a function and why it is registered rather than imported.
+ * Hand the plate the lines it may shout, in rotation order. Kept for the tests, which drive a fixed
+ * table without a locale; `strings.ts` registers `setAngerPlateLocaleSource` instead.
  */
 export function setAngerPlateTextSource(source: (() => readonly string[]) | null): void {
   plateTextSource = source;
+}
+
+/**
+ * Hand the plate the locale whose effective rows it should bake (round 41). `strings.ts` registers
+ * `getActiveLocale`; the plate then resolves that locale's overrides + defaults itself, because the
+ * content lives in this module's settings, not in the string table.
+ */
+export function setAngerPlateLocaleSource(source: (() => string) | null): void {
+  plateLocaleSource = source;
+  rowsCache = null;
 }
 
 /** Which line of the pool the next shout uses, `0` first — the index `strings.ts` picks its line by. */
@@ -2565,14 +2688,70 @@ export function angerPlateLine(): number {
 }
 
 /**
- * The lines a mount bakes ahead of time: the source's, de-duplicated, or just `fallback` where there
- * is no source. Never more than the pool keeps (`ANGER_PLATE_POOL.maxBakes`): a line the pool cannot
- * hold would be evicted by the very bake after it and warmed forever.
+ * The effective rows for a locale, with that locale's stored override resolved against the single
+ * default source. Cached by (locale, content revision): a settings event is the only thing that can
+ * change either, so the per-frame path never rebuilds it.
  */
-function poolLines(fallback: string): readonly string[] {
-  const lines = plateTextSource?.() ?? [];
-  if (lines.length === 0) return [fallback];
-  return Array.from(new Set(lines)).slice(0, ANGER_PLATE_POOL.maxBakes);
+let rowsCache: { locale: string; revision: number; rows: readonly PlateRow[] } | null = null;
+
+function rowsWithKeys(lines: readonly AngerPlateLine[]): readonly PlateRow[] {
+  // The pool is keyed by text today, and every caller/test reads it that way. Duplicate texts (this
+  // model allows them) would collapse into one key, so those rows get a positional prefix instead:
+  // `0\0TEXT`, `1\0TEXT`… Unique texts keep the plain text key, which is what the public pool shows.
+  const counts = new Map<string, number>();
+  for (const line of lines) counts.set(line.text, (counts.get(line.text) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  return lines.map((line, index) => {
+    if ((counts.get(line.text) ?? 0) <= 1) return { key: line.text, line, index };
+    const n = seen.get(line.text) ?? 0;
+    seen.set(line.text, n + 1);
+    return { key: `${n}\u0000${line.text}`, line, index };
+  });
+}
+
+function rowsForLocale(locale: string): readonly PlateRow[] {
+  if (rowsCache && rowsCache.locale === locale && rowsCache.revision === contentRevision) {
+    return rowsCache.rows;
+  }
+  const rows = rowsWithKeys(resolveAngerPlateLines(locale, activeContent.linesByLocale[locale] ?? null));
+  rowsCache = { locale, revision: contentRevision, rows };
+  return rows;
+}
+
+/** The rows the plate may bake: the active locale's, or the tests' fixed text table. */
+function mountRows(fallback: string): readonly PlateRow[] {
+  if (plateLocaleSource) return rowsForLocale(plateLocaleSource());
+  const texts = plateTextSource?.() ?? [];
+  const lines =
+    texts.length === 0
+      ? [angerPlateLineAt(fallback, 0)]
+      : expandAngerPlateLines(Array.from(new Set(texts)));
+  return rowsWithKeys(lines);
+}
+
+/**
+ * The row a frame's `text` refers to. The cursor the string table used wins when it agrees (that is
+ * how two rows with the same text are told apart); otherwise the text's single match, preserving the
+ * tests' "pass one of the pool's texts" convention; otherwise a synthetic first-tinted row.
+ */
+function rowForText(rows: readonly PlateRow[], text: string): PlateRow {
+  if (rows.length > 0) {
+    const cursor = ((plateLine % rows.length) + rows.length) % rows.length;
+    if (rows[cursor].line.text === text) return rows[cursor];
+    for (const row of rows) if (row.line.text === text) return row;
+  }
+  return { key: text, line: angerPlateLineAt(text, 0), index: 0 };
+}
+
+/**
+ * The text of the row the rotation cursor points at, for a locale (round 41). `strings.ts` calls this
+ * every frame in place of its old fixed table; it resolves the owner's override first, and the plate
+ * selects the very same row from the same cached list.
+ */
+export function angerPlateCurrentText(locale: string): string {
+  const rows = rowsForLocale(locale);
+  if (rows.length === 0) return '';
+  return rows[((plateLine % rows.length) + rows.length) % rows.length].line.text;
 }
 
 export interface PlateMount {
@@ -2584,6 +2763,8 @@ export interface PlateMount {
    * fields below always describe that one entry of `pool`.
    */
   text: string;
+  /** Round 41: the full row in play (text + six colours), or `null` before the first bake. */
+  line: AngerPlateLine | null;
   /** The baked plate. `null` until something has been baked. */
   canvas: HTMLCanvasElement | null;
   /** The bake filtered down to the display size (`makeCopy`), or `null` when the bake itself is drawn. */
@@ -2599,6 +2780,15 @@ export interface PlateMount {
    * they are interchangeable.
    */
   pool: Map<string, PlateBake>;
+  /** The pool key in play; `mount.text` is that row's text. `null` until a bake is used. */
+  key: string | null;
+  /**
+   * Round 41: the row locked for the run currently on screen. A content revision that arrives
+   * mid-shout is deferred (the visible plate is not re-baked); the lock ends in `hideMount`.
+   */
+  lockedRow: PlateRow | null;
+  /** The content generation this mount's pool was built for — see `syncContentRevision`. */
+  revision: number;
   /**
    * What the idle warm-up still owes this mount (round 36): `'idle'` a slice, because a line of the
    * pool is not baked yet; `'queued'` one is pending; `'done'` nothing, until the next bake on a
@@ -2754,6 +2944,8 @@ function hideMount(mount: PlateMount): void {
   // (the stale timer firing while calm) must not skip a line nobody has seen.
   if (mount.visible) plateLine += 1;
   mount.visible = false;
+  // Round 41: the run is over, so the next shout selects from the current content again.
+  mount.lockedRow = null;
   const overlay = mount.overlay;
   if (overlay) {
     // Empty, then 0 × 0 — the one portable way to hand the backing store back. A full-window
@@ -2876,7 +3068,10 @@ export function paintBake(
  * copy (round 35). `0` means "not known yet" and simply makes no copy. Answers whether a bake was made
  * at all (there is no 2D context to bake into when it was not).
  */
-function bakeMount(mount: PlateMount, text: string, rect: NdcRect, deviceWidth: number): boolean {
+function bakeMount(mount: PlateMount, row: PlateRow, rect: NdcRect, deviceWidth: number): boolean {
+  // Round 41: the third pool reader. A bake on a stale generation must never see the old pool.
+  syncContentRevision(mount);
+  const text = row.line.text;
   // No `canvasW`/`canvasH` here on purpose: the bake size is not known until the projection has
   // been read below, and sizing the canvas twice (640 × 200, then the real size, which clears it) is a
   // wasted allocation. `measureText` does not depend on the canvas's size, only on `ctx.font`.
@@ -2909,16 +3104,15 @@ function bakeMount(mount: PlateMount, text: string, rect: NdcRect, deviceWidth: 
       ? ANGER_PLATE_BAKE
       : { ...ANGER_PLATE_BAKE, canvasW, canvasH };
   const layout = layoutPlate(text, measure, params);
-  // 3) paint it, in its line's colours (round 36). A line that is not in the rotation — no source, or
-  //    one the pool does not list — is painted like the first.
-  const line = Math.max(0, poolLines(text).indexOf(text));
-  paintBake(ctx, text, measure, params, plan, platePalette(line));
+  // 3) paint it, in this row's own colours (round 41). The palette travels with the row, so two rows
+  //    that say the same text in different colours are two different bakes — `indexOf` is gone.
+  paintBake(ctx, text, measure, params, plan, platePaletteForLine(row.line));
 
-  // Round 36: the bake goes into the pool as its own line and becomes the line in play. It is added
+  // Round 36: the bake goes into the pool as its own row and becomes the row in play. It is added
   // last, so the entry that goes when the pool is over its limit is always the least recently used.
-  const bake: PlateBake = { text, canvas, copy: null, layout, canvasW, copyW: canvasW };
-  mount.pool.delete(text);
-  mount.pool.set(text, bake);
+  const bake: PlateBake = { key: row.key, text, line: row.line, canvas, copy: null, layout, canvasW, copyW: canvasW };
+  mount.pool.delete(row.key);
+  mount.pool.set(row.key, bake);
   while (mount.pool.size > ANGER_PLATE_POOL.maxBakes) {
     const oldest = mount.pool.keys().next().value as string;
     releaseBake(mount.pool.get(oldest) as PlateBake);
@@ -2928,7 +3122,7 @@ function bakeMount(mount: PlateMount, text: string, rect: NdcRect, deviceWidth: 
   makeCopy(bake, deviceWidth);
   useBake(mount, bake);
   // And the warm-up owes what is still missing (round 36) — the next calm frame queues a slice for it.
-  mount.warm = poolLines(text).some((line) => !mount.pool.has(line)) ? 'idle' : 'done';
+  mount.warm = mountRows(text).some((candidate) => !mount.pool.has(candidate.key)) ? 'idle' : 'done';
   return true;
 }
 
@@ -2946,7 +3140,9 @@ function releaseBake(bake: PlateBake): void {
 function releaseBakes(mount: PlateMount): void {
   for (const bake of mount.pool.values()) releaseBake(bake);
   mount.pool.clear();
+  mount.key = null;
   mount.text = '';
+  mount.line = null;
   mount.canvas = null;
   mount.copy = null;
   mount.layout = null;
@@ -2955,14 +3151,29 @@ function releaseBakes(mount: PlateMount): void {
 }
 
 /**
+ * Round 41: apply a pending content generation. Called before every pool read (the calm path, the
+ * visible path, `warmMount`, `bakeMount`). A **visible** plate is deliberately left alone: its row is
+ * locked until `hideMount`, which is the "the line on screen does not change mid-shout" rule. The
+ * clearing therefore happens on the first calm frame after the shout.
+ */
+function syncContentRevision(mount: PlateMount): void {
+  if (mount.revision === contentRevision || mount.visible) return;
+  releaseBakes(mount);
+  mount.warm = 'idle';
+  mount.revision = contentRevision;
+}
+
+/**
  * Make `bake` the line in play: its canvases and layout are what `mount.canvas`, `mount.copy`,
  * `mount.layout`, `mount.canvasW` and `mount.copyW` answer from now on, and it becomes the pool's most
  * recently used entry (the one `ANGER_PLATE_POOL.maxBakes` evicts last).
  */
 function useBake(mount: PlateMount, bake: PlateBake): void {
-  mount.pool.delete(bake.text);
-  mount.pool.set(bake.text, bake);
+  mount.pool.delete(bake.key);
+  mount.pool.set(bake.key, bake);
+  mount.key = bake.key;
   mount.text = bake.text;
+  mount.line = bake.line;
   mount.canvas = bake.canvas;
   mount.copy = bake.copy;
   mount.layout = bake.layout;
@@ -3343,6 +3554,8 @@ function warmMount(
     mount.warm = 'idle';
     return;
   }
+  // Round 41: a slice is a pool reader too — a stale generation is cleared before the read.
+  syncContentRevision(mount);
   if (!readHost(mount)) {
     mount.warm = 'done';
     return;
@@ -3355,8 +3568,8 @@ function warmMount(
     angerPlateTiming(settings.shake, settings.hold),
   );
   mount.dpr = readDpr();
-  const lines = poolLines(text);
-  const missing = lines.find((line) => !mount.pool.has(line));
+  const rows = mountRows(text);
+  const missing = rows.find((row) => !mount.pool.has(row.key));
   // `bakeMount` has left `'idle'` behind it when lines are still missing; a slice that found nothing
   // to bake, or could not bake it, is the last one.
   if (missing === undefined || !bakeMount(mount, missing, rect, (rect.width / 2) * mount.box.width * mount.dpr)) {
@@ -3372,7 +3585,16 @@ function queueWarm(
   text: string,
 ): void {
   mount.warm = 'queued';
-  whenIdle(() => warmMount(camera, boardGroup, mount, text));
+  // Round 41: the callback belongs to the generation it was queued under. If the content moved on
+  // before the idle time arrived, drop it and stay owed — the next calm frame queues the new rows.
+  const revision = contentRevision;
+  whenIdle(() => {
+    if (revision !== contentRevision) {
+      if (mount.warm === 'queued') mount.warm = 'idle';
+      return;
+    }
+    warmMount(camera, boardGroup, mount, text);
+  });
 }
 
 /**
@@ -3416,6 +3638,9 @@ export function stepAngerPlate(
   // `hideMount` if it was switched off while a plate was still on screen (LOCAL_FORK.md #23).
   const settings = angerPlateSettings();
   const existing = MOUNTS.get(camera);
+  // Round 41: first pool reader — a new generation is applied before anything reads `mount.pool`.
+  // A visible plate is exempt inside `syncContentRevision` (its row is locked until it hides).
+  if (existing) syncContentRevision(existing);
   if (!settings.enabled) {
     if (existing && existing.visible) hideMount(existing);
     // `0` = "the plate has no say": `outburstOver` runs its own cap/early rules, which are exactly the
@@ -3430,12 +3655,16 @@ export function stepAngerPlate(
       advance: { phase: createPlatePhase(), started: false, age: -1, timing: ANGER_PLATE_TIMING },
       lastStepMs: 0,
       text: '',
+      line: null,
       canvas: null,
       copy: null,
       layout: null,
       canvasW: 0,
       copyW: 0,
       pool: new Map(),
+      key: null,
+      lockedRow: null,
+      revision: contentRevision,
       warm: 'idle',
       bakes: 0,
       visible: false,
@@ -3516,17 +3745,21 @@ export function stepAngerPlate(
   }
   mount.dpr = readDpr();
   const deviceWidth = (rect.width / 2) * mount.box.width * mount.dpr;
-  // Round 36: a line that is already in the pool — warmed up, or shown by an earlier shout — is
-  // reused as it is.
-  const hit = mount.pool.get(text);
-  if (hit && mount.text !== text) useBake(mount, hit);
+  // Round 41: pick the row this frame draws. While a run is on screen its row is locked, so a content
+  // edit that arrives mid-shout waits for the next one; the first frame selects from the current rows
+  // (the rotation cursor first, which is what tells two rows with the same text apart).
+  const row =
+    mount.visible && mount.lockedRow ? mount.lockedRow : rowForText(mountRows(text), text);
+  // A row that is already in the pool — warmed up, or shown by an earlier shout — is reused as it is.
+  const hit = mount.pool.get(row.key);
+  if (hit && mount.key !== row.key) useBake(mount, hit);
   if (!hit || plateBakeStale(hit, rect, mount.viewport.width)) {
-    // Nothing baked for this line yet, or what was baked is too coarse for the placement now. In the
-    // latter case every line of the pool is: they were all baked at the same size, so they all go.
+    // Nothing baked for this row yet, or what was baked is too coarse for the placement now. In the
+    // latter case every row of the pool is: they were all baked at the same size, so they all go.
     if (hit) releaseBakes(mount);
-    bakeMount(mount, text, rect, deviceWidth);
+    bakeMount(mount, row, rect, deviceWidth);
     // No bake means no plate on screen (no 2d context) — the outburst is not held hostage to it.
-    if (mount.text !== text || !mount.canvas) return 0;
+    if (mount.key !== row.key || !mount.canvas) return 0;
   } else if (plateCopyStale(hit, deviceWidth)) {
     makeCopy(hit, deviceWidth);
     useBake(mount, hit);
@@ -3538,6 +3771,8 @@ export function stepAngerPlate(
   mount.lastStepMs = nowMs();
   drawOverlay(ctx, mount, advance.phase, rect, keyboardWidthNdc, runTiming);
   mount.overlay!.style.visibility = 'visible';
+  // Round 41: lock this run to this row until `hideMount`.
+  mount.lockedRow = row;
   mount.visible = true;
   armStale(mount);
   return runSec;

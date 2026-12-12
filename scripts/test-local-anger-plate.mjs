@@ -46,6 +46,8 @@ const {
   ANGER_PLATE_TINTS,
   ANGER_PLATE_WARM: WARM,
   advancePlate,
+  angerPlateContentRevision,
+  angerPlateCurrentText,
   angerPlateHoldSecs,
   angerPlateLine,
   angerPlateMount,
@@ -84,9 +86,11 @@ const {
   plateShakeEnvelope,
   plateStale,
   setAngerPlateSettings,
+  setAngerPlateLocaleSource,
   setAngerPlateTextSource,
   stepAngerPlate,
 } = module_;
+const angerContent = await import('../src/local/angerPlateContent.ts');
 
 const TEXT = '極・限界突破!!';
 
@@ -4262,6 +4266,238 @@ test('anger plate: the shipped five-line pool bakes each shout in its own tint, 
     if (i18n && prevLocale) i18n.setActiveLocale(prevLocale);
     setAngerPlateTextSource(null);
     await vite.close();
+    dom.restoreDom();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 13. round 41: per-row palettes and content revision (visible × warm × settings)
+// ------------------------------------------------------------------------------------------------
+
+/** A content payload from a list of lines, with the exact six colours each row carries. */
+const contentPayload = (locale, lines) => ({
+  version: 1,
+  linesByLocale: {
+    [locale]: lines.map((line) => ({
+      text: line.text,
+      fillSolid: line.fillSolid,
+      edge: line.edge,
+      hardEdge: line.hardEdge,
+      glow: line.glow,
+      extrudeFrom: line.extrudeFrom,
+      extrudeTo: line.extrudeTo,
+    })),
+  },
+});
+
+/** Five edited-but-valid rows: distinct text, the shipped five tints, the shared edge. */
+const editedLines = (locale, prefix = 'ROW') =>
+  angerContent.angerPlateDefaultLines(locale).map((line, index) => ({ ...line, text: `${prefix} ${index}!!` }));
+
+test('anger plate: a content edit during a shout waits for the next one, then bakes the new row once', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  const locale = 'en-US';
+  const first = editedLines(locale, 'FIRST');
+  setAngerPlateTextSource(null);
+  setAngerPlateLocaleSource(() => locale);
+  setAngerPlateSettings({ angerPlateContent: contentPayload(locale, first) });
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    idleQueue.length = 0;
+    calm(THREE, stage);
+    while (runIdle() > 0) calm(THREE, stage);
+    assert.equal(mount().pool.size, first.length, '预热没有把五句烘好');
+    const bakedBefore = mount().bakes;
+
+    const startIndex = angerPlateLine() % first.length;
+    const startText = angerPlateCurrentText(locale);
+    assert.equal(startText, first[startIndex].text);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, startText);
+    const shown = mount();
+    assert.equal(shown.visible, true);
+    const stillText = shown.text;
+    const stillCanvas = shown.canvas;
+    assert.equal(stillText, startText);
+
+    // The owner saves new text for the row on screen and for the next one, mid-shout.
+    const edited = first.map((line, index) =>
+      index === startIndex || index === (startIndex + 1) % first.length
+        ? { ...line, text: `EDITED ${index}!!` }
+        : { ...line },
+    );
+    const revisionBefore = angerPlateContentRevision();
+    setAngerPlateSettings({ angerPlateContent: contentPayload(locale, edited) });
+    assert.ok(angerPlateContentRevision() > revisionBefore, '内容变了 revision 没有前进');
+    assert.equal(angerPlateCurrentText(locale), `EDITED ${startIndex}!!`, '光标处的文案应该已经换成新内容');
+
+    // The run that is on screen keeps its row: same text, same bake, no new bake, pool intact.
+    for (let i = 0; i < 60; i += 1) {
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, angerPlateCurrentText(locale));
+    }
+    assert.equal(shown.text, stillText, '显示中的字牌被内容编辑换掉了');
+    assert.equal(shown.canvas, stillCanvas, '显示中的字牌被内容编辑重烘了');
+    assert.equal(shown.bakes, bakedBefore, '显示期间发生了烘焙');
+    assert.equal(shown.pool.size, first.length, '显示期间池被清了');
+
+    // Finish the shout; the first calm frame applies the revision and drops the old pool.
+    for (let i = 0; i < 260; i += 1) {
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, angerPlateCurrentText(locale));
+    }
+    assert.equal(shown.visible, false);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, angerPlateCurrentText(locale));
+    assert.equal(shown.pool.size, 0, '隐藏后没有清掉旧内容池');
+    assert.equal(shown.revision, angerPlateContentRevision(), 'mount 的 revision 没有跟上');
+
+    // The next shout uses the new text of the next row, and bakes exactly once.
+    const nextText = angerPlateCurrentText(locale);
+    assert.equal(nextText, edited[(startIndex + 1) % first.length].text);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 8.5, 1 / 60, nextText);
+    assert.equal(shown.text, nextText);
+    assert.equal(shown.visible, true);
+    assert.equal(shown.bakes, bakedBefore + 1, '新内容的那一句不是只烘焙一次');
+  } finally {
+    setAngerPlateSettings(null);
+    setAngerPlateLocaleSource(null);
+    setAngerPlateTextSource(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: an idle slice queued before a content edit is dropped, not baked with stale rows', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  const locale = 'en-US';
+  const first = editedLines(locale, 'BEFORE');
+  setAngerPlateTextSource(null);
+  setAngerPlateLocaleSource(() => locale);
+  setAngerPlateSettings({ angerPlateContent: contentPayload(locale, first) });
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    idleQueue.length = 0;
+    calm(THREE, stage);
+    assert.equal(idleQueue.length, 1, '平静帧没有排队预热');
+    assert.equal(mount().bakes, 0);
+
+    // The content moves on before the callback runs.
+    const edited = first.map((line, index) => ({ ...line, text: `AFTER ${index}!!` }));
+    setAngerPlateSettings({ angerPlateContent: contentPayload(locale, edited) });
+    assert.equal(runIdle(), 1, '没有可执行（然后被丢弃）的空闲回调');
+    assert.equal(mount().bakes, 0, '旧代际的空闲回调还是烘焙了');
+    assert.equal(mount().pool.size, 0, '旧代际的空闲回调污染了池');
+    assert.equal(mount().warm, 'idle', '丢弃之后没有把预热记账留下');
+
+    // The next calm frame queues the new generation and it bakes the new first row.
+    calm(THREE, stage);
+    assert.equal(idleQueue.length, 1, '新代际没有重新排队');
+    assert.equal(runIdle(), 1);
+    assert.equal(mount().bakes, 1, '新代际的空闲回调没有烘焙');
+    assert.ok(mount().pool.has(edited[0].text), '新代际烘焙的不是新文案');
+  } finally {
+    setAngerPlateSettings(null);
+    setAngerPlateLocaleSource(null);
+    setAngerPlateTextSource(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: two rows with the same text keep their own colours', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  const locale = 'en-US';
+  // Three rows, one text, three fills: exactly the case `poolLines(text).indexOf(text)` got wrong.
+  const rows = angerContent.angerPlateDefaultLines(locale).slice(0, 3).map((line) => ({ ...line, text: 'SAME!!' }));
+  setAngerPlateTextSource(null);
+  setAngerPlateLocaleSource(() => locale);
+  setAngerPlateSettings({ angerPlateContent: contentPayload(locale, rows) });
+  // Tag each canvas with its 2D context; a bake paints its glyphs on the 4× supersample canvas made
+  // right after the bake canvas.
+  const ctxOf = new Map();
+  const order = [];
+  const createElement = globalThis.document.createElement;
+  globalThis.document.createElement = (tag) => {
+    const canvas = createElement(tag);
+    ctxOf.set(canvas, canvas.getContext('2d'));
+    order.push(canvas);
+    return canvas;
+  };
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    idleQueue.length = 0;
+    calm(THREE, stage);
+    while (runIdle() > 0) calm(THREE, stage);
+    assert.equal(mount().pool.size, rows.length, '重复文案没有各自烘焙');
+
+    const startIndex = angerPlateLine() % rows.length;
+    const fills = [];
+    for (let shout = 0; shout < 2; shout += 1) {
+      const index = (startIndex + shout) % rows.length;
+      const text = angerPlateCurrentText(locale);
+      assert.equal(text, 'SAME!!');
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 5 + shout * 6, 1 / 60, text);
+      const shown = mount();
+      assert.equal(shown.visible, true);
+      assert.equal(shown.line.fillSolid, ANGER_PLATE_TINTS[index].fillSolid, `第 ${shout + 1} 次喊话取错了行`);
+      const bake = shown.canvas;
+      const hi = order[order.indexOf(bake) + 1];
+      const painted = new Set(ctxOf.get(hi).calls.filter((call) => call[0] === 'fillText').map((call) => call[4]));
+      assert.ok(painted.has(ANGER_PLATE_TINTS[index].fillSolid), `第 ${shout + 1} 次喊话没有画它那一行的填充色`);
+      for (let other = 0; other < rows.length; other += 1) {
+        if (other !== index) {
+          assert.ok(!painted.has(ANGER_PLATE_TINTS[other].fillSolid), `第 ${shout + 1} 次喊话混进了第 ${other + 1} 行的颜色`);
+        }
+      }
+      fills.push([...painted]);
+      for (let frame = 0; frame < 260; frame += 1) {
+        stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 5 + shout * 6, 1 / 60, text);
+      }
+      assert.equal(shown.visible, false);
+    }
+    assert.notDeepEqual(fills[0], fills[1], '两句相同文案用了同一套颜色');
+  } finally {
+    globalThis.document.createElement = createElement;
+    setAngerPlateSettings(null);
+    setAngerPlateLocaleSource(null);
+    setAngerPlateTextSource(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: restoring the whole content block clears the pool and the next shout is the default row', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  const locale = 'en-US';
+  const custom = editedLines(locale, 'CUSTOM');
+  setAngerPlateTextSource(null);
+  setAngerPlateLocaleSource(() => locale);
+  setAngerPlateSettings({ angerPlateContent: contentPayload(locale, custom) });
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    idleQueue.length = 0;
+    calm(THREE, stage);
+    while (runIdle() > 0) calm(THREE, stage);
+    assert.equal(mount().pool.size, custom.length);
+
+    // 「还原默认文字与颜色」: `linesByLocale` empty, the single default source takes over.
+    const revisionBefore = angerPlateContentRevision();
+    setAngerPlateSettings({ angerPlateContent: { version: 1, linesByLocale: {} } });
+    assert.ok(angerPlateContentRevision() > revisionBefore, '整组还原没有推动 revision');
+
+    const index = angerPlateLine() % 5;
+    const expected = angerContent.angerPlateDefaultLines(locale)[index];
+    assert.equal(angerPlateCurrentText(locale), expected.text, '还原后光标处的文案不是默认行');
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, expected.text);
+    assert.equal(mount().pool.size, 1, '还原后池里还留着旧内容（或没有只烘新默认行）');
+    assert.deepEqual(mount().line, expected, '还原后画的不是默认行（文案 + 六色）');
+    assert.equal(mount().pool.has(expected.text), true);
+  } finally {
+    setAngerPlateSettings(null);
+    setAngerPlateLocaleSource(null);
+    setAngerPlateTextSource(null);
     dom.restoreDom();
   }
 });

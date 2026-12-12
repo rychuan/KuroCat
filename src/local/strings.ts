@@ -18,8 +18,7 @@
  */
 
 import { getActiveLocale } from '../i18n';
-import { ANGER_PLATE_TIMING, angerPlateLine, setAngerPlateTextSource } from './angerPlate';
-import { angerPlateDefaultTexts } from './angerPlateContent.ts';
+import { ANGER_PLATE_TIMING, angerPlateCurrentText, setAngerPlateLocaleSource } from './angerPlate';
 
 /** `Orca 桥` — the tooltip/hint on the menu's "copy the Orca bridge setup" button. */
 const ORCA_BRIDGE_LABEL: Record<string, string> = {
@@ -76,29 +75,20 @@ export function orcaBridgeLabel(locale: string = getActiveLocale()): string {
 }
 
 /**
- * The shouts the plate rotates through, keyed by the resolved locale, in rotation order.
- *
- * Round 40: the table itself moved to `angerPlateContent.ts`, which is now the single source of the
- * default text and colours (the Rust side stores only overrides). This wrapper keeps the name and
- * fallback the rest of this file already used.
- */
-function angerPlateTexts(locale: string): readonly string[] {
-  return angerPlateDefaultTexts(locale);
-}
-
-/**
  * The plate's lettering for the next shout, keyed by the resolved locale: the line of the pool that
  * is next in the rotation. Which one that is belongs to the plate (`angerPlateLine`, which moves on
  * every time a plate is hidden), so the engine can keep asking for it every frame of a shout and get
  * the same answer until the shout is over.
+ *
+ * Round 41: the plate resolves the effective rows now — the owner's `angerPlateContent` override for
+ * this locale, or `angerPlateContent.ts`'s defaults — so the text and the palette come from one row.
  */
 export function angerPlateText(locale: string = getActiveLocale()): string {
-  const lines = angerPlateTexts(locale);
-  return lines[angerPlateLine() % lines.length];
+  return angerPlateCurrentText(locale);
 }
 
-// Hand the pool to the plate (round 36): it bakes every line ahead of time, one per idle slice.
-setAngerPlateTextSource(() => angerPlateTexts(getActiveLocale()));
+// Hand the locale to the plate (round 41): it bakes that locale's effective rows, one per idle slice.
+setAngerPlateLocaleSource(getActiveLocale);
 
 /**
  * The anger plate's menu copy (`menu.html`, the 「表情互动」 card): the switch's label, the three rows'
