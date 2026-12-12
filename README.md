@@ -63,6 +63,12 @@
 > 🚨 **谨防假冒木马站 `kurocat.net`！** 唯一官方：[**kurocat.org**](https://kurocat.org/) · [GitHub](https://github.com/qianyiai/KuroCat) · [**安全公告**](https://kurocat.org/security/) · [`SECURITY.md`](./.github/SECURITY.md)
 
 <p>
+  <a href="https://qwenwork.cn/download?utm_source=rentuibang&amp;utm_content=banner2425" target="_blank" rel="noopener sponsored">
+    <img src="docs/qwenwork-promo-banner.svg" alt="千问办公 PC 端 · 阿里千问大模型 × 钉钉生态 · 不止于对话，更注重交付（一句话自动生成可编辑文档、表格、PPT 与网页）" width="100%" />
+  </a>
+</p>
+
+<p>
   <a href="https://kurocat.org/go/aliyun/" target="_blank" rel="noopener sponsored">
     <img src="docs/aliyun-promo-banner.svg" alt="阿里云官方云小站 · KuroCat 粉丝专属 7.5 折折上折（Token Plan / Qoder CN / 百炼大模型 / 轻量云主机）" width="100%" />
   </a>
@@ -432,7 +438,7 @@ gh secret set MACOS_SIGNING_CERT_PASSWORD < /path/outside/repo/kurocat-signing/k
 - **🐳 大肥鱼（鲸鱼娘）** 运行时素材基于 MIT 开源项目 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（衍生自 [QCYTSN/dsh-dafeiyu](https://github.com/QCYTSN/dsh-dafeiyu)），详见 `src/assets/dafeiyu/LICENSE-MIT.txt`。
 - **🔐 Windows 代码签名**：免费代码签名由 [SignPath.io](https://signpath.io/) 提供，证书由 [SignPath Foundation](https://signpath.org/) 签发（Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)），详见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)。
 - **🎨 皮肤广场代码贡献**：特别鸣谢 [@XunYeVicky](https://github.com/XunYeVicky) 对 [KuroCat 皮肤广场](https://kurocat.org/skins/) 及衣橱换装系统的代码贡献（含 #242）。
-- **社区贡献者**：特别感谢 [@XYZliang](https://github.com/XYZliang)、[@CandySunPlus](https://github.com/CandySunPlus)（#51）、[@Jack-GPT](https://github.com/Jack-GPT)（#47, #64）、[@Mangome](https://github.com/Mangome)（#67, #68）、[@Zyred9](https://github.com/Zyred9)（#42, #48）、[@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao)（#65, #93）、[@hacksmo](https://github.com/hacksmo)（#45）、[@LiMuhua](https://github.com/LiMuhua)（#75）、[@wte-81](https://github.com/wte-81)（#56, #83, #111）、[@Perfect9s](https://github.com/Perfect9s)（#86, #180）、[@oitsukiii](https://github.com/oitsukiii)（#123）、[@hsm-lv](https://github.com/hsm-lv)（#141）、[@Fav](https://github.com/Fav)（#237）、[@XunYeVicky](https://github.com/XunYeVicky)（#242、皮肤广场）、[@leebro7](https://github.com/leebro7)（#258）、[@Wenliang-CHEN](https://github.com/Wenliang-CHEN)（#267）、[@mizyukuatu](https://github.com/mizyukuatu)（[KuroCat-Skills#1](https://github.com/qianyiai/KuroCat-Skills/issues/1)、`KCS-SALARY` 今日工资技能）、[@yushuaige](https://github.com/yushuaige)（[KuroCat-Skills#2](https://github.com/qianyiai/KuroCat-Skills/pull/2)、`KCS-WATER-REMIND` 喝水提醒技能）、[@Hxc0815](https://github.com/Hxc0815)（[KuroCat-Skills#3](https://github.com/qianyiai/KuroCat-Skills/pull/3)、`KCS-WORK-COUNTDOWN` 下班倒计时技能）、[半夏](https://cnb.cool/banxia.abc)（`KCS-KEY-BADGES` / `KCS-TOMATO-CLOCK` / `KCS-SLACK-COUNTDOWN`）、**YuS.**（`KCS-HYDRATE` 喝水久坐提醒技能）。
+- **社区贡献者**：特别感谢 [@XYZliang](https://github.com/XYZliang)、[@CandySunPlus](https://github.com/CandySunPlus)（#51）、[@Jack-GPT](https://github.com/Jack-GPT)（#47, #64）、[@Mangome](https://github.com/Mangome)（#67, #68）、[@Zyred9](https://github.com/Zyred9)（#42, #48）、[@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao)（#65, #93）、[@hacksmo](https://github.com/hacksmo)（#45）、[@LiMuhua](https://github.com/LiMuhua)（#75）、[@wte-81](https://github.com/wte-81)（#56, #83, #111）、[@Perfect9s](https://github.com/Perfect9s)（#86, #180）、[@oitsukiii](https://github.com/oitsukiii)（#123）、[@hsm-lv](https://github.com/hsm-lv)（#141）、[@Fav](https://github.com/Fav)（#237）、[@XunYeVicky](https://github.com/XunYeVicky)（#242、皮肤广场）、[@leebro7](https://github.com/leebro7)（#258）、[@Wenliang-CHEN](https://github.com/Wenliang-CHEN)（#267）、[@mizyukuatu](https://github.com/mizyukuatu)（[KuroCat-Skills#1](https://github.com/qianyiai/KuroCat-Skills/issues/1)、`KCS-SALARY` 今日工资技能）、[@yushuaige](https://github.com/yushuaige)（[KuroCat-Skills#2](https://github.com/qianyiai/KuroCat-Skills/pull/2)、`KCS-WATER-REMIND` 喝水提醒技能）、[@Hxc0815](https://github.com/Hxc0815)（[KuroCat-Skills#3](https://github.com/qianyiai/KuroCat-Skills/pull/3)、`KCS-WORK-COUNTDOWN` 下班倒计时技能）、[半夏](https://cnb.cool/banxia.abc)（`KCS-KEY-BADGES` / `KCS-TOMATO-CLOCK` / `KCS-SLACK-COUNTDOWN`）、**YuS.**（`KCS-HYDRATE` 喝水久坐提醒技能）、[@nix18](https://github.com/nix18)（[KuroCat-Skills#6](https://github.com/qianyiai/KuroCat-Skills/pull/6)、`KCS-STARLIGHT-PINBALL` 星轨弹珠台 2.0 技能）。
 
 ---
 
