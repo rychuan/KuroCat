@@ -114,6 +114,8 @@ export interface AngerPlateEditorCopy {
   colorError(line: number, fieldLabel: string): string;
   countError(count: number): string;
   saved(): string;
+  /** Round 57: save succeeded but newer in-flight edits are kept and still dirty. */
+  savedInFlight(): string;
   saveFailed(): string;
   /** Round 55: in-app two-step restore (native confirm is not used). */
   confirmRestore(): string;
@@ -193,9 +195,9 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
   const symbols = lineSymbols.length >= 8 ? lineSymbols : [...LINE_SYMBOLS];
 
   const { copy } = options;
-  // Round 51: one fixed-position dropdown for the whole editor, cloned once from the page template.
-  // It lives inside the root only so every rule in `menu-overrides.css` can stay under
-  // `#anger-plate-block`; `position: fixed` keeps it out of the menu's layout.
+  // Round 51/52: one fixed-position dropdown for the whole editor, cloned once from the page
+  // template and appended to `document.body` (below), so no menu ancestor can clip it. Its styles
+  // are class-scoped (`.anger-plate-preset-*`), not under `#anger-plate-block`.
   const presetList = (presetTemplate.content.cloneNode(true) as DocumentFragment).querySelector(
     '[data-anger-plate-preset-list]',
   ) as HTMLElement | null;
@@ -369,7 +371,12 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
     const issues = validateAngerPlateDraft(draft);
     showIssues(issues);
     if (issues.length > 0) return;
-    const next = mergeLocaleDraft(normalizeAngerPlateContent(options.getContent()), currentLocale, draft);
+    // Round 57: pin the locale the request was started for, and snapshot the draft. If the owner
+    // switches language or edits while the request is in flight, completion must not touch the new
+    // current language or overwrite those newer edits.
+    const savedLocale = currentLocale;
+    const draftAtSave = JSON.stringify(draft);
+    const next = mergeLocaleDraft(normalizeAngerPlateContent(options.getContent()), savedLocale, draft);
     saving = true;
     updateHeader();
     // Round 46: `saveContent` answers the block the **server** ended up with (or `null` on failure).
@@ -388,9 +395,19 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
       updateHeader();
       return;
     }
-    dirty.delete(currentLocale);
-    drafts.set(currentLocale, draftForLocale(saved, currentLocale));
-    render();
+    // Round 57 (option A): only apply the server block when the draft did not move during the
+    // request. A newer edit wins and stays dirty instead of being silently reverted.
+    const changedInFlight = JSON.stringify(drafts.get(savedLocale)) !== draftAtSave;
+    if (changedInFlight) {
+      dirty.add(savedLocale);
+      updateHeader();
+      setMessage(copy.savedInFlight(), false);
+      return;
+    }
+    dirty.delete(savedLocale);
+    drafts.set(savedLocale, draftForLocale(saved, savedLocale));
+    if (currentLocale === savedLocale) render();
+    else updateHeader();
     setMessage(copy.saved(), false);
   }
 
@@ -555,8 +572,8 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
     markDirty();
   });
 
-  // The dropdown is a sibling of the rows (still inside #anger-plate-block), so it handles its own
-  // option clicks; root only sees data-action buttons.
+  // The dropdown lives on `document.body`, so it handles its own option clicks; root only sees
+  // data-action buttons.
   presetList!.addEventListener('click', (event) => {
     const option = (event.target as HTMLElement).closest('[data-anger-plate-preset]') as HTMLElement | null;
     if (!option || openRowIndex === null) return;
@@ -620,10 +637,16 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
   function closeOnResize(): void {
     if (openRowIndex !== null) closePresetList();
   }
+  function closeWhenHidden(): void {
+    // The menu window is hidden, not destroyed (`lib.rs` hide + idle destroy); without this the
+    // dropdown stays where it was and reappears on the next open.
+    if (typeof document !== 'undefined' && document.hidden === true) closePresetList();
+  }
   if (typeof document.addEventListener === 'function') {
     document.addEventListener('pointerdown', onPointerDownOutside, true);
     document.addEventListener('keydown', closeOnEscape);
     document.addEventListener('scroll', repositionOnScroll, true);
+    document.addEventListener('visibilitychange', closeWhenHidden);
   }
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('resize', closeOnResize);

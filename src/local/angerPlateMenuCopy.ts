@@ -23,6 +23,7 @@ import {
   angerPlateEditorPresetLabel,
   angerPlateEditorSaveFailed,
   angerPlateEditorSaved,
+  angerPlateEditorSavedInFlight,
   angerPlateEditorSource,
   angerPlateEditorTextError,
 } from './strings';
@@ -38,6 +39,7 @@ export const ANGER_PLATE_EDITOR_COPY: AngerPlateEditorCopy = {
   colorError: (line, fieldLabel) => angerPlateEditorColorError(line, fieldLabel),
   countError: (count) => angerPlateEditorCountError(count),
   saved: () => angerPlateEditorSaved(),
+  savedInFlight: () => angerPlateEditorSavedInFlight(),
   saveFailed: () => angerPlateEditorSaveFailed(),
   confirmRestore: () => angerPlateEditorConfirmRestore(),
   confirmRestoreHint: () => angerPlateEditorConfirmRestoreHint(),

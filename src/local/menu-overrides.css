@@ -177,11 +177,11 @@
 }
 
 /*
- * The dropdown is `position: fixed` (not in flow) and lives inside #anger-plate-content-editor so
- * every rule here stays under `#anger-plate-block`. Fixed positioning is what keeps the menu layout
- * from growing; the controller positions it from the chip's `getBoundingClientRect()` and clamps
- * `left` to `innerWidth - 144 - 8` so the narrow (≈298px) menu cannot clip its right edge.
- * Scroll or resize closes it rather than leaving a stale fixed box behind.
+ * The dropdown is `position: fixed` (not in flow) and is appended to `document.body`, so its rules
+ * are class-scoped (`.anger-plate-preset-*`) rather than nested under `#anger-plate-block`. Fixed
+ * positioning keeps the menu layout from growing; the controller positions it from the chip's
+ * `getBoundingClientRect()` and clamps `left` to `innerWidth - 168 - 8` so the narrow (≈298px) menu
+ * cannot clip its right edge. Scroll repositions it; only resize / Esc / outside pointerdown close.
  */
 .anger-plate-preset-list.hidden {
   display: none;

@@ -421,6 +421,17 @@ export function angerPlateEditorSaved(locale: string = getActiveLocale()): strin
   return angerPlateEditorLabel('saved', locale);
 }
 
+/** Round 57: the save succeeded, but the owner edited the same draft while it was in flight. */
+const ANGER_PLATE_EDITOR_SAVED_IN_FLIGHT: Record<string, string> = {
+  'zh-CN': '已保存；保存期间的修改仍未保存',
+  'zh-TW': '已儲存；儲存期間的修改仍未儲存',
+  'en-US': 'Saved; edits made during the save are still unsaved',
+};
+
+export function angerPlateEditorSavedInFlight(locale: string = getActiveLocale()): string {
+  return pickValue(ANGER_PLATE_EDITOR_SAVED_IN_FLIGHT, locale);
+}
+
 export function angerPlateEditorSaveFailed(locale: string = getActiveLocale()): string {
   return editorSentence(locale).saveFailed;
 }

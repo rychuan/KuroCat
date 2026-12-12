@@ -333,6 +333,7 @@ const copy = {
   colorError: (n, field) => `color@${n}:${field}`,
   countError: (count) => `count:${count}`,
   saved: () => 'saved',
+  savedInFlight: () => 'savedInFlight',
   saveFailed: () => 'saveFailed',
   confirmRestore: () => 'confirmRestore',
   confirmRestoreHint: () => 'confirmRestoreHint',
