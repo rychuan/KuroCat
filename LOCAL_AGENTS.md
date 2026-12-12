@@ -84,3 +84,19 @@
 - **定制取舍、标记预算、合并流程**：见 [`LOCAL_FORK.md`](LOCAL_FORK.md)。
 - **审计快照**：见仓库根的 `AUDIT-local-fork*.md`。
 - 本文件只描述角色与流程；具体每轮改了什么、为什么，写在提交信息与审计报告里。
+
+## 7. owner 要求 → 门禁
+
+owner 的每条可自动检查的要求都登记在 [`scripts/agent-rules.mjs`](scripts/agent-rules.mjs)：一条要求一个对象（`id` / `requirement` / `enforcedBy` / `where` / `evidence`）。`scripts/test-local-agent-rules.mjs` 守着这张表：id 唯一、`where` 里的文件真实存在且仍含 `evidence` 指纹、`manual` 条目必须在下一节声明、没有“没有门禁却装作有”的空条目。**要加新要求就往表里加一行；漏了、删了，或把断言改松，这个测试会红。**
+
+`enforcedBy` 只有三种：`test`（有测试断言）、`script`（发布/校验脚本强制）、`manual`（没有自动门禁，只能人工把关，必须写进下一节）。
+
+## 8. owner 决策点
+
+以下这些**不由 agent 自行决定**，必须 owner（或 owner 授权的协调者）拍板。它们在 `scripts/agent-rules.mjs` 里是 `manual`，并由测试要求 id 出现在本节：
+
+- **手感 / 观感 / 文案口味 / 是否发布**（`owner-taste-release`）：动效幅度、颜色与排版好不好看、句子怎么写、这一版发不发。agent 只实现与给证据。
+- **是否同步上游**（`owner-taste-release` 同一决策点）：阿望只读预演，owner 明确说「同步上游」才合并。
+- **单写者安排**（`single-writer`）：同一时刻只有一个写者，由 owner/协调者派活保证；机器不会替你抢锁。
+- **交付证据的验收**（`reverse-verification`）：反向验证做没做、门禁数字是否可信，由 owner / River / 小钉人工复核。
+- **`src/pet.css` 与 `locales/*.json` 与上游逐字节一致**（`upstream-file-identity`）：**缺口**——没有自动逐字节门禁，现有测试只锁上游值/键与 CRLF；合并时需人工对照 upstream。
