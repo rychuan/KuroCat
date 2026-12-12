@@ -14,12 +14,13 @@
 import type { AngerPlateEditorCopy } from './angerPlateEditor';
 import {
   angerPlateEditorColorError,
+  angerPlateEditorConfirmRestore,
+  angerPlateEditorConfirmRestoreHint,
   angerPlateEditorCountError,
   angerPlateEditorCustomLabel,
   angerPlateEditorLabel,
   angerPlateEditorLine,
   angerPlateEditorPresetLabel,
-  angerPlateEditorRestoreConfirm,
   angerPlateEditorSaveFailed,
   angerPlateEditorSaved,
   angerPlateEditorSource,
@@ -38,5 +39,6 @@ export const ANGER_PLATE_EDITOR_COPY: AngerPlateEditorCopy = {
   countError: (count) => angerPlateEditorCountError(count),
   saved: () => angerPlateEditorSaved(),
   saveFailed: () => angerPlateEditorSaveFailed(),
-  restoreConfirm: () => angerPlateEditorRestoreConfirm(),
+  confirmRestore: () => angerPlateEditorConfirmRestore(),
+  confirmRestoreHint: () => angerPlateEditorConfirmRestoreHint(),
 };

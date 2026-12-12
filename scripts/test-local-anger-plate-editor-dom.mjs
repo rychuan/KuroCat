@@ -334,7 +334,8 @@ const copy = {
   countError: (count) => `count:${count}`,
   saved: () => 'saved',
   saveFailed: () => 'saveFailed',
-  restoreConfirm: () => 'restore?',
+  confirmRestore: () => 'confirmRestore',
+  confirmRestoreHint: () => 'confirmRestoreHint',
 };
 
 /**
@@ -347,6 +348,8 @@ function makeController(dom, initial = { version: 1, linesByLocale: {} }) {
     locale: 'zh-CN',
     content: initial,
     saved: [],
+    patches: [],
+    settings: { angerPlateEnabled: true, angerPlateScale: 1.2, angerPlateShake: 2, angerPlateHoldSec: 5 },
     saveResult: true,
     // Round 46: a save can be held open so a push can land mid-flight. `applyOnSave: false`
     // reproduces the menu's stale-sequence path, where the server accepted the block but the local
@@ -360,6 +363,7 @@ function makeController(dom, initial = { version: 1, linesByLocale: {} }) {
     getLocale: () => state.locale,
     saveContent: async (next) => {
       state.saved.push(next);
+      state.patches.push({ ...state.settings, angerPlateContent: JSON.parse(JSON.stringify(next)) });
       if (state.defer) await new Promise((resolve) => { state.release = resolve; });
       if (!state.saveResult) return null;
       if (state.applyOnSave) state.content = JSON.parse(JSON.stringify(next));
@@ -491,7 +495,8 @@ test('editor controller: restore saves an empty override table and nothing else'
     state.locale = 'zh-CN';
     instance.sync();
 
-    dom.click('anger-plate-restore-content');
+    dom.click('anger-plate-restore-content'); // arm
+    dom.click('anger-plate-restore-content'); // confirm
     await tick();
     assert.equal(state.saved.length, 1, '还原没有发出保存');
     const payload = state.saved[0];
@@ -843,6 +848,90 @@ test('editor controller: visibility is a real computed display:none, and aria-ex
     assert.equal(globalThis.getComputedStyle(list).display, 'none', '选中一项后浮层必须立刻 display:none');
     assert.equal(dom.chip(0).getAttribute('aria-expanded'), 'false', '选中后 chip 的 aria-expanded 应回到 false');
   } finally {
+    dom.restore();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 15. Round 55: restore is an in-app two-step action (native confirm may silently return false).
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: restore needs a second click, writes the empty block, and keeps tuning', async () => {
+  const dom = installEditorDom();
+  try {
+    const custom = content.angerPlateDefaultLines('zh-CN').map((line, i) => ({
+      ...line,
+      text: `CUSTOM${i}!!`,
+      fillSolid: '#FF7B7B',
+    }));
+    const { state } = makeController(dom, { version: 1, linesByLocale: { 'zh-CN': custom } });
+    const restore = dom.byId['anger-plate-restore-content'];
+    assert.equal(dom.rowText(0), 'CUSTOM0!!');
+
+    dom.click('anger-plate-restore-content');
+    assert.equal(state.saved.length, 0, '第一次点还原不应写设置');
+    assert.equal(restore.textContent, 'confirmRestore', '第一次点后按钮没有进入确认态');
+    assert.equal(restore.classList.contains('is-armed'), true);
+
+    dom.click('anger-plate-restore-content');
+    await tick();
+    assert.equal(state.saved.length, 1, '第二次点没有执行还原');
+    assert.deepEqual(state.saved[0], editor.restoredAngerPlateContent(), '还原 payload 不是空覆盖表');
+    assert.deepEqual(state.patches[0].angerPlateContent, { version: 1, linesByLocale: {} }, 'patch 里的 content 不是空覆盖表');
+    assert.deepEqual(
+      {
+        enabled: state.patches[0].angerPlateEnabled,
+        scale: state.patches[0].angerPlateScale,
+        shake: state.patches[0].angerPlateShake,
+        hold: state.patches[0].angerPlateHoldSec,
+      },
+      { enabled: true, scale: 1.2, shake: 2, hold: 5 },
+      '还原动了开关 / 尺寸 / 强度 / 持续',
+    );
+
+    const defaults = content.angerPlateDefaultLines('zh-CN');
+    assert.equal(dom.rows().length, defaults.length, '还原后行数不是默认行数');
+    assert.equal(dom.rowText(0), defaults[0].text, '还原后第一行不是默认文案');
+    assert.equal(dom.chip(0).style.background, defaults[0].fillSolid, '还原后第一行不是默认填充色');
+    assert.equal(restore.textContent, '↺', '还原完成后按钮没有复位');
+    assert.equal(restore.classList.contains('is-armed'), false);
+  } finally {
+    dom.restore();
+  }
+});
+
+test('editor controller: the restore arm resets after 3 s, and a save failure is visible', async () => {
+  const dom = installEditorDom();
+  const realTimeout = globalThis.setTimeout;
+  const armTimers = [];
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms === 3000) {
+      armTimers.push(fn);
+      return 100000 + armTimers.length;
+    }
+    return realTimeout(fn, ms, ...args);
+  };
+  try {
+    const { state } = makeController(dom);
+    const restore = dom.byId['anger-plate-restore-content'];
+    dom.click('anger-plate-restore-content');
+    assert.equal(armTimers.length, 1, '没有安排 3 秒复位');
+    assert.equal(restore.classList.contains('is-armed'), true);
+    armTimers[0]();
+    assert.equal(restore.classList.contains('is-armed'), false, '3 秒后没有退出确认态');
+    assert.equal(restore.textContent, '↺');
+
+    dom.click('anger-plate-restore-content'); // only re-arms, must not restore
+    assert.equal(state.saved.length, 0, '复位后的第一次点击不应直接还原');
+
+    state.saveResult = false;
+    dom.click('anger-plate-restore-content'); // the armed second click
+    await tick();
+    const message = dom.byId['anger-plate-content-message'];
+    assert.equal(message.textContent, 'saveFailed', '保存失败没有可见反馈');
+    assert.equal(message.classList.contains('hidden'), false, '失败消息仍被 hidden 藏着');
+  } finally {
+    globalThis.setTimeout = realTimeout;
     dom.restore();
   }
 });

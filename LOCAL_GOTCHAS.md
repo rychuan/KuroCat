@@ -35,6 +35,7 @@
 2. **用 `event.timeStamp` 判断「打开的那一次」不可靠** → `event.timeStamp` 与 `performance.now()` **可能不同源** → 用打开时的短时间窗 + `event.target` 判定，或在打开事件上 `stopPropagation()`；不要只靠时间戳相等。
 3. **`position: fixed` 的浮层被裁 / 位置错** → 祖先的 `overflow: hidden` 或 transform 会改变包含块 → 浮层挂 **`document.body`** 最稳；`body.menu-window-body` 自己就是 `overflow: hidden`，不能挂在菜单块里。
 4. **字体「存在」但渲染不出来** → 系统字体子集（如 Toppan Bunkyu）能被列出，但第三方 app 用不了；`document.fonts.check` 对不存在的字族也可能返回 true → 判断字体可用要看**文件在标准字体目录且体积合理**，不能只看 `system_profiler` 或 `document.fonts.check`。
+5. **用 `window.confirm` / `alert` 做确认** → WKWebView 可能不弹面板、静默返回 false，整段操作被吞（第 55 轮「还原默认不生效」的真凶） → 改用**应用内两步确认**（第一次点进入 3 秒确认态，第二次才执行）；任何用户操作失败都要有可见反馈，不要留静默 `return`。
 
 ## E. 测试
 

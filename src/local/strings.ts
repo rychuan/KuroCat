@@ -456,3 +456,27 @@ const ANGER_PLATE_EDITOR_CUSTOM_LABEL: Record<string, string> = {
 export function angerPlateEditorCustomLabel(locale: string = getActiveLocale()): string {
   return pickValue(ANGER_PLATE_EDITOR_CUSTOM_LABEL, locale);
 }
+
+/**
+ * Round 55: the restore button's in-app two-step confirmation. Native `window.confirm` is not used:
+ * WKWebView can return false without showing a panel, which silently swallowed the whole action.
+ */
+const ANGER_PLATE_EDITOR_CONFIRM_RESTORE: Record<string, string> = {
+  'zh-CN': '确认还原?',
+  'zh-TW': '確認還原?',
+  'en-US': 'Confirm restore?',
+};
+
+export function angerPlateEditorConfirmRestore(locale: string = getActiveLocale()): string {
+  return pickValue(ANGER_PLATE_EDITOR_CONFIRM_RESTORE, locale);
+}
+
+const ANGER_PLATE_EDITOR_CONFIRM_RESTORE_HINT: Record<string, string> = {
+  'zh-CN': '3 秒内再点一次 ↺ 才会还原默认文字与颜色',
+  'zh-TW': '3 秒內再點一次 ↺ 才會還原預設文字與顏色',
+  'en-US': 'Click ↺ again within 3 seconds to restore the default text and colours',
+};
+
+export function angerPlateEditorConfirmRestoreHint(locale: string = getActiveLocale()): string {
+  return pickValue(ANGER_PLATE_EDITOR_CONFIRM_RESTORE_HINT, locale);
+}

@@ -237,6 +237,14 @@ export const AGENT_RULES = [
     evidence: 'assert.equal([...name].length, 4',
   },
   {
+    id: 'no-native-dialogs',
+    requirement: '不要用 window.confirm / alert 做确认：WKWebView 可能静默返回 false；改用应用内两步确认，失败必须有可见反馈',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-anger-plate-editor-dom.mjs'],
+    evidence: "assert.equal(state.saved.length, 0, '第一次点还原不应写设置')",
+    note: '第 55 轮还原默认不生效：confirm 恒 false，if (!confirmed) return 静默吞掉；测试要求第一次点只进入确认态、第二次才写。',
+  },
+  {
     id: 'assert-effects-not-state',
     requirement: '显隐 / 可见性 / 禁用断言必须断言计算样式或几何（getComputedStyle / getBoundingClientRect），不能只断言 class 或布尔',
     enforcedBy: 'test',

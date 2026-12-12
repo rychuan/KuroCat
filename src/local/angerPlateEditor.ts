@@ -115,7 +115,9 @@ export interface AngerPlateEditorCopy {
   countError(count: number): string;
   saved(): string;
   saveFailed(): string;
-  restoreConfirm(): string;
+  /** Round 55: in-app two-step restore (native confirm is not used). */
+  confirmRestore(): string;
+  confirmRestoreHint(): string;
 }
 
 export interface AngerPlateEditorOptions {
@@ -209,6 +211,9 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
   const dirty = new Set<string>();
   let currentLocale = '';
   let saving = false;
+  /** Round 55: in-app two-step restore (native `window.confirm` is never used). */
+  let restoreArmed = false;
+  let restoreArmTimer: ReturnType<typeof setTimeout> | null = null;
   /** Round 51: which row's preset dropdown is open (`null` = none). One at a time. */
   let openRowIndex: number | null = null;
   /** Round 52: the chip that opened it, and when — the opening pointerdown must not close it. */
@@ -273,6 +278,7 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
   }
 
   function render(): void {
+    disarmRestore();
     const draft = draftNow();
     if (!draft) return;
     closePresetList();
@@ -370,7 +376,12 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
     // The editor renders from that answer, not from a second read of the menu's settings: a
     // `kuro-settings` push that arrived while the request was in flight may still carry the old
     // value, and reading it here would show the owner the save did not happen.
-    const saved = await options.saveContent(next);
+    let saved: AngerPlateContentSettings | null = null;
+    try {
+      saved = await options.saveContent(next);
+    } catch {
+      saved = null;
+    }
     saving = false;
     if (!saved) {
       setMessage(copy.saveFailed(), true);
@@ -383,14 +394,53 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
     setMessage(copy.saved(), false);
   }
 
-  async function restoreDefaults(): Promise<void> {
+  function disarmRestore(): void {
+    restoreArmed = false;
+    if (restoreArmTimer !== null) {
+      clearTimeout(restoreArmTimer);
+      restoreArmTimer = null;
+    }
+    restoreBtn!.classList.remove('is-armed');
+    restoreBtn!.textContent = '↺';
+    restoreBtn!.setAttribute('aria-label', copy.label('restore'));
+    restoreBtn!.title = copy.label('restore');
+    if (!saving) setMessage('', false);
+  }
+
+  /** First ↺ click arms the action for 3 s; the second click inside that window runs it. */
+  function armRestore(): void {
+    restoreArmed = true;
+    restoreBtn!.classList.add('is-armed');
+    restoreBtn!.textContent = copy.confirmRestore();
+    restoreBtn!.setAttribute('aria-label', copy.confirmRestoreHint());
+    restoreBtn!.title = copy.confirmRestoreHint();
+    setMessage(copy.confirmRestoreHint(), false);
+    if (restoreArmTimer !== null) clearTimeout(restoreArmTimer);
+    restoreArmTimer = setTimeout(() => {
+      restoreArmTimer = null;
+      disarmRestore();
+    }, 3000);
+  }
+
+  async function onRestoreClick(): Promise<void> {
     if (saving) return;
-    const confirmed =
-      typeof window === 'undefined' || typeof window.confirm !== 'function' || window.confirm(copy.restoreConfirm());
-    if (!confirmed) return;
+    if (!restoreArmed) {
+      armRestore();
+      return;
+    }
+    disarmRestore();
+    await restoreDefaults();
+  }
+
+  async function restoreDefaults(): Promise<void> {
     saving = true;
     updateHeader();
-    const saved = await options.saveContent(restoredAngerPlateContent());
+    let saved: AngerPlateContentSettings | null = null;
+    try {
+      saved = await options.saveContent(restoredAngerPlateContent());
+    } catch {
+      saved = null;
+    }
     saving = false;
     if (!saved) {
       setMessage(copy.saveFailed(), true);
@@ -532,7 +582,7 @@ export function initAngerPlateEditor(options: AngerPlateEditorOptions): AngerPla
     } else if (action === 'save-anger-plate-content') {
       void saveCurrent();
     } else if (action === 'restore-anger-plate-content') {
-      void restoreDefaults();
+      void onRestoreClick();
     }
   });
 

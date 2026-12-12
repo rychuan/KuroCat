@@ -250,3 +250,11 @@
   font-size: 0.8125rem;
   line-height: 1;
 }
+
+/* Round 55: the armed restore button shows its confirm text for 3 seconds. */
+#anger-plate-block .anger-plate-icon-btn.is-armed {
+  width: auto;
+  padding: 0 6px;
+  font-size: 0.6875rem;
+  color: #fbbf24;
+}
