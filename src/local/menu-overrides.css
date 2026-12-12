@@ -79,6 +79,16 @@
   border-top: 1px solid rgba(128, 128, 128, 0.22);
 }
 
+/*
+ * Round 54: the menu has no global `.hidden { display: none }` — upstream only ships compound
+ * selectors (`.setting-row.hidden`, `.menu-card.hidden`, …). Our editor's dirty/message/row-error
+ * spans therefore had an inert `hidden` class. Scope a real rule to our block; the popup lives on
+ * document.body, so it gets its own class-prefixed rule below.
+ */
+#anger-plate-block .hidden {
+  display: none;
+}
+
 #anger-plate-block .anger-plate-content-dirty {
   color: #fbbf24;
   font-size: 0.625rem;
@@ -173,6 +183,10 @@
  * `left` to `innerWidth - 144 - 8` so the narrow (≈298px) menu cannot clip its right edge.
  * Scroll or resize closes it rather than leaving a stale fixed box behind.
  */
+.anger-plate-preset-list.hidden {
+  display: none;
+}
+
 .anger-plate-preset-list {
   position: fixed;
   z-index: 9999;

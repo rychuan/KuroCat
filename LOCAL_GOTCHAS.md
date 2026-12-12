@@ -42,6 +42,7 @@
 2. **源码断言被注释骗过** → 在函数体里 `contains` 字符串，`// spawn_blocking(...)` 也算 → **先剥注释再匹配**（`//` 与 `/* */`），并要求行首调用形态（`// foo(...)` 不算）。
 3. **假 DOM / 单测全绿，真机仍坏** → 假 DOM 的事件模型（捕获/冒泡、scroll、pointer）与 WKWebView 不一致 → UI 交互必须用**真 Chrome + stub `__TAURI_INTERNALS__`** 复现；复现不出来要明确写「无法在 Chrome 复现」并说明推断。
 4. **区间断言等于没锁** → `< 1.4 && >= 0.8` 放过了 1.30/0.80 → 改成精确值 ± 容差（如 `Math.abs(scale - 1.25) < 0.005`）。
+5. **断言状态 ≠ 断言效果** → 只断言 `classList.contains('hidden')` 时，类确实加上了、测试全绿，但元素在画面上根本没隐藏（第 54 轮浮层真凶：项目里没有全局 `.hidden { display:none }`，只有上游的组合选择器） → 任何「显隐 / 可见性 / 禁用」类断言都要断言**计算样式或几何**（`getComputedStyle(el).display` / `getBoundingClientRect()`），不要只断言类名或布尔变量。
 
 ## F. 协作
 

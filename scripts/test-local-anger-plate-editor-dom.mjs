@@ -31,9 +31,31 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const editor = await import('../src/local/angerPlateEditor.ts');
 const content = await import('../src/local/angerPlateContent.ts');
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+/** The real stylesheet, read so `getComputedStyle` reflects a deleted `.hidden` rule (round 54). */
+const OVERRIDE_CSS = readFileSync(path.join(ROOT, 'src/local/menu-overrides.css'), 'utf8');
+
+/** Minimal computed display: our popup/editor rules are the only ones these tests need. */
+function computedDisplay(el) {
+  if (matches(el, '.anger-plate-preset-list')) {
+    if (el.classList.contains('hidden') && /\.anger-plate-preset-list\.hidden\s*\{[^}]*display:\s*none/.test(OVERRIDE_CSS)) {
+      return 'none';
+    }
+    if (/\.anger-plate-preset-list\s*\{[^}]*display:\s*flex/.test(OVERRIDE_CSS)) return 'flex';
+    return el.style.display || 'block';
+  }
+  if (el.classList.contains('hidden') && /#anger-plate-block\s+\.hidden\s*\{[^}]*display:\s*none/.test(OVERRIDE_CSS)) {
+    return 'none';
+  }
+  return el.style.display || 'block';
+}
 
 // ------------------------------------------------------------------------------------------------
 // The fake DOM. Only what the controller touches: getElementById, querySelector(All) with
@@ -229,6 +251,8 @@ function installEditorDom() {
   byId['anger-plate-preset-list-template'] = listTemplate;
   const listBox = makeEl('div', { angerPlatePresetList: '' });
   listBox.attributes.role = 'listbox';
+  listBox.classList.add('anger-plate-preset-list');
+  listBox.classList.add('hidden');
   for (let i = 0; i < content.ANGER_PLATE_TINTS.length; i += 1) {
     const option = makeEl('div', { angerPlatePreset: String(i) });
     option.attributes.role = 'option';
@@ -255,6 +279,8 @@ function installEditorDom() {
     removeEventListener() {},
   };
   globalThis.window = { confirm: () => true, innerWidth: 298, innerHeight: 600, addEventListener() {}, removeEventListener() {} };
+  const prevGetComputedStyle = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = (el) => ({ display: computedDisplay(el) });
 
   return {
     root,
@@ -265,7 +291,7 @@ function installEditorDom() {
     rowSymbol(i) { return lines.children[i].querySelector('[data-anger-plate-line-index]').textContent; },
     chip(i) { return lines.children[i].querySelector('[data-action="toggle-anger-plate-presets"]'); },
     list() { return body.querySelector('[data-anger-plate-preset-list]'); },
-    listOpen() { return !body.querySelector('[data-anger-plate-preset-list]').classList.contains('hidden'); },
+    listOpen() { return globalThis.getComputedStyle(body.querySelector('[data-anger-plate-preset-list]')).display !== 'none'; },
     option(preset) { return body.querySelector(`[data-anger-plate-preset="${preset}"]`); },
     isOpen(i) { return this.chip(i).getAttribute('aria-expanded') === 'true' && this.listOpen(); },
     setChipRect(i, rect) { this.chip(i).getBoundingClientRect = () => rect; },
@@ -291,6 +317,7 @@ function installEditorDom() {
     restore() {
       globalThis.document = prevDocument;
       globalThis.window = prevWindow;
+      globalThis.getComputedStyle = prevGetComputedStyle;
     },
   };
 }
@@ -783,5 +810,39 @@ test('anger editor: the five preset names are four characters, in tint order', a
     }
   } finally {
     await vite.close();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 14. Round 54: the real bug — `hidden` had no `display:none`, so assert the computed effect.
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: visibility is a real computed display:none, and aria-expanded follows it', () => {
+  const dom = installEditorDom();
+  try {
+    makeController(dom);
+    const list = dom.list();
+    assert.equal(globalThis.getComputedStyle(list).display, 'none', '初始状态浮层应 display:none');
+    assert.equal(dom.chip(0).getAttribute('aria-expanded'), 'false');
+    assert.equal(
+      globalThis.getComputedStyle(dom.byId['anger-plate-content-dirty']).display,
+      'none',
+      'dirty 提示的 hidden 没有真正 display:none',
+    );
+    assert.equal(
+      globalThis.getComputedStyle(dom.byId['anger-plate-content-message']).display,
+      'none',
+      '消息行的 hidden 没有真正 display:none',
+    );
+
+    dom.togglePresets(0);
+    assert.equal(globalThis.getComputedStyle(list).display, 'flex', '打开后浮层应 display:flex');
+    assert.equal(dom.chip(0).getAttribute('aria-expanded'), 'true', '打开后 chip 的 aria-expanded 应为 true');
+
+    dom.pickPreset(0, 2);
+    assert.equal(globalThis.getComputedStyle(list).display, 'none', '选中一项后浮层必须立刻 display:none');
+    assert.equal(dom.chip(0).getAttribute('aria-expanded'), 'false', '选中后 chip 的 aria-expanded 应回到 false');
+  } finally {
+    dom.restore();
   }
 });

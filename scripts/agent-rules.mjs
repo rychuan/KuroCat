@@ -237,6 +237,14 @@ export const AGENT_RULES = [
     evidence: 'assert.equal([...name].length, 4',
   },
   {
+    id: 'assert-effects-not-state',
+    requirement: '显隐 / 可见性 / 禁用断言必须断言计算样式或几何（getComputedStyle / getBoundingClientRect），不能只断言 class 或布尔',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-anger-plate-editor-dom.mjs'],
+    evidence: 'getComputedStyle(list).display',
+    note: '第 54 轮真凶：hidden 类没有 display:none 规则，三轮假 DOM/Chrome 只断言 classList 全绿，但画面没隐藏。',
+  },
+  {
     id: 'merge-only-no-rebase',
     requirement: '同步上游只 merge 不 rebase；主线镜像先 git merge --ff-only upstream/main',
     enforcedBy: 'manual',
