@@ -45,6 +45,8 @@ export interface AngerPlateSettingsPayload {
   angerPlateScale?: unknown
   angerPlateShake?: unknown
   angerPlateHoldSec?: unknown
+  /** Round 41: the per-locale content override block (`linesByLocale`). */
+  angerPlateContent?: unknown
 }
 
 export interface AngerPlateSettingsHandle {

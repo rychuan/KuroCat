@@ -165,6 +165,151 @@ where
     Ok(normalize_anger_plate_shake(value))
 }
 
+// --- The anger plate's per-locale content overrides (`LOCAL_FORK.md` #23, plan-01 task A) --------
+//
+// Rust stores **only what the owner explicitly saved**. There is deliberately no default text and no
+// default colour in this file: the single copy lives in `src/local/angerPlateContent.ts`, and a
+// locale absent from `lines_by_locale` means "use it". That is why the default here is `version: 1` +
+// an empty map, and why loading an old `settings.json` never materializes defaults into the file.
+
+/// Schema version of the content block. Only v1 exists; a future value is preserved untouched.
+fn default_anger_plate_content_version() -> u16 {
+    1
+}
+
+/// One saved row: the text plus the six colours the plate draws with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AngerPlateLineSettings {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub fill_solid: String,
+    #[serde(default)]
+    pub edge: String,
+    #[serde(default)]
+    pub hard_edge: String,
+    #[serde(default)]
+    pub glow: String,
+    #[serde(default)]
+    pub extrude_from: String,
+    #[serde(default)]
+    pub extrude_to: String,
+}
+
+/// The whole content override: a schema version and the locales the owner saved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AngerPlateContentSettings {
+    #[serde(default = "default_anger_plate_content_version")]
+    pub version: u16,
+    #[serde(default)]
+    pub lines_by_locale: BTreeMap<String, Vec<AngerPlateLineSettings>>,
+}
+
+impl Default for AngerPlateContentSettings {
+    fn default() -> Self {
+        Self {
+            version: default_anger_plate_content_version(),
+            lines_by_locale: BTreeMap::new(),
+        }
+    }
+}
+
+/// A content block this build cannot read (a wrong type, a broken row) degrades to "no overrides";
+/// it must not take the rest of `settings.json` with it. Unknown fields are ignored by serde.
+fn deserialize_anger_plate_content<'de, D>(
+    deserializer: D,
+) -> Result<AngerPlateContentSettings, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(normalize_anger_plate_content(
+        AngerPlateContentSettings::deserialize(deserializer).unwrap_or_default(),
+    ))
+}
+
+pub const ANGER_PLATE_CONTENT_MIN_LINES: usize = 3;
+pub const ANGER_PLATE_CONTENT_MAX_LINES: usize = 8;
+pub const ANGER_PLATE_TEXT_MAX_CODEPOINTS: usize = 16;
+
+/// `#RRGGBB`, both cases — exactly what the menu's colour inputs emit.
+pub fn is_anger_plate_hex(value: &str) -> bool {
+    value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Normalize what is stored (trim text). Validation is a separate, read-only question.
+pub fn normalize_anger_plate_content(
+    mut content: AngerPlateContentSettings,
+) -> AngerPlateContentSettings {
+    for lines in content.lines_by_locale.values_mut() {
+        for line in lines.iter_mut() {
+            line.text = line.text.trim().to_string();
+        }
+    }
+    content
+}
+
+/// First problem with one stored row, or `None`. Duplicate text is allowed (the row model keys colour
+/// by position); empty/too long/control text and non-HEX colours are not.
+pub fn anger_plate_line_problem(line: &AngerPlateLineSettings) -> Option<String> {
+    let text = line.text.trim();
+    if text.is_empty() {
+        return Some("text: empty".to_string());
+    }
+    let codepoints = text.chars().count();
+    if codepoints > ANGER_PLATE_TEXT_MAX_CODEPOINTS {
+        return Some(format!(
+            "text: {codepoints} code points (max {ANGER_PLATE_TEXT_MAX_CODEPOINTS})"
+        ));
+    }
+    if text.chars().any(char::is_control) {
+        return Some("text: control character".to_string());
+    }
+    for (name, value) in [
+        ("fillSolid", &line.fill_solid),
+        ("edge", &line.edge),
+        ("hardEdge", &line.hard_edge),
+        ("glow", &line.glow),
+        ("extrudeFrom", &line.extrude_from),
+        ("extrudeTo", &line.extrude_to),
+    ] {
+        if !is_anger_plate_hex(value) {
+            return Some(format!("{name}: not #RRGGBB"));
+        }
+    }
+    None
+}
+
+/// First problem with a locale's override, or `None`. A count outside 3–8 rejects the whole locale
+/// (the frontend falls back to its single default source); a bad row is repaired row-by-row there.
+pub fn anger_plate_locale_problem(lines: &[AngerPlateLineSettings]) -> Option<String> {
+    if lines.len() < ANGER_PLATE_CONTENT_MIN_LINES || lines.len() > ANGER_PLATE_CONTENT_MAX_LINES {
+        return Some(format!(
+            "line count {} outside {}..={}",
+            lines.len(),
+            ANGER_PLATE_CONTENT_MIN_LINES,
+            ANGER_PLATE_CONTENT_MAX_LINES
+        ));
+    }
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(problem) = anger_plate_line_problem(line) {
+            return Some(format!("line {}: {problem}", index + 1));
+        }
+    }
+    None
+}
+
+/// First problem in any locale, or `None` — what a save guard would call before writing.
+pub fn anger_plate_content_problem(content: &AngerPlateContentSettings) -> Option<String> {
+    for (locale, lines) in &content.lines_by_locale {
+        if let Some(problem) = anger_plate_locale_problem(lines) {
+            return Some(format!("{locale}: {problem}"));
+        }
+    }
+    None
+}
+
 pub fn default_pause_hotkey() -> String {
     "Alt+Shift+P".to_string()
 }
@@ -821,6 +966,8 @@ pub struct AppSettings {
         deserialize_with = "deserialize_anger_plate_hold_sec"
     )]
     pub anger_plate_hold_sec: f32,
+    #[serde(default, deserialize_with = "deserialize_anger_plate_content")]
+    pub anger_plate_content: AngerPlateContentSettings,
     #[serde(default = "default_keyboard_orientation")]
     pub keyboard_orientation: String,
     #[serde(default = "default_privacy_password_guard")]
@@ -908,6 +1055,7 @@ impl Default for AppSettings {
             anger_plate_scale: default_anger_plate_scale(),
             anger_plate_shake: default_anger_plate_shake(),
             anger_plate_hold_sec: default_anger_plate_hold_sec(),
+            anger_plate_content: AngerPlateContentSettings::default(),
             keyboard_orientation: default_keyboard_orientation(),
             privacy_password_guard: default_privacy_password_guard(),
             tail_key_mode: default_tail_key_mode(),
@@ -1007,6 +1155,8 @@ pub fn load_settings() -> AppSettings {
             parsed.anger_plate_scale = normalize_anger_plate_scale(parsed.anger_plate_scale);
             parsed.anger_plate_shake = normalize_anger_plate_shake(parsed.anger_plate_shake as f64);
             parsed.anger_plate_hold_sec = normalize_anger_plate_hold_sec(parsed.anger_plate_hold_sec);
+            parsed.anger_plate_content =
+                normalize_anger_plate_content(parsed.anger_plate_content);
             parsed.treat_flavor = normalize_treat_flavor(&parsed.treat_flavor);
             return parsed;
         }
@@ -1948,5 +2098,158 @@ mod tests {
         json_val.as_object_mut().unwrap().remove("obsEyeAnchor");
         let legacy: AppSettings = serde_json::from_value(json_val).unwrap();
         assert_eq!(legacy.obs_eye_anchor, "center");
+    }
+
+    // --- Anger plate content overrides (plan-01 task A) -----------------------------------------
+
+    fn anger_content_line(text: &str) -> AngerPlateLineSettings {
+        AngerPlateLineSettings {
+            text: text.to_string(),
+            fill_solid: "#FFFFFF".to_string(),
+            edge: "#1B0833".to_string(),
+            hard_edge: "#7C3AED".to_string(),
+            glow: "#D946EF".to_string(),
+            extrude_from: "#160628".to_string(),
+            extrude_to: "#3B0764".to_string(),
+        }
+    }
+
+    #[test]
+    fn anger_plate_content_defaults_to_version_one_and_empty_overrides() {
+        // A settings.json written before this feature existed: no angerPlateContent key at all.
+        let legacy = r#"{"scale":0.47,"alwaysOnTop":true,"clickThroughLocked":false,"showKeyBubbles":true,"soundEnabled":true}"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).expect("legacy json should parse");
+        assert_eq!(parsed.anger_plate_content.version, 1);
+        assert!(
+            parsed.anger_plate_content.lines_by_locale.is_empty(),
+            "缺省不能把默认行实体化进配置"
+        );
+        assert_eq!(parsed.anger_plate_content, AngerPlateContentSettings::default());
+        assert_eq!(parsed.scale, 0.47, "内容缺省不能动其他设置");
+    }
+
+    #[test]
+    fn anger_plate_content_ignores_unknown_fields_and_preserves_future_version() {
+        let json = r##"{
+            "version": 999,
+            "futureField": {"anything": true},
+            "linesByLocale": {"zh-CN": [{
+                "text": "LINE", "fillSolid": "#FFFFFF", "edge": "#1B0833",
+                "hardEdge": "#7C3AED", "glow": "#D946EF",
+                "extrudeFrom": "#160628", "extrudeTo": "#3B0764",
+                "someFutureColor": "#000000"
+            }], "xx-XX": []}
+        }"##;
+        let content: AngerPlateContentSettings =
+            serde_json::from_str(json).expect("unknown fields are ignored");
+        assert_eq!(content.version, 999, "未来的 version 必须原样保留");
+        assert_eq!(content.lines_by_locale["zh-CN"][0].text, "LINE");
+        assert!(
+            content.lines_by_locale.contains_key("xx-XX"),
+            "未知 locale 不丢"
+        );
+    }
+
+    #[test]
+    fn anger_plate_content_unreadable_shapes_fall_back_without_touching_other_settings() {
+        let base = r#""x":null,"y":null,"scale":0.47,"alwaysOnTop":true,"clickThroughLocked":false,"showKeyBubbles":true,"soundEnabled":true"#;
+        for bad in ["\"nope\"", "null", "123", "[]"] {
+            let json = format!(r#"{{{base},"angerPlateContent":{bad}}}"#);
+            let parsed: AppSettings =
+                serde_json::from_str(&json).expect("bad content must not fail the file");
+            assert_eq!(
+                parsed.anger_plate_content,
+                AngerPlateContentSettings::default(),
+                "{bad}"
+            );
+            assert_eq!(parsed.scale, 0.47, "{bad}: 其他设置被连坐");
+        }
+        // A row of the wrong shape also degrades the whole block, not the file.
+        let json = format!(
+            r#"{{{base},"angerPlateContent":{{"version":1,"linesByLocale":{{"zh-CN":[{{"text":7}}]}}}}}}"#
+        );
+        let parsed: AppSettings =
+            serde_json::from_str(&json).expect("broken row must not fail the file");
+        assert_eq!(parsed.anger_plate_content, AngerPlateContentSettings::default());
+    }
+
+    #[test]
+    fn anger_plate_content_validation_rejects_counts_text_and_colours() {
+        let two: Vec<_> = (0..2).map(|i| anger_content_line(&format!("L{i}"))).collect();
+        assert!(anger_plate_locale_problem(&two)
+            .expect("2 rows must be rejected")
+            .contains("line count 2"));
+        let nine: Vec<_> = (0..9).map(|i| anger_content_line(&format!("L{i}"))).collect();
+        assert!(anger_plate_locale_problem(&nine)
+            .expect("9 rows must be rejected")
+            .contains("line count 9"));
+        let valid: Vec<_> = (0..3).map(|i| anger_content_line(&format!("L{i}"))).collect();
+        assert_eq!(anger_plate_locale_problem(&valid), None);
+        assert_eq!(anger_plate_content_problem(&AngerPlateContentSettings::default()), None);
+
+        // Code points, not UTF-16 units: 16 CJK chars pass, 17 do not.
+        let mut line = anger_content_line(&"字".repeat(16));
+        assert_eq!(anger_plate_line_problem(&line), None);
+        line.text = "字".repeat(17);
+        let problem = anger_plate_line_problem(&line).expect("17 code points must be rejected");
+        assert!(problem.contains("17 code points"), "{problem}");
+        line.text = "   ".to_string();
+        assert!(anger_plate_line_problem(&line)
+            .expect("blank text must be rejected")
+            .contains("empty"));
+
+        // An invalid HEX is reported at the row level (the frontend substitutes that row).
+        let mut line = anger_content_line("OK");
+        line.glow = "#12345".to_string();
+        let problem = anger_plate_line_problem(&line).expect("bad HEX must be rejected");
+        assert!(problem.contains("glow"), "{problem}");
+
+        // Duplicate text is allowed by design.
+        let dup = vec![
+            anger_content_line("SAME"),
+            anger_content_line("SAME"),
+            anger_content_line("X"),
+        ];
+        assert_eq!(anger_plate_locale_problem(&dup), None);
+
+        // Every colour field is checked.
+        for field in 0..6 {
+            let mut line = anger_content_line("OK");
+            match field {
+                0 => line.fill_solid = "FFFFFF".to_string(),
+                1 => line.edge = "#GGGGGG".to_string(),
+                2 => line.hard_edge = "#1234567".to_string(),
+                3 => line.glow = "".to_string(),
+                4 => line.extrude_from = "red".to_string(),
+                _ => line.extrude_to = "#12345".to_string(),
+            }
+            assert!(anger_plate_line_problem(&line).is_some(), "field {field} not checked");
+        }
+    }
+
+    #[test]
+    fn anger_plate_content_camel_case_round_trips_and_trims_text() {
+        let json = r##"{"x":null,"y":null,"scale":0.47,"alwaysOnTop":true,"clickThroughLocked":false,"showKeyBubbles":true,"soundEnabled":true,"angerPlateContent":{"version":1,"linesByLocale":{"en-US":[
+            {"text":"  LIMIT  ","fillSolid":"#FFFFFF","edge":"#1B0833","hardEdge":"#7C3AED","glow":"#D946EF","extrudeFrom":"#160628","extrudeTo":"#3B0764"}
+        ]}}}"##;
+        let parsed: AppSettings = serde_json::from_str(json).expect("parse");
+        assert_eq!(
+            parsed.anger_plate_content.lines_by_locale["en-US"][0].text, "LIMIT",
+            "读取时就该剥掉首尾空白"
+        );
+        let serialized = serde_json::to_value(&parsed).expect("serialize");
+        let line = &serialized["angerPlateContent"]["linesByLocale"]["en-US"][0];
+        for key in [
+            "text",
+            "fillSolid",
+            "edge",
+            "hardEdge",
+            "glow",
+            "extrudeFrom",
+            "extrudeTo",
+        ] {
+            assert!(line.get(key).is_some(), "missing {key}");
+        }
+        assert_eq!(line["hardEdge"], "#7C3AED");
     }
 }

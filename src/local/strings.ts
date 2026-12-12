@@ -18,7 +18,7 @@
  */
 
 import { getActiveLocale } from '../i18n';
-import { ANGER_PLATE_TIMING, angerPlateLine, setAngerPlateTextSource } from './angerPlate';
+import { ANGER_PLATE_TIMING, angerPlateCurrentText, setAngerPlateLocaleSource } from './angerPlate';
 
 /** `Orca 桥` — the tooltip/hint on the menu's "copy the Orca bridge setup" button. */
 const ORCA_BRIDGE_LABEL: Record<string, string> = {
@@ -75,44 +75,20 @@ export function orcaBridgeLabel(locale: string = getActiveLocale()): string {
 }
 
 /**
- * The shouts the plate rotates through (round 36), keyed by the resolved locale, in rotation order.
- * The owner picked the Japanese lettering for the design itself, so every CJK catalog keeps it; the
- * rest of the world gets Latin lines in the same font stack (Hiragino/PingFang carry them fine)
- * instead of kanji they cannot read.
- *
- * The **first** line of each list is the one the plate had before the pool existed, so the first
- * outburst after launch is byte-identical to round 35. Every line of a list was chosen to set at
- * nearly the type size of that first one (within 3 % for the CJK lists, within 9 % for the Latin one,
- * measured on the real face): the bake fits the line to its canvas, so a shorter line is set larger
- * and a longer one smaller.
- *
- * The lines other than the first are placeholders this fork drafted — the owner has not chosen them.
- */
-const ANGER_PLATE_TEXTS: Record<string, readonly string[]> = {
-  'zh-CN': ['極・限界突破!!', '激・逆鱗爆発!!', '怒・限界超過!!', '激・瞬間沸騰!!', '怒・我慢限界!!'],
-  'zh-TW': ['極・限界突破!!', '激・逆鱗爆発!!', '怒・限界超過!!', '激・瞬間沸騰!!', '怒・我慢限界!!'],
-  'ja-JP': ['極・限界突破!!', '激・逆鱗爆発!!', '怒・限界超過!!', '激・瞬間沸騰!!', '怒・我慢限界!!'],
-  'en-US': ['LIMIT BREAK!!', 'HAD ENOUGH!!', 'TEMPER LOST!!', 'I HAVE HAD IT!!', 'DO NOT MASH!!!'],
-};
-
-/** Every line the plate may shout, in rotation order, keyed by the resolved locale. */
-function angerPlateTexts(locale: string): readonly string[] {
-  return pickValue(ANGER_PLATE_TEXTS, locale);
-}
-
-/**
  * The plate's lettering for the next shout, keyed by the resolved locale: the line of the pool that
  * is next in the rotation. Which one that is belongs to the plate (`angerPlateLine`, which moves on
  * every time a plate is hidden), so the engine can keep asking for it every frame of a shout and get
  * the same answer until the shout is over.
+ *
+ * Round 41: the plate resolves the effective rows now — the owner's `angerPlateContent` override for
+ * this locale, or `angerPlateContent.ts`'s defaults — so the text and the palette come from one row.
  */
 export function angerPlateText(locale: string = getActiveLocale()): string {
-  const lines = angerPlateTexts(locale);
-  return lines[angerPlateLine() % lines.length];
+  return angerPlateCurrentText(locale);
 }
 
-// Hand the pool to the plate (round 36): it bakes every line ahead of time, one per idle slice.
-setAngerPlateTextSource(() => angerPlateTexts(getActiveLocale()));
+// Hand the locale to the plate (round 41): it bakes that locale's effective rows, one per idle slice.
+setAngerPlateLocaleSource(getActiveLocale);
 
 /**
  * The anger plate's menu copy (`menu.html`, the 「表情互动」 card): the switch's label, the three rows'
@@ -245,4 +221,262 @@ const ANGER_PLATE_CLAMPED_HINTS: Record<string, (shown: string, requested: strin
 export function angerPlateClampedHint(shown: number, requested: number, locale: string = getActiveLocale()): string {
   const build = pickValue(ANGER_PLATE_CLAMPED_HINTS, locale) ?? ANGER_PLATE_CLAMPED_HINTS['en-US'];
   return build(shown.toFixed(2).replace(/(\.\d)0$/, '$1'), requested.toFixed(2).replace(/(\.\d)0$/, '$1'));
+}
+
+// ------------------------------------------------------------------------------------------------
+// Round 42: the anger plate's content editor (`menu.html` #anger-plate-content-editor)
+// ------------------------------------------------------------------------------------------------
+
+/**
+ * The editor's short labels. Nine catalogs because they are the controls the owner will see every
+ * time; the sentence-shaped errors further down follow the shorter `zh-CN` / `zh-TW` / `en-US` policy
+ * (`pickValue` falls every other language back to English). Nothing here is a `locales/*.json` key.
+ */
+export type AngerPlateEditorLabelKey =
+  | 'contentTitle'
+  | 'contentColors'
+  | 'add'
+  | 'remove'
+  | 'save'
+  | 'restore'
+  | 'dirty'
+  | 'saved'
+  | 'colorFill'
+  | 'colorEdge'
+  | 'colorHardEdge'
+  | 'colorGlow'
+  | 'colorExtrudeFrom'
+  | 'colorExtrudeTo';
+
+const ANGER_PLATE_EDITOR_LABELS: Record<string, Record<AngerPlateEditorLabelKey, string>> = {
+  'zh-CN': {
+    contentTitle: '文字与颜色', contentColors: '颜色', add: '添加一句', remove: '删除此句',
+    save: '保存字牌内容', restore: '还原默认文字与颜色', dirty: '未保存的修改', saved: '已保存',
+    colorFill: '填充', colorEdge: '深描边', colorHardEdge: '硬边', colorGlow: '外圈',
+    colorExtrudeFrom: '挤出起', colorExtrudeTo: '挤出终',
+  },
+  'zh-TW': {
+    contentTitle: '文字與顏色', contentColors: '顏色', add: '新增一句', remove: '刪除此句',
+    save: '儲存字牌內容', restore: '還原預設文字與顏色', dirty: '未儲存的修改', saved: '已儲存',
+    colorFill: '填充', colorEdge: '深描邊', colorHardEdge: '硬邊', colorGlow: '外圈',
+    colorExtrudeFrom: '擠出起', colorExtrudeTo: '擠出終',
+  },
+  'en-US': {
+    contentTitle: 'Text & colours', contentColors: 'Colours', add: 'Add line', remove: 'Remove',
+    save: 'Save plate text', restore: 'Restore default text & colours', dirty: 'Unsaved changes', saved: 'Saved',
+    colorFill: 'Fill', colorEdge: 'Outline', colorHardEdge: 'Hard edge', colorGlow: 'Rim',
+    colorExtrudeFrom: 'Extrude from', colorExtrudeTo: 'Extrude to',
+  },
+  'ja-JP': {
+    contentTitle: '文字と色', contentColors: '色', add: '一行追加', remove: 'この行を削除',
+    save: '看板の内容を保存', restore: '既定の文字と色に戻す', dirty: '未保存の変更', saved: '保存しました',
+    colorFill: '塗り', colorEdge: '輪郭', colorHardEdge: 'ハードエッジ', colorGlow: '外側の光',
+    colorExtrudeFrom: '押し出し開始', colorExtrudeTo: '押し出し終了',
+  },
+  'ko-KR': {
+    contentTitle: '텍스트와 색상', contentColors: '색상', add: '한 줄 추가', remove: '이 줄 삭제',
+    save: '간판 내용 저장', restore: '기본값 복원', dirty: '저장되지 않은 변경', saved: '저장됨',
+    colorFill: '채우기', colorEdge: '외곽선', colorHardEdge: '단단한 테두리', colorGlow: '외곽 광',
+    colorExtrudeFrom: '돌출 시작', colorExtrudeTo: '돌출 끝',
+  },
+  'de-DE': {
+    contentTitle: 'Text & Farben', contentColors: 'Farben', add: 'Zeile hinzufügen', remove: 'Entfernen',
+    save: 'Schildinhalt speichern', restore: 'Standard wiederherstellen', dirty: 'Ungespeicherte Änderungen', saved: 'Gespeichert',
+    colorFill: 'Füllung', colorEdge: 'Kontur', colorHardEdge: 'Harte Kante', colorGlow: 'Außenring',
+    colorExtrudeFrom: 'Extrusion von', colorExtrudeTo: 'Extrusion bis',
+  },
+  'es-ES': {
+    contentTitle: 'Texto y colores', contentColors: 'Colores', add: 'Añadir línea', remove: 'Quitar',
+    save: 'Guardar contenido', restore: 'Restaurar valores', dirty: 'Cambios sin guardar', saved: 'Guardado',
+    colorFill: 'Relleno', colorEdge: 'Contorno', colorHardEdge: 'Borde duro', colorGlow: 'Aro exterior',
+    colorExtrudeFrom: 'Extrusión desde', colorExtrudeTo: 'Extrusión hasta',
+  },
+  'pt-BR': {
+    contentTitle: 'Texto e cores', contentColors: 'Cores', add: 'Adicionar linha', remove: 'Remover',
+    save: 'Salvar conteúdo', restore: 'Restaurar padrões', dirty: 'Alterações não salvas', saved: 'Salvo',
+    colorFill: 'Preenchimento', colorEdge: 'Contorno', colorHardEdge: 'Borda dura', colorGlow: 'Aro externo',
+    colorExtrudeFrom: 'Extrusão de', colorExtrudeTo: 'Extrusão até',
+  },
+  'ru-RU': {
+    contentTitle: 'Текст и цвета', contentColors: 'Цвета', add: 'Добавить строку', remove: 'Удалить',
+    save: 'Сохранить содержимое', restore: 'Восстановить по умолчанию', dirty: 'Несохранённые изменения', saved: 'Сохранено',
+    colorFill: 'Заливка', colorEdge: 'Обводка', colorHardEdge: 'Жёсткий край', colorGlow: 'Внешнее свечение',
+    colorExtrudeFrom: 'Выдавливание от', colorExtrudeTo: 'Выдавливание до',
+  },
+};
+
+export function angerPlateEditorLabel(
+  key: AngerPlateEditorLabelKey,
+  locale: string = getActiveLocale(),
+): string {
+  return pickValue(ANGER_PLATE_EDITOR_LABELS, locale)[key] ?? ANGER_PLATE_EDITOR_LABELS['en-US'][key];
+}
+
+/** `zh-CN` → 中文, `en-US` → English … — only for the 「初始取自」 sentence. */
+const ANGER_PLATE_LOCALE_NAMES: Record<string, string> = {
+  'zh-CN': '中文',
+  'zh-TW': '繁體中文',
+  'ja-JP': '日本語',
+  'en-US': 'English',
+};
+
+export function angerPlateLocaleName(tag: string): string {
+  return ANGER_PLATE_LOCALE_NAMES[tag] ?? tag;
+}
+
+const ANGER_PLATE_EDITOR_SOURCE: Record<string, (locale: string, from: string | null) => string> = {
+  'zh-CN': (locale, from) =>
+    from ? `正在编辑 ${locale}，初始取自 ${angerPlateLocaleName(from)}` : `正在编辑 ${locale}`,
+  'zh-TW': (locale, from) =>
+    from ? `正在編輯 ${locale}，初始取自 ${angerPlateLocaleName(from)}` : `正在編輯 ${locale}`,
+  'en-US': (locale, from) =>
+    from ? `Editing ${locale} (initially ${angerPlateLocaleName(from)})` : `Editing ${locale}`,
+};
+
+/** The header's 「currently editing …」 line; `from` is the fallback catalogue, or `null` for its own. */
+export function angerPlateEditorSource(
+  locale: string,
+  from: string | null,
+  active: string = getActiveLocale(),
+): string {
+  const build = pickValue(ANGER_PLATE_EDITOR_SOURCE, active) ?? ANGER_PLATE_EDITOR_SOURCE['en-US'];
+  return build(locale, from);
+}
+
+const ANGER_PLATE_EDITOR_SENTENCES: Record<
+  string,
+  {
+    line: (n: number) => string;
+    empty: (n: number) => string;
+    tooLong: (n: number) => string;
+    control: (n: number) => string;
+    count: (n: number) => string;
+    color: (n: number, field: string) => string;
+    saveFailed: string;
+    restoreConfirm: string;
+  }
+> = {
+  'zh-CN': {
+    line: (n) => `第 ${n} 句`,
+    empty: (n) => `第 ${n} 句不能为空`,
+    tooLong: (n) => `第 ${n} 句超过 16 个字符，请缩短`,
+    control: (n) => `第 ${n} 句不能包含换行或控制字符`,
+    count: (n) => `句数必须在 3–8 之间（当前 ${n} 句）`,
+    color: (n, field) => `第 ${n} 句的「${field}」不是合法的 #RRGGBB 颜色`,
+    saveFailed: '保存失败，草稿还在',
+    restoreConfirm: '所有语言的文字与颜色都会恢复默认；开关、尺寸、强度、持续不变。继续？',
+  },
+  'zh-TW': {
+    line: (n) => `第 ${n} 句`,
+    empty: (n) => `第 ${n} 句不能為空`,
+    tooLong: (n) => `第 ${n} 句超過 16 個字元，請縮短`,
+    control: (n) => `第 ${n} 句不能包含換行或控制字元`,
+    count: (n) => `句數必須在 3–8 之間（目前 ${n} 句）`,
+    color: (n, field) => `第 ${n} 句的「${field}」不是合法的 #RRGGBB 顏色`,
+    saveFailed: '儲存失敗，草稿還在',
+    restoreConfirm: '所有語言的文字與顏色都會恢復預設；開關、尺寸、強度、持續不變。繼續？',
+  },
+  'en-US': {
+    line: (n) => `Line ${n}`,
+    empty: (n) => `Line ${n} cannot be empty`,
+    tooLong: (n) => `Line ${n} is longer than 16 characters`,
+    control: (n) => `Line ${n} cannot contain line breaks or control characters`,
+    count: (n) => `The plate needs 3–8 lines (currently ${n})`,
+    color: (n, field) => `Line ${n}: “${field}” is not a #RRGGBB colour`,
+    saveFailed: 'Save failed; your draft is still here',
+    restoreConfirm: 'Every language will go back to its default text and colours. The switch, size, intensity and hold stay as they are. Continue?',
+  },
+};
+
+function editorSentence(locale: string): (typeof ANGER_PLATE_EDITOR_SENTENCES)['en-US'] {
+  return pickValue(ANGER_PLATE_EDITOR_SENTENCES, locale) ?? ANGER_PLATE_EDITOR_SENTENCES['en-US'];
+}
+
+export function angerPlateEditorLine(line: number, locale: string = getActiveLocale()): string {
+  return editorSentence(locale).line(line);
+}
+
+export function angerPlateEditorTextError(
+  reason: 'empty' | 'too-long' | 'control',
+  line: number,
+  locale: string = getActiveLocale(),
+): string {
+  const sentence = editorSentence(locale);
+  return reason === 'empty' ? sentence.empty(line) : reason === 'too-long' ? sentence.tooLong(line) : sentence.control(line);
+}
+
+export function angerPlateEditorColorError(
+  line: number,
+  field: string,
+  locale: string = getActiveLocale(),
+): string {
+  return editorSentence(locale).color(line, field);
+}
+
+export function angerPlateEditorCountError(count: number, locale: string = getActiveLocale()): string {
+  return editorSentence(locale).count(count);
+}
+
+export function angerPlateEditorSaved(locale: string = getActiveLocale()): string {
+  return angerPlateEditorLabel('saved', locale);
+}
+
+export function angerPlateEditorSaveFailed(locale: string = getActiveLocale()): string {
+  return editorSentence(locale).saveFailed;
+}
+
+export function angerPlateEditorRestoreConfirm(locale: string = getActiveLocale()): string {
+  return editorSentence(locale).restoreConfirm;
+}
+
+/**
+ * The five preset names (round 52), in `ANGER_PLATE_TINTS` order: 白 / 红 / 金 / 绿 / 蓝.
+ * They are the design's own four-character names, the same in every language (like the plate's CJK
+ * lettering); the colours are still read from the tints, so name↔colour order has one source.
+ */
+export const ANGER_PLATE_PRESET_NAMES: readonly string[] = [
+  '素白紫焰',
+  '赤红烈炎',
+  '流金炽光',
+  '翠绿疾风',
+  '冰蓝雷击',
+];
+
+export function angerPlateEditorPresetLabel(index: number, locale: string = getActiveLocale()): string {
+  return ANGER_PLATE_PRESET_NAMES[index] ?? `样式 ${index + 1}`;
+}
+
+const ANGER_PLATE_EDITOR_CUSTOM_LABEL: Record<string, string> = {
+  'zh-CN': '自定义',
+  'zh-TW': '自訂',
+  'en-US': 'Custom',
+};
+
+/** The chip's label when the row's six colours match none of the five presets. */
+export function angerPlateEditorCustomLabel(locale: string = getActiveLocale()): string {
+  return pickValue(ANGER_PLATE_EDITOR_CUSTOM_LABEL, locale);
+}
+
+/**
+ * Round 55: the restore button's in-app two-step confirmation. Native `window.confirm` is not used:
+ * WKWebView can return false without showing a panel, which silently swallowed the whole action.
+ */
+const ANGER_PLATE_EDITOR_CONFIRM_RESTORE: Record<string, string> = {
+  'zh-CN': '确认还原?',
+  'zh-TW': '確認還原?',
+  'en-US': 'Confirm restore?',
+};
+
+export function angerPlateEditorConfirmRestore(locale: string = getActiveLocale()): string {
+  return pickValue(ANGER_PLATE_EDITOR_CONFIRM_RESTORE, locale);
+}
+
+const ANGER_PLATE_EDITOR_CONFIRM_RESTORE_HINT: Record<string, string> = {
+  'zh-CN': '3 秒内再点一次 ↺ 才会还原默认文字与颜色',
+  'zh-TW': '3 秒內再點一次 ↺ 才會還原預設文字與顏色',
+  'en-US': 'Click ↺ again within 3 seconds to restore the default text and colours',
+};
+
+export function angerPlateEditorConfirmRestoreHint(locale: string = getActiveLocale()): string {
+  return pickValue(ANGER_PLATE_EDITOR_CONFIRM_RESTORE_HINT, locale);
 }

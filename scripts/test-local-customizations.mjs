@@ -4,7 +4,10 @@
  *
  *   node scripts/test-local-customizations.mjs
  *
- * Every assertion reads a file as text — no build, no probe tooling, no network.
+ * Every assertion reads a file as text — no build, no probe tooling, no network. The one exception
+ * is the build-artifact test: it reads an existing `dist/` when there is one and skips (loudly)
+ * when there is not, because the round-30 bug lived in the emitted load order, which no source
+ * file can show.
  * When something fails the message starts with `上游覆盖了本地定制：` and names the
  * item, which is the whole point: after `git merge main` this file says exactly
  * what the merge broke. See LOCAL_FORK.md for the resolution table this mirrors.
@@ -32,6 +35,36 @@ function ruleBodies(css, selector) {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, 'g');
   return [...css.matchAll(re)].map((m) => m[1]);
+}
+
+/**
+ * Same, but only rules at the top level of the stylesheet — a minified bundle nests rules inside
+ * `@media (…) { … }`, and `ruleBodies` cannot tell those from base rules. Walks brace depth and
+ * answers `{ body, at }` for each match whose depth is 0.
+ */
+function topLevelRuleBodies(css, selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, 'g');
+  const out = [];
+  let depth = 0;
+  let cursor = 0;
+  let m;
+  while ((m = re.exec(css))) {
+    // Depth at the match's start: count braces since the previous match's end, stopping before
+    // this rule's own `{`. A rule nested in `@media (…) { … }` sits at depth ≥ 1; a base rule at 0.
+    for (let i = cursor; i < m.index; i += 1) {
+      if (css[i] === '{') depth += 1;
+      else if (css[i] === '}') depth -= 1;
+    }
+    if (depth === 0) out.push({ body: m[1], at: m.index });
+    // Consume this rule's own braces too: it is flat (`[^}]*`), so they cancel out.
+    for (let i = m.index; i < re.lastIndex; i += 1) {
+      if (css[i] === '{') depth += 1;
+      else if (css[i] === '}') depth -= 1;
+    }
+    cursor = re.lastIndex;
+  }
+  return out;
 }
 
 test('bubble sizing lives in src/local/overrides.css, not pet.css', () => {
@@ -703,6 +736,69 @@ test('the anger plate menu rows keep their labels readable in the menu window', 
   }
 });
 
+/**
+ * The text span of the element whose opening tag starts at `openAt`, found by counting `<div` /
+ * `</div>` depth — not by grepping for a selector. Returns [start, end) covering the whole element,
+ * or null when the tag is not a div or the document runs out before it closes.
+ */
+function divSpan(html, openAt) {
+  const open = /<div\b[^>]*>/.exec(html.slice(openAt));
+  if (!open || open.index !== 0) return null;
+  let depth = 0;
+  const tags = /<div\b[^>]*>|<\/div\s*>/g;
+  tags.lastIndex = openAt;
+  let m;
+  while ((m = tags.exec(html))) {
+    depth += m[0][1] === '/' ? -1 : 1;
+    if (depth === 0) return [openAt, tags.lastIndex];
+  }
+  return null;
+}
+
+/**
+ * Round 28's fix has to cover round 29's row too. The rule is scoped by `#anger-plate-block`, so it
+ * only reaches labels that really sit inside that element — and 「持续」 was added a round later,
+ * below 「强度」, where a careless re-insertion (or an upstream rewrite of the emotions card) could
+ * drop it outside the block while every selector grep stayed green. The owner would see 「持..」
+ * and no test would say a word.
+ *
+ * So the coverage is decided on the document's own text spans: find the block by its id, walk its
+ * div depth to the matching close, and require all three rows' labels — 尺寸 / 强度 / 持续 — to be
+ * inside that span, each in a `setting-row` that is itself inside the block (the rule's scope is
+ * the id, but the rows are what the owner reads).
+ */
+test('the anger plate label rule covers all three rows — 持续 sits inside #anger-plate-block', () => {
+  const menu = read('menu.html');
+  const openAt = menu.search(/<div\b[^>]*\bid="anger-plate-block"/);
+  assert.ok(openAt >= 0, lost('menu.html 里没有 id="anger-plate-block" 的元素（标签覆盖规则失去了作用域）'));
+  const span = divSpan(menu, openAt);
+  assert.ok(span, lost('menu.html 里 #anger-plate-block 的 div 没有闭合（文本区间算不出来）'));
+  const [start, end] = span;
+  const block = menu.slice(start, end);
+
+  for (const [rowId, label] of [
+    ['anger-plate-scale-row', '尺寸'],
+    ['anger-plate-shake-row', '强度'],
+    ['anger-plate-hold-row', '持续'],
+  ]) {
+    const rowAt = block.search(new RegExp(`<div\\b[^>]*\\bid="${rowId}"`));
+    assert.ok(rowAt >= 0, lost(`「${label}」那一行（#${rowId}）不在 #anger-plate-block 里（标签会被上游压成省略号）`));
+    const rowSpan = divSpan(block, rowAt);
+    assert.ok(rowSpan, lost(`「${label}」那一行的 div 没有闭合`));
+    const row = block.slice(rowSpan[0], rowSpan[1]);
+    assert.match(
+      row,
+      new RegExp(`<span class="setting-label"[^>]*>${label}</span>`),
+      lost(`「${label}」那一行里没有 class="setting-label" 的「${label}」标签（覆盖规则够不到它）`),
+    );
+  }
+
+  // The block really ends before the next control: a span that swallowed the whole card would make
+  // the membership checks above vacuous.
+  const hotkeysAt = menu.indexOf('id="sw-emotion-hotkeys"');
+  assert.ok(hotkeysAt >= end, lost('#anger-plate-block 的文本区间吞掉了「表情快捷键」开关（区间算错了）'));
+});
+
 /** Every path this file names has to be spelled exactly like the tracked file. */
 test('every repo path this file names is spelled exactly like the tracked file', () => {
   // macOS ships case-insensitive APFS, so a `read()` naming the engine module with a capital D opens
@@ -922,4 +1018,246 @@ test('every src/local stylesheet is reached from exactly one entry point', () =>
     1,
     lost('src/local/ 里出现了不止一份 *-overrides.css，入口矩阵开始长草'),
   );
+});
+
+/**
+ * Round 30 again, but from the side the source cannot see: the **emitted** load order.
+ *
+ * The entry-count test above locks the cause (one stylesheet, one entry). This one locks the
+ * symptom in the artifact the app actually loads, because that is where the owner's bug lived:
+ * `dist/index.html` listed a shared CSS chunk *before* `main-*.css`, and equal specificity meant
+ * upstream's 11.5px `.agent-bubble` beat our 8.5px one. A future Vite/Rollup upgrade, a new entry
+ * point, or a hand-edited build config could recreate that order with every source assertion green.
+ *
+ * The contract of this file is otherwise "read files as text, no build": this test never builds.
+ * It reads `dist/` when a build has left one behind and **skips with a printed reason** when there
+ * is none — a missing `dist/` must not turn into a silent pass, and the local gate runs
+ * `npm run build` before the suites, so on the owner's machine and in CI the artifact is there.
+ *
+ * Reversible, verified: pointing `menuMain.ts` back at the pet stylesheet and rebuilding puts a
+ * second `<link>` before `main-*.css` in `dist/index.html`, and this test goes red.
+ */
+test('the built pet window loads only main CSS, and main CSS carries our 8.5px bubble', (t) => {
+  const distIndex = ['dist', 'index.html'].join('/');
+  const distAssets = ['dist', 'assets'].join('/');
+  if (!exists(distIndex) || !exists(distAssets)) {
+    const reason = 'dist/ 不在（没跑过 npm run build）——构建产物级 CSS 顺序检查跳过；先构建再跑本条才会真正检查';
+    console.log(`# skip: ${reason}`);
+    t.skip(reason);
+    return;
+  }
+
+  const html = read(distIndex);
+  const links = [...html.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*>/g)].map((m) => m[0]);
+  const hrefOf = (tag) => /\bhref="([^"]+)"/.exec(tag)?.[1] ?? '';
+  const cssHrefs = links.map(hrefOf);
+  assert.ok(cssHrefs.length > 0, lost('dist/index.html 里没有任何 stylesheet <link>（构建产物不对劲）'));
+
+  // 1) Only the main chunk may be a stylesheet here. A second one is the shared-chunk shape of the
+  //    round-30 bug; whichever order it lands in, it is not the layout this fork ships.
+  const mainCss = cssHrefs.filter((href) => /\/main-[^/]*\.css$/.test(href));
+  assert.equal(mainCss.length, 1, lost(`dist/index.html 里 main-*.css 的 <link> 有 ${mainCss.length} 条（应为 1）`));
+  assert.deepEqual(
+    cssHrefs,
+    mainCss,
+    lost(
+      `dist/index.html 里出现了 main 之外的 stylesheet：${cssHrefs.filter((h) => !mainCss.includes(h)).join(', ')}` +
+        '——共享 CSS chunk 又回来了，它的加载位置会把我们的规则排在上游之后（第 30 轮气泡变大）',
+    ),
+  );
+
+  // 2) The main chunk itself must carry our sizing, after upstream's. Equal specificity is decided
+  //    by order inside the file, so the last *top-level* `.agent-bubble` rule that sets a font size
+  //    has to be ours — rules inside `@media` only apply at their breakpoint, and later top-level
+  //    rules that set no size (e.g. `pointer-events`) do not change it.
+  const mainRel = path.posix.join('dist', mainCss[0].replace(/^\//, ''));
+  assert.ok(exists(mainRel), lost(`dist/index.html 指向的 ${mainRel} 不存在`));
+  const css = stripComments(read(mainRel));
+  const sized = topLevelRuleBodies(css, '.agent-bubble').filter((rule) => /font-size:/.test(rule.body));
+  assert.ok(sized.length > 0, lost(`${mainRel} 里没有带 font-size 的顶层 .agent-bubble 规则`));
+  const base = sized[sized.length - 1].body;
+  assert.match(base, /font-size:\s*8\.5px/, lost(`${mainRel} 的最后一条顶层 .agent-bubble 字号不是我们的 8.5px（上游的 11.5px 赢了）`));
+  assert.match(base, /padding:\s*2px 6px/, lost(`${mainRel} 的最后一条顶层 .agent-bubble 不是我们的 padding 2px 6px`));
+  assert.match(base, /white-space:\s*nowrap/, lost(`${mainRel} 的最后一条顶层 .agent-bubble 不再是单行`));
+  // Upstream's base rule must still be in there, before ours — the file is a merge of both, not a
+  // replacement; if upstream's rule vanished the order question would be moot but the merge broke.
+  const upstream = sized.find((rule) => /font-size:\s*11\.5px/.test(rule.body));
+  assert.ok(upstream, lost(`${mainRel} 里没有上游的 11.5px 顶层 .agent-bubble（pet.css 没进构建？）`));
+  assert.ok(
+    sized[sized.length - 1].at > upstream.at,
+    lost(`${mainRel} 里我们的 8.5px 排在上游 11.5px 之前（同特异性下后加载的赢，气泡会变大）`),
+  );
+});
+
+test('the anger plate content editor ships its compact controls inside the one marker block', () => {
+  const menu = read('menu.html');
+  const editor = read('src/local/angerPlateEditor.ts');
+  const editorStart = menu.indexOf('id="anger-plate-content-editor"');
+  const hotkeySwitch = menu.indexOf('id="sw-emotion-hotkeys"');
+  assert.ok(editorStart >= 0, lost('menu.html 里没有字牌内容编辑器（#anger-plate-content-editor）'));
+  assert.ok(
+    editorStart < hotkeySwitch,
+    lost('字牌内容编辑器被插到了「表情快捷键」开关后面（插入点变了）'),
+  );
+  assert.ok(
+    menu.includes('id="anger-plate-line-template"'),
+    lost('menu.html 里没有行模板 #anger-plate-line-template'),
+  );
+
+  // Round 50: the two header lines are gone (the locale/fallback hint is a tooltip now).
+  assert.ok(
+    !menu.includes('id="anger-plate-content-title"') && !menu.includes('id="anger-plate-content-source"'),
+    lost('menu.html 里又出现了「文字与颜色 / 正在编辑」标题行（round 50 已删）'),
+  );
+
+  // The row numbers are symbols, shipped in the markup so a merge can see them.
+  assert.match(
+    menu,
+    /data-anger-plate-symbols="①②③④⑤⑥⑦⑧"/,
+    lost('menu.html 的 #anger-plate-lines 没有 ①…⑧ 序号表'),
+  );
+
+  // The row template: one preset chip (before the delete button) and exactly five swatches.
+  const templateStart = menu.indexOf('id="anger-plate-line-template"');
+  const chipAt = menu.indexOf('data-action="toggle-anger-plate-presets"', templateStart);
+  const removeAt = menu.indexOf('data-action="remove-anger-plate-line"', templateStart);
+  assert.ok(chipAt >= 0, lost('行模板里没有预设 chip（data-action="toggle-anger-plate-presets"）'));
+  assert.ok(removeAt > chipAt, lost('预设 chip 必须在删除按钮之前（DOM 顺序）'));
+  const chips = (menu.match(/data-action="toggle-anger-plate-presets"/g) ?? []).length;
+  assert.equal(chips, 1, lost(`行模板里出现了 ${chips} 个预设 chip（应为 1）`));
+  // Round 51: the per-row tray is gone; one shared listbox template holds the five options.
+  assert.ok(
+    !menu.includes('plate-preset-swatch') && !editor.includes('plate-preset-swatch'),
+    lost('行内预设托盘（plate-preset-swatch）又回来了'),
+  );
+  const chipTag = /<button[^>]*data-action="toggle-anger-plate-presets"[^>]*>/.exec(menu)?.[0] ?? '';
+  assert.ok(chipTag.includes('aria-haspopup="listbox"'), lost('chip 没有 aria-haspopup="listbox"'));
+  assert.ok(
+    menu.includes('id="anger-plate-preset-list-template"'),
+    lost('menu.html 里没有共享下拉模板 #anger-plate-preset-list-template'),
+  );
+  const options = [...menu.matchAll(/<div[^>]*role="option"[^>]*data-anger-plate-preset="(\d)"/g)].map((m) => m[1]);
+  assert.deepEqual(options, ['0', '1', '2', '3', '4'], lost(`下拉模板的五个 role=option 不全（实际 ${options.join(',')}）`));
+  assert.match(
+    menu,
+    /role="listbox"[\s\S]*?data-anger-plate-preset-list/,
+    lost('下拉模板没有 role="listbox" 容器'),
+  );
+
+  // The delete button is icon-only; the words live in aria-label/title (set by the controller).
+  const removeTag = /<button[^>]*data-action="remove-anger-plate-line"[^>]*>[\s\S]*?<\/button>/.exec(menu)?.[0] ?? '';
+  assert.ok(removeTag.includes('❌'), lost('删除按钮没有 ❌ 图标'));
+  assert.ok(
+    !/[\u4e00-\u9fff]/.test(removeTag),
+    lost('删除按钮里又出现了中文文字标签（应只留图标）'),
+  );
+  assert.ok(
+    editor.includes("setAttribute('aria-label', copy.label('remove'))"),
+    lost('控制器没有给删除按钮补 aria-label/title'),
+  );
+
+  // The six native colour inputs are gone from both the markup and the controller.
+  assert.ok(!menu.includes('data-anger-plate-color'), lost('menu.html 里又出现了 data-anger-plate-color 颜色 input'));
+  assert.ok(!editor.includes('data-anger-plate-color'), lost('编辑器控制器里还引用 data-anger-plate-color'));
+
+  // The 3/8 limits are attributes, so the contract is visible in the markup as well as in code.
+  const addTag = /<button[^>]*id="anger-plate-add-line"[^>]*>/.exec(menu)?.[0] ?? '';
+  assert.ok(addTag.includes('data-min-lines="3"'), lost('「添加一句」没有 data-min-lines="3"'));
+  assert.ok(addTag.includes('data-max-lines="8"'), lost('「添加一句」没有 data-max-lines="8"'));
+  assert.ok(removeTag.includes('data-min-lines="3"'), lost('「删除此句」没有 data-min-lines="3"'));
+  const menuCss = stripComments(read('src/local/menu-overrides.css'));
+  const removeRule = /#anger-plate-block\s+\.anger-plate-line-remove\s*\{([^}]*)\}/.exec(menuCss)?.[1] ?? '';
+  assert.match(removeRule, /background:\s*transparent/, lost('删除按钮还有背景（应 transparent）'));
+  assert.match(removeRule, /border:\s*0/, lost('删除按钮还有边框（应 border: 0）'));
+  assert.match(removeRule, /min-width:\s*24px/, lost('删除按钮点击区没有 min-width: 24px'));
+  assert.match(removeRule, /min-height:\s*24px/, lost('删除按钮点击区没有 min-height: 24px'));
+  const listRule = /\.anger-plate-preset-list\s*\{([^}]*)\}/.exec(menuCss)?.[1] ?? '';
+  assert.match(listRule, /position:\s*fixed/, lost('下拉浮层不是 position: fixed（会撑开菜单布局）'));
+  assert.match(listRule, /width:\s*168px/, lost('下拉浮层宽度不是 168px（控制器按这个数避让右边界）'));
+
+  // One action row, three icon buttons, dirty/message at its tail.
+  const actionsAt = menu.indexOf('id="anger-plate-content-actions"');
+  assert.ok(actionsAt >= 0, lost('menu.html 里没有 #anger-plate-content-actions 动作行'));
+  for (const needle of ['id="anger-plate-add-line"', 'id="anger-plate-save-content"', 'id="anger-plate-restore-content"', 'id="anger-plate-content-dirty"', 'id="anger-plate-content-message"']) {
+    assert.ok(menu.indexOf(needle) > actionsAt, lost(`${needle} 不在同一行动作容器里`));
+  }
+  for (const glyph of ["'＋'", "'💾'", "'↺'"]) {
+    assert.ok(editor.includes(glyph), lost(`控制器没有把动作按钮设成图标 ${glyph}`));
+  }
+  assert.ok(
+    editor.includes("setAttribute('aria-label', copy.label(key))"),
+    lost('三个动作按钮没有从 strings.ts 取 aria-label'),
+  );
+
+  // Still one marker block in menu.html: the editor is an extension, not a second insertion point.
+  const markers = (menu.match(/LOCAL-FORK:/g) ?? []).length;
+  assert.equal(markers, 1, lost(`menu.html 的 LOCAL-FORK: 标记从 1 变成了 ${markers}`));
+});
+
+test('every anger plate editor style is scoped to #anger-plate-block', () => {
+  const css = stripComments(read('src/local/menu-overrides.css'));
+  // Every flat rule's selector, ignoring at-rules and stray declaration text.
+  for (const match of css.matchAll(/([^{}]+)\{/g)) {
+    const selector = match[1].trim().replace(/\s+/g, ' ');
+    if (!selector || selector.startsWith('@')) continue;
+    // Round 52: the preset popup is appended to document.body (outside the block), so its own
+    // class-prefixed selectors are the allowed second scope.
+    const scoped = selector.includes('#anger-plate-block') || /^\.anger-plate-preset-(list|option|dot|text)\b/.test(selector);
+    assert.ok(
+      scoped,
+      lost(`menu-overrides.css 的选择器没有限定在 #anger-plate-block 或 .anger-plate-preset-* 下：${selector}`),
+    );
+  }
+  // The new editor's rules really are there (otherwise the loop above would pass vacuously).
+  for (const needle of [
+    '#anger-plate-block .anger-plate-line-main',
+    '#anger-plate-block .plate-preset-chip',
+    '.anger-plate-preset-list',
+    '.anger-plate-preset-option.is-selected',
+    '#anger-plate-block .anger-plate-icon-btn',
+    '#anger-plate-block .anger-plate-content-actions',
+  ]) {
+    assert.ok(css.includes(needle), lost(`menu-overrides.css 里没有 ${needle}`));
+  }
+  // `src/style.css` is upstream's: no anger-plate rule may have been written there.
+  assert.ok(
+    !read('src/style.css').includes('anger-plate'),
+    lost('src/style.css 里出现了 anger-plate 规则（必须留在 menu-overrides.css）'),
+  );
+});
+
+test('the anger plate editor is bound from the local barrel, not from a deep local import', () => {
+  const menuMain = read('src/menuMain.ts');
+  assert.ok(menuMain.includes('initAngerPlateEditor'), lost('menuMain.ts 没有初始化字牌内容编辑器'));
+  assert.ok(
+    menuMain.includes('saveAngerPlateContent'),
+    lost('menuMain.ts 没有把保存接回 update_settings'),
+  );
+  assert.ok(
+    read('src/local/index.ts').includes("from './angerPlateEditor'"),
+    lost('src/local/index.ts 没有导出 angerPlateEditor（menuMain 只能从 ./local 进）'),
+  );
+  // No new command/event: the editor saves through the existing `update_settings`.
+  assert.ok(
+    !menuMain.includes("invoke('anger_plate_content'") && !menuMain.includes('invoke("anger_plate_content"'),
+    lost('menuMain.ts 新增了字牌内容专用命令（应该复用 update_settings）'),
+  );
+  // Round 46 narrowing: the copy bundle lives in src/local/angerPlateMenuCopy.ts, and the save's
+  // in-flight guard stays in the push handler (a push during update_settings must not roll content back).
+  assert.ok(menuMain.includes('ANGER_PLATE_EDITOR_COPY'), lost('menuMain.ts 没有用本地的 ANGER_PLATE_EDITOR_COPY'));
+  assert.ok(
+    !menuMain.includes('angerPlateEditorLabel('),
+    lost('字牌编辑器的文案装配又回到 menuMain.ts（应留在 src/local/angerPlateMenuCopy.ts）'),
+  );
+  assert.ok(
+    read('src/local/angerPlateMenuCopy.ts').includes('ANGER_PLATE_EDITOR_COPY'),
+    lost('src/local/angerPlateMenuCopy.ts 里没有 ANGER_PLATE_EDITOR_COPY'),
+  );
+  for (const needle of [
+    'angerPlateContentInFlight = true',
+    'angerPlateContentInFlight = false',
+    'keepContent = angerPlateContentInFlight',
+  ]) {
+    assert.ok(menuMain.includes(needle), lost(`menuMain.ts 的保存 in-flight 保护缺了 ${needle}（推送会盖回旧内容）`));
+  }
 });

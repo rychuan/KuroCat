@@ -10,17 +10,22 @@ import './style.css';
 // (`scripts/test-local-customizations.mjs` fails if any src/local/*.css is imported twice).
 import './local/menu-overrides.css';
 import {
+  ANGER_PLATE_EDITOR_COPY,
+  angerPlateClampedHint,
   angerPlateHint,
   angerPlateLabel,
   ANGER_PLATE_FIT_EVENT,
   ANGER_PLATE_HOLD_RANGE,
   ANGER_PLATE_SCALE_RANGE,
-  angerPlateClampedHint,
   clampAngerPlateHoldSec,
   clampAngerPlateScale,
   clampAngerPlateShake,
   headphoneAutoLabel,
+  initAngerPlateEditor,
+  normalizeAngerPlateContent,
   orcaBridgeLabel,
+  type AngerPlateContentSettings,
+  type AngerPlateEditor,
   type AngerPlateFitPayload,
   type AngerPlateHintKey,
   type AngerPlateLabelKey,
@@ -81,6 +86,7 @@ import { isKeyboardLayoutId, normalizeKeyboardLayout, type KeyboardLayoutId } fr
 import { normalizeObsEyeAnchor, type ObsEyeAnchor } from './obsEyeAnchor';
 import {
   applyDomTranslations,
+  getActiveLocale,
   isMacPlatform,
   isWindowsPlatform,
   localizeBreedName,
@@ -123,6 +129,8 @@ interface AppSettings {
   angerPlateScale?: number;
   angerPlateShake?: number;
   angerPlateHoldSec?: number;
+  /** Round 42: per-locale text + six-colour rows; absent = follow the TS defaults. */
+  angerPlateContent?: AngerPlateContentSettings;
   keyboardOrientation: KeyboardOrientation;
   privacyPasswordGuard: boolean;
   tailKeyMode: TailKeyMode;
@@ -378,6 +386,10 @@ let builtinBreedsCollapsed = loadBuiltinBreedsCollapsed();
 let interactCollapsed: Record<InteractSectionId, boolean> = loadInteractCollapsed();
 let shouldScrollActiveBreed = true;
 let settingsPatchSeq = 0;
+/** Round 46: a content save is awaiting `update_settings`; pushes must not replace its content field. */
+let angerPlateContentInFlight = false;
+/** Round 42: the plate content editor, created after the first settings load. */
+let angerPlateEditor: AngerPlateEditor | null = null;
 let padUnavailable = false;
 let adminStatus: AdminStatus = { supported: false, elevated: false, macInputDiag: false };
 let waylandGrantInFlight = false;
@@ -851,6 +863,49 @@ function syncAngerPlateControls(): void {
   document.querySelectorAll<HTMLElement>('[data-angerhold]').forEach((btn) => {
     btn.classList.toggle('active', Number(btn.dataset.angerhold) === hold);
   });
+  // Round 42: the content editor redraws from the same `settings` snapshot — unless it has a dirty
+  // (or focused) draft, in which case it keeps what the owner is typing (`sync` decides).
+  angerPlateEditor?.sync();
+}
+
+/**
+ * Round 42/46: save the editor's content block through the same `update_settings` path every other
+ * control uses. It answers the block the **server** accepted (or `null` on failure) so the editor can
+ * render from the authoritative value instead of re-reading a `settings` snapshot a concurrent
+ * `kuro-settings` push may have rolled back.
+ *
+ * The new block is written into the local `settings` **before** the request: another control's patch
+ * issued while this one is in flight then carries the new content instead of the old one. The
+ * `kuro-settings` handler preserves this field for the same window (see `angerPlateContentInFlight`).
+ */
+async function saveAngerPlateContent(
+  content: AngerPlateContentSettings,
+): Promise<AngerPlateContentSettings | null> {
+  const previous = settings.angerPlateContent;
+  settings = { ...settings, angerPlateContent: content };
+  if (!inTauriMode) return content;
+  const seq = ++settingsPatchSeq;
+  angerPlateContentInFlight = true;
+  try {
+    const updated = await invoke<AppSettings>('update_settings', { patch: settings });
+    if (seq !== settingsPatchSeq) {
+      // A later patch superseded this one; it carried our content (written above), so the local view
+      // is already right and the editor can keep showing it.
+      return content;
+    }
+    settings = updated;
+    syncUI();
+    return normalizeAngerPlateContent(updated.angerPlateContent);
+  } catch (err) {
+    if (seq === settingsPatchSeq) {
+      settings = { ...settings, angerPlateContent: previous };
+      syncUI();
+    }
+    console.error('Failed to save anger plate content:', err);
+    return null;
+  } finally {
+    angerPlateContentInFlight = false;
+  }
 }
 
 function normalizeOpacity(opacityVal: number | undefined): number {
@@ -3115,6 +3170,13 @@ async function bootstrap(): Promise<void> {
     },
   });
   await setActiveLocaleAsync(settings.language, resolvedBackendLocale);
+  // Round 42: bind the plate content editor once the markup and the resolved locale are both ready.
+  angerPlateEditor = initAngerPlateEditor({
+    getContent: () => settings.angerPlateContent,
+    getLocale: getActiveLocale,
+    saveContent: saveAngerPlateContent,
+    copy: ANGER_PLATE_EDITOR_COPY,
+  });
   onLocaleLoaded(() => {
     syncUI();
     renderFooterUpdateState();
@@ -3401,7 +3463,12 @@ async function bootstrap(): Promise<void> {
   await listen<AppSettings>('kuro-settings', (ev) => {
     const prevWinDisplayId = settings.windowsDisplayId ?? null;
     const prevMacDisplayId = settings.displayId ?? null;
+    // Round 46: while a content save is in flight this push may still carry the old block. Keep the
+    // local content view the save already wrote; everything else follows the push.
+    const keepContent = angerPlateContentInFlight;
+    const inFlightContent = settings.angerPlateContent;
     settings = ev.payload;
+    if (keepContent) settings = { ...settings, angerPlateContent: inFlightContent };
     const nextWinDisplayId = settings.windowsDisplayId ?? null;
     const nextMacDisplayId = settings.displayId ?? null;
     syncUI();

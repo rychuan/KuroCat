@@ -64,3 +64,197 @@
   flex: 1 1 auto;
   min-width: 0;
 }
+
+/* ---- anger plate: the round-42 content editor ------------------------------ */
+
+/*
+ * All of it is scoped by `#anger-plate-block`, so an upstream restyle of the
+ * generic rows cannot reshape this group, and nothing here reaches another card.
+ * `src/style.css` is untouched; the layout reuses the row/input primitives.
+ */
+
+#anger-plate-block .anger-plate-content {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(128, 128, 128, 0.22);
+}
+
+/*
+ * Round 54: the menu has no global `.hidden { display: none }` — upstream only ships compound
+ * selectors (`.setting-row.hidden`, `.menu-card.hidden`, …). Our editor's dirty/message/row-error
+ * spans therefore had an inert `hidden` class. Scope a real rule to our block; the popup lives on
+ * document.body, so it gets its own class-prefixed rule below.
+ */
+#anger-plate-block .hidden {
+  display: none;
+}
+
+#anger-plate-block .anger-plate-content-dirty {
+  color: #fbbf24;
+  font-size: 0.625rem;
+}
+
+#anger-plate-block .anger-plate-content-message {
+  margin-left: auto;
+  font-size: 0.625rem;
+}
+
+#anger-plate-block .anger-plate-content-message.is-error {
+  color: #f87171;
+}
+
+#anger-plate-block .anger-plate-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+#anger-plate-block .anger-plate-line-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#anger-plate-block .anger-plate-line-index {
+  flex: 0 0 auto;
+  min-width: 1.1em;
+  text-align: center;
+  font-size: 0.8125rem;
+  opacity: 0.85;
+}
+
+#anger-plate-block .anger-plate-line-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#anger-plate-block .anger-plate-line-count {
+  flex: 0 0 auto;
+  font-size: 0.625rem;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+
+#anger-plate-block .anger-plate-line-remove {
+  flex: 0 0 auto;
+  /* Round 51: icon only — no button chrome, but a real 24×24 hit area. */
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+#anger-plate-block .anger-plate-line-remove:hover {
+  background: transparent;
+  border: 0;
+  opacity: 1;
+  transform: scale(1.1);
+}
+
+#anger-plate-block .anger-plate-line-error {
+  margin: 2px 0 0;
+  color: #f87171;
+  font-size: 0.6875rem;
+}
+
+/* Round 50: one round chip per row; round 51 turns it into the preset dropdown trigger. */
+#anger-plate-block .plate-preset-chip {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+}
+
+/*
+ * The dropdown is `position: fixed` (not in flow) and lives inside #anger-plate-content-editor so
+ * every rule here stays under `#anger-plate-block`. Fixed positioning is what keeps the menu layout
+ * from growing; the controller positions it from the chip's `getBoundingClientRect()` and clamps
+ * `left` to `innerWidth - 144 - 8` so the narrow (≈298px) menu cannot clip its right edge.
+ * Scroll or resize closes it rather than leaving a stale fixed box behind.
+ */
+.anger-plate-preset-list.hidden {
+  display: none;
+}
+
+.anger-plate-preset-list {
+  position: fixed;
+  z-index: 9999;
+  width: 168px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #23232b;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.anger-plate-preset-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 0.6875rem;
+}
+
+.anger-plate-preset-option:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.anger-plate-preset-option.is-selected {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.anger-plate-preset-dot {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.25);
+}
+
+.anger-plate-preset-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#anger-plate-block .anger-plate-content-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+#anger-plate-block .anger-plate-icon-btn {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.8125rem;
+  line-height: 1;
+}
+
+/* Round 55: the armed restore button shows its confirm text for 3 seconds. */
+#anger-plate-block .anger-plate-icon-btn.is-armed {
+  width: auto;
+  padding: 0 6px;
+  font-size: 0.6875rem;
+  color: #fbbf24;
+}

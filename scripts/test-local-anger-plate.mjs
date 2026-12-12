@@ -46,6 +46,8 @@ const {
   ANGER_PLATE_TINTS,
   ANGER_PLATE_WARM: WARM,
   advancePlate,
+  angerPlateContentRevision,
+  angerPlateCurrentText,
   angerPlateHoldSecs,
   angerPlateLine,
   angerPlateMount,
@@ -84,9 +86,11 @@ const {
   plateShakeEnvelope,
   plateStale,
   setAngerPlateSettings,
+  setAngerPlateLocaleSource,
   setAngerPlateTextSource,
   stepAngerPlate,
 } = module_;
+const angerContent = await import('../src/local/angerPlateContent.ts');
 
 const TEXT = '極・限界突破!!';
 
@@ -1819,6 +1823,143 @@ test('anger plate: the warm-up bakes the pool one line per idle slice, and a sho
   }
 });
 
+test('anger plate: an idle slice that lands during a shout bakes nothing and leaves the line in play alone', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateTextSource(() => POOL);
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    idleQueue.length = 0;
+    calm(THREE, stage);
+    assert.equal(idleQueue.length, 1, '平静帧没有排队预热');
+
+    // The cat gets angry before that slice runs (the audit's race): the shout bakes its own line on
+    // its first frame, so the queued callback is now owed for a *later* line.
+    assert.ok(stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, POOL[1]) > 0);
+    const shown = mount();
+    assert.equal(shown.visible, true);
+    const before = {
+      bakes: shown.bakes,
+      pool: shown.pool.size,
+      text: shown.text,
+      canvas: shown.canvas,
+      overlay: shown.overlay,
+    };
+    assert.equal(before.bakes, 1, '生气那一帧没有烘焙当前句');
+
+    // The slice fires mid-shout: round 37 makes it a no-op. Before the fix it baked the next pool
+    // line, spending 9–15 ms on the painting frame and replacing the line in play.
+    assert.equal(runIdle(), 1, '没有排队中的空闲回调');
+    assert.equal(shown.bakes, before.bakes, '喊话期间又烘焙了一句');
+    assert.equal(shown.pool.size, before.pool, '喊话期间往池里多烘了一句');
+    assert.equal(shown.text, before.text, '喊话期间把当前文案换掉了');
+    assert.equal(shown.canvas, before.canvas, '喊话期间把当前烘焙换掉了');
+    assert.equal(shown.overlay, before.overlay, '喊话期间重建了覆盖层');
+    assert.equal(shown.warm, 'idle', '喊话期间把没做的预热记账丢掉了');
+    // The colour is a function of the line in play (`platePalette(poolLines(text).indexOf(text))`),
+    // so an unchanged text/canvas pair is an unchanged palette.
+
+    // Once the shout is over, the owed slice runs again and finishes the next line.
+    for (let i = 0; i < 400 && shown.visible; i += 1) {
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, POOL[1]);
+    }
+    assert.equal(shown.visible, false, '字牌一直没有藏起来');
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, POOL[1]);
+    assert.equal(idleQueue.length, 1, '喊完之后没有重新排队');
+    assert.equal(runIdle(), 1);
+    assert.equal(shown.bakes, before.bakes + 1, '喊完之后没有继续预热');
+  } finally {
+    setAngerPlateTextSource(null);
+    dom.restoreDom();
+  }
+});
+
+/**
+ * A fake DOM that counts the canvases actually in the document (only the overlay is inserted; bakes
+ * stay offscreen) and can swap the engine's host, the way `main.ts` `replaceCanvas3d` does.
+ */
+function installTrackedCanvasDom() {
+  const prev = globalThis.document;
+  const canvases = new Set();
+  let host = makeFakeHost();
+  globalThis.document = {
+    createElement(tag) {
+      assert.equal(tag, 'canvas');
+      const ctx = makeFakeCanvas2DContext();
+      const canvas = {
+        width: 0,
+        height: 0,
+        style: {},
+        isConnected: false,
+        getContext: () => ctx,
+        remove() {
+          this.isConnected = false;
+          canvases.delete(this);
+        },
+      };
+      ctx.canvas = canvas;
+      canvases.add(canvas);
+      return canvas;
+    },
+    getElementById: (id) => (OVERLAY.hostIds.includes(id) ? host : null),
+  };
+  return {
+    replaceHost() {
+      host.isConnected = false;
+      host = makeFakeHost();
+    },
+    /** Canvases in the document: the bakes are offscreen and never appended. */
+    inDocument: () => [...canvases].filter((canvas) => canvas.isConnected).length,
+    restore() {
+      globalThis.document = prev;
+    },
+  };
+}
+
+test('anger plate: replacing the engine canvas does not leave the old overlay in the document', async () => {
+  const THREE = await import('three');
+  const dom = installTrackedCanvasDom();
+  setAngerPlateTextSource(null);
+  try {
+    idleQueue.length = 0;
+    const first = plateStage(THREE);
+    calm(THREE, first);
+    assert.equal(runIdle(), 1);
+    stepAngerPlate(THREE, first.scene, first.camera, first.board, 3.5, 1 / 60, TEXT);
+    const mount1 = angerPlateMount(first.camera);
+    assert.equal(mount1.visible, true);
+    assert.ok(mount1.overlay, '没有建覆盖层');
+    assert.equal(dom.inDocument(), 1, '第一次喊话后文档里不是一块覆盖层');
+    const afterFirst = dom.inDocument();
+
+    // `main.ts` `replaceCanvas3d`: the old engine canvas leaves the document, a fresh one takes over.
+    dom.replaceHost();
+
+    // The next engine (new camera, new mount) takes its first frame: it must reclaim the old overlay.
+    const second = plateStage(THREE);
+    idleQueue.length = 0;
+    calm(THREE, second);
+    assert.equal(mount1.overlay, null, '旧挂载点还握着被移除的覆盖层');
+    assert.equal(mount1.host, null, '旧挂载点还握着已离开文档的宿主');
+    assert.equal(dom.inDocument(), 0, '换宿主后旧覆盖层还在文档里');
+    assert.equal(runIdle(), 1);
+    stepAngerPlate(THREE, second.scene, second.camera, second.board, 3.5, 1 / 60, TEXT);
+    assert.equal(dom.inDocument(), afterFirst, '每换一次宿主，文档里就多留一块 canvas');
+
+    // …and switching back to 3D rebuilds a working plate from scratch (round 38: the old pool is no
+    // longer held alive by the overlay list, so this mount is the only owner of its bakes).
+    const mount2 = angerPlateMount(second.camera);
+    assert.equal(mount2.visible, true, '再切回 3D 后没有重新显示');
+    assert.ok(mount2.overlay, '再切回 3D 后没有建覆盖层');
+    assert.equal(mount2.bakes, 1, '再切回 3D 后没有重新烘焙');
+    assert.equal(mount2.pool.size, 1, '再切回 3D 后文案池没有重建');
+  } finally {
+    setAngerPlateTextSource(null);
+    dom.restore();
+  }
+});
+
 test('anger plate: every line of the rotation is baked in its own colours, the first in the shipped look', async () => {
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
@@ -2063,10 +2204,10 @@ test('anger plate: the string table rotates its lines through the plate — ever
     idleQueue.length = 0;
 
     // The table as it is written, read straight out of the file: the rotation has to walk exactly it.
-    const literal = /const ANGER_PLATE_TEXTS: Record<string, readonly string\[\]> = (\{[\s\S]*?\n\});/.exec(
-      read('src/local/strings.ts'),
+    const literal = /export const ANGER_PLATE_TEXTS: Record<string, readonly string\[\]> = (\{[\s\S]*?\n\});/.exec(
+      read('src/local/angerPlateContent.ts'),
     )?.[1];
-    assert.ok(literal, 'strings.ts 里找不到 ANGER_PLATE_TEXTS');
+    assert.ok(literal, 'angerPlateContent.ts 里找不到 ANGER_PLATE_TEXTS');
     const table = new Function(`return ${literal}`)();
     const LOCALES = ['zh-CN', 'zh-TW', 'ja-JP', 'en-US', 'ko-KR', 'de-DE', 'es-ES', 'pt-BR', 'ru-RU'];
     const linesOf = (locale) => table[locale] ?? table['en-US'];
@@ -3187,8 +3328,8 @@ test('anger plate: the size the pet really used is reported once per answer, for
     assert.equal(settled.requested, 1.4);
     assert.equal(settled.clamped, true, '1.4× 在 420×220 的窗口里应该被钳制');
     assert.ok(
-      settled.scale < 1.4 && settled.scale >= SCALE_RANGE.min,
-      `钳制后的倍率 ${settled.scale} 不在范围内`,
+      Math.abs(settled.scale - 1.25) < 0.005,
+      `钳制后的倍率是 ${settled.scale}，不是注释说的 1.25×`,
     );
     assert.ok(reported.length >= 1 && reported.length <= 2, `一次生气里汇报了 ${reported.length} 次`);
     const afterSettling = reported.length;
@@ -3795,5 +3936,568 @@ test('anger plate: switching the plate on mid-shout does not graft a plate onto 
   } finally {
     setAngerPlateSettings(null);
     restoreDom();
+  }
+});
+
+/**
+ * Round 33's other half — the half no test touched until now. The plate module's `onAngerPlateFit`
+ * and the tooltip copy were locked, but the road between them was only ever checked by hand in the
+ * running app: the pet window measures the clamp, `angerPlateWiring.ts` relays it on
+ * `ANGER_PLATE_FIT_EVENT`, and `menuMain.ts` turns the readout into the size really on screen.
+ * Three windows, two Tauri hops, zero assertions — an upstream rewrite of the menu's slider block
+ * or a renamed event would leave every existing test green while the readout lied again (the exact
+ * round-33 bug: the thumb moves, the picture does not, nothing says why).
+ *
+ * This test drives the real wiring module through a minimal Tauri internals stub — the same
+ * `window.__TAURI_INTERNALS__` surface the real bridge provides — so the emit path, the event name
+ * and the resize withdrawal are the shipped code's, not a re-implementation. The menu side is
+ * locked as source, the way this fork locks every other hookup: the listener on the same event
+ * constant, the 「only counts for the slider value it was measured at」 guard, the readout/title/
+ * muted-class writes, and the upstream `.scale-value-btn.is-muted` rule that makes the class visible.
+ *
+ * Reversible, verified: renaming the event in the wiring, dropping the resize withdrawal, or
+ * deleting the menu's fit listener each turn this red.
+ */
+test('anger plate: the measured clamp reaches the menu readout — relay, withdrawal, and the menu-side guard', async () => {
+  const { createServer } = await import('vite');
+  const vite = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false },
+  });
+
+  // The Tauri internals surface the real bridge installs. `listen` registers a callback under its
+  // event name and answers an event id; `emit` fans a payload out to the listeners of *that name
+  // only* (the real backend does not deliver an emit to a listener of a different event); `invoke`
+  // answers the one command the wiring pulls at startup. Everything else is window.addEventListener.
+  const listeners = new Map(); // id → { event, handler }
+  const emitted = [];
+  let nextId = 1;
+  const prevWindow = globalThis.window;
+  const prevPerformance = globalThis.performance;
+  const resizeHandlers = [];
+  const clock = { now: 1000 };
+  globalThis.performance = { now: () => clock.now };
+  // A short window — 420 × 220 — where 1.4× does not fit but ~1.25× does: the owner's own ceiling,
+  // the same one the round-33 reporting test measures against.
+  globalThis.window = {
+    innerWidth: 420,
+    innerHeight: 220,
+    addEventListener: (type, fn) => {
+      if (type === 'resize') resizeHandlers.push(fn);
+    },
+    removeEventListener: (type, fn) => {
+      if (type !== 'resize') return;
+      const i = resizeHandlers.indexOf(fn);
+      if (i >= 0) resizeHandlers.splice(i, 1);
+    },
+    __TAURI_INTERNALS__: {
+      transformCallback: (callback) => {
+        const id = nextId++;
+        listeners.set(id, { event: null, handler: callback });
+        return id;
+      },
+      invoke: async (cmd, args) => {
+        if (cmd === 'plugin:event|listen') {
+          const id = nextId++;
+          listeners.set(id, { event: args.event, handler: args.handler });
+          return id;
+        }
+        if (cmd === 'plugin:event|emit') {
+          emitted.push({ event: args.event, payload: args.payload });
+          for (const { event, handler } of listeners.values()) {
+            if (event === args.event) handler({ event: args.event, payload: args.payload, id: 0 });
+          }
+          return null;
+        }
+        if (cmd === 'plugin:event|unlisten') {
+          listeners.delete(args.eventId);
+          return null;
+        }
+        if (cmd === 'get_settings') return {};
+        throw new Error(`unexpected invoke: ${cmd}`);
+      },
+    },
+    // The event plugin's own internals, which `listen`'s unlisten closure calls before its invoke.
+    __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
+  };
+  const restoreDom = installFakeCanvasDom(makeFakeHost(420, 220));
+  const fitEvents = () => emitted.filter((e) => e.event === 'kuro-anger-plate-fit');
+  let plate = null;
+
+  try {
+    const wiring = await vite.ssrLoadModule('/src/local/angerPlateWiring.ts');
+    plate = await vite.ssrLoadModule('/src/local/angerPlate.ts');
+    const THREE = await import('three');
+    assert.equal(wiring.ANGER_PLATE_FIT_EVENT, 'kuro-anger-plate-fit', '事件名变了（菜单听的是另一个名字）');
+
+    const handle = await wiring.attachAngerPlateSettings();
+    assert.equal(resizeHandlers.length, 1, 'wiring 没有挂 resize 监听（旧答案撤不回来）');
+
+    // Drive a real outburst at 1.4× in the short window: the plate measures the clamp on its first
+    // visible frames and the wiring relays that answer on the event. This is the shipped path —
+    // `stepAngerPlate` → `onAngerPlateFit` callback → wiring `report` → Tauri emit — not a stub.
+    // The camera matches the 420×220 window (the round-33 reporting test's own ceiling), so 1.4×
+    // genuinely does not fit and the answer comes back clamped to ~1.25×.
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(22, 420 / 220, 0.1, 100);
+    camera.position.set(0.06, 4.31, 8.01);
+    camera.lookAt(new THREE.Vector3(0.06, 0.82, 0.36));
+    const board = new THREE.Group();
+    const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
+    [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+      keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
+    });
+    keys.instanceMatrix.needsUpdate = true;
+    board.add(keys);
+    scene.add(board);
+    scene.updateMatrixWorld(true);
+    const frame = (anger) => {
+      clock.now += 1000 / 60;
+      plate.stepAngerPlate(THREE, scene, camera, board, anger, 1 / 60, TEXT);
+    };
+    plate.setAngerPlateSettings({ angerPlateScale: 1.4 });
+    // Calm frames prime the clock (the first call only remembers crossSince), then the outburst.
+    for (let i = 0; i < 5; i += 1) frame(-100);
+    for (let i = 0; i < 60; i += 1) frame(3.5);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const fits = fitEvents();
+    assert.ok(fits.length >= 1, `量出的答案没有经 ${wiring.ANGER_PLATE_FIT_EVENT} 发出去`);
+    const settled = fits.at(-1).payload;
+    assert.equal(settled.requested, 1.4);
+    assert.equal(settled.clamped, true, '1.4× 在 420×220 的窗口里应该被钳制');
+    assert.ok(Math.abs(settled.scale - 1.25) < 0.005, `钳制后的倍率是 ${settled.scale}，不是 ~1.25×`);
+    // The three numbers are copied out of the module's scratch object, not the object itself.
+    assert.deepEqual(Object.keys(settled).sort(), ['clamped', 'requested', 'scale']);
+
+    // Resizing the pet window withdraws the answer: a 「最多 1.25×」 measured at another window size
+    // is a wrong sentence, so the wiring sends null.
+    const beforeResize = fitEvents().length;
+    resizeHandlers[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const afterResize = fitEvents();
+    assert.equal(afterResize.length, beforeResize + 1, 'resize 之后没有撤回旧答案');
+    assert.equal(afterResize.at(-1).payload, null, 'resize 之后撤回的不是 null');
+
+    // A fresh outburst after the withdrawal re-measures and flows again (the menu re-learns the
+    // answer). Like the first outburst it may report twice — once against the layout it was created
+    // with, once against the bake's real layout — so the honest answer is the last *clamped* one.
+    for (let i = 0; i < 220; i += 1) frame(3.5); // ride the first shout out
+    const beforeSecond = fitEvents().length;
+    for (let i = 0; i < 60; i += 1) frame(9.5); // a new crossSince = a new outburst
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const second = fitEvents().slice(beforeSecond);
+    assert.ok(second.length >= 1, '撤回之后新的一次生气没有重新汇报');
+    const settledSecond = second.filter((e) => e.payload && e.payload.clamped).at(-1);
+    assert.ok(settledSecond, '撤回之后新的一次生气没有重新量出被钳制的答案');
+    assert.equal(settledSecond.payload.requested, 1.4);
+    assert.ok(Math.abs(settledSecond.payload.scale - 1.25) < 0.005);
+
+    handle.dispose();
+    assert.equal(resizeHandlers.length, 0, 'dispose 没有摘掉 resize 监听');
+
+    // The menu side, locked as source: it listens on the same constant, stores the payload (null
+    // clears it), and re-draws the readout. The readout shows the measured size only when the
+    // measurement was clamped AND taken at the slider's current value — drag elsewhere and the
+    // thumb is the truth again. The tooltip is the two-number sentence from our strings module.
+    const menuMain = read('src/menuMain.ts');
+    assert.match(
+      menuMain,
+      /listen<AngerPlateFitPayload \| null>\(ANGER_PLATE_FIT_EVENT,/,
+      'menuMain.ts 不再监听 ANGER_PLATE_FIT_EVENT（宠物量出的答案到不了菜单）',
+    );
+    assert.match(menuMain, /angerPlateFit = ev\.payload \?\? null/, 'menuMain.ts 不再把 null 当作「答案作废」');
+    assert.match(
+      menuMain,
+      /angerPlateFit\?\.clamped && angerPlateFit\.requested === value/,
+      'menuMain.ts 的「只在测量值等于当前滑块值时生效」守卫没了（拖到别处读数还在撒谎）',
+    );
+    assert.match(
+      menuMain,
+      /angerPlateScaleValueEl\.textContent = angerPlateScaleText\(measured \? measured\.scale : value\)/,
+      'menuMain.ts 的读数不再显示实际画出来的尺寸',
+    );
+    assert.match(
+      menuMain,
+      /angerPlateScaleValueEl\.title = measured \? angerPlateClampedHint\(measured\.scale, measured\.requested\) : ''/,
+      'menuMain.ts 的读数不再带两个数字的提示',
+    );
+    assert.match(
+      menuMain,
+      /angerPlateScaleValueEl\.classList\.toggle\('is-muted', Boolean\(measured\)\)/,
+      'menuMain.ts 不再给被钳制的读数加 is-muted',
+    );
+    // …and the class is visible because upstream's own stylesheet styles it — no CSS of ours is
+    // involved, so an upstream merge that drops the rule is the only way this breaks.
+    assert.match(
+      read('src/style.css'),
+      /\.scale-value-btn\.is-muted\s*\{[^}]*color:/,
+      'src/style.css 里没有 .scale-value-btn.is-muted（被钳制的读数不再变红）',
+    );
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.performance = prevPerformance;
+    plate?.setAngerPlateSettings?.(null);
+    restoreDom();
+    await vite.close();
+  }
+});
+
+/**
+ * Round 36's colours, through the shipped string table. The per-line-colour test above drives a
+ * three-line stand-in pool; the rotation test drives the real table but only counts bakes. Neither
+ * asks the question the owner would notice first: does the *second* shout really come out red, the
+ * third gold — with the actual five-line zh-CN pool, the actual cursor, the actual palette table?
+ * A tint lookup keyed by the wrong index (or a pool that hands the plate a different line than the
+ * cursor says) would pass both existing tests and show the wrong colour on screen.
+ *
+ * So this loads the real `strings.ts` and `angerPlate.ts` through one Vite graph — the strings hand
+ * their lines to the very plate copy that is driven — warms the whole pool on idle slices the way
+ * the app does, then shouts once per line and reads the fill colours out of the bake's call log.
+ * Each shout's fill must be its own tint's, the first shout must still be the shipped white, and
+ * the dark edge must stay shared.
+ *
+ * Reversible, verified: pointing `platePalette` at a constant index, or dropping the tint table's
+ * second entry, turns this red.
+ */
+test('anger plate: the shipped five-line pool bakes each shout in its own tint, in rotation order', async () => {
+  const { createServer } = await import('vite');
+  const vite = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false },
+  });
+  const dom = installCountingCanvasDom();
+  // setActiveLocale writes document.documentElement.lang; the fake document has no element tree.
+  globalThis.document.documentElement = { lang: '' };
+  // Tag every canvas with its 2D context and its creation order. A bake paints its glyphs on a 4×
+  // supersample canvas created right after the bake's own canvas (which only receives the blit), so
+  // the colours live in the next canvas's call log, not the bake canvas's.
+  const ctxOf = new Map();
+  const order = [];
+  const createElement = globalThis.document.createElement;
+  globalThis.document.createElement = (tag) => {
+    const canvas = createElement(tag);
+    ctxOf.set(canvas, canvas.getContext('2d'));
+    order.push(canvas);
+    return canvas;
+  };
+  let i18n = null;
+  let prevLocale = null;
+  try {
+    const strings = await vite.ssrLoadModule('/src/local/strings.ts');
+    const plate = await vite.ssrLoadModule('/src/local/angerPlate.ts');
+    i18n = await vite.ssrLoadModule('/src/i18n.ts');
+    // Node has no navigator, so the active locale defaults to en-US; pin zh-CN so the pool the
+    // strings hand the plate is the five-line Chinese one this test is about.
+    prevLocale = i18n.getActiveLocale();
+    i18n.setActiveLocale('zh-CN');
+    const THREE = await import('three');
+    const stage = plateStage(THREE);
+    const mount = () => plate.angerPlateMount(stage.camera);
+    const step = (crossSince, text) =>
+      plate.stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, crossSince, 1 / 60, text);
+
+    // The table as shipped, read straight out of the file — the same literal the rotation test uses.
+    const literal = /export const ANGER_PLATE_TEXTS: Record<string, readonly string\[\]> = (\{[\s\S]*?\n\});/.exec(
+      read('src/local/angerPlateContent.ts'),
+    )?.[1];
+    assert.ok(literal, 'angerPlateContent.ts 里找不到 ANGER_PLATE_TEXTS');
+    const table = new Function(`return ${literal}`)();
+    const lines = table['zh-CN'];
+    assert.equal(lines.length, 5, 'zh-CN 的文案池不是五句');
+    assert.equal(ANGER_PLATE_TINTS.length, lines.length, '配色表与文案池不是一一对应');
+
+    // Warm the whole pool on idle slices, exactly as the app's calm frames do. Each line is baked
+    // once, in its own colours; capture the fill / rim / edge each bake actually painted.
+    idleQueue.length = 0;
+    for (let i = 0; i < 32; i += 1) {
+      step(-100, strings.angerPlateText());
+      if (runIdle() === 0) break;
+    }
+    assert.equal(mount().pool.size, lines.length, '预热没有把五句都烘好');
+    assert.equal(mount().bakes, lines.length, '预热不是每句各烘一次');
+
+    /** The colours a bake painted: its flat fills, its rim strokes, and its shared dark edge. */
+    const coloursOf = (bake) => {
+      // paintBake creates the 4× supersample canvas immediately after the bake canvas and draws the
+      // glyphs there; the bake canvas itself only receives the downscale blit.
+      const hi = order[order.indexOf(bake.canvas) + 1];
+      const ctx = ctxOf.get(hi);
+      assert.ok(ctx, '烘焙的超采样画布上下文没有被记录下来');
+      const fills = new Set(ctx.calls.filter((c) => c[0] === 'fillText').map((c) => c[4]));
+      const strokes = new Set(ctx.calls.filter((c) => c[0] === 'strokeText').map((c) => c[4]));
+      return { fills, strokes };
+    };
+    lines.forEach((line, i) => {
+      const bake = mount().pool.get(line);
+      assert.ok(bake, `池里没有第 ${i + 1} 句「${line}」`);
+      const tint = ANGER_PLATE_TINTS[i];
+      const { fills, strokes } = coloursOf(bake);
+      assert.ok(fills.has(tint.fillSolid), `第 ${i + 1} 句没有用它那一套的填充色 ${tint.fillSolid}`);
+      assert.ok(strokes.has(tint.glow), `第 ${i + 1} 句没有用它那一套的外圈色 ${tint.glow}`);
+      assert.ok(strokes.has(tint.hardEdge), `第 ${i + 1} 句没有用它那一套的硬边色 ${tint.hardEdge}`);
+      assert.ok(strokes.has(PALETTE.edge), `第 ${i + 1} 句丢了共用的深色描边`);
+      // No other line's fill leaked into this bake.
+      for (let j = 0; j < lines.length; j += 1) {
+        if (j !== i) assert.ok(!fills.has(ANGER_PLATE_TINTS[j].fillSolid), `第 ${i + 1} 句混进了第 ${j + 1} 套的填充色`);
+      }
+    });
+    // The first line is still the shipped look — white fill, purple rim.
+    const first = coloursOf(mount().pool.get(lines[0]));
+    assert.ok(first.fills.has('#FFFFFF'));
+    assert.ok(first.strokes.has('#D946EF'));
+
+    // One shout per line, in the table's own order, each reusing its warm bake (no re-bake). The
+    // cursor starts where the warm-up left it; each shout's text comes from the real angerPlateText().
+    const start = plate.angerPlateLine();
+    const bakesBefore = mount().bakes;
+    for (let i = 0; i < lines.length; i += 1) {
+      const text = strings.angerPlateText();
+      assert.equal(text, lines[(start + i) % lines.length], `第 ${i + 1} 次生气拿到的文案不对`);
+      step(3.5 + i * 6, text);
+      assert.equal(mount().text, text);
+      assert.equal(mount().bakes, bakesBefore, `第 ${i + 1} 次生气又烘焙了（池里应该有这一句）`);
+      // Ride the shout out so the cursor advances for the next one.
+      for (let f = 0; f < 259; f += 1) step(3.5 + i * 6, text);
+      assert.equal(mount().visible, false, `第 ${i + 1} 次生气没有结束`);
+    }
+  } finally {
+    if (i18n && prevLocale) i18n.setActiveLocale(prevLocale);
+    setAngerPlateTextSource(null);
+    await vite.close();
+    dom.restoreDom();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 13. round 41: per-row palettes and content revision (visible × warm × settings)
+// ------------------------------------------------------------------------------------------------
+
+/** A content payload from a list of lines, with the exact six colours each row carries. */
+const contentPayload = (locale, lines) => ({
+  version: 1,
+  linesByLocale: {
+    [locale]: lines.map((line) => ({
+      text: line.text,
+      fillSolid: line.fillSolid,
+      edge: line.edge,
+      hardEdge: line.hardEdge,
+      glow: line.glow,
+      extrudeFrom: line.extrudeFrom,
+      extrudeTo: line.extrudeTo,
+    })),
+  },
+});
+
+/** Five edited-but-valid rows: distinct text, the shipped five tints, the shared edge. */
+const editedLines = (locale, prefix = 'ROW') =>
+  angerContent.angerPlateDefaultLines(locale).map((line, index) => ({ ...line, text: `${prefix} ${index}!!` }));
+
+test('anger plate: a content edit during a shout waits for the next one, then bakes the new row once', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  const locale = 'en-US';
+  const first = editedLines(locale, 'FIRST');
+  setAngerPlateTextSource(null);
+  setAngerPlateLocaleSource(() => locale);
+  setAngerPlateSettings({ angerPlateContent: contentPayload(locale, first) });
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    idleQueue.length = 0;
+    calm(THREE, stage);
+    while (runIdle() > 0) calm(THREE, stage);
+    assert.equal(mount().pool.size, first.length, '预热没有把五句烘好');
+    const bakedBefore = mount().bakes;
+
+    const startIndex = angerPlateLine() % first.length;
+    const startText = angerPlateCurrentText(locale);
+    assert.equal(startText, first[startIndex].text);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, startText);
+    const shown = mount();
+    assert.equal(shown.visible, true);
+    const stillText = shown.text;
+    const stillCanvas = shown.canvas;
+    assert.equal(stillText, startText);
+
+    // The owner saves new text for the row on screen and for the next one, mid-shout.
+    const edited = first.map((line, index) =>
+      index === startIndex || index === (startIndex + 1) % first.length
+        ? { ...line, text: `EDITED ${index}!!` }
+        : { ...line },
+    );
+    const revisionBefore = angerPlateContentRevision();
+    setAngerPlateSettings({ angerPlateContent: contentPayload(locale, edited) });
+    assert.ok(angerPlateContentRevision() > revisionBefore, '内容变了 revision 没有前进');
+    assert.equal(angerPlateCurrentText(locale), `EDITED ${startIndex}!!`, '光标处的文案应该已经换成新内容');
+
+    // The run that is on screen keeps its row: same text, same bake, no new bake, pool intact.
+    for (let i = 0; i < 60; i += 1) {
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, angerPlateCurrentText(locale));
+    }
+    assert.equal(shown.text, stillText, '显示中的字牌被内容编辑换掉了');
+    assert.equal(shown.canvas, stillCanvas, '显示中的字牌被内容编辑重烘了');
+    assert.equal(shown.bakes, bakedBefore, '显示期间发生了烘焙');
+    assert.equal(shown.pool.size, first.length, '显示期间池被清了');
+
+    // Finish the shout; the first calm frame applies the revision and drops the old pool.
+    for (let i = 0; i < 260; i += 1) {
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, angerPlateCurrentText(locale));
+    }
+    assert.equal(shown.visible, false);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, angerPlateCurrentText(locale));
+    assert.equal(shown.pool.size, 0, '隐藏后没有清掉旧内容池');
+    assert.equal(shown.revision, angerPlateContentRevision(), 'mount 的 revision 没有跟上');
+
+    // The next shout uses the new text of the next row, and bakes exactly once.
+    const nextText = angerPlateCurrentText(locale);
+    assert.equal(nextText, edited[(startIndex + 1) % first.length].text);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 8.5, 1 / 60, nextText);
+    assert.equal(shown.text, nextText);
+    assert.equal(shown.visible, true);
+    assert.equal(shown.bakes, bakedBefore + 1, '新内容的那一句不是只烘焙一次');
+  } finally {
+    setAngerPlateSettings(null);
+    setAngerPlateLocaleSource(null);
+    setAngerPlateTextSource(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: an idle slice queued before a content edit is dropped, not baked with stale rows', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  const locale = 'en-US';
+  const first = editedLines(locale, 'BEFORE');
+  setAngerPlateTextSource(null);
+  setAngerPlateLocaleSource(() => locale);
+  setAngerPlateSettings({ angerPlateContent: contentPayload(locale, first) });
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    idleQueue.length = 0;
+    calm(THREE, stage);
+    assert.equal(idleQueue.length, 1, '平静帧没有排队预热');
+    assert.equal(mount().bakes, 0);
+
+    // The content moves on before the callback runs.
+    const edited = first.map((line, index) => ({ ...line, text: `AFTER ${index}!!` }));
+    setAngerPlateSettings({ angerPlateContent: contentPayload(locale, edited) });
+    assert.equal(runIdle(), 1, '没有可执行（然后被丢弃）的空闲回调');
+    assert.equal(mount().bakes, 0, '旧代际的空闲回调还是烘焙了');
+    assert.equal(mount().pool.size, 0, '旧代际的空闲回调污染了池');
+    assert.equal(mount().warm, 'idle', '丢弃之后没有把预热记账留下');
+
+    // The next calm frame queues the new generation and it bakes the new first row.
+    calm(THREE, stage);
+    assert.equal(idleQueue.length, 1, '新代际没有重新排队');
+    assert.equal(runIdle(), 1);
+    assert.equal(mount().bakes, 1, '新代际的空闲回调没有烘焙');
+    assert.ok(mount().pool.has(edited[0].text), '新代际烘焙的不是新文案');
+  } finally {
+    setAngerPlateSettings(null);
+    setAngerPlateLocaleSource(null);
+    setAngerPlateTextSource(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: two rows with the same text keep their own colours', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  const locale = 'en-US';
+  // Three rows, one text, three fills: exactly the case `poolLines(text).indexOf(text)` got wrong.
+  const rows = angerContent.angerPlateDefaultLines(locale).slice(0, 3).map((line) => ({ ...line, text: 'SAME!!' }));
+  setAngerPlateTextSource(null);
+  setAngerPlateLocaleSource(() => locale);
+  setAngerPlateSettings({ angerPlateContent: contentPayload(locale, rows) });
+  // Tag each canvas with its 2D context; a bake paints its glyphs on the 4× supersample canvas made
+  // right after the bake canvas.
+  const ctxOf = new Map();
+  const order = [];
+  const createElement = globalThis.document.createElement;
+  globalThis.document.createElement = (tag) => {
+    const canvas = createElement(tag);
+    ctxOf.set(canvas, canvas.getContext('2d'));
+    order.push(canvas);
+    return canvas;
+  };
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    idleQueue.length = 0;
+    calm(THREE, stage);
+    while (runIdle() > 0) calm(THREE, stage);
+    assert.equal(mount().pool.size, rows.length, '重复文案没有各自烘焙');
+
+    const startIndex = angerPlateLine() % rows.length;
+    const fills = [];
+    for (let shout = 0; shout < 2; shout += 1) {
+      const index = (startIndex + shout) % rows.length;
+      const text = angerPlateCurrentText(locale);
+      assert.equal(text, 'SAME!!');
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 5 + shout * 6, 1 / 60, text);
+      const shown = mount();
+      assert.equal(shown.visible, true);
+      assert.equal(shown.line.fillSolid, ANGER_PLATE_TINTS[index].fillSolid, `第 ${shout + 1} 次喊话取错了行`);
+      const bake = shown.canvas;
+      const hi = order[order.indexOf(bake) + 1];
+      const painted = new Set(ctxOf.get(hi).calls.filter((call) => call[0] === 'fillText').map((call) => call[4]));
+      assert.ok(painted.has(ANGER_PLATE_TINTS[index].fillSolid), `第 ${shout + 1} 次喊话没有画它那一行的填充色`);
+      for (let other = 0; other < rows.length; other += 1) {
+        if (other !== index) {
+          assert.ok(!painted.has(ANGER_PLATE_TINTS[other].fillSolid), `第 ${shout + 1} 次喊话混进了第 ${other + 1} 行的颜色`);
+        }
+      }
+      fills.push([...painted]);
+      for (let frame = 0; frame < 260; frame += 1) {
+        stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 5 + shout * 6, 1 / 60, text);
+      }
+      assert.equal(shown.visible, false);
+    }
+    assert.notDeepEqual(fills[0], fills[1], '两句相同文案用了同一套颜色');
+  } finally {
+    globalThis.document.createElement = createElement;
+    setAngerPlateSettings(null);
+    setAngerPlateLocaleSource(null);
+    setAngerPlateTextSource(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: restoring the whole content block clears the pool and the next shout is the default row', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  const locale = 'en-US';
+  const custom = editedLines(locale, 'CUSTOM');
+  setAngerPlateTextSource(null);
+  setAngerPlateLocaleSource(() => locale);
+  setAngerPlateSettings({ angerPlateContent: contentPayload(locale, custom) });
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    idleQueue.length = 0;
+    calm(THREE, stage);
+    while (runIdle() > 0) calm(THREE, stage);
+    assert.equal(mount().pool.size, custom.length);
+
+    // 「还原默认文字与颜色」: `linesByLocale` empty, the single default source takes over.
+    const revisionBefore = angerPlateContentRevision();
+    setAngerPlateSettings({ angerPlateContent: { version: 1, linesByLocale: {} } });
+    assert.ok(angerPlateContentRevision() > revisionBefore, '整组还原没有推动 revision');
+
+    const index = angerPlateLine() % 5;
+    const expected = angerContent.angerPlateDefaultLines(locale)[index];
+    assert.equal(angerPlateCurrentText(locale), expected.text, '还原后光标处的文案不是默认行');
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, expected.text);
+    assert.equal(mount().pool.size, 1, '还原后池里还留着旧内容（或没有只烘新默认行）');
+    assert.deepEqual(mount().line, expected, '还原后画的不是默认行（文案 + 六色）');
+    assert.equal(mount().pool.has(expected.text), true);
+  } finally {
+    setAngerPlateSettings(null);
+    setAngerPlateLocaleSource(null);
+    setAngerPlateTextSource(null);
+    dom.restoreDom();
   }
 });
