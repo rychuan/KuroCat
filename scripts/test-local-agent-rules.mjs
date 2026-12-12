@@ -189,6 +189,69 @@ test('agent rules: test-enforced evidence lands in a test name or inside a test(
   }
 });
 
+/**
+ * Round 60 (gap 4): a fingerprint that is only a test NAME or a failure MESSAGE survives gutting
+ * the test body — the string stays, the assertion is gone, and the table still says "enforced".
+ * So every test-enforced evidence must BE an executable assertion: it starts with `assert.` and
+ * the occurrence the table points at sits inside a test( body as code, not as a quoted string.
+ * `script`-enforced rows are exempt: their evidence points at product-script source (an `if`
+ * guard, a `spawn` call), which is the enforcement itself, not a test assertion.
+ */
+test('agent rules: test-enforced evidence is an executable assert. call, not a name or message string', () => {
+  for (const { rule, rel, evidence } of automatedPairs()) {
+    if (rule.enforcedBy !== 'test') continue;
+    assert.ok(
+      evidence.startsWith('assert.'),
+      lost(`${rule.id} 的 evidence 不是以 assert. 开头的可执行断言（测试名/失败文案会被掏空绕过）：「${evidence}」`),
+    );
+    const code = stripJsComments(read(rel));
+    const spans = testCallSpans(code);
+    // Every occurrence inside a test( body must be code, not a string literal quoting the assert.
+    // A gutted body that keeps the fingerprint as `const s = 'assert.equal(...'` fails here.
+    const occurrences = [];
+    let from = 0;
+    for (;;) {
+      const at = code.indexOf(evidence, from);
+      if (at < 0) break;
+      occurrences.push(at);
+      from = at + 1;
+    }
+    const inBody = occurrences.filter((at) => spans.some(([s, e]) => at >= s && at < e));
+    assert.ok(inBody.length > 0, lost(`${rule.id} 的 evidence 在 ${rel} 的 test( 体内找不到`));
+    const asCode = inBody.some((at) => !insideStringLiteral(code, at));
+    assert.ok(
+      asCode,
+      lost(`${rule.id} 的 evidence 在 ${rel} 里只以字符串字面量存在（掏空测试体只留指纹字符串不算门禁）`),
+    );
+  }
+  // The shape check itself must reject the old weak forms.
+  for (const bad of ["test('some test name'", "'a failure message string'", 'getComputedStyle(list).display']) {
+    assert.ok(!bad.startsWith('assert.'), `形态自检失败：「${bad}」不该被当成可执行断言`);
+  }
+});
+
+/**
+ * True when position `at` sits inside a single/double-quoted string on its own line. Line-scoped
+ * on purpose: a whole-file scan desyncs on the shared stripper's known edge (it eats `'//'`
+ * string literals as comments), and these evidence fragments are single-line assert. calls.
+ * Backticks are not tracked: a multi-line template could span the position, but no evidence
+ * fragment lives inside one (the shape check already requires an `assert.` prefix).
+ */
+function insideStringLiteral(code, at) {
+  const ls = code.lastIndexOf('\n', at - 1) + 1;
+  let quote = null;
+  for (let i = ls; i < at; i += 1) {
+    const ch = code[i];
+    if (quote) {
+      if (ch === '\\') i += 1;
+      else if (ch === quote) quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    }
+  }
+  return quote !== null;
+}
+
 test('agent rules: every manual row is declared in the LOCAL_AGENTS.md owner-decision section', () => {
   const md = read('LOCAL_AGENTS.md');
   const start = md.indexOf('## 8. owner 决策点');

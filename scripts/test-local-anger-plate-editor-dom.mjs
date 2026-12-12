@@ -1405,3 +1405,156 @@ test('menuMain: a mid-save push cannot roll back the content view a superseding 
     `keepContent 场景子进程失败（exit ${run.status}）：\n${run.stderr || run.stdout || '(no output)'}`,
   );
 });
+
+// ------------------------------------------------------------------------------------------------
+// 26. Round 60 (gap 6): the dropdown's CONTENT — five dots painted from ANGER_PLATE_TINTS, five
+//     labels wired to presetLabel(i) in order (names pinned to literals), and the matching option
+//     highlighted with both aria-selected and the is-selected class (custom colours: neither).
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: the dropdown paints the five tint dots and names in order, and highlights the match', async () => {
+  const { createServer } = await import('vite');
+  const vite = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false },
+  });
+  const dom = installEditorDom();
+  try {
+    const strings = await vite.ssrLoadModule('/src/local/strings.ts');
+    const names = strings.ANGER_PLATE_PRESET_NAMES;
+    // The names' content/order is locked by test #13 against literals; here we lock the WIRING
+    // (option i shows presetLabel(i)) with an independent sentinel, so swapping the constant
+    // cannot make this test self-certify. The real names are asserted too (they must equal the
+    // shipped four-character list, which #13 pins to literals).
+    const sentinel = (i) => `PRESET-${i}`;
+    const realCopy = { ...copy, presetLabel: sentinel };
+    // Bind ONE controller with the real names (a second init would leave the first controller's
+    // delegated listeners on the same root, double-handling every click).
+    const state = {
+      locale: 'zh-CN',
+      content: { version: 1, linesByLocale: {} },
+      saved: [],
+    };
+    const real = editor.initAngerPlateEditor({
+      getContent: () => state.content,
+      getLocale: () => state.locale,
+      saveContent: async (next) => {
+        state.saved.push(next);
+        state.content = JSON.parse(JSON.stringify(next));
+        return JSON.parse(JSON.stringify(next));
+      },
+      copy: realCopy,
+    });
+    assert.ok(real, '真名字 copy 没有绑定');
+
+    dom.togglePresets(0);
+    assert.equal(dom.listOpen(), true);
+    assert.equal(content.ANGER_PLATE_TINTS.length, 5, '前提：配色应是五套');
+    for (let i = 0; i < 5; i += 1) {
+      const option = dom.option(i);
+      const dot = option.querySelector('.anger-plate-preset-dot');
+      const text = option.querySelector('.anger-plate-preset-text');
+      const tint = content.ANGER_PLATE_TINTS[i];
+      assert.equal(dot.style.background, tint.fillSolid, `第 ${i + 1} 个圆点颜色不是 ANGER_PLATE_TINTS[${i}].fillSolid`);
+      assert.equal(dot.style.borderColor, tint.glow, `第 ${i + 1} 个圆点描边不是 ANGER_PLATE_TINTS[${i}].glow`);
+      assert.equal(text.textContent, sentinel(i), `第 ${i + 1} 个选项文字不是 presetLabel(${i})（选项与名字的接线错位）`);
+      assert.equal(names[i], ['素白紫焰', '赤红烈炎', '流金炽光', '翠绿疾风', '冰蓝雷击'][i], `ANGER_PLATE_PRESET_NAMES[${i}] 内容或顺序漂移`);
+    }
+    // Row 0 defaults to preset 0: aria-selected AND the highlight class, others neither.
+    assert.equal(dom.option(0).getAttribute('aria-selected'), 'true', '匹配项没有 aria-selected=true');
+    assert.equal(dom.option(0).classList.contains('is-selected'), true, '匹配项没有 is-selected 高亮类');
+    for (let i = 1; i < 5; i += 1) {
+      assert.equal(dom.option(i).getAttribute('aria-selected'), 'false', `第 ${i + 1} 项不该 aria-selected`);
+      assert.equal(dom.option(i).classList.contains('is-selected'), false, `第 ${i + 1} 项不该带高亮类`);
+    }
+
+    // A custom-colour row: NO option is selected or highlighted.
+    const custom = content.angerPlateDefaultLines('zh-CN').map((line, i) =>
+      i === 0 ? { ...line, fillSolid: '#010203' } : { ...line },
+    );
+    state.content = { version: 1, linesByLocale: { 'zh-CN': custom } };
+    real.sync();
+    dom.togglePresets(0);
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal(dom.option(i).getAttribute('aria-selected'), 'false', '自定义色下仍有 aria-selected=true');
+      assert.equal(dom.option(i).classList.contains('is-selected'), false, '自定义色下仍有高亮类');
+    }
+
+    // Picking preset 2 writes all six colours (extrudeTo included) into the saved row.
+    dom.pickPreset(0, 2);
+    dom.click('anger-plate-save-content');
+    await tick();
+    const row = state.saved[0].linesByLocale['zh-CN'][0];
+    const tint2 = content.ANGER_PLATE_TINTS[2];
+    for (const key of content.ANGER_PLATE_COLOR_KEYS) {
+      const expected = key === 'edge' ? content.ANGER_PLATE_EDGE : tint2[key];
+      assert.equal(row[key].toLowerCase(), expected.toLowerCase(), `applyPreset 的 ${key} 不是预设 3 的常量值`);
+    }
+  } finally {
+    dom.restore();
+    await vite.close();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 27. Round 60 (gap 7): the 3–8 row guards and the saving disable. The disabled property is the
+//     effect the owner feels (a greyed button that does nothing); the functional guards behind it
+//     are locked too, so removing either layer goes red.
+// ------------------------------------------------------------------------------------------------
+
+test('editor controller: at 3 rows every remove is disabled, at 8 rows add is disabled', () => {
+  const dom = installEditorDom();
+  try {
+    makeController(dom);
+    // Default 5 rows: remove enabled, add enabled.
+    assert.equal(dom.rows().length, 5);
+    assert.equal(dom.byId['anger-plate-add-line'].disabled, false, '5 行时 add 不该禁用');
+    // Delete down to 3.
+    dom.clickRowAction(0, '[data-action="remove-anger-plate-line"]');
+    dom.clickRowAction(0, '[data-action="remove-anger-plate-line"]');
+    assert.equal(dom.rows().length, 3);
+    for (let i = 0; i < 3; i += 1) {
+      const remove = dom.rows()[i].querySelector('[data-action="remove-anger-plate-line"]');
+      assert.equal(remove.disabled, true, `3 行时第 ${i + 1} 行的删除按钮没有 disabled`);
+    }
+    // The functional guard holds even if a click slips through.
+    dom.clickRowAction(0, '[data-action="remove-anger-plate-line"]');
+    assert.equal(dom.rows().length, 3, '3 行时删除点击仍生效（函数级守卫失守）');
+    // Add up to 8.
+    for (let i = 0; i < 5; i += 1) dom.click('anger-plate-add-line');
+    assert.equal(dom.rows().length, 8);
+    assert.equal(dom.byId['anger-plate-add-line'].disabled, true, '8 行时 add 按钮没有 disabled');
+    dom.click('anger-plate-add-line');
+    assert.equal(dom.rows().length, 8, '8 行时添加点击仍生效（函数级守卫失守）');
+  } finally {
+    dom.restore();
+  }
+});
+
+test('editor controller: while a save is in flight all three action buttons are disabled', async () => {
+  const dom = installEditorDom();
+  try {
+    const { state } = makeController(dom);
+    dom.type(0, '保存中!!');
+    state.defer = true;
+    dom.click('anger-plate-save-content');
+    await tick();
+    assert.equal(state.saved.length, 1, '保存没有发出');
+    for (const id of ['anger-plate-add-line', 'anger-plate-save-content', 'anger-plate-restore-content']) {
+      assert.equal(dom.byId[id].disabled, true, `saving 期间 ${id} 没有 disabled`);
+    }
+    // Re-entry guard: a second save click while in flight must not send another request.
+    dom.click('anger-plate-save-content');
+    await tick();
+    assert.equal(state.saved.length, 1, 'saving 期间重复点击发出了第二次保存');
+    state.defer = false;
+    state.release();
+    await tick();
+    for (const id of ['anger-plate-add-line', 'anger-plate-save-content', 'anger-plate-restore-content']) {
+      assert.equal(dom.byId[id].disabled, false, `保存完成后 ${id} 仍被禁用`);
+    }
+  } finally {
+    dom.restore();
+  }
+});

@@ -37,7 +37,7 @@ export const AGENT_RULES = [
     requirement: '本地定制只住 src/local/ 与 src-tauri/src/local/，上游热目录不新增本地文件',
     enforcedBy: 'test',
     where: ['scripts/test-local-customizations.mjs'],
-    evidence: "test('every local customization lives under",
+    evidence: "assert.deepEqual(looseFrontend, [], lost(",
   },
   {
     id: 'marker-budget-22',
@@ -58,14 +58,14 @@ export const AGENT_RULES = [
     requirement: '每个 src/local/*.css 只被一个入口导入，避免 Rollup 抽共享 chunk 导致 CSS 顺序回归',
     enforcedBy: 'test',
     where: ['scripts/test-local-customizations.mjs'],
-    evidence: "test('every src/local stylesheet is reached from exactly one entry point'",
+    evidence: "assert.deepEqual(\n    importers.get(rel('overrides.css')),\n    ['src/main.ts'],",
   },
   {
     id: 'built-css-bubble',
     requirement: '本地构建产物里 pet 窗口只加载 main-*.css，且 main CSS 里仍是我们的 8.5px 气泡',
     enforcedBy: 'test',
     where: ['scripts/test-local-customizations.mjs'],
-    evidence: "test('the built pet window loads only main CSS",
+    evidence: "assert.equal(mainCss.length, 1, lost(",
     note: '产物级断言；没有 dist 时这条会显式跳过而不是静默变绿。',
   },
   {
@@ -81,7 +81,7 @@ export const AGENT_RULES = [
     requirement: '版本号必须是三段 semver，package.json / tauri.conf.json / Cargo.toml 三处一致',
     enforcedBy: 'test',
     where: ['scripts/test-local-customizations.mjs'],
-    evidence: 'const semver = /^\\d+\\.\\d+\\.\\d+$/;',
+    evidence: "assert.match(pkg, semver, lost(",
   },
   {
     id: 'installed-app-sha',
@@ -106,7 +106,7 @@ export const AGENT_RULES = [
     requirement: 'tag 号按数值后缀取最大 +1（sort -V / nextLocalTag），不能用 git 字典序 tail',
     enforcedBy: 'test',
     where: ['scripts/test-local-release-script.mjs'],
-    evidence: "test('tag 号递增：git 字典序（-10 排在 -9 前）喂进来也要算出 -11'",
+    evidence: "assert.equal(\n    nextLocalTag(\n      ['local/5.2.4-10', 'local/5.2.4-8', 'local/5.2.4-9'],\n      '5.2.4',\n    ),\n    'local/5.2.4-11',\n  )",
     note: 'release-local.mjs 的 nextLocalTag 是实现本体；门禁在测试侧，指纹取那条测试名。',
   },
   {
@@ -114,7 +114,7 @@ export const AGENT_RULES = [
     requirement: '启动 app 必须 unset 全部 LANG / LANGUAGE / LC_*（含 LC_CTYPE），否则界面会被系统语言影响',
     enforcedBy: 'test',
     where: ['scripts/test-local-release-script.mjs'],
-    evidence: "test('启动要 unset 的 locale 变量：按当前环境动态列全 LANG/LANGUAGE/LC_*，不能写死三件套'",
+    evidence: "assert.deepEqual(\n    localeUnsetArgs({ LANG: 'zh_CN.UTF-8', LC_CTYPE: 'C.UTF-8', PATH: '/usr/bin' }),\n    ['-u', 'LANG', '-u', 'LC_CTYPE'],\n  )",
     note: 'release-local.mjs 的 localeUnsetArgs 是实现本体；门禁在测试侧，指纹取那条测试名。',
   },
   {
@@ -154,7 +154,7 @@ export const AGENT_RULES = [
     requirement: '字牌默认值只有一个来源（src/local/angerPlateContent.ts），默认行与搬移前逐字段等价，Rust 不存第二份默认',
     enforcedBy: 'test',
     where: ['scripts/test-local-anger-plate-content.mjs'],
-    evidence: "test('anger content: the moved defaults are field-for-field",
+    evidence: "assert.deepEqual(content.ANGER_PLATE_TINTS, EXPECTED_TINTS, '五套配色搬移后有漂移')",
   },
   {
     id: 'plate-visible-content-lock',
@@ -168,14 +168,14 @@ export const AGENT_RULES = [
     requirement: '编辑器切语言不丢未保存草稿（按语言保留，不静默覆盖）',
     enforcedBy: 'test',
     where: ['scripts/test-local-anger-plate-editor-dom.mjs'],
-    evidence: "'切回 zh-CN 后未保存的草稿被静默覆盖了（41c80ec 修的 bug 回来了）'",
+    evidence: "assert.equal(dom.rowText(0), '草稿甲!!',",
   },
   {
     id: 'editor-save-one-locale',
     requirement: '编辑器保存只替换当前语言，别国语言随最新内容一起带上（不浅合并、不用旧底）',
     enforcedBy: 'test',
     where: ['scripts/test-local-anger-plate-editor-dom.mjs'],
-    evidence: "'保存 zh-CN 时 ja-JP 的行丢了或改了'",
+    evidence: "assert.deepEqual(payload.linesByLocale['ja-JP'], jaRows,",
   },
   {
     id: 'editor-restore-scope',
@@ -189,21 +189,21 @@ export const AGENT_RULES = [
     requirement: '隐私模式 / 睡觉 / naiwa / 被拎起来时不显示字牌（stepAngerPlate 调用在守卫生效的段里）',
     enforcedBy: 'test',
     where: ['scripts/test-local-customizations.mjs'],
-    evidence: "line.includes('if (!isNaiwa && !this.privacyMode && !this.asleep && !scruffWanted)')",
+    evidence: "assert.ok(guardLine >= 0, lost(",
   },
   {
     id: 'plate-anger-same-frame',
     requirement: '生气时长与字牌时长同一帧结束（outburstOver 拿字牌的真实时长）',
     enforcedBy: 'test',
     where: ['scripts/test-local-anger-plate.mjs'],
-    evidence: 'Math.abs(run.angerEndedAt - run.plateEndedAt) <= 1',
+    evidence: "assert.ok(\n        Math.abs(run.angerEndedAt - run.plateEndedAt) <= 1,",
   },
   {
     id: 'release-bundle-singular',
     requirement: '构建产物路径是 src-tauri/target/release/bundle/macos/KuroCat.app（单数），脚本不得硬编码复数 bundles/',
     enforcedBy: 'test',
     where: ['scripts/test-local-release-script.mjs'],
-    evidence: '产物路径来自探测：bundle 是单数',
+    evidence: "assert.ok(SCRIPT_SOURCE.includes('probeAppBundle(')",
     note: '发布脚本运行时探测路径；测试锁住「不得出现复数硬编码」。',
   },
   {
@@ -211,7 +211,7 @@ export const AGENT_RULES = [
     requirement: '源码断言先剥 // 与 /* */ 注释再匹配，注释里的同一串字不算门禁',
     enforcedBy: 'test',
     where: ['scripts/test-local-agent-rules.mjs'],
-    evidence: '剥注释后的代码里找不到了',
+    evidence: "assert.ok(\n      code.includes(evidence),",
     note: '桥插件与 orca_jump 都栽过「注释满足断言」；本表自己的 evidence 检查也走 stripJsComments。',
   },
   {
@@ -219,7 +219,7 @@ export const AGENT_RULES = [
     requirement: 'WKWebView: document 的 scroll 捕获监听不得关闭预设下拉，只能重新定位',
     enforcedBy: 'test',
     where: ['scripts/test-local-anger-plate-editor-dom.mjs'],
-    evidence: '滚动把下拉关掉了（round 51 的真机 bug 回来了）',
+    evidence: "assert.equal(dom.listOpen(), true, '滚动把下拉关掉了",
     note: '第 52 轮真 Chrome 复现：scroll 一响浮层就关；现改为 rAF 重定位。',
   },
   {
@@ -227,7 +227,7 @@ export const AGENT_RULES = [
     requirement: '预设下拉必须挂 document.body（不受 body.menu-window-body 的 overflow / 包含块影响）',
     enforcedBy: 'test',
     where: ['scripts/test-local-anger-plate-editor-dom.mjs'],
-    evidence: '下拉浮层没有挂到 document.body',
+    evidence: "assert.equal(dom.list().parentElement, globalThis.document.body,",
   },
   {
     id: 'preset-name-four-chars',
@@ -249,7 +249,7 @@ export const AGENT_RULES = [
     requirement: '显隐 / 可见性 / 禁用断言必须断言计算样式或几何（getComputedStyle / getBoundingClientRect），不能只断言 class 或布尔',
     enforcedBy: 'test',
     where: ['scripts/test-local-anger-plate-editor-dom.mjs'],
-    evidence: 'getComputedStyle(list).display',
+    evidence: "assert.equal(globalThis.getComputedStyle(list).display, 'none',",
     note: '第 54 轮真凶：hidden 类没有 display:none 规则，三轮假 DOM/Chrome 只断言 classList 全绿，但画面没隐藏。',
   },
   {
