@@ -3301,6 +3301,7 @@ function drawOverlay(
   frame.halfInkW = (((rect.width / 2) * boxW) / 2) * inkW;
   frame.halfInkH = (((rect.height / 2) * boxH) / 2) * inkH;
   frame.level = mount.runLevel;
+  frame.plateOpacity = phase.opacity;
   frame.pass = 'back';
   for (let i = 0; i < mount.fx.length; i += 1) {
     const unit = mount.fx[i];
@@ -3546,6 +3547,7 @@ export function stepAngerPlate(
         halfInkW: 0,
         halfInkH: 0,
         level: 0,
+        plateOpacity: 1,
       },
       staleTimer: null,
       viewport: { width: 0, height: 0 },

@@ -95,6 +95,7 @@ const {
   ANGER_PLATE_ARC: ARC,
   plateArcSchedule,
   drawPlateArcs,
+  ensureArcThrough,
   arcPalette,
   arcLifeMs,
   createArcSlots,
@@ -596,21 +597,49 @@ function typeRun(interval, duration, dt = 1 / 60) {
   return { state, changes };
 }
 
-test('anger level: points accumulate by typing time — 20 / 50 / 100 at 1 / 3 / 8 s', () => {
-  const { changes } = typeRun(0.2, 8.5);
+test('anger level: points accumulate by typing time — 20 / 50 / 100 at 1 / 3 / 6 s', () => {
+  const { changes } = typeRun(0.2, 6.5);
   assert.deepEqual(changes.map((c) => c.level), [1, 2, 3], `升级序列 ${JSON.stringify(changes)}`);
   assert.ok(Math.abs(changes[0].t - 1.0) <= 1 / 60 + 1e-9, `LV1 在 ${changes[0].t}s，不是 1.0s`);
   assert.ok(Math.abs(changes[1].t - 3.0) <= 1 / 60 + 1e-9, `LV2 在 ${changes[1].t}s，不是 3.0s`);
-  assert.ok(Math.abs(changes[2].t - 8.0) <= 1 / 60 + 1e-9, `LV3 在 ${changes[2].t}s，不是 8.0s`);
+  assert.ok(Math.abs(changes[2].t - 6.0) <= 1 / 60 + 1e-9, `LV3 在 ${changes[2].t}s，不是 6.0s`);
   assert.deepEqual(changes.map((c) => c.points), [20, 50, 100]);
 });
 
 test('anger level: the stage times do not depend on key frequency (15 keys/s)', () => {
-  const { changes } = typeRun(1 / 15, 8.5);
+  const { changes } = typeRun(1 / 15, 6.5);
   assert.deepEqual(changes.map((c) => c.level), [1, 2, 3]);
   assert.ok(Math.abs(changes[0].t - 1.0) <= 1 / 60 + 1e-9, `15/s LV1 在 ${changes[0].t}s`);
   assert.ok(Math.abs(changes[1].t - 3.0) <= 1 / 60 + 1e-9, `15/s LV2 在 ${changes[1].t}s`);
-  assert.ok(Math.abs(changes[2].t - 8.0) <= 1 / 60 + 1e-9, `15/s LV3 在 ${changes[2].t}s`);
+  assert.ok(Math.abs(changes[2].t - 6.0) <= 1 / 60 + 1e-9, `15/s LV3 在 ${changes[2].t}s`);
+});
+
+test('anger level: the 6 s rhythm holds at 0.99/1.00, 2.99/3.00 and 5.99/6.00', () => {
+  // 200 ms keys, 10 ms ticks, first tick at 0.01 (the key at 0 is not also counted as a tick).
+  const simulate = (interval) => {
+    const state = createAngerLevel(0);
+    const marks = {};
+    let nextKey = 0;
+    for (let i = 0; i <= 600; i += 1) {
+      const t = i / 100;
+      while (nextKey <= t + 1e-9) {
+        angerLevelOnRealKey(state, nextKey);
+        nextKey += interval;
+      }
+      if (i > 0) angerLevelTick(state, t, 0.01);
+      if ([99, 100, 299, 300, 599, 600].includes(i)) marks[i] = state.level;
+    }
+    return marks;
+  };
+  for (const interval of [0.2, 1 / 15]) {
+    const m = simulate(interval);
+    assert.equal(m[99], 0, `${interval}s: 0.99s 就 LV${m[99]}`);
+    assert.equal(m[100], 1, `${interval}s: 1.00s 不是 LV1`);
+    assert.equal(m[299], 1, `${interval}s: 2.99s 不是 LV1`);
+    assert.equal(m[300], 2, `${interval}s: 3.00s 不是 LV2`);
+    assert.equal(m[599], 2, `${interval}s: 5.99s 不是 LV2`);
+    assert.equal(m[600], 3, `${interval}s: 6.00s 不是 LV3`);
+  }
 });
 
 test('anger level: a 1 s pause freezes the points and resumes from the same value', () => {
@@ -652,7 +681,7 @@ test('anger level: 2.0 s without a real key resets points and level', () => {
   assert.equal(state.points, 0, '2.00s points 没清零');
 });
 
-test('anger level: stage rates are 20 / 15 / 10 points per second', () => {
+test('anger level: stage rates are 20 / 15 / 50÷3 points per second', () => {
   const stepFor = (level, from, seconds) => {
     const state = { level, points: from, lastRealKeyAt: 0 };
     let nextKey = 0;
@@ -668,7 +697,7 @@ test('anger level: stage rates are 20 / 15 / 10 points per second', () => {
   const lv1 = stepFor(1, 20, 1);
   assert.ok(Math.abs(lv1.points - 35) <= 0.35, `LV1 一秒后 points ${lv1.points}，应约 35`);
   const lv2 = stepFor(2, 50, 1);
-  assert.ok(Math.abs(lv2.points - 60) <= 0.25, `LV2 一秒后 points ${lv2.points}，应约 60`);
+  assert.ok(Math.abs(lv2.points - (50 + 50 / 3)) <= 0.25, `LV2 一秒后 points ${lv2.points}，应约 66.67`);
 });
 
 test('anger level: LV3 caps points at 100 and stops growing', () => {
@@ -695,7 +724,7 @@ test('anger level: leveling is time-based — the old key-count scheme is gone f
     .map((line) => line.match(/^\s+(\w+)\??:/)?.[1])
     .filter(Boolean);
   assert.deepEqual(fields, ['level', 'points', 'lastRealKeyAt'], `AngerLevelState 字段变成 ${fields.join('/')}`);
-  assert.match(source, /rates:\s*\[20, 15, 10\]/);
+  assert.match(source, /rates:\s*\[20, 15, 50 \/ 3\]/);
   assert.match(source, /thresholds:\s*\[0, 20, 50, 100\]/);
   assert.ok(/state\.points \+= ANGER_LEVEL\.rates\[state\.level\]/.test(source), 'tick 没有按阶段速率加点');
   const engine = read('src/catEngine3d.ts');
@@ -5685,4 +5714,107 @@ test('anger plate: the fx unit schedules only its level and reuses its pool (laz
   extRec.fills.length = 0;
   drawPlateArcs(extRec.ctx, ext, 0.5, 50, 37, 73.4, 3, ARC_PALETTE, true, 'front', scratch);
   assert.equal(repeatFills, extRec.fills.length, '重复喊话后 fx 与外部同 rotation 池不一致');
+});
+
+// ------------------------------------------------------------------------------------------------
+// 14. round 84: a topped-up hold outlives the timeline built at mount — the arcs must keep moving,
+//     and the final fade must take them with the plate.
+// ------------------------------------------------------------------------------------------------
+
+/** Binary search over a slot's own boundaries — the same rule `arcGenerationAt` uses. */
+function genIndex(slot, ms) {
+  if (slot.gens <= 0 || ms < slot.starts[0]) return -1;
+  let lo = 0;
+  let hi = slot.gens - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (slot.starts[mid] <= ms) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+/** The prototype's `visible = rand > 0.1`, reproduced from the exported hash. */
+function genVisible(seed, gen) {
+  const x = Math.sin((seed * 1.7 + gen * 13.37 + 2 * 71.3) * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x) > ARC.hiddenChance;
+}
+
+test('anger plate: a topped-up run keeps generating new arcs past 6 s — not the frozen last gen', () => {
+  const slots = createArcSlots();
+  plateArcSchedule(slots, 0, angerLevelArcs(3));
+  const old = slots.map((slot) => Array.from(slot.starts.subarray(0, slot.gens)));
+  const oldGens = slots.map((slot) => slot.gens);
+  const rec = arcCtx();
+  const scratch = createArcScratch();
+  const draw = (ms) => {
+    rec.fills.length = 0;
+    drawPlateArcs(rec.ctx, slots, ms / 1000, 50, 37, 73.4, 3, ARC_PALETTE, true, 'front', scratch);
+    return rec.fills.length;
+  };
+  assert.ok(draw(6000) > 0, '6.0s 一条都没有');
+  assert.ok(draw(6100) > 0, '6.1s 一条都没有');
+  assert.ok(draw(8000) > 0, '8.0s 一条都没有');
+  // (a) Every old boundary is byte-identical — the append never rewrites history.
+  for (let s = 0; s < slots.length; s += 1) {
+    assert.ok(slots[s].gens > oldGens[s], `第 ${s} 槽没有扩容（${oldGens[s]} → ${slots[s].gens}）`);
+    for (let g = 0; g < oldGens[s]; g += 1) {
+      assert.equal(slots[s].starts[g], old[s][g], `第 ${s} 槽第 ${g} 代边界被改了`);
+    }
+  }
+  // (b) At least one visible slot crosses a generation between 6.0 s and 6.1 s (the old code would
+  //     answer the same last generation at both times).
+  let crossed = 0;
+  for (let s = 0; s < slots.length; s += 1) {
+    const a = genIndex(slots[s], 6000);
+    const b = genIndex(slots[s], 6100);
+    if (a !== b && (genVisible(slots[s].seed, a) || genVisible(slots[s].seed, b))) crossed += 1;
+  }
+  assert.ok(crossed > 0, '6.0→6.1s 没有任何可见槽换代（电弧仍被冻在末代）');
+  // The last boundary is now past 8 s (the draw at 8 s extended through 9 s), so the freeze cannot
+  // come back at the end of a long typed run.
+  assert.ok(
+    slots.some((slot) => slot.starts[slot.gens - 1] > 8000),
+    '8 秒的续命没有把时间线推到 8s 之后',
+  );
+  console.log('[round84 arc extension]', JSON.stringify({
+    oldGens: oldGens.slice(0, 4),
+    newGens: slots.slice(0, 4).map((s) => s.gens),
+    crossed,
+  }));
+});
+
+test('anger plate: the plate fade multiplies into the arcs (0.75 at fadeT = 0.5)', () => {
+  const unitA = createArcFx();
+  const unitB = createArcFx();
+  const recA = arcCtx();
+  const recB = arcCtx();
+  const frame = (rec, plateOpacity) => ({
+    ctx: rec.ctx,
+    pass: 'front',
+    ageSec: 0.5,
+    started: true,
+    hCss: 73.4,
+    halfInkW: 50,
+    halfInkH: 37,
+    level: 2,
+    plateOpacity,
+  });
+  const a = frame(recA, 1);
+  const b = frame(recB, 0.75); // the plate's `1 − t²` at fade t = 0.5
+  unitA.schedule(a);
+  unitB.schedule(b);
+  recA.fills.length = 0;
+  recB.fills.length = 0;
+  unitA.draw(a);
+  unitB.draw(b);
+  assert.ok(recA.fills.length > 0, '基准帧一条弧都没有');
+  assert.equal(recB.fills.length, recA.fills.length, '两次画的条数不同');
+  for (let i = 0; i < recA.fills.length; i += 1) {
+    const want = recA.fills[i].alpha * 0.75;
+    assert.ok(
+      Math.abs(recB.fills[i].alpha - want) < 1e-9,
+      `第 ${i} 个填充 alpha ${recB.fills[i].alpha} ≠ ${recA.fills[i].alpha} × 0.75`,
+    );
+  }
 });

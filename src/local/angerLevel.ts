@@ -8,7 +8,11 @@
  *   |-------|---------------|-------------|-----------------|
  *   | → LV1 | 20            | 1.0 s       | 20              |
  *   | → LV2 | 50            | +2.0 s      | 15              |
- *   | → LV3 | 100           | +5.0 s      | 10              |
+ *   | → LV3 | 100           | +3.0 s      | 50/3            |
+ *
+ * Round 84: the last stage is 3 s, not 5 s, so the three levels land at **1 / 3 / 6 s** of
+ * continuous typing. `50/3` is written as an expression, not 16.67, so the 6 s boundary cannot drift
+ * by float rounding.
  *
  * "Typing" is the old adjacency test: the gap between the last two real keys is ≤ `runGapSec`
  * (0.2 s). A slower gap (> 0.2 s) **freezes** the points — no gain, no loss. Round 83: stopping does
@@ -29,8 +33,8 @@ export const ANGER_LEVEL = {
   max: 3,
   /** Points needed for LV1 / LV2 / LV3 (index = level); LV0 is 0. */
   thresholds: [0, 20, 50, 100] as const,
-  /** Points per second while typing at LV0 / LV1 / LV2; LV3 stops. */
-  rates: [20, 15, 10] as const,
+  /** Points per second while typing at LV0 / LV1 / LV2; LV3 stops. 1 / 3 / 6 s cumulative. */
+  rates: [20, 15, 50 / 3] as const,
   /** Adjacent keys at most this far apart count as typing; slower keys freeze the points. */
   runGapSec: 0.2,
   /** Fallback only (round 83): silence clears the level when no plate run can be followed. */

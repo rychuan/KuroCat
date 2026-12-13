@@ -36,6 +36,11 @@ export interface FxFrameContext {
   halfInkH: number;
   /** Round 78: the run's live effective anger level, 0…3 (already capped by the manual tier). */
   level: number;
+  /**
+   * Round 84: the plate's own opacity this frame (1 through the hold, `1 − t²` over the fade). Effects
+   * multiply their alpha by it so a topped-up plate's final fade takes the arcs with it.
+   */
+  plateOpacity: number;
 }
 
 /** The settings slice an effect may gate itself on. */

@@ -134,12 +134,20 @@ export const ANGER_PLATE_ARC = {
   smallMaxCount: 12,
   /** On the small plate only, LV3 (which is capped to 12 like LV2) gets this much extra width/alpha. */
   boostPerLevel: 0.15,
-  /** The longest plate life is `pop 220 + hold 5000 + fade 260` — the timeline is built to cover it. */
+  /** Round 84: the table is built to this life once; it is no longer a hard cap (see `maxGens`). */
   maxLifeMs: 6000,
   /**
-   * Generation boundaries pre-computed per slot: `ceil(maxLifeMs / respawnMinMs) + margin`. 134 + 10.
+   * Generation boundaries pre-computed per slot at mount: `ceil(maxLifeMs / respawnMinMs) + margin`.
+   * 134 + 10. Round 84: **initial table size only** — `ensureArcThrough` appends more when a topped-up
+   * hold outlives it, so a long typed run never freezes on its last generation.
    */
   maxGens: 144,
+  /** Round 84: extend when the last boundary is this close to `ms`… */
+  arcExtendLeadMs: 500,
+  /** …and extend the timeline through `ms + this`, so the append is rare, not every frame. */
+  arcExtendAheadMs: 1000,
+  /** Round 84: capacity grows by this many generations per reallocation. */
+  arcGrowGens: 64,
 } as const;
 
 /** One concurrent slot. Written in place by `plateArcSchedule`; never allocated per frame. */
@@ -300,6 +308,38 @@ function arcGenerationAt(slot: PlateArcSlot, ms: number): number {
   return lo;
 }
 
+/**
+ * Round 84: keep a slot's timeline covering `targetMs`. The plate can now outlive the table built at
+ * mount time (typing tops its hold up), and `arcGenerationAt` would otherwise return the **last**
+ * generation forever — the frozen-arc bug. Extension is append-only: every existing `starts` entry is
+ * left byte-identical, so every old generation's length / angle / tone / hash is unchanged; only new
+ * boundaries are appended with the same `arcLifeMs(seed, gen)` rule.
+ *
+ * Capacity grows by `+64` generations at a time (the arrays are exact-length today); 64 lives cover
+ * ~2.9–10.6 s. Ordinary frames allocate nothing — only the occasional water-mark crossing does.
+ * Called by both the back and front passes; the second one sees `targetMs` already covered and is a
+ * no-op.
+ */
+export function ensureArcThrough(slot: PlateArcSlot, targetMs: number): void {
+  if (slot.gens <= 0) return;
+  let starts = slot.starts;
+  let gens = slot.gens;
+  if (starts[gens - 1] > targetMs) return;
+  let at = starts[gens - 1];
+  while (at <= targetMs) {
+    if (gens >= starts.length) {
+      const grown = new Float64Array(starts.length + ANGER_PLATE_ARC.arcGrowGens);
+      grown.set(starts);
+      starts = grown;
+    }
+    at += arcLifeMs(slot.seed, gens - 1);
+    starts[gens] = at;
+    gens += 1;
+  }
+  slot.starts = starts;
+  slot.gens = gens;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Drawing
 // ---------------------------------------------------------------------------------------------
@@ -380,6 +420,12 @@ export function drawPlateArcs(
   let drawn = 0;
   for (let s = 0; s < live; s += 1) {
     const slot = slots[s];
+    // Round 84: keep the timeline ahead of the plate. Only when the last boundary gets within 500 ms
+    // does this append (through ms + 1000 ms), so ordinary frames stay allocation-free; a second pass
+    // in the same frame finds it already covered and does nothing.
+    if (slot.gens > 0 && slot.starts[slot.gens - 1] <= ms + a.arcExtendLeadMs) {
+      ensureArcThrough(slot, ms + a.arcExtendAheadMs);
+    }
     const gen = arcGenerationAt(slot, ms);
     if (gen < 0) continue;
     // `visible = rand > 0.1` — a tenth of the lives are dark, so the field never reads as all-on.
@@ -537,6 +583,10 @@ export function createArcFx(): FxUnit {
       }
       lastAge = ctx.ageSec;
       if (shown <= 0) return;
+      // Round 84: the plate's own opacity rides along, so the final fade dims the arcs with the text.
+      const plateOpacity = Number.isFinite(ctx.plateOpacity)
+        ? Math.min(1, Math.max(0, ctx.plateOpacity))
+        : 1;
       drawPlateArcs(
         ctx.ctx,
         slots,
@@ -550,7 +600,7 @@ export function createArcFx(): FxUnit {
         ctx.pass === 'back' ? 'behind' : 'front',
         scratch,
         Math.floor(shown),
-        fade,
+        fade * plateOpacity,
       );
     },
     release(): void {
