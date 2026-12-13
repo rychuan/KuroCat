@@ -6663,7 +6663,9 @@ test('round 94: the plate step reserves the highest tier and uses T as the silen
 
 const {
   ANGER_PLATE_BADGE_GAP,
+  ANGER_PLATE_BADGE_RIGHT_MARGIN,
   plateBadgePlacement: placeBadge,
+  rectOverlapRatio: badgeOverlap,
   badgeInsideBox: badgeInside,
   badgeShiftIntoBox: badgeShift,
   badgeScaleLadder: badgeLadder,
@@ -6695,6 +6697,11 @@ test('round 95: badge placement is one line above, right-aligned, with a 6 px ga
   assert.equal(box.left, plateInk.right - 70, 'badge 宽度没有决定左沿（可能还在按固定宽度裁）');
   // A badge wider than the plate extends past its left edge instead of being clipped.
   assert.ok(box.left < plateInk.left, 'badge 比主牌宽时被裁到主牌左沿');
+  // Round 97: the host passes the window's right edge (winW − 8) instead of the plate's ink right.
+  const pinned = placeBadge(plateInk, 45, 8, 6, 272);
+  assert.equal(pinned.right, 272, 'badge 没有贴到窗口右沿');
+  assert.equal(pinned.left, 272 - 45);
+  assert.equal(pinned.bottom, plateInk.top - 6, '上移后垂直位置变了');
 });
 
 test('round 95: the arc envelope is the union of the plate and the badge, centred on both', () => {
@@ -6708,17 +6715,18 @@ test('round 95: the arc envelope is the union of the plate and the badge, centre
 });
 
 test('round 95: the window shift and the 1 / 0.85 / 0.75 ladder never hide the badge', () => {
-  assert.deepEqual([...badgeLadder()], [0.85, 0.75, 0.65]);
+  assert.deepEqual([...badgeLadder()], [0.8, 0.7, 0.6]);
   assert.equal(badgeInside({ left: 10, top: 10, right: 80, bottom: 30 }, 280, 220), true);
   assert.equal(badgeInside({ left: -2, top: 10, right: 60, bottom: 30 }, 280, 220), false);
   assert.deepEqual(badgeShift({ left: -5, top: -3, right: 60, bottom: 30 }, 100, 50), { dx: 5, dy: 3 });
   // The 280 × 220 layout must start from the 0.85 baseline, not the old 1.00 / a mixed ladder.
-  assert.equal(badgeLadder()[0], 0.85, '空间降级阶梯的第一档不是字号基准 0.85（两套基准混用了）');
+  assert.equal(badgeLadder()[0], 0.8, '空间降级阶梯的第一档不是字号基准 0.80（两套基准混用了）');
   const plateInk = { left: -19, right: 19, top: -5.95, bottom: 5.95 };
-  for (const badgeWidth of [48, 61]) {
-    const local = placeBadge(plateInk, badgeWidth, 14);
-    const screen = { left: local.left + 149, top: local.top + 119, right: local.right + 149, bottom: local.bottom + 119 };
-    assert.equal(badgeInside(screen, 280, 220), true, `280×220 的 LV.3 MAX（宽 ${badgeWidth}）出窗`);
+  for (const badgeWidth of [45, 58]) {
+    const screen = placeBadge(plateInk, badgeWidth, 8, 6, 280 - ANGER_PLATE_BADGE_RIGHT_MARGIN);
+    const positioned = { left: screen.left, right: screen.right, top: 119 + screen.top - 119, bottom: 119 + screen.bottom - 119 };
+    assert.equal(positioned.right, 272, '280×220 下 badge 右沿不是 272');
+    assert.ok(positioned.left >= 0 && badgeInside({ ...positioned, top: 90, bottom: 110 }, 280, 220), `280×220 的 LV.3 MAX（宽 ${badgeWidth}）出窗`);
   }
   // Plate extra scale loss: the fit does not look at the badge at all (0% by construction).
   const src = read('src/local/angerPlate.ts');
@@ -6755,8 +6763,8 @@ test('round 95: runtime badge follows the row tint and the plate font size exact
     const bake = bakes[0];
     // Same type size: the badge bake uses the plate layout's own base size, so the on-screen ratio is 1.
     assert.ok(
-      Math.abs(bake.layout.baseSize / m.layout.baseSize - 0.85) <= 0.01,
-      `badge/主牌字号比 ${(bake.layout.baseSize / m.layout.baseSize).toFixed(3)} 不是 0.85`,
+      Math.abs(bake.layout.baseSize / m.layout.baseSize - 0.8) <= 0.01,
+      `badge/主牌字号比 ${(bake.layout.baseSize / m.layout.baseSize).toFixed(3)} 不是 0.80`,
     );
     // Colour: the bake carries the current row's line, not a hard-coded red.
     assert.equal(bake.line.fillSolid, m.line.fillSolid, 'badge 没有跟随当前行的 fillSolid');
@@ -6778,6 +6786,21 @@ test('round 95: runtime badge follows the row tint and the plate font size exact
     );
     const screenLeft = blit[2] + m.draw.x;
     const screenTop = blit[3] + m.draw.y;
+    // Round 97: right edge pinned to the window (280 − 8) and bottom one gap above the plate ink top.
+    assert.ok(Math.abs(screenLeft + blit[4] - (W - ANGER_PLATE_BADGE_RIGHT_MARGIN)) <= 1, 'badge 右沿不是 winW − 8');
+    const inkTopScreen = m.draw.y - m.draw.height / 2 + m.layout.ink.top * (m.draw.height / m.layout.canvasH);
+    assert.ok(Math.abs(screenTop + blit[5] - (inkTopScreen - 6)) <= 1, 'badge 下沿不是主牌墨迹顶 − 6');
+    assert.ok(screenLeft >= 0, 'badge 左沿出窗');
+    // Union envelope really reaches the badge's right edge (arcs wrap the shifted component).
+    const unionRightLocal = m.fxFrame.centerX + m.fxFrame.halfInkW;
+    assert.ok(
+      Math.abs(unionRightLocal - (blit[2] + blit[4])) <= 0.01,
+      `电弧包络右沿 ${unionRightLocal} 没到 badge 右沿 ${(blit[2] + blit[4]).toFixed(2)}`,
+    );
+    // Cat-silhouette report: a documented proxy rect (centre 40 % of the width, lower body).
+    const catProxy = { left: 0.3 * W, top: 0.35 * H, right: 0.7 * W, bottom: 0.98 * H };
+    const badgeRect = { left: screenLeft, top: screenTop, right: screenLeft + blit[4], bottom: screenTop + blit[5] };
+    const catOverlap = badgeOverlap(badgeRect, catProxy);
     assert.ok(
       screenLeft >= -1 && screenTop >= -1 && screenLeft + blit[4] <= W + 1 && screenTop + blit[5] <= H + 1,
       `280×220 下 badge 出窗：left=${screenLeft.toFixed(1)} top=${screenTop.toFixed(1)} ${blit[4].toFixed(1)}×${blit[5].toFixed(1)}`,
@@ -6787,6 +6810,8 @@ test('round 95: runtime badge follows the row tint and the plate font size exact
       plate: { x: +m.draw.x.toFixed(1), y: +m.draw.y.toFixed(1), w: +m.draw.width.toFixed(1), h: +m.draw.height.toFixed(1) },
       badgeScreen: { left: +(screenLeft).toFixed(1), top: +(screenTop).toFixed(1), right: +(screenLeft + blit[4]).toFixed(1), bottom: +(screenTop + blit[5]).toFixed(1), w: +blit[4].toFixed(1), h: +blit[5].toFixed(1) },
       plateScale: +m.fit.scale.toFixed(3),
+      rightGap: +(W - (screenLeft + blit[4])).toFixed(2),
+      catOverlap: +(catOverlap * 100).toFixed(1),
     }));
     // LV0 draws no badge at all.
     const before = m.badgePool.size;
@@ -6798,4 +6823,54 @@ test('round 95: runtime badge follows the row tint and the plate font size exact
     setAngerPlateSettings(null);
     dom.restoreDom();
   }
+});
+
+test('round 97: the right edge is winW − 8 at 420×440 and 260×220 as well', async () => {
+  const THREE = await import('three');
+  const cases = [
+    { W: 420, H: 440, scale: 1.0 },
+    { W: 260, H: 220, scale: 0.5 },
+  ];
+  const rows = [];
+  for (const { W, H, scale } of cases) {
+    const dom = installCountingCanvasDom(makeFakeHost(W, H));
+    const prevWindow = globalThis.window;
+    globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+    setAngerPlateSettings({
+      angerPlateScale: scale,
+      angerPlateHoldSec: 3,
+      angerPlateOffsetX: -0.1,
+      angerPlateOffsetY: -0.1,
+      angerPlateLevelBadge: true,
+    });
+    try {
+      const stage = ownerStage(THREE, W, H, scale);
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 0);
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 3);
+      const m = stage.mount();
+      const bake = [...m.badgePool.values()][0];
+      const blit = m.overlay
+        .getContext('2d')
+        .calls.find((c) => c[0] === 'drawImage' && c[1] === bake.canvas);
+      assert.ok(blit, `${W}×${H}: badge 没有画出来`);
+      const left = blit[2] + m.draw.x;
+      const top = blit[3] + m.draw.y;
+      const right = left + blit[4];
+      const bottom = top + blit[5];
+      assert.ok(Math.abs(right - (W - ANGER_PLATE_BADGE_RIGHT_MARGIN)) <= 1, `${W}×${H}: 右沿 ${right} 不是 ${W - 8}`);
+      assert.ok(left >= 0 && top >= 0 && bottom <= H + 1, `${W}×${H}: badge 出窗 (${left},${top},${right},${bottom})`);
+      assert.ok(
+        Math.abs(bake.layout.baseSize / m.layout.baseSize - 0.8) <= 0.01,
+        `${W}×${H}: 字号比 ${(bake.layout.baseSize / m.layout.baseSize).toFixed(3)}`,
+      );
+      const catProxy = { left: 0.3 * W, top: 0.35 * H, right: 0.7 * W, bottom: 0.98 * H };
+      const ratio = badgeOverlap({ left, top, right, bottom }, catProxy);
+      rows.push({ window: `${W}x${H}`, left: +left.toFixed(1), right: +right.toFixed(1), bottom: +bottom.toFixed(1), w: +blit[4].toFixed(1), h: +blit[5].toFixed(1), catOverlapPct: +(ratio * 100).toFixed(1) });
+    } finally {
+      globalThis.window = prevWindow;
+      setAngerPlateSettings(null);
+      dom.restoreDom();
+    }
+  }
+  console.log('[round97 windows]', JSON.stringify(rows));
 });

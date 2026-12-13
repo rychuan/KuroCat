@@ -86,7 +86,7 @@ export type { AngerPlateTint };
 
 // Round 66: the effects are their own modules; the plate owns only the mount and the pass loop.
 import { createPlateFx, type FxFrameContext, type FxUnit } from './angerPlateFx.ts';
-import { ANGER_PLATE_BADGE_GAP, badgeInsideBox, badgeScaleLadder, badgeShiftIntoBox, plateBadgePlacement, plateComponentUnion } from './angerPlateBadge.ts';
+import { ANGER_PLATE_BADGE_GAP, ANGER_PLATE_BADGE_RIGHT_MARGIN, badgeScaleLadder, badgeShiftIntoBox, plateBadgePlacement, plateComponentUnion } from './angerPlateBadge.ts';
 import { angerEffectiveLevel, angerLevelShakeRamp, angerLevelShakeTier } from './angerLevel.ts';
 import { ANGER_LEVEL, angerLevelChargeSec, setAngerLevelChargeSec } from './angerLevel.ts';
 import type { AngerPlateRunFacts } from './angerLevel.ts';
@@ -3424,28 +3424,27 @@ function layoutBadge(
     // shares the whole component's transform.
     const bake = badgeBakeFor(mount, level, line, baseSize * scale);
     if (!bake) return null;
-    const ink = {
-      left: bake.layout.ink.left * k,
-      right: bake.layout.ink.right * k,
-      top: bake.layout.ink.top * k,
-      bottom: bake.layout.ink.bottom * k,
-    };
     // The gap is a screen-space design constant (6 CSS px); it is not part of the plate's scale.
     const gap = ANGER_PLATE_BADGE_GAP;
-    const place = plateBadgePlacement(plateInk, ink.right - ink.left, ink.bottom - ink.top, gap);
     const width = bake.canvasW * k;
     const height = bake.canvasH * k;
-    // Anchor the baked canvas so its ink right/bottom hit the planned ink right/bottom.
-    const left = place.right - ink.right;
-    const top = place.bottom - ink.bottom;
+    // Round 97: the **drawn box** is right-aligned to the window's right edge (8 px margin) and sits
+    // one line above the plate; the baked canvas's own padding stays inside that box.
+    const rightLocal = boxW - ANGER_PLATE_BADGE_RIGHT_MARGIN - draw.x;
+    const place = plateBadgePlacement(plateInk, width, height, gap, rightLocal);
+    const left = place.left;
+    const top = place.top;
     const rect = { left, top, right: left + width, bottom: top + height };
     const screen = { left: rect.left + draw.x, top: rect.top + draw.y, right: rect.right + draw.x, bottom: rect.bottom + draw.y };
-    if (badgeInsideBox(screen, boxW, boxH)) {
+    // The right edge is pinned to the window (winW − 8): never slide the component horizontally for
+    // the badge. If it does not fit horizontally, the next (smaller) ladder step tries.
+    if (screen.left < 0 || screen.right > boxW) continue;
+    if (screen.top >= 0 && screen.bottom <= boxH) {
       return { bake, left, top, width, height, rect };
     }
+    // Vertical only: translate the whole component so the badge stays inside.
     const shift = badgeShiftIntoBox(screen, boxW, boxH);
-    if (Math.abs(shift.dx) < boxW && Math.abs(shift.dy) < boxH) {
-      draw.x += shift.dx;
+    if (Math.abs(shift.dy) < boxH) {
       draw.y += shift.dy;
       return { bake, left, top, width, height, rect };
     }

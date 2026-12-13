@@ -11,13 +11,16 @@
 /** Gap between the plate's ink top and the badge's ink bottom, in CSS px before the component scale. */
 export const ANGER_PLATE_BADGE_GAP = 6;
 
+/** Round 97: the badge's right edge sits this far from the window's right edge (CSS px). */
+export const ANGER_PLATE_BADGE_RIGHT_MARGIN = 8;
+
 /**
- * Owner decision, 2026-12-13: the badge's font is **0.85 ×** the plate's. Same type size made
+ * Owner decision, 2026-12-13: the badge's font is **0.80 ×** the plate's. Same type size made
  * `LV.3 MAX` wider than a short shouted line (the badge is sized by its own character count), so the
  * badge steps down once, permanently. This is the **baseline**, not the space-deficiency ladder
  * below: if space runs out it still shrinks further (0.75 → 0.65), never hides.
  */
-export const ANGER_PLATE_BADGE_FONT_SCALE = 0.85;
+export const ANGER_PLATE_BADGE_FONT_SCALE = 0.8;
 
 export interface BadgeInk {
   left: number;
@@ -36,10 +39,19 @@ export function plateBadgePlacement(
   badgeWidth: number,
   badgeHeight: number,
   gap = ANGER_PLATE_BADGE_GAP,
+  /** Round 97: default is the plate's ink right; the host passes the window's right edge instead. */
+  right = plateInk.right,
 ): BadgeInk {
-  const right = plateInk.right;
   const bottom = plateInk.top - gap;
   return { right, bottom, left: right - badgeWidth, top: bottom - badgeHeight };
+}
+
+/** Overlap area of two rects divided by the first rect's area (0…1) — the cat-silhouette report. */
+export function rectOverlapRatio(a: BadgeInk, b: BadgeInk): number {
+  const w = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+  const h = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+  const area = Math.max(1e-9, (a.right - a.left) * (a.bottom - a.top));
+  return (w * h) / area;
 }
 
 /** True when `rect` (already in screen space) is fully inside the overlay box. */
@@ -56,11 +68,12 @@ export function badgeShiftIntoBox(rect: BadgeInk, boxW: number, boxH: number): {
 
 /**
  * The space-deficiency ladder, as **absolute** multiples of the plate's font: the first entry is the
- * baseline `ANGER_PLATE_BADGE_FONT_SCALE` (0.85), then 0.75 and 0.65. Translate first (the caller);
- * the ladder only shrinks the badge and never hides it.
+ * baseline `ANGER_PLATE_BADGE_FONT_SCALE` (0.80), then 0.70 and 0.60. Translate first (the caller);
+ * the ladder only shrinks the badge and never hides it. The baseline and the ladder are different
+ * things: the baseline is the normal look, the ladder only engages when the window cannot fit it.
  */
 export function badgeScaleLadder(): readonly number[] {
-  return [ANGER_PLATE_BADGE_FONT_SCALE, 0.75, 0.65];
+  return [ANGER_PLATE_BADGE_FONT_SCALE, 0.7, 0.6];
 }
 
 /**
