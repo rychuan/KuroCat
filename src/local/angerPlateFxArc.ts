@@ -74,8 +74,8 @@ export const ANGER_PLATE_ARC = {
   // ---- straight off the prototype ------------------------------------------------------------
   /** `Bi = 14` (line 18): stations per ribbon, i.e. 15 points and 14 quads. */
   segments: 14,
-  /** `wm = 16` (line 19): the pool. Only the first `angerLevelArcs(level)` are ever used. */
-  pool: 16,
+  /** Round 94: 20 slots, so LV3 can draw its 20 ribbons. Only the first `angerLevelArcs(level)` are used. */
+  pool: 20,
   /** `n = 1.4 + rand * 3.2` (line 48): an arc's length, in the prototype's world units. */
   lenMin: 1.4,
   lenSpan: 3.2,
@@ -127,12 +127,11 @@ export const ANGER_PLATE_ARC = {
   /** Births are smeared over this window so the field does not flash on one frame. */
   birthSpreadMs: 120,
   /**
-   * Round 76: on the 0.47-size plate (`H < smallH`) the field is capped at `smallMaxCount` ribbons —
-   * 8/12 stay distinct between tiers, 16 would read as one bright band around the 90 × 20 px ink.
+   * Round 94: the small-plate count cap is gone (owner: 16/20 must draw at H < 60 too). `smallH` only
+   * selects the slight brightness lift below; it never reduces the number of ribbons.
    */
   smallH: 60,
-  smallMaxCount: 12,
-  /** On the small plate only, LV3 (which is capped to 12 like LV2) gets this much extra width/alpha. */
+  /** On the small plate only, LV3 gets this much extra relative alpha. */
   boostPerLevel: 0.15,
   /** Round 84: the table is built to this life once; it is no longer a hard cap (see `maxGens`). */
   maxLifeMs: 6000,
@@ -405,10 +404,9 @@ export function drawPlateArcs(
   if (palette.length === 0) return 0;
   const a = ANGER_PLATE_ARC;
   const ms = ageSec * 1000;
-  // The small plate draws at most 12 ribbons, however high the level went. LV2 and LV3 are both 12
-  // there, so LV3 gets a small brightness/thickness lift instead of more paths.
-  const countCap = hCss < a.smallH ? a.smallMaxCount : slots.length;
-  const live = Math.min(slots.length, angerLevelArcs(level), Math.max(0, Math.floor(limit)), countCap);
+  // Round 94: every level draws its own count (12 / 16 / 20) at any plate size. A small plate only
+  // gets a mild brightness lift; the count is never capped.
+  const live = Math.min(slots.length, angerLevelArcs(level), Math.max(0, Math.floor(limit)));
   if (live <= 0 || fade <= 0) return 0;
   const station = scratch.station;
   const stride = 5;

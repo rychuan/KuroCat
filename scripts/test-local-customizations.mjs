@@ -475,12 +475,10 @@ test('the anger plate is configurable from the menu, and the settings survive an
   const emotionGridEnd = menu.indexOf('id="sw-emotion-hotkeys"', emojiCard);
   const plateSwitch = menu.indexOf('data-action="toggle-anger-plate"');
   const plateScale = menu.indexOf('id="anger-plate-scale"');
-  const plateShake = menu.indexOf('data-angershake="1"');
   // Round 29's 「持续」 row, below the intensity row: 2 / 3 / 5 seconds of hold.
   const plateHold = menu.indexOf('data-angerhold="3"');
   assert.ok(plateSwitch >= 0, lost('menu.html 里没有 data-action="toggle-anger-plate"（开关没了）'));
   assert.ok(plateScale >= 0, lost('menu.html 里没有 id="anger-plate-scale"（尺寸滑杆没了）'));
-  assert.ok(plateShake >= 0, lost('menu.html 里没有 data-angershake="1"（三档强度没了）'));
   assert.ok(plateHold >= 0, lost('menu.html 里没有 data-angerhold="3"（三档持续没了）'));
   for (const secs of ['2', '3', '5']) {
     assert.ok(
@@ -491,14 +489,8 @@ test('the anger plate is configurable from the menu, and the settings survive an
   assert.ok(emojiCard >= 0 && emojiCard < plateSwitch, lost('字牌控件不在「表情互动」那张卡里'));
   assert.ok(plateSwitch < emotionGridEnd, lost('字牌控件被插到了「表情快捷键」开关后面（插入点变了）'));
   assert.ok(plateHold < emotionGridEnd, lost('「持续」那一行被插到了「表情快捷键」开关后面'));
-  assert.ok(plateShake < plateHold, lost('「持续」那一行不在「强度」下面'));
   // It is the intensity row's own control, reused — no new upstream selector, and the hold row is the
   // same `seg-control seg-3` group so `overrides.css`'s two rules cover it for free.
-  assert.match(
-    menu,
-    /class="seg-control seg-3" id="anger-plate-shake"/,
-    lost('「强度」那一行的 seg-control seg-3 变了'),
-  );
   assert.match(
     menu,
     /class="seg-control seg-3" id="anger-plate-hold"/,
@@ -587,7 +579,7 @@ test('the anger plate is configurable from the menu, and the settings survive an
   assert.equal(menuMainMarkers, 1, lost(`src/menuMain.ts 的 LOCAL-FORK: 标记变成了 ${menuMainMarkers} 处（应为 1）`));
   assert.ok(menuMain.includes("case 'toggle-anger-plate':"), lost('menuMain.ts 没有处理字牌开关'));
   assert.ok(menuMain.includes('angerPlateScale:'), lost('menuMain.ts 不再写回尺寸'));
-  assert.ok(menuMain.includes('angerPlateShake:'), lost('menuMain.ts 不再写回强度'));
+  assert.ok(!menuMain.includes('angerPlateShake:'), lost('menuMain.ts 还在写回隐藏的强度字段'));
   assert.ok(menuMain.includes('angerPlateHoldSec:'), lost('menuMain.ts 不再写回持续时长（第三个按钮点了没反应）'));
   assert.ok(
     menuMain.includes('[data-angerhold]'),
@@ -615,7 +607,7 @@ test('the anger plate is configurable from the menu, and the settings survive an
 
   // 5) The copy lives in `src/local/strings.ts`, never in a locale catalog.
   const strings = read('src/local/strings.ts');
-  for (const key of ['title', 'scale', 'shake', 'hold', 'low', 'mid', 'high', 's2', 's3', 's5']) {
+  for (const key of ['title', 'scale', 'hold', 'low', 'mid', 'high', 's2', 's3', 's5']) {
     assert.match(strings, new RegExp(`\\b${key}:`), lost(`src/local/strings.ts 里没有字牌文案的 ${key}`));
   }
   assert.match(strings, /export function angerPlateLabel\(/, lost('src/local/strings.ts 里没有 angerPlateLabel'));
@@ -628,8 +620,8 @@ test('the anger plate is configurable from the menu, and the settings survive an
   );
   assert.match(
     strings,
-    /ANGER_PLATE_TIMING\.popMs/,
-    lost('持续那一行的 tooltip 不再从 ANGER_PLATE_TIMING 取弹入时长（口径会和动画脱节）'),
+    /再需 2 秒、LV\.3 再需 3 秒/,
+    lost('蓄力时长 tooltip 不再说明 LV.2/LV.3 各再需 2 / 3 秒'),
   );
   for (const name of readdirSync(path.join(ROOT, 'locales'))) {
     const raw = read(path.join('locales', name));
@@ -705,7 +697,7 @@ test('the anger plate menu rows keep their labels readable in the menu window', 
 
   // 3) All three rows' explanations are `title`s filled from our own strings module.
   const menu = read('menu.html');
-  for (const hint of ['scale', 'shake', 'hold']) {
+  for (const hint of ['scale', 'hold']) {
     assert.match(
       menu,
       new RegExp(`class="setting-label"[^>]*data-anger-plate-hint="${hint}"`),
@@ -714,7 +706,7 @@ test('the anger plate menu rows keep their labels readable in the menu window', 
   }
   const strings = read('src/local/strings.ts');
   assert.match(strings, /export function angerPlateHint\(/, lost('src/local/strings.ts 里没有 angerPlateHint'));
-  for (const key of ['scale', 'shake']) {
+  for (const key of ['scale']) {
     assert.match(
       strings,
       new RegExp(`'zh-CN':\\s*\\{[^}]*\\b${key}:`),
@@ -799,7 +791,7 @@ test('the anger plate block aligns its toggle rows with its setting rows', () =>
  * inside that span, each in a `setting-row` that is itself inside the block (the rule's scope is
  * the id, but the rows are what the owner reads).
  */
-test('the anger plate label rule covers all three rows — 持续 sits inside #anger-plate-block', () => {
+test('the anger plate label rule covers the visible rows inside #anger-plate-block', () => {
   const menu = read('menu.html');
   const openAt = menu.search(/<div\b[^>]*\bid="anger-plate-block"/);
   assert.ok(openAt >= 0, lost('menu.html 里没有 id="anger-plate-block" 的元素（标签覆盖规则失去了作用域）'));
@@ -810,8 +802,7 @@ test('the anger plate label rule covers all three rows — 持续 sits inside #a
 
   for (const [rowId, label] of [
     ['anger-plate-scale-row', '尺寸'],
-    ['anger-plate-shake-row', '强度'],
-    ['anger-plate-hold-row', '持续'],
+    ['anger-plate-hold-row', '蓄力时长'],
   ]) {
     const rowAt = block.search(new RegExp(`<div\\b[^>]*\\bid="${rowId}"`));
     assert.ok(rowAt >= 0, lost(`「${label}」那一行（#${rowId}）不在 #anger-plate-block 里（标签会被上游压成省略号）`));

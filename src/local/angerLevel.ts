@@ -35,15 +35,37 @@ export const ANGER_LEVEL = {
   max: 3,
   /** Points needed for LV1 / LV2 / LV3 (index = level); LV0 is 0. */
   thresholds: [0, 20, 50, 100] as const,
-  /** Points per second while typing at LV0 / LV1 / LV2; LV3 stops. 1 / 3 / 6 s cumulative. */
+  /**
+   * Points per second at LV1 / LV2; LV3 stops. Round 94: the LV0 rate is `rates[0] / chargeSec`, so
+   * 「蓄力时长」 T decides only LV1 (`T` s), while LV1→LV2 is always +2 s and LV2→LV3 always +3 s
+   * (`50 / 3` points/s for the last stage). Plan-14's fixed `10` would make it +5 s; the owner's
+   * final table is T / T+2 / T+5.
+   */
   rates: [20, 15, 50 / 3] as const,
   /** Adjacent keys at most this far apart count as typing; slower keys freeze the points. */
   runGapSec: 0.2,
-  /** No real key for this long → points and level clear; the plate also cuts its hold early. */
+  /** No plate on screen: no real key for this long clears the level (the fallback). */
   resetSec: 2,
-  /** Arc count per level (LV0 draws none; the small-plate cap of 12 lives in the draw). */
-  counts: [0, 8, 12, 16] as const,
+  /** Arc count per level (LV0 draws none). Round 94: 12 / 16 / 20. */
+  counts: [0, 12, 16, 20] as const,
 } as const;
+
+/**
+ * Round 94: 「蓄力时长」 in seconds (2 / 3 / 5). It is the LV1 threshold, the stop-residual length and
+ * the rate divisor; set from the plate settings (`setAngerPlateSettings`) through
+ * `setAngerLevelChargeSec`.
+ */
+export const ANGER_LEVEL_CHARGE_TIERS = [2, 3, 5] as const;
+let chargeSec = 3;
+
+export function setAngerLevelChargeSec(sec: number): void {
+  const n = Number(sec);
+  chargeSec = ANGER_LEVEL_CHARGE_TIERS.includes(n as (typeof ANGER_LEVEL_CHARGE_TIERS)[number]) ? n : 3;
+}
+
+export function angerLevelChargeSec(): number {
+  return chargeSec;
+}
 
 /** Mutable state, one per engine. Never re-created per frame. */
 export interface AngerLevelState {
@@ -62,10 +84,15 @@ export function createAngerLevel(lastRealKeyAt = Number.NEGATIVE_INFINITY): Ange
  * A real key at `now`. It only refreshes the typing clock (and the 2-second reset clock); the points
  * are gained per frame inside `angerLevelTick`, never per key.
  */
-export function angerLevelOnRealKey(state: AngerLevelState, now: number): void {
-  // Round 87: a key arriving after the 2 s pause starts from zero even if no frame happened to tick
+export function angerLevelOnRealKey(
+  state: AngerLevelState,
+  now: number,
+  /** Round 94: with a plate on screen the residual is the charge time (T), otherwise 2 s. */
+  residualSec = ANGER_LEVEL.resetSec,
+): void {
+  // Round 87: a key arriving after the pause starts from zero even if no frame happened to tick
   // inside the pause — the pause is over, and stale points must not carry across it.
-  if (now - state.lastRealKeyAt >= ANGER_LEVEL.resetSec) {
+  if (now - state.lastRealKeyAt >= residualSec) {
     state.level = 0;
     state.points = 0;
   }
@@ -130,9 +157,14 @@ export function angerLevelRaiseLevel(state: AngerLevelState): boolean {
  * count after a 2 s pause, and every third click raises one level. Returns whether this click
  * raised the level.
  */
-export function angerLevelTailPoke(state: AngerLevelState, tail: AngerLevelTail, now: number): boolean {
-  if (now - state.lastRealKeyAt >= ANGER_LEVEL.resetSec) tail.pokes = 0;
-  angerLevelOnRealKey(state, now);
+export function angerLevelTailPoke(
+  state: AngerLevelState,
+  tail: AngerLevelTail,
+  now: number,
+  residualSec = ANGER_LEVEL.resetSec,
+): boolean {
+  if (now - state.lastRealKeyAt >= residualSec) tail.pokes = 0;
+  angerLevelOnRealKey(state, now, residualSec);
   tail.pokes += 1;
   if (tail.pokes < 3) return false;
   tail.pokes = 0;
@@ -140,8 +172,13 @@ export function angerLevelTailPoke(state: AngerLevelState, tail: AngerLevelTail,
 }
 
 /** Per-frame bookkeeping: the 2 s level reset also zeroes the tail counter. */
-export function angerLevelTailSync(state: AngerLevelState, tail: AngerLevelTail, now: number): void {
-  if (now - state.lastRealKeyAt >= ANGER_LEVEL.resetSec) tail.pokes = 0;
+export function angerLevelTailSync(
+  state: AngerLevelState,
+  tail: AngerLevelTail,
+  now: number,
+  residualSec = ANGER_LEVEL.resetSec,
+): void {
+  if (now - state.lastRealKeyAt >= residualSec) tail.pokes = 0;
 }
 
 /**
@@ -177,9 +214,10 @@ export function angerLevelTick(
   dt: number,
   plate: AngerPlateRunFacts | null = null,
 ): void {
-  // Round 87: two seconds without a real key clears the level **regardless of the plate** — this is
-  // now the main rule, and it also tells the plate to cut its hold and fade out early.
-  if (now - state.lastRealKeyAt >= ANGER_LEVEL.resetSec) {
+  // Round 87/94: with a plate on screen the residual is the charge time (T); without one the 2 s
+  // fallback applies. Either way the level clears and the plate cuts its hold on the same frame.
+  const residual = plate && plate.active ? chargeSec : ANGER_LEVEL.resetSec;
+  if (now - state.lastRealKeyAt >= residual) {
     state.level = 0;
     state.points = 0;
     return;
@@ -193,7 +231,8 @@ export function angerLevelTick(
   }
   if (state.level >= ANGER_LEVEL.max) return;
   if (now - state.lastRealKeyAt > ANGER_LEVEL.runGapSec) return; // freeze: no gain, no reset
-  state.points += ANGER_LEVEL.rates[state.level] * Math.max(0, dt);
+  const rate = state.level === 0 ? ANGER_LEVEL.rates[0] / chargeSec : ANGER_LEVEL.rates[state.level];
+  state.points += rate * Math.max(0, dt);
   const target = ANGER_LEVEL.thresholds[state.level + 1];
   if (state.points >= target - 1e-9) {
     state.level += 1;
@@ -202,7 +241,7 @@ export function angerLevelTick(
   if (state.level >= ANGER_LEVEL.max) state.points = ANGER_LEVEL.thresholds[ANGER_LEVEL.max];
 }
 
-/** Arc count for a level, 0/8/12/16. */
+/** Arc count for a level, 0/12/16/20. */
 export function angerLevelArcs(level: number): number {
   const l = Math.max(0, Math.min(ANGER_LEVEL.max, Math.round(level) || 0));
   return ANGER_LEVEL.counts[l];
@@ -218,15 +257,12 @@ export function angerLevelShakeTier(level: number): number {
 }
 
 /**
- * The level a run is allowed to use: the live level, capped by the manual 「强度」 + 1 (manual low →
- * LV1, mid → LV2, high → LV3). With 「跟随怒气」 off the manual cap *is* the level, so the plate
- * behaves exactly like the fixed manual tier.
+ * The level a run uses: the live level, clamped to 0…3. Round 94 removed the old manual cap
+ * (`min(level, manual + 1)`) and the 「跟随怒气」 off branch entirely — the hidden settings are
+ * compatibility-only and no longer limit anything.
  */
-export function angerEffectiveLevel(liveLevel: number, manualTier: number, followAnger: boolean): number {
-  const manual = Math.max(0, Math.min(2, Math.round(manualTier) || 0));
-  const cap = Math.min(ANGER_LEVEL.max, manual + 1);
-  if (!followAnger) return cap;
-  return Math.min(cap, Math.max(0, Math.round(liveLevel) || 0));
+export function angerEffectiveLevel(liveLevel: number, _manualTier?: number, _followAnger?: boolean): number {
+  return Math.max(0, Math.min(ANGER_LEVEL.max, Math.round(liveLevel) || 0));
 }
 
 /**

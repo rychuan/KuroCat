@@ -410,7 +410,7 @@ test('anger plate: the five label texts share one left edge at 298 px', (t) => {
     t.skip('本机没有 Chrome，跳过真实左对齐测量（结构锁已在上面跑过）');
     return;
   }
-  const wanted = ['尺寸', '强度', '持续', '电弧', '位置'];
+  const wanted = ['尺寸', '蓄力时长', '电弧', '位置'];
   for (const text of wanted) {
     assert.ok(
       measured.labels.some((l) => l.text === text),

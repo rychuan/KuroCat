@@ -19,9 +19,7 @@ import {
   ANGER_PLATE_SCALE_RANGE,
   clampAngerPlateHoldSec,
   clampAngerPlateOffset,
-  clampAngerPlateScale,
-  clampAngerPlateShake,
-  headphoneAutoLabel,
+  clampAngerPlateScale, headphoneAutoLabel,
   initAngerPlateEditor,
   normalizeAngerPlateContent,
   orcaBridgeLabel,
@@ -897,7 +895,6 @@ function syncAngerPlateControls(): void {
   fillAngerPlateLabels();
   setToggleSwitch('sw-anger-plate', settings.angerPlateEnabled !== false);
   setToggleSwitch('sw-anger-plate-arcs', settings.angerPlateArcsEnabled !== false);
-  setToggleSwitch('sw-anger-plate-follow-anger', settings.angerPlateFollowAnger !== false);
   setToggleSwitch('sw-anger-plate-level-badge', settings.angerPlateLevelBadge !== false);
   const scale = clampAngerPlateScale(settings.angerPlateScale ?? 1);
   // Never fight the pointer: while the owner drags, the slider is the source of truth.
@@ -906,10 +903,6 @@ function syncAngerPlateControls(): void {
   }
   updateAngerPlateScaleVisual(scale);
   updateAngerPlateOffsetVisual();
-  const shake = clampAngerPlateShake(settings.angerPlateShake ?? 1);
-  document.querySelectorAll<HTMLElement>('[data-angershake]').forEach((btn) => {
-    btn.classList.toggle('active', Number(btn.dataset.angershake) === shake);
-  });
   // 「持续」: 2 / 3 / 5 seconds of hold (the pop and the fade are not settings).
   const hold = clampAngerPlateHoldSec(settings.angerPlateHoldSec ?? ANGER_PLATE_HOLD_RANGE.default);
   document.querySelectorAll<HTMLElement>('[data-angerhold]').forEach((btn) => {
@@ -2291,7 +2284,7 @@ async function bootstrap(): Promise<void> {
     }
 
     const target = (e.target as HTMLElement).closest<HTMLElement>(
-      '[data-action], [data-emotion], [data-treatflavor], [data-fishrule], [data-fishreel], [data-fishplay], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-hoverfade], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma], [data-angershake], [data-angerhold]',
+      '[data-action], [data-emotion], [data-treatflavor], [data-fishrule], [data-fishreel], [data-fishplay], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-hoverfade], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma], [data-angerhold]',
     );
     if (!target) return;
 
@@ -2354,13 +2347,6 @@ async function bootstrap(): Promise<void> {
       const headphoneAttr = target.dataset.headphonemode;
       if (headphoneAttr === 'auto' || headphoneAttr === 'on' || headphoneAttr === 'off') {
         void applySettingsPatch({ headphoneMode: headphoneAttr });
-        return;
-      }
-
-      // The anger plate's intensity tiers: 0 = 低, 1 = 中, 2 = 高 (LOCAL_FORK.md #23).
-      const angerShakeAttr = target.dataset.angershake;
-      if (angerShakeAttr === '0' || angerShakeAttr === '1' || angerShakeAttr === '2') {
-        void applySettingsPatch({ angerPlateShake: clampAngerPlateShake(Number(angerShakeAttr)) });
         return;
       }
 
@@ -2530,10 +2516,6 @@ async function bootstrap(): Promise<void> {
         // Round 65: the arcs have their own switch; the plate itself keeps running either way.
         case 'toggle-anger-plate-arcs':
           void applySettingsPatch({ angerPlateArcsEnabled: settings.angerPlateArcsEnabled === false });
-          break;
-        // Round 78: 「跟随怒气等级」 — a run locks the cap, so a mid-shout flip applies next shout.
-        case 'toggle-anger-plate-follow-anger':
-          void applySettingsPatch({ angerPlateFollowAnger: settings.angerPlateFollowAnger === false });
           break;
         // Round 85: the left-middle LV badge has its own switch; the level keeps ticking without it.
         case 'toggle-anger-plate-level-badge':

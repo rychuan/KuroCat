@@ -87,7 +87,7 @@ export type { AngerPlateTint };
 // Round 66: the effects are their own modules; the plate owns only the mount and the pass loop.
 import { createPlateFx, type FxFrameContext, type FxUnit } from './angerPlateFx.ts';
 import { angerEffectiveLevel, angerLevelShakeRamp, angerLevelShakeTier } from './angerLevel.ts';
-import { ANGER_LEVEL } from './angerLevel.ts';
+import { ANGER_LEVEL, angerLevelChargeSec, setAngerLevelChargeSec } from './angerLevel.ts';
 import type { AngerPlateRunFacts } from './angerLevel.ts';
 
 type ThreeNamespace = typeof import('three');
@@ -1017,6 +1017,8 @@ export function setAngerPlateSettings(
     rowsCache = null;
   }
   activeSettings = normalizeAngerPlateSettings(raw);
+  // Round 94: 「蓄力时长」 T is the LV1 threshold, the stop residual and the LV0 rate divisor.
+  setAngerLevelChargeSec(activeSettings.hold);
   return activeSettings;
 }
 
@@ -3836,7 +3838,7 @@ function warmMount(
     boardGroup,
     mount,
     settings,
-    angerPlateTiming(settings.shake, settings.hold),
+    angerPlateTiming(ANGER_LEVEL.max - 1, settings.hold),
   );
   mount.dpr = readDpr();
   const rows = mountRows(text);
@@ -4052,8 +4054,10 @@ export function stepAngerPlate(
       box: { left: 0, top: 0, width: 0, height: 0 },
       dpr: 1,
       draw: { x: 0, y: 0, rotDeg: 0, width: 0, height: 0, scale: 0, opacity: 0 },
-      runManualTier: clampAngerPlateShake(settings.shake),
-      runFollow: settings.followAnger !== false,
+      // Round 94: the strength tier is no longer a user setting — the fit always measures the highest
+      // level's tier (高, index 2), and the live level ramps the shake itself.
+      runManualTier: ANGER_LEVEL.max - 1,
+      runFollow: true,
       runLevel: 0,
       shakeTier: 0,
       rawLevel: 0,
@@ -4127,17 +4131,17 @@ export function stepAngerPlate(
   // `runManualTier`'s shake tier, so a mid-shout level rise can never leave the frame.
   const startsNow = !firstCall && crossSince !== mount.clock.seen;
   if (startsNow) {
-    const manualTier = clampAngerPlateShake(settings.shake);
-    mount.runManualTier = manualTier;
-    mount.runFollow = settings.followAnger !== false;
-    mount.runLevel = angerEffectiveLevel(level, manualTier, mount.runFollow);
+    // Round 94: no manual tier any more; the run reserves the highest level's clearance.
+    mount.runManualTier = ANGER_LEVEL.max - 1;
+    mount.runFollow = true;
+    mount.runLevel = angerEffectiveLevel(level);
     mount.shakeTier = angerLevelShakeTier(mount.runLevel);
     mount.fadeShift = 0;
   }
   // 「强度」 picks the timing table (the run's cap, and its max-clearance tier) and 「持续」 its hold.
   // The live level only ramps the shake **amplitude/roll** inside `drawOverlay`; pop, hold and fade
   // stay on this table and are never replayed by a level change.
-  const timing = angerPlateTiming(mount.runManualTier, settings.hold);
+  const timing = angerPlateTiming(ANGER_LEVEL.max - 1, settings.hold);
   // Round 87: two seconds without a real key (or a level already at 0) ends the run **early** — the
   // remaining hold is skipped and the ordinary 260 ms fade starts on this frame. Only the hold is
   // cut: pop, bake, position, arcs and the clock's other fields are untouched, and the shot's own
@@ -4145,7 +4149,7 @@ export function stepAngerPlate(
   if (
     mount.visible &&
     mount.clock.age >= 0 &&
-    (run?.silentSec ?? 0) >= ANGER_LEVEL.resetSec
+    (run?.silentSec ?? 0) >= angerLevelChargeSec()
   ) {
     const runTable = mount.clock.timing;
     const fadeStart = (runTable.popMs + runTable.holdMs + mount.clock.holdBonus) / 1000;
@@ -4166,7 +4170,7 @@ export function stepAngerPlate(
   // plate are cut to the same length even when the setting moved mid-shout.
   const runTiming = advance.timing;
   // Live level → effective level each frame, with a 150 ms-per-tier scalar ramp for the shake.
-  mount.runLevel = angerEffectiveLevel(level, mount.runManualTier, mount.runFollow);
+  mount.runLevel = angerEffectiveLevel(level);
   mount.shakeTier = angerLevelShakeRamp(mount.shakeTier, angerLevelShakeTier(mount.runLevel), dt);
   // Round 85: the **raw** level is the badge's only source (the manual cap never lowers it), and a
   // genuine rise is what queues the next row and the badge's 200 ms pop. `level` can reset to 0
@@ -4175,7 +4179,7 @@ export function stepAngerPlate(
   if (startsNow) mount.rawLevelPrev = rawLevel;
   if (rawLevel > mount.rawLevelPrev) {
     mount.rawLevelPrev = rawLevel;
-    if (mount.runFollow) {
+    {
       const rows = mountRows(text);
       if (rows.length > 1) {
         const at = rows.findIndex((candidate) => candidate.key === mount.key);

@@ -126,6 +126,7 @@ const {
   angerLevelShakeRamp,
   angerLevelTyping,
   angerLevelWantsOutburst,
+  setAngerLevelChargeSec,
   angerLevelTailPoke,
   angerLevelTailSync,
   createAngerLevelTail,
@@ -461,8 +462,8 @@ test('anger plate: the arc constants are the prototype\'s own numbers', () => {
   // `opacity = 0.55 + rand * 0.45` (74), `visible = rand > 0.1` (75),
   // `nextAt = now + 0.045 + rand * 0.12` (77), `blending: AdditiveBlending` (37).
   assert.equal(ARC.segments, 14, '段数不是原型的 Bi = 14');
-  assert.equal(ARC.pool, 16, '池子不是原型的 wm = 16');
-  assert.deepEqual([...ANGER_LEVEL.counts], [0, 8, 12, 16], '等级条数不是 0 / 8 / 12 / 16 四档');
+  assert.equal(ARC.pool, 20, '池子不是 20 槽（LV3 需要 20 条）');
+  assert.deepEqual([...ANGER_LEVEL.counts], [0, 12, 16, 20], '等级条数不是 0 / 12 / 16 / 20 四档');
   assert.equal(ARC.lenMin, 1.4);
   assert.equal(ARC.lenSpan, 3.2);
   assert.equal(ARC.angleSpread, 1.2);
@@ -526,14 +527,14 @@ test('anger plate: the arcs keep firing for the whole plate life, not just the f
   assert.ok(ratio >= 0.85, `≥80% 条数的帧只占 ${(ratio * 100).toFixed(1)}%`);
 });
 
-test('anger plate: the arc count comes only from the level — 8 / 12 / 16', () => {
+test('anger plate: the arc count comes only from the level — 12 / 16 / 20', () => {
   // Round 82: the count has a single source, `ANGER_LEVEL.counts` via `angerLevelArcs`. The old
   // `arcCount(strength)` (strength-driven) is gone; LV0 draws none.
   assert.equal(angerLevelArcs(0), 0, 'LV0 不该画电弧');
-  assert.equal(angerLevelArcs(1), 8, 'LV1 不是 8 条');
-  assert.equal(angerLevelArcs(2), 12, 'LV2 不是 12 条');
-  assert.equal(angerLevelArcs(3), 16, 'LV3 不是 16 条');
-  assert.equal(angerLevelArcs(99), 16, '高于 LV3 还要再多');
+  assert.equal(angerLevelArcs(1), 12, 'LV1 不是 12 条');
+  assert.equal(angerLevelArcs(2), 16, 'LV2 不是 16 条');
+  assert.equal(angerLevelArcs(3), 20, 'LV3 不是 20 条');
+  assert.equal(angerLevelArcs(99), 20, '高于 LV3 还要再多');
   // The level only changes how many slots are live — never a slot's own geometry.
   const low = arcFixtures(73.4);
   const high = arcFixtures(73.4);
@@ -543,11 +544,14 @@ test('anger plate: the arc count comes only from the level — 8 / 12 / 16', () 
     '换档把槽位的时间线也改了',
   );
   // And the draw really paints that many: a mid-tier frame paints more than a low-tier one.
-  const lowDrew = drawAt(low, 1000, { level: 1 });
-  const midDrew = drawAt(low, 1000, { level: 2 });
-  const highDrew = drawAt(low, 1000, { level: 3 });
-  assert.ok(lowDrew <= 8 && midDrew <= 12 && highDrew <= 16);
-  assert.ok(highDrew > lowDrew, `高档 ${highDrew} 条不多于低档 ${lowDrew} 条`);
+  const lowDrew = drawAt(low, 1000, { level: 1, limit: 20 });
+  const midDrew = drawAt(low, 1000, { level: 2, limit: 20 });
+  const highDrew = drawAt(low, 1000, { level: 3, limit: 20 });
+  assert.ok(lowDrew <= 12 && midDrew <= 16 && highDrew <= 20);
+  assert.ok(highDrew > midDrew && midDrew > lowDrew, `条数没有随等级增加：${lowDrew}/${midDrew}/${highDrew}`);
+  // Round 94: H ≈ 12 px (the owner's real plate) still draws all 20 at LV3 — no small-size cap.
+  const tinyDrew = drawAt(low, 1000, { level: 3, limit: 20, hCss: 11.9 });
+  assert.ok(tinyDrew > 12, `H=11.9px 时 LV3 只画了 ${tinyDrew} 条（封顶没删）`);
 });
 
 /** Top-level arguments of the first `name(` call in `src`, nested commas respected. */
@@ -609,49 +613,57 @@ function typeRun(interval, duration, dt = 1 / 60) {
   return { state, changes };
 }
 
-test('anger level: points accumulate by typing time — 20 / 50 / 100 at 1 / 3 / 6 s', () => {
-  const { changes } = typeRun(0.2, 6.5);
+test('anger level: T=3 gives LV1/LV2/LV3 at 3 / 5 / 8 s', () => {
+  setAngerLevelChargeSec(3);
+  const { changes } = typeRun(0.2, 8.5);
   assert.deepEqual(changes.map((c) => c.level), [1, 2, 3], `升级序列 ${JSON.stringify(changes)}`);
-  assert.ok(Math.abs(changes[0].t - 1.0) <= 1 / 60 + 1e-9, `LV1 在 ${changes[0].t}s，不是 1.0s`);
-  assert.ok(Math.abs(changes[1].t - 3.0) <= 1 / 60 + 1e-9, `LV2 在 ${changes[1].t}s，不是 3.0s`);
-  assert.ok(Math.abs(changes[2].t - 6.0) <= 1 / 60 + 1e-9, `LV3 在 ${changes[2].t}s，不是 6.0s`);
+  assert.ok(Math.abs(changes[0].t - 3.0) <= 1 / 60 + 1e-9, `LV1 在 ${changes[0].t}s，不是 3.0s`);
+  assert.ok(Math.abs(changes[1].t - 5.0) <= 1 / 60 + 1e-9, `LV2 在 ${changes[1].t}s，不是 5.0s`);
+  assert.ok(Math.abs(changes[2].t - 8.0) <= 1 / 60 + 1e-9, `LV3 在 ${changes[2].t}s，不是 8.0s`);
   assert.deepEqual(changes.map((c) => c.points), [20, 50, 100]);
 });
 
 test('anger level: the stage times do not depend on key frequency (15 keys/s)', () => {
-  const { changes } = typeRun(1 / 15, 6.5);
+  setAngerLevelChargeSec(3);
+  const { changes } = typeRun(1 / 15, 8.5);
   assert.deepEqual(changes.map((c) => c.level), [1, 2, 3]);
-  assert.ok(Math.abs(changes[0].t - 1.0) <= 1 / 60 + 1e-9, `15/s LV1 在 ${changes[0].t}s`);
-  assert.ok(Math.abs(changes[1].t - 3.0) <= 1 / 60 + 1e-9, `15/s LV2 在 ${changes[1].t}s`);
-  assert.ok(Math.abs(changes[2].t - 6.0) <= 1 / 60 + 1e-9, `15/s LV3 在 ${changes[2].t}s`);
+  assert.ok(Math.abs(changes[0].t - 3.0) <= 1 / 60 + 1e-9, `15/s LV1 在 ${changes[0].t}s`);
+  assert.ok(Math.abs(changes[1].t - 5.0) <= 1 / 60 + 1e-9, `15/s LV2 在 ${changes[1].t}s`);
+  assert.ok(Math.abs(changes[2].t - 8.0) <= 1 / 60 + 1e-9, `15/s LV3 在 ${changes[2].t}s`);
 });
 
-test('anger level: the 6 s rhythm holds at 0.99/1.00, 2.99/3.00 and 5.99/6.00', () => {
-  // 200 ms keys, 10 ms ticks, first tick at 0.01 (the key at 0 is not also counted as a tick).
-  const simulate = (interval) => {
+test('anger level: each charge time holds its 0.01 s boundary (T / T+2 / T+5)', () => {
+  const simulate = (interval, duration) => {
     const state = createAngerLevel(0);
     const marks = {};
     let nextKey = 0;
-    for (let i = 0; i <= 600; i += 1) {
+    for (let i = 0; i <= duration * 100; i += 1) {
       const t = i / 100;
       while (nextKey <= t + 1e-9) {
         angerLevelOnRealKey(state, nextKey);
         nextKey += interval;
       }
       if (i > 0) angerLevelTick(state, t, 0.01);
-      if ([99, 100, 299, 300, 599, 600].includes(i)) marks[i] = state.level;
+      marks[i] = state.level;
     }
     return marks;
   };
-  for (const interval of [0.2, 1 / 15]) {
-    const m = simulate(interval);
-    assert.equal(m[99], 0, `${interval}s: 0.99s 就 LV${m[99]}`);
-    assert.equal(m[100], 1, `${interval}s: 1.00s 不是 LV1`);
-    assert.equal(m[299], 1, `${interval}s: 2.99s 不是 LV1`);
-    assert.equal(m[300], 2, `${interval}s: 3.00s 不是 LV2`);
-    assert.equal(m[599], 2, `${interval}s: 5.99s 不是 LV2`);
-    assert.equal(m[600], 3, `${interval}s: 6.00s 不是 LV3`);
+  for (const T of [2, 3, 5]) {
+    setAngerLevelChargeSec(T);
+    for (const interval of [0.2, 1 / 15]) {
+      const m = simulate(interval, T + 5.5);
+      const lv1 = T * 100;
+      const lv2 = (T + 2) * 100;
+      const lv3 = (T + 5) * 100;
+      assert.equal(m[lv1 - 1], 0, `T=${T}/${interval}s: ${T - 0.01}s 就 LV${m[lv1 - 1]}`);
+      assert.equal(m[lv1], 1, `T=${T}/${interval}s: ${T}s 不是 LV1`);
+      assert.equal(m[lv2 - 1], 1, `T=${T}/${interval}s: ${T + 2 - 0.01}s 不是 LV1`);
+      assert.equal(m[lv2], 2, `T=${T}/${interval}s: ${T + 2}s 不是 LV2`);
+      assert.equal(m[lv3 - 1], 2, `T=${T}/${interval}s: ${T + 5 - 0.01}s 不是 LV2`);
+      assert.equal(m[lv3], 3, `T=${T}/${interval}s: ${T + 5}s 不是 LV3`);
+    }
   }
+  setAngerLevelChargeSec(3);
 });
 
 test('anger level: a 1 s pause freezes the points and resumes from the same value', () => {
@@ -693,7 +705,7 @@ test('anger level: 2.0 s without a real key resets points and level', () => {
   assert.equal(state.points, 0, '2.00s points 没清零');
 });
 
-test('anger level: stage rates are 20 / 15 / 50÷3 points per second', () => {
+test('anger level: stage rates are 20÷T / 15 / 50÷3 points per second', () => {
   const stepFor = (level, from, seconds) => {
     const state = { level, points: from, lastRealKeyAt: 0 };
     let nextKey = 0;
@@ -710,6 +722,13 @@ test('anger level: stage rates are 20 / 15 / 50÷3 points per second', () => {
   assert.ok(Math.abs(lv1.points - 35) <= 0.35, `LV1 一秒后 points ${lv1.points}，应约 35`);
   const lv2 = stepFor(2, 50, 1);
   assert.ok(Math.abs(lv2.points - (50 + 50 / 3)) <= 0.25, `LV2 一秒后 points ${lv2.points}，应约 66.67`);
+  setAngerLevelChargeSec(3);
+  const fresh = { level: 0, points: 0, lastRealKeyAt: 0 };
+  for (let t = 0; t < 1; t += 1 / 60) {
+    if (t % 0.1 < 1 / 60) angerLevelOnRealKey(fresh, t);
+    angerLevelTick(fresh, t, 1 / 60);
+  }
+  assert.ok(Math.abs(fresh.points - 20 / 3) <= 0.3, `LV0 一秒后 points ${fresh.points}，应约 6.67（20/T）`);
 });
 
 test('anger level: LV3 caps points at 100 and stops growing', () => {
@@ -737,8 +756,9 @@ test('anger level: leveling is time-based — the old key-count scheme is gone f
     .filter(Boolean);
   assert.deepEqual(fields, ['level', 'points', 'lastRealKeyAt'], `AngerLevelState 字段变成 ${fields.join('/')}`);
   assert.match(source, /rates:\s*\[20, 15, 50 \/ 3\]/);
+  assert.match(source, /ANGER_LEVEL\.rates\[0\] \/ chargeSec/);
   assert.match(source, /thresholds:\s*\[0, 20, 50, 100\]/);
-  assert.ok(/state\.points \+= ANGER_LEVEL\.rates\[state\.level\]/.test(source), 'tick 没有按阶段速率加点');
+  assert.ok(/rate \* Math\.max\(0, dt\)/.test(source), 'tick 没有按阶段速率加点');
   const engine = read('src/catEngine3d.ts');
   assert.ok(engine.includes('angerLevelTick(this.plateLevel, t, dt, this.plateRun)'), '引擎 tick 没带 dt / 字牌事实');
   assert.ok(engine.includes('angerLevelOnRealKey(this.plateLevel, this.elapsed)'));
@@ -859,7 +879,7 @@ test('anger level: one second of continuous typing starts the outburst — mashi
   let nextKey = 0;
   let at099 = null;
   let at100 = null;
-  for (let i = 0; i <= 200; i += 1) {
+  for (let i = 0; i <= 400; i += 1) {
     const t = i / 100;
     while (nextKey <= t + 1e-9) {
       angerLevelOnRealKey(state, nextKey);
@@ -871,14 +891,14 @@ test('anger level: one second of continuous typing starts the outburst — mashi
       crossAt = t;
     }
     prev = state.level;
-    if (Math.abs(t - 0.99) < 1e-9) at099 = { level: state.level, isCross };
-    if (Math.abs(t - 1.0) < 1e-9) at100 = { level: state.level, isCross, crossAt };
+    if (Math.abs(t - 2.99) < 1e-9) at099 = { level: state.level, isCross };
+    if (Math.abs(t - 3.0) < 1e-9) at100 = { level: state.level, isCross, crossAt };
   }
-  assert.equal(at099.level, 0, '0.99s 已经 LV1');
-  assert.equal(at099.isCross, false, '0.99s 就生气了');
-  assert.equal(at100.level, 1, '1.00s 不是 LV1');
-  assert.equal(at100.isCross, true, '1.00s 还没有生气');
-  assert.equal(at100.crossAt, 1.0, `crossSince 记在 ${at100.crossAt}s，不是 1.00s`);
+  assert.equal(at099.level, 0, '2.99s 已经 LV1');
+  assert.equal(at099.isCross, false, '2.99s 就生气了');
+  assert.equal(at100.level, 1, '3.00s 不是 LV1');
+  assert.equal(at100.isCross, true, '3.00s 还没有生气');
+  assert.equal(at100.crossAt, 3.0, `crossSince 记在 ${at100.crossAt}s，不是 3.00s`);
   // Mashing: three keys in 0.2 s is still a grumpy burst, but the level barely moves — no outburst.
   const mash = createAngerLevel(0);
   for (const key of [0, 0.06, 0.12]) angerLevelOnRealKey(mash, key);
@@ -976,7 +996,7 @@ test('anger level: tail clicks stack on typing (LV1 by typing, then 3 clicks = L
   const state = createAngerLevel(0);
   const tail = createAngerLevelTail();
   let nextKey = 0;
-  for (let i = 1; i <= 100; i += 1) {
+  for (let i = 1; i <= 320; i += 1) {
     const t = i / 100;
     while (nextKey <= t + 1e-9) {
       angerLevelOnRealKey(state, nextKey);
@@ -984,8 +1004,8 @@ test('anger level: tail clicks stack on typing (LV1 by typing, then 3 clicks = L
     }
     angerLevelTick(state, t, 0.01);
   }
-  assert.equal(state.level, 1, `打字 1 秒后 LV${state.level}`);
-  for (const t of [1.1, 1.2, 1.3]) angerLevelTailPoke(state, tail, t);
+  assert.equal(state.level, 1, `打字 3.2 秒后 LV${state.level}`);
+  for (const t of [3.3, 3.4, 3.5]) angerLevelTailPoke(state, tail, t);
   assert.equal(state.level, 2, `打字到 LV1 再点 3 下是 LV${state.level}，不是 LV2`);
 });
 
@@ -1012,21 +1032,22 @@ test('anger level: the engine trigger replaces annoy and ignores the cooldown', 
   assert.ok(code.includes('angerLevelTailSync(this.plateLevel, this.tailLevel, t)'), '每帧没有同步点尾巴计数');
 });
 
-test('anger level: after a 2 s stop the next 1 s of typing bangs again — the old cooldown is not consulted', () => {
-  // Two cycles in one timeline: type 0–2 s, stop 2–4 s (the 2 s reset clears at 4.0), type again 4–6 s.
+test('anger level: after a stop the next charge period bangs again — the old cooldown is not consulted', () => {
+  // Two cycles in one timeline: type 0–4 s (LV1 at 3), stop 4–6 s (the 2 s fallback clears at 6),
+  // type again 6–10 s (LV1 at 9). A plate would keep the level for T=3 s instead; this run has none.
   const state = createAngerLevel(0);
   const bangs = [];
   let prev = 0;
   let isCross = false;
   let crossUntil = -1;
   let nextKey = 0;
-  for (let i = 0; i <= 600; i += 1) {
+  for (let i = 0; i <= 1000; i += 1) {
     const t = i / 100;
-    if (t <= 2 || t >= 4) {
-      if (t >= 4 && nextKey < 4) nextKey = 4;
+    if (t <= 4 || t >= 6) {
+      if (t >= 6 && nextKey < 6) nextKey = 6;
       while (nextKey <= t + 1e-9) {
         angerLevelOnRealKey(state, nextKey);
-        nextKey += 0.2;
+        nextKey += 0.125;
       }
     }
     if (i > 0) angerLevelTick(state, t, 0.01);
@@ -1034,15 +1055,14 @@ test('anger level: after a 2 s stop the next 1 s of typing bangs again — the o
     if (angerLevelWantsOutburst(state.level, prev, isCross, true)) {
       isCross = true;
       bangs.push(+t.toFixed(2));
-      // The plate's early fade: 2 s silence + 260 ms fade after the last key of the run.
       crossUntil = t + 2.26;
     }
     prev = state.level;
   }
   assert.equal(bangs.length, 2, `出了 ${bangs.length} 次牌：${bangs}`);
-  assert.equal(bangs[0], 1, `第一次出牌在 ${bangs[0]}s，不是 1.00s`);
-  assert.ok(Math.abs(bangs[1] - 5) <= 0.02, `第二次出牌在 ${bangs[1]}s，不是重新打字后约 1.00s`);
-  assert.ok(Math.abs(bangs[1] - 4.0 - 1.0) <= 0.02, '第二次没有在重新打字满 1 秒时出牌');
+  assert.equal(bangs[0], 3, `第一次出牌在 ${bangs[0]}s，不是 3.00s`);
+  assert.ok(Math.abs(bangs[1] - 9) <= 0.02, `第二次出牌在 ${bangs[1]}s，不是重新打字后约 3.00s`);
+  assert.ok(Math.abs(bangs[1] - 6.0 - 3.0) <= 0.02, '第二次没有在重新打字满 T 秒时出牌');
 });
 
 test('anger level: the plate facts decide when the level clears', () => {
@@ -1069,10 +1089,10 @@ test('anger level: the plate facts decide when the level clears', () => {
   const running = makePlateRun(false);
   running.available = true;
   running.active = true;
-  angerLevelTick(b, 1.99, 1 / 60, running);
-  assert.equal(b.level, 1, '1.99s 就清了');
-  angerLevelTick(b, 2.0, 1 / 60, running);
-  assert.equal(b.level, 0, '字牌在屏也没有执行 2 秒清零');
+  angerLevelTick(b, 2.99, 1 / 60, running);
+  assert.equal(b.level, 1, '2.99s 就清了（有字牌时应按 T=3 残留）');
+  angerLevelTick(b, 3.0, 1 / 60, running);
+  assert.equal(b.level, 0, '字牌在屏也没有执行 T 秒清零');
   assert.equal(b.points, 0);
 
   // No plate facts (`null`) → fallback exactly as before.
@@ -1150,7 +1170,7 @@ test('anger level: typing tops the plate up, so LV3 fits inside one 3 s-hold run
   }
 });
 
-test('anger level: two seconds after the stop the level clears and the plate fades early', async () => {
+test('anger level: after the charge time T of silence the level clears and the plate fades early', async () => {
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
   setAngerPlateSettings({ angerPlateHoldSec: 3, angerPlateShake: 1, angerPlateFollowAnger: true });
@@ -1167,12 +1187,12 @@ test('anger level: two seconds after the stop the level clears and the plate fad
     let ended = null;
     let hiddenAt = -1;
     let mismatch = 0;
-    for (let frame = 0; frame <= Math.round(6 / dt); frame += 1) {
+    for (let frame = 0; frame <= Math.round(9 / dt); frame += 1) {
       const t = frame * dt;
-      if (t <= 2) {
+      if (t <= 4) {
         while (nextKey <= t + 1e-9) {
           angerLevelOnRealKey(state, nextKey);
-          nextKey += 0.2;
+          nextKey += 0.125;
         }
       }
       run.typing = angerLevelTyping(state, t);
@@ -1186,9 +1206,9 @@ test('anger level: two seconds after the stop the level clears and the plate fad
       if (mount().advance.started) pops += 1;
       if (run.ended) ended = { t, plateSec: run.plateSec, crossAge: t - cross };
       angerLevelTick(state, t, dt, run);
-      // Last key is at 2.0 s; 1.99 s later is 3.99 s, 2.00 s later is 4.00 s.
-      if (Math.abs(t - 3.99) < dt / 2) at199 = { level: state.level, points: state.points, onScreen: mount().visible };
-      if (Math.abs(t - 4.0) < dt / 2) {
+      // Last key is at 4.0 s; T-0.01 later is 6.99 s, T later is 7.00 s.
+      if (Math.abs(t - 6.99) < dt / 2) at199 = { level: state.level, points: state.points, onScreen: mount().visible };
+      if (Math.abs(t - 7.0) < dt / 2) {
         at200 = {
           level: state.level,
           points: state.points,
@@ -1200,11 +1220,11 @@ test('anger level: two seconds after the stop the level clears and the plate fad
       if (at200 && hiddenAt < 0 && !mount().visible) hiddenAt = t;
     }
     assert.equal(mismatch, 0, `${mismatch} 帧的返回值与 run.plateSec 不一致`);
-    assert.ok(at199 && at199.level === 1, `1.99s 后 level=${at199 && at199.level}（应为 1）`);
-    assert.ok(at200 && at200.level === 0, `2.00s 后 level=${at200 && at200.level}（应为 0）`);
-    assert.equal(at200.points, 0, '2.00s 后 points 没有清零');
-    assert.ok(at200.onScreen, '2.00s 清零那一帧字牌已经没了（应先开始淡出）');
-    assert.ok(at200.plateSec > at200.age, `2.00s 的 plateSec ${at200.plateSec} 没有覆盖到淡出结束`);
+    assert.ok(at199 && at199.level === 1, `T-0.01s 后 level=${at199 && at199.level}（应为 1）`);
+    assert.ok(at200 && at200.level === 0, `T 秒后 level=${at200 && at200.level}（应为 0）`);
+    assert.equal(at200.points, 0, 'T 秒后 points 没有清零');
+    assert.ok(at200.onScreen, 'T 秒清零那一帧字牌已经没了（应先开始淡出）');
+    assert.ok(at200.plateSec > at200.age, `T 秒的 plateSec ${at200.plateSec} 没有覆盖到淡出结束`);
     // The fade-end frame reports the real age, and the anger can close on the very same frame.
     assert.ok(ended, '字牌一直没有走完淡出');
     assert.ok(
@@ -1213,7 +1233,7 @@ test('anger level: two seconds after the stop the level clears and the plate fad
     );
     assert.equal(pops, 1, `pop 播了 ${pops} 次`);
     // The ordinary 260 ms fade takes it off screen; the full 3 s hold is never walked.
-    assert.ok(hiddenAt > 4.0 && hiddenAt < 4.5, `提前淡出在 ${hiddenAt.toFixed(2)}s 结束，不在 4.0–4.5s`);
+    assert.ok(hiddenAt > 7.0 && hiddenAt < 7.5, `提前淡出在 ${hiddenAt.toFixed(2)}s 结束，不在 7.0–7.5s`);
     console.log('[round89 stop]', JSON.stringify({ at199, at200, ended, hiddenAt: +hiddenAt.toFixed(2), pops }));
   } finally {
     setAngerPlateSettings(null);
@@ -1230,10 +1250,10 @@ test('anger level: with the plate switched off the 2 s clock is the fallback', a
     const state = createAngerLevel(0);
     const run = makePlateRun(true);
     let nextKey = 0;
-    for (let frame = 0; frame <= Math.round(3.6 / (1 / 60)); frame += 1) {
+    for (let frame = 0; frame <= Math.round(6 / (1 / 60)); frame += 1) {
       const t = frame * (1 / 60);
-      // Type for 1.2 s: enough for LV1 even with no plate on screen.
-      if (t <= 1.2) {
+      // Type for 3.2 s: enough for LV1 (T=3) even with no plate on screen.
+      if (t <= 3.2) {
         while (nextKey <= t + 1e-9) {
           angerLevelOnRealKey(state, nextKey);
           nextKey += 0.2;
@@ -1245,7 +1265,7 @@ test('anger level: with the plate switched off the 2 s clock is the fallback', a
       run.ended = false;
       stepAngerPlate(THREE, scene, camera, board, t > 0.05 ? 0.1 : -100, 1 / 60, TEXT, state.level, run);
       angerLevelTick(state, t, 1 / 60, run);
-      if (Math.abs(t - 1.2) < 1 / 120) assert.equal(state.level, 1, '字牌关掉时 1.2 秒都没到 LV1');
+      if (Math.abs(t - 3.2) < 1 / 120) assert.equal(state.level, 1, '字牌关掉时 3.2 秒都没到 LV1');
     }
     assert.equal(run.available, false, '字牌关掉时 facts 还说可用');
     assert.equal(run.active, false);
@@ -1257,20 +1277,25 @@ test('anger level: with the plate switched off the 2 s clock is the fallback', a
   }
 });
 
-test('anger level: one copy, one ledger — no old scheme wording survives', () => {
-  // Gate 5: the nine catalogs say the same thing (time-based level, manual is the cap) and none of
-  // them still promises the retired "baseline / up to two tiers / locked for the whole shout".
+test('anger level: one copy, one ledger — charge time only, no hidden-setting wording', () => {
   const strings = read('src/local/strings.ts');
-  for (const banned of ['baseline', 'up to two tiers', 'locked for the whole shout']) {
+  for (const banned of ['baseline', 'up to two tiers', 'locked for the whole shout', 'followAnger', 'shake:']) {
     assert.ok(!strings.includes(banned), `strings.ts 还留着旧语义：${banned}`);
   }
-  const hints = [...strings.matchAll(/followAngerHint: '([^']+)'/g)].map((m) => m[1]);
-  assert.equal(hints.length, 9, `followAngerHint 只有 ${hints.length} 条（应 9 条）`);
-  for (const hint of hints) {
-    assert.match(hint, /LV1\/2\/3/, `有一条文案没写清「低/中/高 = LV1/2/3」：${hint}`);
+  const holds = [...strings.matchAll(/hold: '([^']+)'/g)].map((m) => m[1]);
+  assert.equal(holds.length, 9, `hold 标签只有 ${holds.length} 条（应 9 条）`);
+  assert.ok(holds.includes('蓄力时长'), 'zh-CN 的 hold 标签不是「蓄力时长」');
+  assert.ok(holds.includes('Charge time'), 'en-US 的 hold 标签不是「Charge time」');
+  // The hold tooltip names T and the fixed +2 / +3 tails, not the old total-lifetime arithmetic.
+  assert.match(strings, /再需 2 秒、LV\.3 再需 3 秒/);
+  assert.ok(!strings.includes('总 ${total} 秒'), '旧「总寿命」tooltip 还在');
+  // UI: the two hidden rows are gone from the menu; the fields stay only on the wire.
+  const menu = read('menu.html');
+  for (const gone of ['id="anger-plate-shake-row"', 'data-angershake', 'toggle-anger-plate-follow-anger', 'sw-anger-plate-follow-anger']) {
+    assert.ok(!menu.includes(gone), `menu.html 还留着 ${gone}`);
   }
-  // One ledger: LOCAL_FORK documents the live call with the level argument and the level module,
-  // and no longer claims the call has no argument or that there are only four settings.
+  assert.ok(!read('src/menuMain.ts').includes("case 'toggle-anger-plate-follow-anger'"), 'menuMain 还接着跟随开关');
+  // Ledger still names the live call and the level module.
   const ledger = read('LOCAL_FORK.md');
   for (const stale of ['不加参数', '四个设置字段']) {
     assert.ok(!ledger.includes(stale), `LOCAL_FORK.md 还留着旧账：${stale}`);
@@ -4205,13 +4230,13 @@ test('anger plate: the 「持续」 tooltip says both numbers — the hold and t
     assert.deepEqual(
       [2, 3, 5].map((hold) => strings.angerPlateHint('hold', 'zh-CN', hold)),
       [
-        '停留 2 秒；加上弹入 0.22s 与淡出 0.26s，总 2.48 秒',
-        '停留 3 秒；加上弹入 0.22s 与淡出 0.26s，总 3.48 秒',
-        '停留 5 秒；加上弹入 0.22s 与淡出 0.26s，总 5.48 秒',
+        '连续打字 2 秒触发 LV.1；升 LV.2 再需 2 秒、LV.3 再需 3 秒；停手后保留 2 秒再淡出',
+        '连续打字 3 秒触发 LV.1；升 LV.2 再需 2 秒、LV.3 再需 3 秒；停手后保留 3 秒再淡出',
+        '连续打字 5 秒触发 LV.1；升 LV.2 再需 2 秒、LV.3 再需 3 秒；停手后保留 5 秒再淡出',
       ],
     );
-    // The labels of the row itself: 「持续」 and the three tiers, 2s / 3s / 5s.
-    assert.equal(strings.angerPlateLabel('hold', 'zh-CN'), '持续');
+    // The labels of the row itself: 「蓄力时长」 and the three tiers, 2s / 3s / 5s.
+    assert.equal(strings.angerPlateLabel('hold', 'zh-CN'), '蓄力时长');
     assert.deepEqual(
       ['s2', 's3', 's5'].map((key) => strings.angerPlateLabel(key, 'zh-CN')),
       ['2s', '3s', '5s'],
@@ -4220,12 +4245,12 @@ test('anger plate: the 「持续」 tooltip says both numbers — the hold and t
     // from them), and a locale we do not ship falls back to en-US rather than to undefined.
     for (const locale of ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'de-DE', 'es-ES', 'pt-BR', 'ru-RU']) {
       const hint = strings.angerPlateHint('hold', locale, 5);
-      assert.ok(hint.includes('5') && hint.includes('5.48'), `${locale} 的提示没写清 5 秒 / 总 5.48 秒：${hint}`);
+      assert.ok(hint.includes('5') && hint.includes('LV.1'), `${locale} 的提示没写清 5 秒 / LV.1：${hint}`);
       assert.ok(!/undefined|NaN/.test(hint), `${locale} 的提示里有 undefined/NaN：${hint}`);
-      assert.ok(strings.angerPlateLabel('hold', locale).length > 0, `${locale} 没有「持续」标签`);
+      assert.ok(strings.angerPlateLabel('hold', locale).length > 0, `${locale} 没有「蓄力时长」标签`);
     }
     // A caller that passes no tier gets the shipped 3 s, not a blank sentence.
-    assert.equal(strings.angerPlateHint('hold', 'zh-CN'), '停留 3 秒；加上弹入 0.22s 与淡出 0.26s，总 3.48 秒');
+    assert.equal(strings.angerPlateHint('hold', 'zh-CN'), '连续打字 3 秒触发 LV.1；升 LV.2 再需 2 秒、LV.3 再需 3 秒；停手后保留 3 秒再淡出');
   } finally {
     await vite.close();
   }
@@ -4533,7 +4558,7 @@ test('anger plate: the size the pet really used is reported once per answer, for
   const THREE = await import('three');
   const restoreDom = installFakeCanvasDom();
   const realWindow = globalThis.window;
-  // A short window — 420 × 220 — where 1.4× does not fit; round 62's taller ink clamps it at 1.20×.
+  // A short window — 420 × 220 — where 1.4× does not fit; the fit now always measures the high tier, so it clamps at 1.09×.
   globalThis.window = { innerWidth: 420, innerHeight: 220 };
   const reported = [];
   const snapshot = (fit) => reported.push({ scale: fit.scale, requested: fit.requested, clamped: fit.clamped });
@@ -4569,7 +4594,7 @@ test('anger plate: the size the pet really used is reported once per answer, for
 
     // The slider is at 1.4×, which this window cannot give. A fresh mount answers twice on its first
     // outburst: the first visible frame measures against the layout it was created with, the next
-    // against the one the bake really laid out — and that second answer is the honest one, 1.20×,
+    // against the one the bake really laid out — and that second answer is the honest one, 1.09×,
     // exactly the ceiling the owner's window shows. (The menu keeps the latest.)
     setAngerPlateSettings({ angerPlateScale: 1.4 });
     for (let i = 0; i < 60; i += 1) frame(3.5);
@@ -4577,8 +4602,8 @@ test('anger plate: the size the pet really used is reported once per answer, for
     assert.equal(settled.requested, 1.4);
     assert.equal(settled.clamped, true, '1.4× 在 420×220 的窗口里应该被钳制');
     assert.ok(
-      Math.abs(settled.scale - 1.2) < 0.005,
-      `钳制后的倍率是 ${settled.scale}，不是注释说的 1.20×`,
+      Math.abs(settled.scale - 1.09) < 0.005,
+      `钳制后的倍率是 ${settled.scale}，不是注释说的 1.09×`,
     );
     assert.ok(reported.length >= 1 && reported.length <= 2, `一次生气里汇报了 ${reported.length} 次`);
     const afterSettling = reported.length;
@@ -5293,7 +5318,7 @@ test('anger plate: the measured clamp reaches the menu readout — relay, withdr
     // visible frames and the wiring relays that answer on the event. This is the shipped path —
     // `stepAngerPlate` → `onAngerPlateFit` callback → wiring `report` → Tauri emit — not a stub.
     // The camera matches the 420×220 window (the round-33 reporting test's own ceiling), so 1.4×
-    // genuinely does not fit and the answer comes back clamped to ~1.20×.
+    // genuinely does not fit and the answer comes back clamped to ~1.09×.
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(22, 420 / 220, 0.1, 100);
     camera.position.set(0.06, 4.31, 8.01);
@@ -5321,7 +5346,7 @@ test('anger plate: the measured clamp reaches the menu readout — relay, withdr
     const settled = fits.at(-1).payload;
     assert.equal(settled.requested, 1.4);
     assert.equal(settled.clamped, true, '1.4× 在 420×220 的窗口里应该被钳制');
-    assert.ok(Math.abs(settled.scale - 1.2) < 0.005, `钳制后的倍率是 ${settled.scale}，不是 ~1.20×`);
+    assert.ok(Math.abs(settled.scale - 1.09) < 0.005, `钳制后的倍率是 ${settled.scale}，不是 ~1.09×`);
     // The three numbers are copied out of the module's scratch object, not the object itself.
     assert.deepEqual(Object.keys(settled).sort(), [
       'clamped',
@@ -5334,7 +5359,7 @@ test('anger plate: the measured clamp reaches the menu readout — relay, withdr
       'scale',
     ]);
 
-    // Resizing the pet window withdraws the answer: a 「最多 1.20×」 measured at another window size
+    // Resizing the pet window withdraws the answer: a 「最多 1.09×」 measured at another window size
     // is a wrong sentence, so the wiring sends null.
     const beforeResize = fitEvents().length;
     resizeHandlers[0]();
@@ -5355,7 +5380,7 @@ test('anger plate: the measured clamp reaches the menu readout — relay, withdr
     const settledSecond = second.filter((e) => e.payload && e.payload.clamped).at(-1);
     assert.ok(settledSecond, '撤回之后新的一次生气没有重新量出被钳制的答案');
     assert.equal(settledSecond.payload.requested, 1.4);
-    assert.ok(Math.abs(settledSecond.payload.scale - 1.2) < 0.005);
+    assert.ok(Math.abs(settledSecond.payload.scale - 1.09) < 0.005);
 
     handle.dispose();
     assert.equal(resizeHandlers.length, 0, 'dispose 没有摘掉 resize 监听');
@@ -5832,7 +5857,7 @@ test('anger plate: the size-floor growth machinery is gone from production code 
 
 test('anger plate: arc slots start empty and grow only where scheduled (lazy-allocation guard)', () => {
   const slots = createArcSlots();
-  assert.equal(slots.length, ARC.pool, '池不是 16 个槽');
+  assert.equal(slots.length, ARC.pool, '池不是 20 个槽');
   // A fresh pool allocates NO timelines: every starts is a zero-length array, gens 0.
   for (const [i, slot] of slots.entries()) {
     assert.equal(slot.starts.length, 0, `新建池的第 ${i} 槽预分配了 ${slot.starts.length} 项（应懒分配）`);
@@ -5840,13 +5865,13 @@ test('anger plate: arc slots start empty and grow only where scheduled (lazy-all
   }
   // Scheduling the low tier (8) touches exactly the first 8 slots; the rest stay empty.
   plateArcSchedule(slots, 0, angerLevelArcs(1));
-  for (let i = 0; i < 8; i += 1) {
+  for (let i = 0; i < 12; i += 1) {
     assert.ok(slots[i].gens > 0, `低档排程后第 ${i} 槽没有时间线`);
     assert.equal(slots[i].starts.length, slots[i].gens, `第 ${i} 槽的 starts 长度 ${slots[i].starts.length} 不等于实际代数 ${slots[i].gens}（按档精确分配才对）`);
     assert.ok(slots[i].gens < ARC.maxGens, `第 ${i} 槽分配了 ${slots[i].gens} 代（>= 上限 ${ARC.maxGens}，固定满分配回来了）`);
     assert.ok(slots[i].gens >= 52 && slots[i].gens <= 60, `第 ${i} 槽实际代数 ${slots[i].gens} 不在出厂 52–60 区间`);
   }
-  for (let i = 8; i < ARC.pool; i += 1) {
+  for (let i = 12; i < ARC.pool; i += 1) {
     assert.equal(slots[i].gens, 0, `低档排程碰了第 ${i} 槽（count 之外的槽被填了）`);
     assert.equal(slots[i].starts.length, 0, `低档排程给第 ${i} 槽分配了时间线`);
   }
@@ -5956,10 +5981,10 @@ test('anger plate: the fx unit schedules only its level and reuses its pool (laz
   assert.equal(repeatFills, extRec.fills.length, '重复喊话后 fx 与外部同 rotation 池不一致');
 });
 
-test('anger plate: a 5 s hold cut by the 2 s rule ends the plate and the anger together', async () => {
+test('anger plate: T=5 keeps the plate for 5 s of silence, then ends the plate and the anger together', async () => {
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
-  setAngerPlateSettings({ angerPlateHoldSec: 5, angerPlateShake: 1, angerPlateFollowAnger: true });
+  setAngerPlateSettings({ angerPlateHoldSec: 5 });
   try {
     const { scene, camera, board, mount } = plateStage(THREE);
     const state = createAngerLevel(0);
@@ -5969,14 +5994,13 @@ test('anger plate: a 5 s hold cut by the 2 s rule ends the plate and the anger t
     let cross = -100;
     let endedAt = null;
     let angerAt = null;
-    let lastPlateSec = 0;
-    let base = 0;
-    for (let frame = 0; frame <= Math.round(7 / dt); frame += 1) {
+    let levelAt6 = null;
+    for (let frame = 0; frame <= Math.round(13 / dt); frame += 1) {
       const t = frame * dt;
-      if (t <= 2) {
+      if (t <= 6) {
         while (nextKey <= t + 1e-9) {
           angerLevelOnRealKey(state, nextKey);
-          nextKey += 0.2;
+          nextKey += 0.125;
         }
       }
       run.typing = angerLevelTyping(state, t);
@@ -5987,22 +6011,20 @@ test('anger plate: a 5 s hold cut by the 2 s rule ends the plate and the anger t
       if (t >= 0.2 && cross === -100) cross = t;
       const sec = stepAngerPlate(THREE, scene, camera, board, cross, dt, TEXT, state.level, run);
       if (sec !== run.plateSec) assert.fail('返回值与 run.plateSec 不一致');
+      if (Math.abs(t - 10.99) < dt / 2) levelAt6 = state.level;
       if (run.ended && endedAt === null) {
         endedAt = t;
-        lastPlateSec = run.plateSec;
-      }
-      if (run.ended && angerAt === null) {
         assert.ok(t - cross >= run.plateSec - 1 / 60 - 1e-9, '淡出结束帧生气没有同帧结束');
         angerAt = t;
       }
       angerLevelTick(state, t, dt, run);
     }
-    base = (TIMING.popMs + 5000 + TIMING.fadeMs) / 1000;
-    assert.ok(endedAt !== null, '5 秒档的字牌没有结束');
-    assert.ok(endedAt < base - 0.5, `5 秒档拖到 ${endedAt.toFixed(2)}s 才结束（base ${base}s）`);
+    assert.ok(endedAt !== null, 'T=5 的字牌没有结束');
+    // Last key 6.0 s, residual T=5 s, fade 0.26 s.
+    assert.ok(endedAt > 11.1 && endedAt < 11.5, `T=5 提前淡出在 ${endedAt.toFixed(2)}s 结束（应 ≈11.26s）`);
     assert.equal(angerAt, endedAt, `字牌 ${endedAt} 帧结束、生气 ${angerAt} 帧结束（应同帧）`);
-    assert.ok(lastPlateSec > 0);
-    console.log('[round89 5s]', JSON.stringify({ endedAt: +endedAt.toFixed(3), angerAt: +angerAt.toFixed(3), plateSec: +lastPlateSec.toFixed(3), base }));
+    assert.equal(levelAt6, 1, `T-0.01s 时 level=${levelAt6}（应为 1）`);
+    console.log('[round94 5s]', JSON.stringify({ endedAt: +endedAt.toFixed(3), angerAt: +angerAt.toFixed(3), levelAt6 }));
   } finally {
     setAngerPlateSettings(null);
     dom.restoreDom();
@@ -6412,7 +6434,7 @@ test('anger level badge: off means no bake / no canvas; on pre-warms the three l
   }
 });
 
-test('anger level badge: reads the raw level, never the manual-capped effective level', async () => {
+test('anger level badge: reads the raw level; the hidden manual tier never caps it', async () => {
   // Source: the draw path asks `mount.rawLevel`.
   const src = read('src/local/angerPlate.ts');
   const start = src.indexOf('function drawLevelBadge');
@@ -6431,7 +6453,8 @@ test('anger level badge: reads the raw level, never the manual-capped effective 
     stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 3);
     stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 3);
     assert.equal(mount().rawLevel, 3, 'rawLevel 不是 3');
-    assert.equal(mount().runLevel, 1, `eff果 level 应为 1（手动低 +1），实得 ${mount().runLevel}`);
+    // Round 94: the manual cap is gone; even the hidden shake=0 must not lower the effective level.
+    assert.equal(mount().runLevel, 3, `手动 shake=0 仍应到 LV3，实得 ${mount().runLevel}`);
   } finally {
     setAngerPlateSettings(null);
     dom.restoreDom();
@@ -6636,7 +6659,7 @@ test('2D vs 3D levels: the same input timeline gives the same levels and LV1 mom
   const simulate = (toSec) => {
     const state = createAngerLevel(0);
     const tail = createAngerLevelTail();
-    const clicks = [1.5, 1.6, 1.7, 3.5, 3.6, 3.7];
+    const clicks = [];
     let nextKey = 0;
     let nextClick = 0;
     let prev = 0;
@@ -6646,7 +6669,7 @@ test('2D vs 3D levels: the same input timeline gives the same levels and LV1 mom
     for (let i = 1; i <= 900; i += 1) {
       const tSec = i / 100;
       const now = toSec(tSec);
-      while (nextKey <= tSec + 1e-9 && tSec <= 2) {
+      while (nextKey <= tSec + 1e-9 && tSec <= 9) {
         angerLevelOnRealKey(state, toSec(nextKey));
         nextKey += 0.2;
       }
@@ -6675,8 +6698,9 @@ test('2D vs 3D levels: the same input timeline gives the same levels and LV1 mom
     `2D/3D 的等级序列在第 ${firstDiff} 格（t=${((firstDiff + 1) / 100).toFixed(2)}s）不同：${twoD.levels[firstDiff]} vs ${threeD.levels[firstDiff]}`,
   );
   assert.equal(twoD.bangAt, threeD.bangAt, `2D 在 ${twoD.bangAt} 出牌、3D 在 ${threeD.bangAt}`);
-  assert.equal(twoD.bangAt, 1, `LV1 出牌在 ${twoD.bangAt}s，不是 1.00s`);
-  assert.equal(threeD.levels[399], 3, '4.00s 时不是 LV3');
+  assert.equal(twoD.bangAt, 3, `LV1 出牌在 ${twoD.bangAt}s，不是 3.00s`);
+  assert.equal(threeD.levels[399], 1, '4.00s 时不是 LV1');
+  assert.equal(threeD.levels[899], 3, '9.00s 时不是 LV3');
 });
 
 // ------------------------------------------------------------------------------------------------
@@ -6850,7 +6874,7 @@ test('round 91 lock: 2D stop-typing ends the outburst on the cap frame, same as 
   for (let frame = 0; frame <= Math.round(8 / dt); frame += 1) {
     const t = frame * dt;
     const now = t * 1000;
-    while (nextKey <= t + 1e-9 && t <= 1.2) { angerLevelOnRealKey(state, nextKey); nextKey += 0.2; }
+    while (nextKey <= t + 1e-9 && t <= 4) { angerLevelOnRealKey(state, nextKey); nextKey += 0.125; }
     angerLevelTick(state, now / 1000, dt);
     angerLevelTailSync(state, createAngerLevelTail(), now / 1000);
     const levelNow = state.level;
@@ -7080,4 +7104,42 @@ test('round 93: the window-containment priority lets the badge sit below 0.72H i
   assert.ok(rect.top >= 158.4 - 1e-9, 'badge 没有落到 0.72H 之下');
   assert.equal(rect.width, 64, `软 bottomLimit 下应选 64 宽档，实得 ${rect.width}`);
   assert.ok(rect.left + rect.width <= 280 && rect.top + rect.height <= 220);
+});
+
+// ------------------------------------------------------------------------------------------------
+// 18. round 94: 「蓄力时长」 T / T+2 / T+5, 12/16/20 arcs, and the two retired settings.
+// ------------------------------------------------------------------------------------------------
+
+test('round 94: the hidden shake/follow fields never cap, gate or change the level', () => {
+  // The level policy ignores both legacy inputs (the manual cap and the off-branch are gone).
+  assert.equal(angerEffectiveLevel(3, 0, true), 3, 'shake=低 还压着 LV3');
+  assert.equal(angerEffectiveLevel(3, 0, false), 3, 'follow=false 还压着 LV3');
+  assert.equal(angerEffectiveLevel(3, 2, false), 3);
+  assert.equal(angerEffectiveLevel(99, 0), 3);
+  // A tiny plate still paints all 20 ribbons at LV3, whatever shake says.
+  const fx = arcFixtures(73.4);
+  const drew = drawAt(fx, 1000, { level: 3, limit: 20, hCss: 11.9 });
+  assert.ok(drew > 12, `H=11.9px、shake=低 时 LV3 只画了 ${drew} 条（小尺寸封顶或手动上限没删）`);
+  // No decision path reads the two hidden settings any more.
+  for (const rel of ['src/local/angerPlate.ts', 'src/local/angerPlateFxArc.ts']) {
+    const code = read(rel).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert.ok(!code.includes('settings.shake'), `${rel} 还在读 settings.shake`);
+    assert.ok(!code.includes('settings.followAnger'), `${rel} 还在读 settings.followAnger`);
+  }
+  // The two rows are gone from the menu.
+  const menu = read('menu.html');
+  for (const gone of ['anger-plate-shake-row', 'data-angershake', 'toggle-anger-plate-follow-anger', 'sw-anger-plate-follow-anger']) {
+    assert.ok(!menu.includes(gone), `menu.html 还留着 ${gone}`);
+  }
+});
+
+test('round 94: the plate step reserves the highest tier and uses T as the silence residual', () => {
+  const source = read('src/local/angerPlate.ts');
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  // Fit is always the max level's clearance (高 tier index 2), no manual value.
+  assert.match(code, /angerPlateTiming\(ANGER_LEVEL\.max - 1, settings\.hold\)/);
+  // The early-fade residual is the charge time, not the fixed 2 s fallback.
+  assert.match(code, /\(run\?\.silentSec \?\? 0\) >= angerLevelChargeSec\(\)/);
+  // The user-facing hold is now the charge time, but the wire field is unchanged.
+  assert.match(code, /setAngerLevelChargeSec\(activeSettings\.hold\)/);
 });

@@ -18,7 +18,7 @@
  */
 
 import { getActiveLocale } from '../i18n';
-import { ANGER_PLATE_TIMING, angerPlateCurrentText, setAngerPlateLocaleSource } from './angerPlate';
+import { angerPlateCurrentText, setAngerPlateLocaleSource } from './angerPlate';
 
 /** `Orca 桥` — the tooltip/hint on the menu's "copy the Orca bridge setup" button. */
 const ORCA_BRIDGE_LABEL: Record<string, string> = {
@@ -100,18 +100,18 @@ setAngerPlateLocaleSource(getActiveLocale);
  * empty `<span data-anger-plate-text="…">` placeholders and `menuMain.ts` fills them from here, the
  * same way the 「Orca 桥」 button's hint is filled.
  */
-export type AngerPlateLabelKey = 'title' | 'scale' | 'shake' | 'hold' | 'arcs' | 'badge' | 'followAnger' | 'followAngerHint' | 'position' | 'reset' | 'clamped' | 'offsetUnit' | 'low' | 'mid' | 'high' | 's2' | 's3' | 's5';
+export type AngerPlateLabelKey = 'title' | 'scale' | 'hold' | 'arcs' | 'badge' | 'position' | 'reset' | 'clamped' | 'offsetUnit' | 'low' | 'mid' | 'high' | 's2' | 's3' | 's5';
 
 const ANGER_PLATE_LABELS: Record<string, Record<AngerPlateLabelKey, string>> = {
-  'zh-CN': { title: '愤怒字牌', scale: '尺寸', shake: '强度', hold: '持续', arcs: '电弧', badge: 'LV 字牌', followAnger: '跟随怒气等级', followAngerHint: '跟随怒气等级；按连续打字时间升级；手动强度是上限（低/中/高 = LV1/2/3）；关闭则固定手动档', position: '位置', reset: '重置', clamped: '已限制', offsetUnit: '单位：% 键盘宽（1.0 = 一个键盘宽）', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
-  'zh-TW': { title: '憤怒字牌', scale: '尺寸', shake: '強度', hold: '持續', arcs: '電弧', badge: 'LV 字牌', followAnger: '跟隨怒氣等級', followAngerHint: '跟隨怒氣等級；按連續打字時間升級；手動強度是上限（低/中/高 = LV1/2/3）；關閉則固定手動檔', position: '位置', reset: '重置', clamped: '已限制', offsetUnit: '單位：% 鍵盤寬（1.0 = 一個鍵盤寬）', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
-  'en-US': { title: 'Rage sign', scale: 'Size', shake: 'Intensity', hold: 'Duration', arcs: 'Arcs', badge: 'LV badge', followAnger: 'Follow level', followAngerHint: 'Follow the rage level; it rises the longer you keep typing; manual intensity is the cap (low/mid/high = LV1/2/3); off fixes the manual tier', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Low', mid: 'Mid', high: 'High', s2: '2s', s3: '3s', s5: '5s' },
-  'ja-JP': { title: '怒りの看板', scale: 'サイズ', shake: '強さ', hold: '表示', arcs: 'アーク', badge: 'LV バッジ', followAnger: '怒りレベルに追従', followAngerHint: '怒りレベルに追従。連続タイピングでレベルが上がる。手動の強さは上限（弱/中/強 = LV1/2/3）。オフなら手動固定', position: '位置', reset: 'リセット', clamped: '制限中', offsetUnit: '単位：キーボード幅の %（1.0 = キーボード幅 1 個分）', low: '弱', mid: '中', high: '強', s2: '2s', s3: '3s', s5: '5s' },
-  'ko-KR': { title: 'Rage sign', scale: '크기', shake: '강도', hold: '지속', arcs: 'Arcs', badge: 'LV 배지', followAnger: 'Follow anger', followAngerHint: 'Follow the rage level; it rises the longer you keep typing; manual intensity is the cap (low/mid/high = LV1/2/3); off fixes the manual tier', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: '약', mid: '중', high: '강', s2: '2s', s3: '3s', s5: '5s' },
-  'de-DE': { title: 'Rage sign', scale: 'Größe', shake: 'Stärke', hold: 'Dauer', arcs: 'Arcs', badge: 'LV-Abzeichen', followAnger: 'Follow anger', followAngerHint: 'Folgt dem Wut-Level; es steigt, je länger du tippst; die manuelle Stärke ist die Obergrenze (niedrig/mittel/hoch = LV1/2/3); aus = manuelle Stufe fest', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Niedrig', mid: 'Mittel', high: 'Hoch', s2: '2s', s3: '3s', s5: '5s' },
-  'es-ES': { title: 'Rage sign', scale: 'Tamaño', shake: 'Intensidad', hold: 'Duración', arcs: 'Arcs', badge: 'Insignia LV', followAnger: 'Follow anger', followAngerHint: 'Sigue el nivel de furia; sube cuanto más tiempo escribes; la intensidad manual es el límite (baja/media/alta = LV1/2/3); desactivado fija el nivel manual', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Baja', mid: 'Media', high: 'Alta', s2: '2s', s3: '3s', s5: '5s' },
-  'pt-BR': { title: 'Rage sign', scale: 'Tamanho', shake: 'Intensidade', hold: 'Duração', arcs: 'Arcs', badge: 'Selo LV', followAnger: 'Follow anger', followAngerHint: 'Segue o nível de fúria; sobe quanto mais tempo você digita; a intensidade manual é o limite (baixa/média/alta = LV1/2/3); desligado fixa o nível manual', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Baixa', mid: 'Média', high: 'Alta', s2: '2s', s3: '3s', s5: '5s' },
-  'ru-RU': { title: 'Rage sign', scale: 'Размер', shake: 'Сила', hold: 'Время', arcs: 'Arcs', badge: 'Значок LV', followAnger: 'Follow anger', followAngerHint: 'Следует уровню ярости; он растёт, чем дольше вы печатаете; ручная сила — это предел (низкая/средняя/высокая = LV1/2/3); выкл. — ручной уровень фиксирован', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Низкая', mid: 'Средняя', high: 'Высокая', s2: '2s', s3: '3s', s5: '5s' },
+  'zh-CN': { title: '愤怒字牌', scale: '尺寸', hold: '蓄力时长', arcs: '电弧', badge: 'LV 字牌', position: '位置', reset: '重置', clamped: '已限制', offsetUnit: '单位：% 键盘宽（1.0 = 一个键盘宽）', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
+  'zh-TW': { title: '憤怒字牌', scale: '尺寸', hold: '蓄力時長', arcs: '電弧', badge: 'LV 字牌', position: '位置', reset: '重置', clamped: '已限制', offsetUnit: '單位：% 鍵盤寬（1.0 = 一個鍵盤寬）', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
+  'en-US': { title: 'Rage sign', scale: 'Size', hold: 'Charge time', arcs: 'Arcs', badge: 'LV badge', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Low', mid: 'Mid', high: 'High', s2: '2s', s3: '3s', s5: '5s' },
+  'ja-JP': { title: '怒りの看板', scale: 'サイズ', hold: 'チャージ時間', arcs: 'アーク', badge: 'LV バッジ', position: '位置', reset: 'リセット', clamped: '制限中', offsetUnit: '単位：キーボード幅の %（1.0 = キーボード幅 1 個分）', low: '弱', mid: '中', high: '強', s2: '2s', s3: '3s', s5: '5s' },
+  'ko-KR': { title: 'Rage sign', scale: '크기', hold: '차지 시간', arcs: 'Arcs', badge: 'LV 배지', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: '약', mid: '중', high: '강', s2: '2s', s3: '3s', s5: '5s' },
+  'de-DE': { title: 'Rage sign', scale: 'Größe', hold: 'Ladedauer', arcs: 'Arcs', badge: 'LV-Abzeichen', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Niedrig', mid: 'Mittel', high: 'Hoch', s2: '2s', s3: '3s', s5: '5s' },
+  'es-ES': { title: 'Rage sign', scale: 'Tamaño', hold: 'Duración de carga', arcs: 'Arcs', badge: 'Insignia LV', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Baja', mid: 'Media', high: 'Alta', s2: '2s', s3: '3s', s5: '5s' },
+  'pt-BR': { title: 'Rage sign', scale: 'Tamanho', hold: 'Duração da carga', arcs: 'Arcs', badge: 'Selo LV', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Baixa', mid: 'Média', high: 'Alta', s2: '2s', s3: '3s', s5: '5s' },
+  'ru-RU': { title: 'Rage sign', scale: 'Размер', hold: 'Длительность заряда', arcs: 'Arcs', badge: 'Значок LV', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Низкая', mid: 'Средняя', high: 'Высокая', s2: '2s', s3: '3s', s5: '5s' },
 };
 
 /** One of the plate's menu labels, keyed by the resolved locale. */
@@ -135,20 +135,17 @@ export function angerPlateLabel(key: AngerPlateLabelKey, locale: string = getAct
  * the hold and the lifetime — so nobody reads 「3 秒」 as 「3 秒 in total」: the 220 ms pop and the 260 ms
  * fade are fixed feel, and the arithmetic is taken from `ANGER_PLATE_TIMING` rather than retyped.
  */
-export type AngerPlateHintKey = 'scale' | 'shake' | 'hold';
+export type AngerPlateHintKey = 'scale' | 'hold';
 
-const ANGER_PLATE_HINTS: Record<string, Partial<Record<'scale' | 'shake', string>>> = {
+const ANGER_PLATE_HINTS: Record<string, Partial<Record<'scale', string>>> = {
   'zh-CN': {
     scale: '相对倍率，1.0 = 跟随宠物大小（会按窗口与猫脸自动钳制）',
-    shake: '手动档是强度上限；跟随开启后按连续打字时间平滑升级（等级高时最多到手动+1 级）。不改字号、字距与停留时间',
   },
   'zh-TW': {
     scale: '相對倍率，1.0 = 跟隨寵物大小（會依視窗與貓臉自動鉗制）',
-    shake: '手動檔是強度上限；跟隨開啟後按連續打字時間平滑升級（等級高時最多到手動+1 級）。不改字號、字距與停留時間',
   },
   'en-US': {
     scale: "Relative multiplier: 1.0 follows the pet's size (auto-clamped to the window and the cat's face)",
-    shake: 'The manual tier is the cap; with follow on, the level rises smoothly the longer you keep typing (up to one tier above manual). Font size, letter spacing and hold time stay put',
   },
 };
 
@@ -157,13 +154,10 @@ const ANGER_PLATE_HINTS: Record<string, Partial<Record<'scale' | 'shake', string
  * `totalSec` (hold + the fixed pop + fade). Same fallback as the labels: `zh-TW` and `en-US` are
  * translated, everything else reads `en-US`.
  */
-const ANGER_PLATE_HOLD_HINTS: Record<
-  string,
-  (holdSec: string, popSec: string, fadeSec: string, totalSec: string) => string
-> = {
-  'zh-CN': (hold, pop, fade, total) => `停留 ${hold} 秒；加上弹入 ${pop}s 与淡出 ${fade}s，总 ${total} 秒`,
-  'zh-TW': (hold, pop, fade, total) => `停留 ${hold} 秒；加上彈入 ${pop}s 與淡出 ${fade}s，總 ${total} 秒`,
-  'en-US': (hold, pop, fade, total) => `Holds for ${hold}s; plus a ${pop}s pop-in and a ${fade}s fade-out, ${total}s in total`,
+const ANGER_PLATE_HOLD_HINTS: Record<string, (holdSec: string) => string> = {
+  'zh-CN': (hold) => `连续打字 ${hold} 秒触发 LV.1；升 LV.2 再需 2 秒、LV.3 再需 3 秒；停手后保留 ${hold} 秒再淡出`,
+  'zh-TW': (hold) => `連續打字 ${hold} 秒觸發 LV.1；升 LV.2 再需 2 秒、LV.3 再需 3 秒；停手後保留 ${hold} 秒再淡出`,
+  'en-US': (hold) => `Keep typing for ${hold}s to trigger LV.1; LV.2 needs 2s more and LV.3 3s more; after stopping it stays ${hold}s, then fades`,
 };
 
 /** `2` → `2`, `3.0` → `3` — the row's tiers are whole seconds, and 「停留 3.0 秒」 reads like a measurement. */
@@ -186,15 +180,8 @@ export function angerPlateHint(
     const hold = Number.isFinite(holdSec) ? (holdSec as number) : 3;
     // Both remaining segments come from the timing table, not from the copy: retuning the pop in
     // `angerPlate.ts` cannot leave this sentence describing the old one.
-    const pop = ANGER_PLATE_TIMING.popMs / 1000;
-    const fade = ANGER_PLATE_TIMING.fadeMs / 1000;
     const build = pickValue(ANGER_PLATE_HOLD_HINTS, locale) ?? ANGER_PLATE_HOLD_HINTS['en-US'];
-    return build(
-      wholeSeconds(hold),
-      pop.toFixed(2),
-      fade.toFixed(2),
-      (hold + pop + fade).toFixed(2),
-    );
+    return build(wholeSeconds(hold));
   }
   const table = pickValue(ANGER_PLATE_HINTS, locale) ?? {};
   return table[key] ?? ANGER_PLATE_HINTS['en-US'][key] ?? '';

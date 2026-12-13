@@ -42,6 +42,9 @@ fn default_anger_plate_arcs_enabled() -> bool {
     true
 }
 
+/// Round 94: **compat only** — the runtime no longer reads this field (the menu row is hidden and the
+/// manual cap is gone). Kept so old settings round-trip; the value is normalised to `true`.
+///
 /// Round 78/82/84/87: let the live anger level set the intensity, capped by the manual tier + 1. The
 /// level is charged by time spent typing (20 / 50 / 100 points at 20 / 15 / 50÷3 per second, i.e.
 /// LV1/2/3 at 1 / 3 / 6 s; a gap over 0.2 s freezes it, 2 s without a real key clears it). The rise
@@ -124,6 +127,8 @@ fn default_anger_plate_scale() -> f32 {
 
 /// Shake tier: 0 = low, 1 = medium (the shipped look), 2 = high. It only moves the entrance's
 /// jitter/overshoot amplitudes; the glyphs and the lifetime are the same at all three.
+/// Round 94: **compat only** — the manual intensity row is hidden and no runtime decision reads this
+/// field any more. Kept so old settings round-trip.
 fn default_anger_plate_shake() -> u8 {
     1
 }
