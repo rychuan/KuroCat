@@ -254,6 +254,17 @@ test('anger plate: the position row is one line — x / y inputs and the reset b
   for (const key of ['position', 'reset', 'clamped', 'offsetUnit']) {
     assert.ok(strings.includes(key + ':'), `strings 缺少 ${key}`);
   }
+  // Round 73 (cleanup lock): the keys must still be REFERENCED, not just present — each rides a
+  // markup hook that fillAngerPlateLabels() fills. A key orphaned in strings.ts (hook renamed or
+  // deleted) would silently leave the row unfilled, and the presence check above cannot see it.
+  assert.ok(ROW.includes('data-anger-plate-text="position"'), 'position 键失去 markup 引用（位置标签不再被填充）');
+  assert.ok(ROW.includes('data-anger-plate-title="reset"'), 'reset 键失去 markup 引用（↺ 悬停没有字）');
+  assert.ok(ROW.includes('data-anger-plate-title="offsetUnit"'), 'offsetUnit 键失去 markup 引用（行标题没有单位说明）');
+  assert.ok(MENU.includes('data-anger-plate-text="clamped"'), 'clamped 键失去 markup 引用（徽标不再被填充）');
+  // Round 73: no literal `|` between the fields either — the element-name check above cannot see a
+  // separator smuggled back under a different class (owner round 72: two spaces, not a bar).
+  assert.ok(!ROW.includes('>|<'), '位置行里塞回了字面量 | 分隔符');
+  assert.ok(!/>\s*\|\s*</.test(ROW), '位置行里塞回了带空白的 | 分隔符');
 
   // Round 69 (1): the 「位置」 label is back, and it is the row's first child — not an `x:`-suffix
   // trick, so the label's left edge is the row's content edge, the same one 尺寸 / 强度 / 持续 use.
@@ -373,6 +384,18 @@ test('anger plate: resetting writes both offsets to 0 and the inputs follow', ()
   assert.match(menu, /angerPlateOffsetYEl\.value = String\(Math\.round\(y \* 100\)\)/, 'Y 输入框不回显设置');
   assert.match(menu, /angerPlateOffsetX: clampAngerPlateOffset\(Number\(el\.value\) \/ 100\)/);
   assert.match(menu, /angerPlateOffsetY: clampAngerPlateOffset\(Number\(el\.value\) \/ 100\)/);
+  // Round 73 (cleanup lock): the save rides the CHANGE event explicitly — the payload regexes above
+  // would also match an `input`-event handler, which would save on every keystroke instead of once.
+  assert.match(
+    menu,
+    /angerPlateOffsetXEl[\s\S]{0,400}el\.addEventListener\('change', \(\) => \{\s*void applySettingsPatch\(\{ angerPlateOffsetX: clampAngerPlateOffset/,
+    'X 框的 change 接线没了（保存不再由 change 触发）',
+  );
+  assert.match(
+    menu,
+    /angerPlateOffsetYEl[\s\S]{0,400}el\.addEventListener\('change', \(\) => \{\s*void applySettingsPatch\(\{ angerPlateOffsetY: clampAngerPlateOffset/,
+    'Y 框的 change 接线没了（保存不再由 change 触发）',
+  );
   assert.ok(!/angerPlateOffsetResetEl[\s\S]{0,300}is-armed/.test(menu), '重置变成了两步确认');
   const plate = read('src/local/angerPlate.ts');
   assert.match(plate, /offsetX: 0,\s*\n\s*offsetY: 0,/, '默认偏移不是 0');
@@ -502,4 +525,31 @@ test('anger plate: the position row is packed — 2-space gaps everywhere, no `|
   // spacing is asserted, because a too-wide cluster would wrap before it overflowed).
   assert.ok(b.scrollWidth <= b.clientWidth, `位置行溢出：${b.scrollWidth} > ${b.clientWidth}`);
   assert.ok(b.height <= 26, `位置行高 ${b.height}px（换行了）`);
+});
+
+test('anger plate: the `|` separator cannot come back (round 72 owner decision, guarded)', () => {
+  // Round 72 removed the `x | y` bar for good (owner: 「把 | 去掉吧，留两个空格的位置就可以」).
+  // This guard is the dedicated "防止 | 回来" lock: markup carries no separator under ANY name,
+  // the stylesheet carries no separator rule, and the field-to-field gap is still the two-space
+  // unit — declared as the same 6.75 px ruler the axis gap uses, and measured against a real
+  // two-space span in Chrome where one exists (the spacing test above owns the pixel truth).
+  assert.ok(!ROW.includes('anger-plate-offset-sep'), '位置行里回来了分隔符元素（.anger-plate-offset-sep）');
+  assert.ok(!ROW.includes('>|<'), '位置行里塞回了字面量 | 分隔符');
+  assert.ok(!/>\s*\|\s*</.test(ROW), '位置行里塞回了带空白的 | 分隔符');
+  assert.ok(!/class="[^"]*\bsep\b[^"]*"/.test(ROW), '位置行里出现了任何 sep 类的元素');
+  assert.ok(!/anger-plate-offset-sep/.test(CSS), 'menu-overrides.css 里回来了 .anger-plate-offset-sep 规则');
+  assert.ok(!/\.anger-plate-offset-sep\b/.test(CSS), 'menu-overrides.css 里回来了分隔符选择器');
+  // The gap that replaced the bar is still the axis ruler: 6.75px on the X field's next sibling.
+  const fieldGapRule =
+    /#anger-plate-block \.anger-plate-offset-input \+ \.anger-plate-offset-axis\s*\{([^}]*)\}/.exec(CSS);
+  assert.ok(fieldGapRule, '两框之间的空隙规则没了（| 的位置变成零空隙或别的值）');
+  assert.match(
+    fieldGapRule[1],
+    /margin-left:\s*6\.75px/,
+    '两框之间的空隙不再是 6.75px 两个空格标尺（语义：与轴标→框的空隙同一个单位）',
+  );
+  // The row itself must not reintroduce a flex gap that would inflate every space past the ruler.
+  const rowRule = /#anger-plate-block \.anger-plate-offset-row\s*\{([^}]*)\}/.exec(CSS);
+  assert.ok(rowRule, '位置行的 CSS 规则没了');
+  assert.match(rowRule[1], /gap:\s*0\b/, '位置行回来了 flex gap（会把两个空格撑大）');
 });
