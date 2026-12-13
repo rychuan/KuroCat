@@ -91,18 +91,18 @@ export interface RageLevelLook {
 export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
   1: {
     label: 'LV:1',
-    flameCount: 10,
-    flameHeight: 0.9,
-    flameWidth: 0.66,
-    flameOpacity: 0.68,
-    catGlowScale: 2.6,
-    catGlowOpacity: 0.16,
-    boardGlowOpacity: 0.22,
+    flameCount: 4,
+    flameHeight: 0.8,
+    flameWidth: 0.58,
+    flameOpacity: 0.4,
+    catGlowScale: 2.2,
+    catGlowOpacity: 0.14,
+    boardGlowOpacity: 0.16,
     boltCount: 0,
     boltOpacity: 0,
     burstScale: 4.2,
     burstOpacity: 0.08,
-    emberCount: 12,
+    emberCount: 6,
     wordScale: 1.1,
     screenGlowOpacity: 0.12,
     flashStrength: 0.1,
@@ -113,18 +113,18 @@ export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
   },
   2: {
     label: 'LV:2',
-    flameCount: 15,
-    flameHeight: 1.5,
-    flameWidth: 0.7,
-    flameOpacity: 0.84,
-    catGlowScale: 3.6,
-    catGlowOpacity: 0.3,
-    boardGlowOpacity: 0.4,
+    flameCount: 7,
+    flameHeight: 1.15,
+    flameWidth: 0.6,
+    flameOpacity: 0.52,
+    catGlowScale: 3.0,
+    catGlowOpacity: 0.24,
+    boardGlowOpacity: 0.3,
     boltCount: 5,
     boltOpacity: 0.82,
     burstScale: 7,
     burstOpacity: 0.24,
-    emberCount: 24,
+    emberCount: 12,
     wordScale: 1.28,
     screenGlowOpacity: 0.2,
     flashStrength: 0.22,
@@ -135,18 +135,18 @@ export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
   },
   3: {
     label: 'LV:3 MAX',
-    flameCount: 20,
-    flameHeight: 2.1,
-    flameWidth: 0.74,
-    flameOpacity: 1,
-    catGlowScale: 5.0,
-    catGlowOpacity: 0.46,
-    boardGlowOpacity: 0.58,
+    flameCount: 10,
+    flameHeight: 1.55,
+    flameWidth: 0.62,
+    flameOpacity: 0.6,
+    catGlowScale: 4.2,
+    catGlowOpacity: 0.36,
+    boardGlowOpacity: 0.44,
     boltCount: 10,
     boltOpacity: 1,
     burstScale: 10,
     burstOpacity: 0.44,
-    emberCount: 36,
+    emberCount: 18,
     wordScale: 1.5,
     screenGlowOpacity: 0.3,
     flashStrength: 0.36,
@@ -158,7 +158,7 @@ export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
 };
 
 /** Number of flame sprites the rig allocates once (one shared pool across levels). */
-export const RAGE_FX_FLAME_SLOTS = 20;
+export const RAGE_FX_FLAME_SLOTS = 10;
 /** Number of lightning bolts the line buffer holds. */
 export const RAGE_FX_BOLT_SLOTS = 10;
 /** Number of rising embers the rig allocates once. */
@@ -1225,15 +1225,16 @@ class RageRig {
       }
       sprite.visible = true;
       slot.inner.visible = true;
-      const tall = i >= 10;
-      const side = (i - 10) % 2 === 0 ? -1 : 1;
-      const row = Math.floor((i - 10) / 2);
+      const baseCount = Math.min(cfg.flameCount, 8);
+      const tall = i >= 8;
+      const side = (i - 8) % 2 === 0 ? -1 : 1;
+      const row = Math.floor((i - 8) / 2);
       let x: number;
       let z: number;
       let baseY: number;
       let hMul: number;
       if (!tall) {
-        x = this.box.min.x + sizeX * (0.04 + (0.92 * i) / 9);
+        x = cx + ((i + 0.5) / baseCount - 0.5) * sizeX * 0.8;
         z = this.box.max.z - sizeZ * 0.04;
         baseY = this.box.max.y;
         hMul = 0.42 + 0.18 * hash01(i + 5);
@@ -1261,7 +1262,7 @@ class RageRig {
       const innerH = height * (0.62 + 0.08 * Math.sin(t * 7.1 + slot.phase));
       slot.inner.position.set(x + sway * 1.25, baseY + innerH * 0.46, z + 0.015);
       slot.inner.scale.set(innerH * cfg.flameWidth * 0.44, innerH, 1);
-      slot.inner.material.opacity = sprite.material.opacity * 0.58;
+      slot.inner.material.opacity = sprite.material.opacity * 0.3;
       slot.inner.material.rotation = -Math.sin(t * 3.3 + slot.phase) * 0.2;
     }
 
