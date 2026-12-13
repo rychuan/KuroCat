@@ -25,6 +25,7 @@ const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
 
 const module_ = await import('../src/local/angerPlate.ts');
 const {
+  ANGER_PLATE_ARC: ARC,
   ANGER_PLATE_BAKE: BAKE,
   ANGER_PLATE_BAKE_SIZE,
   ANGER_PLATE_DEFAULT_SETTINGS,
@@ -60,6 +61,7 @@ const {
   createPlateClock,
   createPlateScratch,
   drawPlate,
+  drawPlateArcs,
   inkRectPx,
   layoutPlate,
   mixHex,
@@ -68,6 +70,7 @@ const {
   onAngerPlateFit,
   plateBakePlan,
   platePalette,
+  plateArcSchedule,
   plateBakeSize,
   plateBakeWidth,
   plateExtrudeSteps,
@@ -342,6 +345,65 @@ test('anger plate: a bake is reproducible — same text and seed, same drawing',
   assert.deepEqual(a, b);
   const c = layoutPlate(TEXT, stubMeasure, BAKE, 424243);
   assert.notDeepEqual(a.glyphs.map((g) => g.rot), c.glyphs.map((g) => g.rot));
+});
+
+/** Six zeroed bursts + the two write buffers the real mount owns, for the arc tests below. */
+function arcFixtures(hCss = 73.4) {
+  const bursts = Array.from({ length: ARC.count }, () => ({
+    startMs: 0, durMs: 0, lenFactor: 0, octant: 0, behind: false, seed: 0,
+  }));
+  plateArcSchedule(hCss, 1, bursts, 0);
+  const calls = { stroke: 0, beginPath: 0 };
+  const ctx = {
+    globalAlpha: 1, strokeStyle: '', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter',
+    beginPath() { calls.beginPath += 1; },
+    moveTo() {},
+    lineTo() {},
+    stroke() { calls.stroke += 1; },
+  };
+  return {
+    bursts,
+    calls,
+    ctx,
+    points: new Float32Array((ARC.steps + 1) * 2),
+    branch: new Float32Array(6),
+  };
+}
+
+test('anger plate: six edge leaks all end inside the 2 s window, and 2 s is a hard silence', () => {
+  // Round 63: the owner's 「2 秒之后一笔都不画」. Six bursts at 230–320 ms with 120–240 ms gaps cannot
+  // fit 2 s end-to-start, so the schedule compresses the start timeline (durations preserved).
+  assert.equal(ARC.count, 6);
+  const { bursts, calls, ctx, points, branch } = arcFixtures();
+  const maxEnd = Math.max(...bursts.map((b) => b.startMs + b.durMs));
+  assert.ok(maxEnd <= ARC.windowMs, `末阵结束 ${maxEnd}ms 超过 2 秒窗口`);
+  // The draw function itself enforces the window: a table rigged to still be active at 2.05 s paints
+  // nothing (this is what fails if the `windowMs` guard is removed).
+  const late = bursts.map((b) => ({ ...b }));
+  late[0].startMs = 1500;
+  late[0].durMs = 2000;
+  const drew = drawPlateArcs(ctx, late, 2.05, 50, 37, 73.4, 1, points, branch);
+  assert.equal(drew, 0, `2 秒之后还画了 ${drew} 阵`);
+  assert.equal(calls.stroke, 0, `2 秒之后 stroke 了 ${calls.stroke} 次`);
+  // …and inside the window it does paint, so the silence above is not vacuous.
+  assert.ok(drawPlateArcs(ctx, bursts, 0.05, 50, 37, 73.4, 1, points, branch) > 0);
+  assert.ok(calls.stroke > 0);
+});
+
+test('anger plate: the six edge leaks cover at least five of the eight sectors', () => {
+  // 「围绕字牌周边，不要集中在左右两侧」: six distinct octants out of eight, and the rotation moves them.
+  const { bursts } = arcFixtures();
+  const sectors = new Set(bursts.map((b) => b.octant));
+  assert.ok(sectors.size >= 5, `方位只覆盖 ${sectors.size} 个八分位`);
+  // A rotation shifts every sector by the same amount; the spread (and the count) is unchanged.
+  const rotated = bursts.map((b) => ({ ...b }));
+  plateArcSchedule(73.4, 1, rotated, 3);
+  const rotatedSectors = new Set(rotated.map((b) => b.octant));
+  assert.equal(rotatedSectors.size, sectors.size);
+  assert.deepEqual(
+    bursts.map((b) => (b.octant + 3) % 8),
+    rotated.map((b) => b.octant),
+  );
 });
 
 // ------------------------------------------------------------------------------------------------
