@@ -10,21 +10,23 @@
  * What is shipped and why (the reasons are the part a later round must not lose):
  *
  *   - **solid `#FFFFFF` fill**, no gradient: the lilac→white→purple ramp read as washed out at ~30 px.
+ *     The gradient and the white highlight it carried were removed on 2026-12-13 (owner decision);
+ *     the fill is the flat colour, full stop.
  *   - **One outline pass, not jittered**, `strokeWidthFactor` 0.13 ≈ 10 px at the shipped 79.30 px
  *     Hiragino fit: painting it two or three times at slightly different offsets is a smudge at this
  *     size, so the outline is clean by construction.
  *   - **No blur.** The rim is a hard `#D946EF` band (`glowBandFactor` 0.10 × size) plus a
  *     `#7C3AED` step (`hardEdgeFactor` 0.04 × size) between fill and navy outline. Round 23's
- *     `shadowBlur = 0.08 × size` spread the edge over 1–2 CSS px and was the owner's 「模糊」; a
- *     Gaussian is still applied when `glowBlurFactor > 0`, so that look is one number away.
+ *     `shadowBlur` spread the edge over 1–2 CSS px and was the owner's 「模糊」; the blur path, the
+ *     second dark band and their fields were removed on 2026-12-13 (owner decision).
  *   - **`canvasW` 640 and `widthFactor` 0.70.** The fit loop shrinks the type until it fits the bake
  *     canvas, so wider advances (overlap 0, round 62) in a 560 canvas would have shrunk the type
  *     instead of spacing it; widening the canvas keeps the fitted size at 79.30 px and the quad at
  *     0.70 of the keyboard's projected width, i.e. the glyphs land ~1.7 px taller, not smaller.
- *   - **The on-screen size floor is off** (`policy.minInkHeightCssPx = 0`, round 24): round 23 grew
- *     the quad 1.678× at `settings.scale` 0.47 and the owner refused the bigger plate. The
- *     `plateFitScale` / `plateFitRect` growth stays as a documented one-constant fallback, and
- *     `maxInkWidthVsKeyboard` remains an **upper bound**, never a magnifier.
+ *   - **No on-screen size floor.** Round 23 grew the quad 1.678× at `settings.scale` 0.47 and the
+ *     owner refused the bigger plate; round 24 set the floor to 0, and on 2026-12-13 the owner had
+ *     the unreachable growth path (`plateFitScale` / `plateFitRect`, `minInkHeightCssPx`,
+ *     `maxInkWidthVsKeyboard`) deleted outright.
  *   - **Hiragino Sans** leads `ANGER_PLATE_FONT_STACK`. Toppan Bunkyu was tried and reverted: it ships
  *     under `AssetsV2`, which WKWebView's WebContent process cannot see, so the app silently painted
  *     Hiragino while Chrome measured Toppan. `plateFontFellBack` stays exported/tested but is not
@@ -55,7 +57,7 @@
  *     `mount.fx`; `angerPlateFxArc.ts` owns the arcs. The host runs one reusable frame context through
  *     two passes, `back` → plate → `front`, and a disabled unit is released, never drawn.
  *   - **Zero allocation on a visible frame**: projections write into the mount's scratch objects and
- *     `plateFitScale` reads its switch before building anything.
+ *     the fit reads its inputs before building anything.
  *
  * Two halves on purpose: everything above the mount is pure (no DOM, no THREE, no clock) and tested in
  * plain Node by `scripts/test-local-anger-plate.mjs`; the mount projects the keyboard's top-right
@@ -99,13 +101,6 @@ export const ANGER_PLATE_PALETTE = {
    * the same place but gives it an edge.
    */
   glow: '#D946EF',
-  /**
-   * Optional second band, *outside* `glow` — darker on purpose so two bands read as one rim light
-   * rather than a wider ring. **Off since round 24** (`outerHazeBandFactor: 0`): two hard bands 0.5
-   * CSS px apart do not read as depth at this size, they read as a dirty edge. Kept so the two-band
-   * rim of the prototype is one constant away.
-   */
-  glowOuter: '#86198F',
   edge: ANGER_PLATE_EDGE,
   /**
    * Round 23's hard edge, stroked **between** the dark outline and the white fill.
@@ -117,12 +112,8 @@ export const ANGER_PLATE_PALETTE = {
   hardEdge: '#7C3AED',
   extrudeFrom: '#160628',
   extrudeTo: '#3B0764',
-  /** Variant 5 paints every glyph flat white; the four stops below are the older gradient. */
+  /** Variant 5 paints every glyph flat white. */
   fillSolid: '#FFFFFF',
-  fillTop: '#F5EAFF',
-  fillMid: '#FFFFFF',
-  fillLower: '#DDD6FE',
-  fillBottom: '#A855F7',
 } as const;
 
 /** `ANGER_PLATE_PALETTE` with its colours widened to `string` — what a tinted palette is. */
@@ -322,36 +313,6 @@ export interface AngerPlateBakeParams {
    * against any wallpaper; a blurred one of the same weight reads as softness.
    */
   glowBandFactor: number;
-  /**
-   * A second, darker band outside `glowBandFactor`, same units. 0 = one band only, which is round 24
-   * (see `ANGER_PLATE_PALETTE.glowOuter`); still zero blur either way.
-   */
-  outerHazeBandFactor: number;
-  /**
-   * Outer glow blur, as a fraction of the glyph size. Round 22 had 0.2 (the prototype's 18 px at
-   * 92 px); round 23 cut it to 0.08; round 24 turns it **off**.
-   *
-   * Why zero and not small: at the owner's 0.47 the ink is ~19 CSS px tall, and a Gaussian of radius
-   * 0.08 × 79.30 = 6.3 bake px spreads the outline's outer edge over roughly ±2σ ≈ 13 bake px ≈ 2
-   * CSS px ≈ 2.5 device px. On strokes that are themselves ~1 CSS px wide, that is not a glow, it is
-   * everything the owner has been calling 「模糊」 since round 23. `drawPlate` still applies it when
-   * this is > 0 (so round 23's look is one number away), and the unit test asserts a bake never sets
-   * `shadowBlur` while the shipped table ships 0.
-   */
-  glowBlurFactor: number;
-  /**
-   * White top highlight: alpha, and how far up-left it sits (× glyph size). Painted in `gradient`
-   * mode only — a white highlight on the `solid` white fill is a no-op inside the glyph and only
-   * lightens the outline's top-left, so `drawPlate` skips it there (round 33).
-   */
-  highlightAlpha: number;
-  highlightDxFactor: number;
-  highlightDyFactor: number;
-  /**
-   * `solid` fills every glyph flat `palette.fillSolid`; `gradient` walks the palette's four stops
-   * top-to-bottom. Variant 5 is `solid` — the gradient is what read as "washed out" at pet size.
-   */
-  fillMode: 'solid' | 'gradient';
   /** Air around the glyphs for the glow and the extrusion, × base size. */
   padFactor: number;
 }
@@ -402,12 +363,6 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
   extrudeStepFactor: 0.006,
   hardEdgeFactor: 0.04,
   glowBandFactor: 0.1,
-  outerHazeBandFactor: 0,
-  glowBlurFactor: 0,
-  highlightAlpha: 0.28,
-  highlightDxFactor: 0.012,
-  highlightDyFactor: 0.05,
-  fillMode: 'solid',
   padFactor: 0.7,
 };
 
@@ -603,38 +558,8 @@ export const ANGER_PLATE_POLICY = {
    * measure the on-screen size in.
    */
   distance: 1.2,
-  /**
-   * The floor under the on-screen size, in **CSS px of ink height**. **0 since round 24** — off, and
-   * the plate is round 22's size again.
-   *
-   * Round 23 set this to 34 to buy pixels at the owner's `settings.scale` 0.47 (the ink there is
-   * ~19.6 CSS px tall, under 25 render pixels for a whole line of 900-weight kabuki type), and it
-   * worked — but the fixed price was a plate **1.678× larger**, which the owner rejects: 「现在字太大
-   * 了，尺寸要回到原来那版」. So the growth goes and the sharpness has to come from the painting (see
-   * the round-24 notes at the top of the file), which it can, because 19.6 CSS px of ink at 0.47 is
-   * still 6.11 texels per CSS px — the resolution was never the shortage, the halo was.
-   *
-   * Why a height and not a width: the plate is a line of text, and what makes text illegible is the
-   * *stroke* thinning out, which tracks the glyph height. When this is > 0, `plateFitScale` grows the
-   * quad about its right and bottom edges until the ink is this tall — or until it hits one of the caps
-   * in `maxInkWidthVsKeyboard` / `viewportInset`, whichever comes first. At `settings.scale` 1.0 the
-   * floor never fires even at 34 (the ink is 43.9 px there), so 0 is byte-identical to round 22 at
-   * every scale the owner can set, and the machinery is one constant away from coming back.
-   */
-  minInkHeightCssPx: 0,
-  /**
-   * …and the cap that decides the shortfall if the floor above is ever switched back on: the ink may
-   * not get wider than the keyboard it hangs off (`1.0` = exactly as wide). A plate wider than the
-   * board stops reading as a shout pinned to the keys and starts reading as a banner over the whole
-   * scene — and, measured at the owner's window, it is also what would push the ink's top edge into the
-   * cat's lower eyelid (see `scripts/test-local-anger-plate.mjs` for the px). 0 disables the cap (the
-   * window still applies).
-   *
-   * Since round 24 (`minInkHeightCssPx: 0`) this is only ever an **upper bound**, never a magnifier:
-   * with the floor off, `plateFitScale` returns 1 by its first guard and neither this nor
-   * `viewportInset` can move the quad.
-   */
-  maxInkWidthVsKeyboard: 1.0,
+  // The round-23 on-screen size floor and its width cap were removed on 2026-12-13 (owner
+  // decision): the shipped policy never enabled them, so plateFitScale/plateFitRect are gone too.
   /**
    * How far the plate's ink may rise **above the keyboard's top edge**, as a fraction of the
    * keyboard's projected width — the cat's lower eyelid, expressed as a number this file can check
@@ -1446,33 +1371,14 @@ export function drawPlate(
       ctx.fillText(g.ch, i * step, i * step);
     }
 
-    // 2) the outer band(s) — **solid** strokes, and the one place a blur could still enter the bake.
-    //    `glowBlurFactor` is 0 since round 24, so `shadowBlur` is never set above 0 (the unit test
-    //    records the context and asserts exactly that); a non-zero value here restores round 23's
-    //    halo. The optional second band is stroked first because it sits further out.
-    ctx.save();
-    if (params.glowBlurFactor > 0) {
-      ctx.shadowColor = palette.glow;
-      ctx.shadowBlur = params.glowBlurFactor * size;
-    } else {
-      ctx.shadowBlur = 0;
-      ctx.shadowColor = 'transparent';
-    }
-    const bandHalf = params.glowBandFactor + params.strokeWidthFactor / 2;
-    // A rim is painted when there is a band to paint **or** a blur to paint (round 22/23's look, kept
-    // reachable: `glowBandFactor: 0, glowBlurFactor: 0.2` is exactly their one-pass soft glow).
-    const wantRim = params.glowBandFactor > 0 || params.glowBlurFactor > 0;
-    if (params.outerHazeBandFactor > 0) {
-      ctx.lineWidth = Math.max(1, 2 * (bandHalf + params.outerHazeBandFactor) * size);
-      ctx.strokeStyle = palette.glowOuter;
-      ctx.strokeText(g.ch, 0, 0);
-    }
-    if (wantRim) {
+    // 2) the outer band — one solid, unblurred stroke. The blur, the second dark band and their
+    //    legacy variants were removed on 2026-12-13 (owner decision); the rim is the whole story.
+    if (params.glowBandFactor > 0) {
+      const bandHalf = params.glowBandFactor + params.strokeWidthFactor / 2;
       ctx.lineWidth = Math.max(1, 2 * bandHalf * size);
       ctx.strokeStyle = palette.glow;
       ctx.strokeText(g.ch, 0, 0);
     }
-    ctx.restore();
 
     // 3) the outline. One pass, one width, painted at the glyph's own origin: no offset, no width
     //    wobble, no PRNG. `strokeJitterFactor: 0` is what makes this the "hard edge" variant.
@@ -1499,33 +1405,11 @@ export function drawPlate(
       ctx.strokeText(g.ch, 0, 0);
     }
 
-    // 5) the fill: flat white for variant 5, or the older lilac → white → violet → purple ramp.
-    if (params.fillMode === 'solid') {
-      ctx.fillStyle = palette.fillSolid;
-      ctx.fillText(g.ch, 0, 0);
-    } else {
-      const grad = ctx.createLinearGradient(0, -size * 0.82, 0, size * 0.62);
-      grad.addColorStop(0, palette.fillTop);
-      grad.addColorStop(0.42, palette.fillMid);
-      grad.addColorStop(0.78, palette.fillLower);
-      grad.addColorStop(1, palette.fillBottom);
-      ctx.fillStyle = grad;
-      ctx.fillText(g.ch, 0, 0);
-    }
-
-    // 6) white top highlight — **gradient fill only** (round 33). On a flat `#FFFFFF` fill a white copy
-    //    changes nothing inside the glyph; all it can do is what it did until now — sit 0.05 × size
-    //    further up, so its 28 % white landed on the hard edge and the inner half of the navy outline
-    //    along every glyph's top-left and washed out exactly the edge round 24 hardened.
-    if (params.fillMode === 'solid') {
-      ctx.restore();
-      continue;
-    }
-    ctx.save();
-    ctx.globalAlpha = params.highlightAlpha;
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(g.ch, -size * params.highlightDxFactor, -size * params.highlightDyFactor);
-    ctx.restore();
+    // 5) the fill: flat white for variant 5. The gradient and the white highlight that went with it
+    //    were removed on 2026-12-13 (owner decision); `drawPlate` touches neither gradients nor
+    //    `shadowBlur` any more.
+    ctx.fillStyle = palette.fillSolid;
+    ctx.fillText(g.ch, 0, 0);
 
     ctx.restore();
   }
@@ -1895,105 +1779,6 @@ export function plateNdcRect(
   rect.width = width;
   rect.height = height;
   return rect;
-}
-
-/**
- * The ink's share of the bake canvas, both axes. A placed quad's ink is the quad scaled by this, and
- * it is the only thing that is *stable* across bakes: `layoutPlate` fits the string to the canvas, so
- * a 640-px bake and a 1600-px bake of the same text are the same drawing at two scales.
- */
-export function plateInkFraction(layout: PlateLayout): { w: number; h: number } {
-  return {
-    w: Math.max(1e-6, (layout.ink.right - layout.ink.left) / Math.max(1, layout.canvasW)),
-    h: Math.max(1e-6, (layout.ink.bottom - layout.ink.top) / Math.max(1, layout.canvasH)),
-  };
-}
-
-/**
- * How tall the ink lands on screen, CSS px, for a quad placed on `rect`. NDC spans 2 units over the
- * window's height, hence the `/ 2`; `viewportCssHeight` 0 (nothing measured yet) answers 0.
- */
-export function plateInkHeightCss(
-  rect: NdcRect,
-  layout: PlateLayout,
-  viewportCssHeight: number,
-): number {
-  if (!(viewportCssHeight > 0) || !(rect.height > 0)) return 0;
-  return (rect.height * plateInkFraction(layout).h * viewportCssHeight) / 2;
-}
-
-/**
- * The scale the quad needs so its ink is `policy.minInkHeightCssPx` tall — 1 when it already is, and
- * never more than the plate can have without running out of room:
- *
- *   - `maxInkWidthVsKeyboard` keeps the ink no wider than the board it hangs off;
- *   - `viewportInset` keeps it inside the window (the left shrink and the top climb).
- *
- * All three are honest limits on the same growth, so the answer is the `min` of the four and never
- * below 1: this function can only ever make the plate bigger, never smaller, which is what keeps
- * round 22's placement intact at `settings.scale` 1.0 (ink 43.9 px there, so the floor never fires).
- *
- * **Shipped state: this always returns 1.** `ANGER_PLATE_POLICY.minInkHeightCssPx` is **0** since round
- * 24 (the owner refused the bigger plate), and the first guard below is where that switch is read — the
- * whole body after it is unreachable until somebody raises that constant again. It is kept rather than
- * deleted for exactly that reason: the growth, its two caps and its right/bottom pinning were paid for
- * once, and re-buying them from scratch (with the cat's-eyelid measurement that made the caps what they
- * are) is more work than reading one comment. **A plain `return 1` would not make the code faster or
- * clearer — it would make the switch untraceable.** The three call sites say so in their own comments.
- */
-export function plateFitScale(
-  rect: NdcRect,
-  layout: PlateLayout | null,
-  keyboardWidthNdc: number,
-  viewportCssHeight: number,
-  policy = ANGER_PLATE_POLICY,
-): number {
-  // The guard comes **first**: `plateInkFraction` builds a `{ w, h }` object, and this function is on
-  // the per-frame path twice over (`placeMount` and `plateBakeStale`). Reading the switch before any of
-  // the arithmetic is what makes a visible frame allocate nothing at all — 2 objects per frame bought
-  // nothing while the floor was 0, which it has been since round 24. (`layout` may be `null` on the
-  // very first visible frame, before the first bake has produced one; the floor is off, so the answer
-  // is the same 1 either way.)
-  const target = policy.minInkHeightCssPx;
-  if (!(target > 0) || !layout || !(viewportCssHeight > 0) || !(keyboardWidthNdc > 0)) return 1;
-  const ink = plateInkFraction(layout);
-  const inkCss = plateInkHeightCss(rect, layout, viewportCssHeight);
-  if (!(inkCss > 0)) return 1;
-  const wanted = target / inkCss;
-  const widthCap =
-    policy.maxInkWidthVsKeyboard > 0
-      ? (keyboardWidthNdc * policy.maxInkWidthVsKeyboard) / Math.max(1e-6, rect.width * ink.w)
-      : Number.POSITIVE_INFINITY;
-  const leftCap = (rect.right + policy.viewportInset) / Math.max(1e-6, rect.width);
-  const topCap = (policy.viewportInset - rect.bottom) / Math.max(1e-6, rect.height);
-  return Math.max(1, Math.min(wanted, widthCap, leftCap, topCap));
-}
-
-/**
- * `plateNdcRect`, scaled up about its **right and bottom** edges so a plate that came out too small
- * only ever grows leftwards and upwards.
- *
- * Which pair of edges is pinned is not a detail. Pinning the top edge instead (the obvious reading of
- * 「顶部挂在键盘上方」) looks harmless until it is measured at the owner's 0.47: the plate then grows
- * straight down into the keyboard — scaling by 1.678 pushes the bottom edge ~11 px inside the keys,
- * because the gap between the plate and the keys is itself only 11.2 px at that scale. Pinning the
- * bottom edge keeps that gap exactly where round 22 put it, and spends the extra height on the empty
- * screen between the plate and the cat.
- */
-export function plateFitRect(
-  rect: NdcRect,
-  layout: PlateLayout | null,
-  keyboardWidthNdc: number,
-  viewportCssHeight: number,
-  policy = ANGER_PLATE_POLICY,
-): NdcRect {
-  const k = plateFitScale(rect, layout, keyboardWidthNdc, viewportCssHeight, policy);
-  if (!(k > 1)) return rect;
-  const width = rect.width * k;
-  const height = rect.height * k;
-  const right = rect.right;
-  const bottom = rect.bottom;
-  return { left: right - width, right, top: bottom + height, bottom, width, height };
 }
 
 /**
@@ -2972,8 +2757,8 @@ export function paintBake(
   // supersampled version of the picture rather than a second fit of the same string (a second
   // `layoutPlate` would have hit `baseSizeMax` / `extrudeStepsMax` and produced different type at a
   // different extrusion reach). The one thing the transform does not scale is `shadowBlur`, which the
-  // spec applies in device space — irrelevant while `glowBlurFactor` is 0 (round 24's solid rim), and
-  // a `shadowBlur / s` would be the fix if a soft glow ever came back.
+  // spec applies in device space; the painter no longer sets it at all (the blur path was removed on
+  // 2026-12-13), so there is nothing here to compensate for.
   hiCtx.scale(plan.supersample, plan.supersample);
   drawPlate(hiCtx, layout, params, palette);
   ctx.clearRect(0, 0, plan.canvasW, plan.canvasH);
@@ -3042,10 +2827,9 @@ function bakeMount(mount: PlateMount, row: PlateRow, rect: NdcRect, deviceWidth:
   // never see that was every run. `plateFontFellBack` is still exported and unit-tested — see the
   // comment on it — so re-enabling the detector is a call, not a rewrite.
 
-  // 1) `rect` already carries the size: the owner's multiplier (`plateScaleFit` + `plateScaleRect`)
-  //    and, if it is ever switched back on, the min-size floor (`plateFitRect`). So the first thing
-  //    this function needs is the width that lands on screen, in CSS px: NDC → CSS, because 2 NDC
-  //    units span the viewport.
+  // 1) `rect` already carries the size: the owner's multiplier (`plateScaleFit` + `plateScaleRect`).
+  //    So the first thing this function needs is the width that lands on screen, in CSS px:
+  //    NDC → CSS, because 2 NDC units span the viewport.
   const displayCssWidth = (rect.width / 2) * mount.viewport.width;
   // 2) the bake's size (round 23's rule) plus the painting multiplier (round 24).
   const plan = plateBakePlan(displayCssWidth);
@@ -3278,13 +3062,11 @@ function projectPlate(
   readViewportCss(mount.viewport);
   const board = boardNdcRect(camera, boardGroup, mount.scratch, mount.boardNdc);
   const base = plateNdcRect(board, camera.aspect, ANGER_PLATE_POLICY, ANGER_PLATE_BAKE, mount.baseNdc);
-  // Round 23's min-size floor (inert since round 24, `minInkHeightCssPx` is 0), then the owner's
-  // relative multiplier on top of it — measured against the **worst frame of the entrance**, so a
-  // 1.4× plate can never poke out of the window or climb into the cat's eyelid
-  // (`plateScaleFit`). Both write into the mount's own objects.
-  const fitted = plateFitRect(base, mount.layout, Math.max(1e-6, board.right - board.left), mount.viewport.height);
+  // The owner's relative multiplier — measured against the **worst frame of the entrance**, so a
+  // 1.4× plate can never poke out of the window or climb into the cat's eyelid (`plateScaleFit`).
+  // It writes into the mount's own objects.
   const fit = plateScaleFit(
-    fitted,
+    base,
     mount.layout,
     board,
     mount.viewport,
@@ -3296,7 +3078,7 @@ function projectPlate(
   // The multiplier, then the (rare, small) nudge that keeps the peak frame inside the window, then
   // the owner's own offset (round 66) — clamped last, and only by giving back offset, never size.
   const shifted = plateShiftRect(
-    plateScaleRect(fitted, fit.scale, mount.scaledNdc),
+    plateScaleRect(base, fit.scale, mount.scaledNdc),
     fit.shiftX,
     fit.shiftY,
     mount.scaledNdc,

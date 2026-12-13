@@ -73,11 +73,8 @@ const {
   plateBakeSize,
   plateBakeWidth,
   plateExtrudeSteps,
-  plateFitRect,
-  plateFitScale,
   plateFont,
   plateFontFellBack,
-  plateInkHeightCss,
   plateLocalQuad,
   plateNdcRect,
   platePhase,
@@ -981,34 +978,6 @@ test('anger plate: the layers are painted in order — extrusion, solid band, ou
   }
 });
 
-test('anger plate: the white highlight belongs to the gradient fill — solid paints none, gradient keeps it', () => {
-  assert.equal(BAKE.fillMode, 'solid');
-  assert.equal(BAKE.highlightAlpha, 0.28);
-
-  const layout = layoutPlate(TEXT, stubMeasure);
-  const solid = recordingContext();
-  drawPlate(solid, layout, BAKE, PALETTE);
-  // A white fill at any alpha other than the glyph's own opaque one would be the highlight.
-  assert.equal(
-    solid.calls.filter((c) => c[0] === 'fillText' && c[5] > 0 && c[5] < 1).length,
-    0,
-    '纯色填充上还在画半透明高光',
-  );
-
-  // …but the gradient look is still reachable with the highlight it was designed around: one 0.28
-  // white copy per glyph, nudged up-left, painted after the glyph's own fill.
-  const gradient = recordingContext();
-  drawPlate(gradient, layout, { ...BAKE, fillMode: 'gradient' }, PALETTE);
-  const highlights = gradient.calls.filter((c) => c[0] === 'fillText' && c[4] === '#FFFFFF');
-  assert.equal(highlights.length, layout.glyphs.length, '渐变填充不是每字一道高光');
-  for (const [i, call] of highlights.entries()) {
-    const size = layout.glyphs[i].size;
-    assert.equal(call[5], BAKE.highlightAlpha);
-    assert.ok(Math.abs(call[2] + size * BAKE.highlightDxFactor) < 1e-9, `第 ${i} 字高光横向偏移不对`);
-    assert.ok(Math.abs(call[3] + size * BAKE.highlightDyFactor) < 1e-9, `第 ${i} 字高光纵向偏移不对`);
-  }
-});
-
 /** Every `PALETTE.edge` stroke of a fresh bake: `[ch, x, y, lineWidth, size]`. */
 function outlinePasses(seed) {
   const layout = layoutPlate(TEXT, stubMeasure, BAKE, seed);
@@ -1057,7 +1026,6 @@ test('anger plate: the outline is painted exactly once, with no random displacem
 });
 
 test('anger plate: the fill is flat #FFFFFF — no gradient is built at all', () => {
-  assert.equal(BAKE.fillMode, 'solid', '填充模式不再是纯色');
   assert.equal(PALETTE.fillSolid, '#FFFFFF');
   const layout = layoutPlate(TEXT, stubMeasure);
   const ctx = recordingContext();
@@ -1071,10 +1039,9 @@ test('anger plate: the fill is flat #FFFFFF — no gradient is built at all', ()
   const fills = ctx.calls.filter((c) => c[0] === 'fillText');
   const glyphFills = fills.filter((c) => c[4] === PALETTE.fillSolid && c[5] === 1 && c[2] === 0 && c[3] === 0);
   assert.equal(glyphFills.length, layout.glyphs.length, '不是每个字都用了纯白填充');
-  // No glyph is filled with any of the old gradient stops.
-  for (const stop of [PALETTE.fillTop, PALETTE.fillLower, PALETTE.fillBottom]) {
-    assert.equal(fills.filter((c) => c[4] === stop).length, 0, `还在用旧渐变颜色 ${stop} 填充`);
-  }
+  // The old gradient stops are gone from the palette entirely (2026-12-13 owner decision).
+  assert.equal(PALETTE.fillTop, undefined);
+  assert.equal(PALETTE.fillBottom, undefined);
 });
 
 /**
@@ -1615,66 +1582,17 @@ test('anger plate: never off screen, whatever the board does', () => {
 });
 
 // ------------------------------------------------------------------------------------------------
-// 4b. round 24: the size floor is OFF (round 22's plate), and the clarity comes from the painting
+// 4b. round 22's placement, used by section 6 to prove the shipped plate is still that size
 // ------------------------------------------------------------------------------------------------
-
-/** Round 23's floor, kept as a *comparison* fixture so the machinery stays tested while it is off. */
-const FLOOR_POLICY = { ...POLICY, minInkHeightCssPx: 34 };
 
 /**
  * Round 22's plate as this file measures it, from tag `local/5.2.4-22` (stub metrics, engine default
  * camera, 420 × 440 window, `settings.scale` 0.47): quad 104.7 × 32.7 CSS px, ink 89.1 × 19.6. Section
- * 6 re-derives both from the real projection and asserts round 24 is back on them — these constants
- * are what "回到原来那版" means, so they live here rather than in a comment.
+ * 6 re-derives both from the real projection and asserts the shipped plate is still that size.
  */
 const ROUND22_047 = { quadW: 104.7, quadH: 32.7, inkW: 89.1, inkH: 19.6 };
 /** …and the 108 % layout, same measurement, same tag. */
 const ROUND22_047_108 = { quadW: 100.6, quadH: 31.5, inkW: 85.7, inkH: 18.8 };
-
-test('anger plate: the on-screen size floor is off — the plate is round 22’s size again', () => {
-  // The owner, round 24: 「现在字太大了，尺寸要回到原来那版」. Round 23's 34-px floor grew the quad
-  // 1.678× at 0.47; 0 means the growth never happens and `plateFitRect` is the identity again.
-  assert.equal(POLICY.minInkHeightCssPx, 0);
-  // …and the cap is still there, as an upper bound rather than a magnifier.
-  assert.equal(POLICY.maxInkWidthVsKeyboard, 1);
-
-  const layout = layoutPlate(TEXT, stubMeasure);
-  // The scenario that used to trigger a 1.737× growth: a big window, small keyboard, ~19 px of ink.
-  const board = { left: -0.25, right: 0.25, top: -0.1, bottom: -0.4 };
-  // Round 62's baseline rise makes the same placement ~5 px taller on screen (35.7 px at 900); use
-  // 800 so the 34-px floor still has a smaller ink to magnify and the machinery stays exercised.
-  const viewport = 800;
-  const base = plateNdcRect(board, 1);
-  // Keep the window in the same league as the 0.47 projection below.
-  const before = plateInkHeightCss(base, layout, viewport);
-  assert.ok(before > 0);
-
-  // Shipped policy: nothing to reach for, so nothing moves — bit for bit.
-  assert.equal(plateFitScale(base, layout, board.right - board.left, viewport), 1);
-  assert.equal(plateFitRect(base, layout, board.right - board.left, viewport), base, '关掉下限后还动了位置');
-
-  // The machinery is still alive behind the switch: turn the floor back on and round 23's behaviour
-  // comes back exactly (grow left and up, right/down pinned, ink lands on 34 px).
-  const fit = plateFitScale(base, layout, board.right - board.left, viewport, FLOOR_POLICY);
-  assert.ok(fit > 1, `下限打开时没放大（${fit.toFixed(3)}）`);
-  assert.ok(Math.abs(fit - 34 / before) < 1e-9, '放大系数不是 34 / 当前墨迹高度');
-  const fitted = plateFitRect(base, layout, board.right - board.left, viewport, FLOOR_POLICY);
-  assert.ok(Math.abs(plateInkHeightCss(fitted, layout, viewport) - 34) < 1e-6, '放大后墨迹高度不是 34');
-  assert.ok(Math.abs(fitted.right - base.right) < 1e-12, '右沿没锚住');
-  assert.ok(Math.abs(fitted.bottom - base.bottom) < 1e-12, '下沿没锚住');
-  assert.ok(fitted.left < base.left && fitted.top > base.top, '不是往左/往上长');
-  assert.ok(Math.abs(fitted.width / fitted.height - base.width / base.height) < 1e-12, '放大改变了宽高比');
-  // …and when there is no room, the cap decides (round 23's shortfall, unchanged). Round 62's rise
-  // makes the ink relatively taller, so a *wide* board now wants less growth than the width cap
-  // allows and the 34-px floor alone binds. A narrow board keeps the ink short on screen, the floor
-  // wants ~3.7× while `maxInkWidthVsKeyboard` refuses past ~1.7× — the width cap is the binding one.
-  const tight = { left: -0.2, right: 0.2, top: -0.1, bottom: -0.4 };
-  const tightRect = plateNdcRect(tight, 420 / 440);
-  const tightFit = plateFitScale(tightRect, layout, tight.right - tight.left, 300, FLOOR_POLICY);
-  assert.ok(tightFit > 1 && tightFit < 34 / plateInkHeightCss(tightRect, layout, 300), '宽度上限没夹住');
-  assert.equal(plateFitScale(base, layout, board.right - board.left, 0, FLOOR_POLICY), 1, '没有视口还放大');
-  assert.equal(plateInkHeightCss(base, layout, 0), 0);
-});
 
 test('anger plate: the bake is 3 device pixels per displayed pixel, capped at 1600', () => {
   assert.equal(ANGER_PLATE_BAKE_SIZE.oversample, 3);
@@ -1813,9 +1731,7 @@ test('anger plate: a solid #D946EF rim, zero blur, hard #7C3AED step at 0.04 × 
   // The three numbers round 24 changed in the stack.
   assert.equal(BAKE.hardEdgeFactor, 0.04);
   assert.equal(PALETTE.hardEdge, '#7C3AED');
-  assert.equal(BAKE.glowBlurFactor, 0, '外圈还带模糊');
   assert.equal(BAKE.glowBandFactor, 0.1);
-  assert.equal(BAKE.outerHazeBandFactor, 0, '多叠了一道暗紫，零模糊这条就没法一眼看住');
   // Round 22's inner line is gone, colour included: it may not creep back in.
   assert.equal(PALETTE.edgeInner, undefined, '内圈紫线的颜色还留在调色板里');
   assert.equal(BAKE.innerLineFactor, undefined, 'innerLineFactor 还留在参数表里');
@@ -1829,7 +1745,6 @@ test('anger plate: a solid #D946EF rim, zero blur, hard #7C3AED step at 0.04 × 
   // owner has been calling 模糊 since round 23.
   const blurred = ctx.calls.filter((c) => c[0] === 'strokeText' && c[6] > 0);
   assert.equal(blurred.length, 0, `还有 ${blurred.length} 道描边带 shadowBlur`);
-  assert.equal(BAKE.glowBlurFactor, 0);
 
   // The rim itself: one solid stroke per glyph, `#D946EF`, at 2 × (band + outline/2) × size, so the
   // part outside the navy outline is exactly band × size = 0.10 × size.
@@ -1885,38 +1800,12 @@ test('anger plate: a solid #D946EF rim, zero blur, hard #7C3AED step at 0.04 × 
     assert.equal(calls.filter((c) => c[4] === '#4C1D95').length, 0, `第 ${i} 字：内圈紫线还在`);
   }
 
-  // The two switches still work: `hardEdgeFactor: 0` drops the step, `glowBandFactor: 0` drops the rim,
-  // and `glowBlurFactor: 0.08` (round 23) brings the blur back — that is how this table stays
-  // reversible without a branch in the painter.
+  // The two remaining switches still work: `hardEdgeFactor: 0` drops the step and
+  // `glowBandFactor: 0` drops the rim. The blur/haze variants were removed on 2026-12-13.
   const off = recordingContext();
   drawPlate(off, layout, { ...BAKE, hardEdgeFactor: 0, glowBandFactor: 0 }, PALETTE);
   assert.equal(off.calls.filter((c) => c[4] === PALETTE.hardEdge).length, 0, '关掉后还在画硬紫边');
   assert.equal(off.calls.filter((c) => c[4] === PALETTE.glow).length, 0, '关掉后还在画紫边');
-  const round23 = recordingContext();
-  drawPlate(round23, layout, { ...BAKE, glowBlurFactor: 0.08 }, PALETTE);
-  const round23Band = round23.calls.filter((c) => c[0] === 'strokeText' && c[4] === PALETTE.glow);
-  assert.equal(round23Band.length, layout.glyphs.length);
-  for (const [i, call] of round23Band.entries()) {
-    assert.ok(Math.abs(call[6] - 0.08 * layout.glyphs[i].size) < 1e-9, '把模糊开回去时半径不对');
-  }
-  // …and the optional second band is stroke-first and wider, still unblurred.
-  const twoBands = recordingContext();
-  drawPlate(twoBands, layout, { ...BAKE, outerHazeBandFactor: 0.04 }, PALETTE);
-  const outer = twoBands.calls.filter((c) => c[0] === 'strokeText' && c[4] === PALETTE.glowOuter);
-  assert.equal(outer.length, layout.glyphs.length, '第二道暗紫没有每字一道');
-  assert.equal(outer[0][6], 0, '第二道暗紫带了模糊');
-  assert.ok(outer[0][5] > twoBands.calls.filter((c) => c[4] === PALETTE.glow)[0][5], '暗紫没有画在紫边之外');
-  // Round 22/23's stack is still reachable: a zero band plus a blur is one soft stroke at the outline's
-  // own width — which is what both of those rounds painted.
-  const legacy = recordingContext();
-  drawPlate(legacy, layout, { ...BAKE, glowBandFactor: 0, glowBlurFactor: 0.2 }, PALETTE);
-  const legacyRim = legacy.calls.filter((c) => c[0] === 'strokeText' && c[4] === PALETTE.glow);
-  assert.equal(legacyRim.length, layout.glyphs.length, '关掉实心带后连模糊光晕也不画了');
-  assert.ok(
-    Math.abs(legacyRim[0][5] - BAKE.strokeWidthFactor * layout.glyphs[0].size) < 1e-9,
-    '旧式光晕的线宽不是描边宽',
-  );
-  assert.ok(Math.abs(legacyRim[0][6] - 0.2 * layout.glyphs[0].size) < 1e-9, '旧式光晕半径不对');
 });
 
 // ------------------------------------------------------------------------------------------------
@@ -3053,14 +2942,15 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
 
         const boardPx = ndcRectToPx(boardNdc, CANVAS_W, CANVAS_H);
         const kbWidthNdc = boardNdc.right - boardNdc.left;
-        // The placement is `plateNdcRect` (round 22's arithmetic) plus round 23's min-size floor.
+        // The placement is `plateNdcRect` (round 22's arithmetic) directly: the round-23 size floor
+        // was removed on 2026-12-13, so `fit` is the constant 1 these assertions still pin.
         const baseRect = plateNdcRect(boardNdc, camera.aspect);
-        const rect = plateFitRect(baseRect, layoutModel, kbWidthNdc, CANVAS_H);
+        const rect = baseRect;
         const quad = ndcRectToPx(rect, CANVAS_W, CANVAS_H);
         const baseQuad = ndcRectToPx(baseRect, CANVAS_W, CANVAS_H);
         const ink = inkRectPx(layoutModel, quad);
         const baseInk = inkRectPx(layoutModel, baseQuad);
-        const fit = plateFitScale(baseRect, layoutModel, kbWidthNdc, CANVAS_H);
+        const fit = 1;
         // What the mount would bake at: 3 device px per displayed CSS px, capped.
         const texture = plateBakeSize(quad.width);
         const plan = plateBakePlan(quad.width);
@@ -3128,10 +3018,10 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
         assert.ok(quad.right > boardPx.right, `${layoutId}/${renderScale}: 右沿没压到键盘右沿`);
         assert.ok(quad.right - boardPx.right < 8, `${layoutId}/${renderScale}: 右沿余量过大`);
 
-        // The ink is never wider than the board it hangs off (`maxInkWidthVsKeyboard` — an upper bound
-        // only, since round 24: nothing ever grows the quad).
+        // The ink is never wider than the board it hangs off. This used to read the floor's
+        // `maxInkWidthVsKeyboard`; the floor is gone, so the same upper bound is the literal 1.
         assert.ok(
-          ink.width <= kbWidthPx * POLICY.maxInkWidthVsKeyboard + 1e-6,
+          ink.width <= kbWidthPx + 1e-6,
           `${layoutId}/${renderScale}: 墨迹宽 ${ink.width.toFixed(1)} 超过键盘宽 ${kbWidthPx.toFixed(1)}`,
         );
 
@@ -3255,7 +3145,7 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
         // (0.60 s of scale + roll + translate) every edge keeps its distance.
         const peak = peakInkWindow(row);
         row.peak = peak;
-        row.glowPx = BAKE.glowBlurFactor * layoutModel.baseSize * (quad.width / BAKE.canvasW);
+        row.glowPx = 0; // the blur path was removed on 2026-12-13; nothing to pad the peak scan with
         for (const side of ['left', 'right', 'top', 'bottom']) {
           assert.ok(peak[side] > 0, `${layoutId}/${renderScale}: 抖动峰值时墨迹${side}被裁（余量 ${peak[side].toFixed(1)}px）`);
         }
@@ -3286,12 +3176,7 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
       scene.updateMatrixWorld(true);
       const camera = engineDefaultCamera(THREE, row.layoutId, row.renderScale);
       const boardNdc = boardNdcRect(camera, desk.boardGroup, scratch);
-      const rect = plateFitRect(
-        plateNdcRect(boardNdc, camera.aspect),
-        layoutModel,
-        boardNdc.right - boardNdc.left,
-        CANVAS_H,
-      );
+      const rect = plateNdcRect(boardNdc, camera.aspect);
       const quad = ndcRectToPx(rect, CANVAS_W, CANVAS_H);
       for (const key of ['left', 'right', 'top', 'bottom']) {
         assert.ok(
