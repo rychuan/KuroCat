@@ -401,7 +401,7 @@ function arcCtx() {
 /** A scheduled 16-slot pool + one scratch buffer, exactly as a mount owns them. */
 function arcFixtures(hCss = 73.4, strength = 1, rotation = 0) {
   const slots = createArcSlots();
-  plateArcSchedule(hCss, strength, slots, rotation);
+  plateArcSchedule(slots, rotation);
   const rec = arcCtx();
   return { slots, rec, scratch: createArcScratch() };
 }

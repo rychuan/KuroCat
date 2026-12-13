@@ -222,23 +222,17 @@ export function arcLifeMs(seed: number, gen: number): number {
 /**
  * Fill every slot's generation timeline for one shout. Deterministic: same inputs, same boundaries.
  *
- * `strength` only picks how many slots are live (`arcCount`); it never changes a slot's own timeline,
- * so switching 低→高 mid-shout just brings the four extra slots in. `rotation` shifts every slot's
- * anchor phase, which is what the old per-shout rotation meant.
+ * The tier does not enter here: `arcCount(strength)` decides how many slots are *drawn* from the
+ * pool, so switching 低→高 mid-shout just brings the extra slots in, each on its own unchanged
+ * timeline. `rotation` shifts every slot's anchor phase (the old per-shout rotation).
  *
  * This is the **only** place that allocates, and only into arrays `createArcSlots` already built.
  */
 export function plateArcSchedule(
-  hCss: number,
-  strength: number,
   out: PlateArcSlot[],
   rotation = 0,
 ): readonly PlateArcSlot[] {
   const { maxLifeMs, maxGens, birthSpreadMs, pool } = ANGER_PLATE_ARC;
-  // `hCss` used to gate a small-size structure; the ribbon width now scales with it inside the draw,
-  // so the schedule only needs the timelines. It stays in the signature so the call site and the
-  // tests keep one entry point.
-  void hCss;
   for (let i = 0; i < out.length && i < pool; i += 1) {
     const slot = out[i];
     const spread = arcHash(slot.seed * 5.3 + 7);
@@ -456,8 +450,8 @@ export function createArcFx(): FxUnit {
   return {
     id: 'arc',
     isEnabled: (settings: FxSettings) => settings.arcs !== false,
-    schedule(ctx: FxFrameContext): void {
-      plateArcSchedule(ctx.hCss, ctx.strength, slots, rotation);
+    schedule(_ctx: FxFrameContext): void {
+      plateArcSchedule(slots, rotation);
       rotation = (rotation + 1) % 16;
       armed = true;
     },

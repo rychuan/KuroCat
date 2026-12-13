@@ -453,7 +453,7 @@ export const ANGER_PLATE_PRESET_NAMES: readonly string[] = [
   '冰蓝雷击',
 ];
 
-export function angerPlateEditorPresetLabel(index: number, locale: string = getActiveLocale()): string {
+export function angerPlateEditorPresetLabel(index: number): string {
   return ANGER_PLATE_PRESET_NAMES[index] ?? `样式 ${index + 1}`;
 }
 
