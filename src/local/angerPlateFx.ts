@@ -34,10 +34,8 @@ export interface FxFrameContext {
   /** Half the visible ink box, the anchors' radii. */
   halfInkW: number;
   halfInkH: number;
-  /** The run's strength tier as a multiplier around 1 (0.7…1.2 after the arc's own clamp). */
-  strength: number;
-  /** Round 76: the run's locked anger bonus (0/1/2). Effects may brighten/thicken by it. */
-  bonus: number;
+  /** Round 78: the run's live effective anger level, 0…3 (already capped by the manual tier). */
+  level: number;
 }
 
 /** The settings slice an effect may gate itself on. */

@@ -103,10 +103,10 @@ setAngerPlateLocaleSource(getActiveLocale);
 export type AngerPlateLabelKey = 'title' | 'scale' | 'shake' | 'hold' | 'arcs' | 'followAnger' | 'followAngerHint' | 'position' | 'reset' | 'clamped' | 'offsetUnit' | 'low' | 'mid' | 'high' | 's2' | 's3' | 's5';
 
 const ANGER_PLATE_LABELS: Record<string, Record<AngerPlateLabelKey, string>> = {
-  'zh-CN': { title: '愤怒字牌', scale: '尺寸', shake: '强度', hold: '持续', arcs: '电弧', followAnger: '跟随怒气', followAngerHint: '以手动强度为基线，怒气越高最多再升两档；整场锁定', position: '位置', reset: '重置', clamped: '已限制', offsetUnit: '单位：% 键盘宽（1.0 = 一个键盘宽）', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
-  'zh-TW': { title: '憤怒字牌', scale: '尺寸', shake: '強度', hold: '持續', arcs: '電弧', followAnger: '跟隨怒氣', followAngerHint: '以手動強度為基準，怒氣越高最多再升兩檔；整場鎖定', position: '位置', reset: '重置', clamped: '已限制', offsetUnit: '單位：% 鍵盤寬（1.0 = 一個鍵盤寬）', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
-  'en-US': { title: 'Rage sign', scale: 'Size', shake: 'Intensity', hold: 'Duration', arcs: 'Arcs', followAnger: 'Follow anger', followAngerHint: 'The manual intensity is the baseline; higher anger raises it by up to two tiers, locked for the whole shout', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Low', mid: 'Mid', high: 'High', s2: '2s', s3: '3s', s5: '5s' },
-  'ja-JP': { title: '怒りの看板', scale: 'サイズ', shake: '強さ', hold: '表示', arcs: 'アーク', followAnger: '怒りに追従', followAngerHint: '手動の強さを基準に、怒りが高いほど最大2段階アップ。1回の表示中は固定', position: '位置', reset: 'リセット', clamped: '制限中', offsetUnit: '単位：キーボード幅の %（1.0 = キーボード幅 1 個分）', low: '弱', mid: '中', high: '強', s2: '2s', s3: '3s', s5: '5s' },
+  'zh-CN': { title: '愤怒字牌', scale: '尺寸', shake: '强度', hold: '持续', arcs: '电弧', followAnger: '跟随怒气等级', followAngerHint: '手动强度是上限：等级越高最多到手动+1 级；关闭则固定手动档', position: '位置', reset: '重置', clamped: '已限制', offsetUnit: '单位：% 键盘宽（1.0 = 一个键盘宽）', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
+  'zh-TW': { title: '憤怒字牌', scale: '尺寸', shake: '強度', hold: '持續', arcs: '電弧', followAnger: '跟隨怒氣等級', followAngerHint: '手動強度是上限：等級越高最多到手動+1 級；關閉則固定手動檔', position: '位置', reset: '重置', clamped: '已限制', offsetUnit: '單位：% 鍵盤寬（1.0 = 一個鍵盤寬）', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
+  'en-US': { title: 'Rage sign', scale: 'Size', shake: 'Intensity', hold: 'Duration', arcs: 'Arcs', followAnger: 'Follow level', followAngerHint: 'Manual intensity is the cap: the level can raise it by one; off fixes the manual tier', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Low', mid: 'Mid', high: 'High', s2: '2s', s3: '3s', s5: '5s' },
+  'ja-JP': { title: '怒りの看板', scale: 'サイズ', shake: '強さ', hold: '表示', arcs: 'アーク', followAnger: '怒りレベルに追従', followAngerHint: '手動の強さが上限。レベルは最大で手動+1。オフなら手動固定', position: '位置', reset: 'リセット', clamped: '制限中', offsetUnit: '単位：キーボード幅の %（1.0 = キーボード幅 1 個分）', low: '弱', mid: '中', high: '強', s2: '2s', s3: '3s', s5: '5s' },
   'ko-KR': { title: 'Rage sign', scale: '크기', shake: '강도', hold: '지속', arcs: 'Arcs', followAnger: 'Follow anger', followAngerHint: 'The manual intensity is the baseline; higher anger raises it by up to two tiers, locked for the whole shout', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: '약', mid: '중', high: '강', s2: '2s', s3: '3s', s5: '5s' },
   'de-DE': { title: 'Rage sign', scale: 'Größe', shake: 'Stärke', hold: 'Dauer', arcs: 'Arcs', followAnger: 'Follow anger', followAngerHint: 'The manual intensity is the baseline; higher anger raises it by up to two tiers, locked for the whole shout', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Niedrig', mid: 'Mittel', high: 'Hoch', s2: '2s', s3: '3s', s5: '5s' },
   'es-ES': { title: 'Rage sign', scale: 'Tamaño', shake: 'Intensidad', hold: 'Duración', arcs: 'Arcs', followAnger: 'Follow anger', followAngerHint: 'The manual intensity is the baseline; higher anger raises it by up to two tiers, locked for the whole shout', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Baja', mid: 'Media', high: 'Alta', s2: '2s', s3: '3s', s5: '5s' },
@@ -140,11 +140,11 @@ export type AngerPlateHintKey = 'scale' | 'shake' | 'hold';
 const ANGER_PLATE_HINTS: Record<string, Partial<Record<'scale' | 'shake', string>>> = {
   'zh-CN': {
     scale: '相对倍率，1.0 = 跟随宠物大小（会按窗口与猫脸自动钳制）',
-    shake: '只影响入场抖动与放大过冲；不改字号、字距与停留时间',
+    shake: '手动档是强度上限；开启跟随后，等级最高再升一级。不改字号、字距与停留时间',
   },
   'zh-TW': {
     scale: '相對倍率，1.0 = 跟隨寵物大小（會依視窗與貓臉自動鉗制）',
-    shake: '只影響入場抖動與放大過衝；不改字號、字距與停留時間',
+    shake: '手動檔是強度上限；開啟跟隨後，等級最高再升一級。不改字號、字距與停留時間',
   },
   'en-US': {
     scale: "Relative multiplier: 1.0 follows the pet's size (auto-clamped to the window and the cat's face)",

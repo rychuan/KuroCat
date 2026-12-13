@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { angerPerSecond, angerPlateText, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate } from './local'
+import { angerLevelOnRealKey, angerLevelTick, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -1767,6 +1767,8 @@ export class KuroCatEngine3D {
   private excite = 0;
   private tailPhase = 0;
   private annoy = 0;
+  /** Round 78: the plate's anger level, charged by real keys and independent of `annoy`/isCross. */
+  private plateLevel = createAngerLevel();
   private lastPoke = -100;
   private isCross = false;
   private crossSince = -100;
@@ -6416,9 +6418,13 @@ export class KuroCatEngine3D {
       // LOCAL-FORK: grumpy numbers live in src/local/grumpy.ts.
       const grumpy = grumpyParams();
       const burst = this.strokes.filter((s) => this.elapsed - s < grumpy.burstWindowSec).length;
-      if (isMashingBurst(burst, grumpy) && this.currentSkin?.id !== 'naiwa') {
+      const burstNow = isMashingBurst(burst, grumpy) && this.currentSkin?.id !== 'naiwa';
+      if (burstNow) {
         this.pokeAnnoy(grumpy.burstReward);
       }
+      // Round 78: every real key refreshes the 2-second clock, and a burst charges the level even
+      // while `isCross` (pokeAnnoy above refuses in that state on purpose — the level must not).
+      if (this.plateLevel) angerLevelOnRealKey(this.plateLevel, this.elapsed, burstNow);
     }
 
     const impulseScale = (synthetic ? 0.42 : 1.0) * this.getSmallStageAtten();
@@ -8217,11 +8223,21 @@ export class KuroCatEngine3D {
       (t < this.curiousUntil || (this.treatActive && (this.treatPhase === 'tracking' || this.treatPhase === 'approach')));
     const curious = clamp(this.sCurious.step(curiousNow ? 1 : 0, dt), 0, 1);
 
+    // Round 78: the level charges even during isCross/cooldown (it is not gated by the grumpy
+    // block); privacy/sleep/scruff only pause charging, the 2-second reset still runs on real time.
+    if (this.plateLevel) angerLevelTick(
+      this.plateLevel,
+      t,
+      dt,
+      cps,
+      isNaiwa || this.privacyMode || this.asleep || scruffWanted,
+    );
+
     // Grumpy annoyance state
     if (!isNaiwa && !this.privacyMode && !this.asleep && !scruffWanted) {
       // LOCAL-FORK: every number below comes from src/local/grumpy.ts.
       const grumpy = grumpyParams();
-      const plateSec = stepAngerPlate(THREE, this.scene, this.camera, this.desk.boardGroup, this.crossSince, dt, angerPlateText(), this.annoy);
+      const plateSec = stepAngerPlate(THREE, this.scene, this.camera, this.desk.boardGroup, this.crossSince, dt, angerPlateText(), this.plateLevel.level);
       if (this.isCross) {
         // Always cool down even while the user keeps typing so the cat never stays stuck angry (#188).
         this.annoy = Math.max(0, this.annoy - 0.18 * dt);

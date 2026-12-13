@@ -42,7 +42,7 @@ fn default_anger_plate_arcs_enabled() -> bool {
     true
 }
 
-/// Round 76: let the shout's `annoy` raise the intensity tier above the manual baseline. On by
+/// Round 78: let the live anger level set the intensity, capped by the manual tier + 1. On by
 /// default; a wrong type falls back to on rather than rejecting the whole settings file.
 fn default_anger_plate_follow_anger() -> bool {
     true

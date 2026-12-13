@@ -120,6 +120,16 @@ export {
   setAngerPlateSettings,
   stepAngerPlate,
 } from './angerPlate';
+export {
+  ANGER_LEVEL,
+  angerEffectiveLevel,
+  angerLevelArcs,
+  angerLevelOnRealKey,
+  angerLevelShakeTier,
+  angerLevelTick,
+  createAngerLevel,
+} from './angerLevel';
+export type { AngerLevelState } from './angerLevel';
 export type {
   AngerPlateBakeParams,
   AngerPlateContentSettings,

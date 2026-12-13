@@ -60,6 +60,7 @@
  */
 
 import type { FxFrameContext, FxSettings, FxUnit } from './angerPlateFx.ts';
+import { angerLevelArcs, angerLevelFadeStep, angerLevelRampCount } from './angerLevel.ts';
 
 // ---------------------------------------------------------------------------------------------
 // Constants — the prototype's numbers, with the ones that had to be re-derived marked as such
@@ -133,9 +134,8 @@ export const ANGER_PLATE_ARC = {
    */
   smallH: 60,
   smallMaxCount: 12,
-  /** Round 76: each anger bonus tier widens the ribbon core and raises its opacity by this much. */
-  boostWidthPerTier: 0.12,
-  boostAlphaPerTier: 0.08,
+  /** On the small plate only, LV3 (which is capped to 12 like LV2) gets this much extra width/alpha. */
+  boostPerLevel: 0.15,
   /** The longest plate life is `pop 220 + hold 5000 + fade 260` — the timeline is built to cover it. */
   maxLifeMs: 6000,
   /**
@@ -345,8 +345,10 @@ export function createArcScratch(): ArcScratch {
  * No window, no "first two seconds": an arc is on screen whenever its slot has a generation alive at
  * `ageSec`, which is the whole plate life. That is the round-68 behaviour change.
  *
- * `palette` is the six-entry table `arcPalette()` returns (the prototype's `Ra`); `strength` is the tier
- * from the plate's 「强度」 row and only decides how many slots are live.
+ * `palette` is the six-entry table `arcPalette()` returns (the prototype's `Ra`). `level` is the
+ * run's effective anger level (0…3) and decides how many slots are live; `limit`/`fade` let the
+ * effect unit spread an upgrade over 60–90 ms per slot and fade a reset out over ~130 ms without
+ * rebuilding any slot or timeline.
  */
 export function drawPlateArcs(
   ctx: PlateArcContext,
@@ -355,13 +357,15 @@ export function drawPlateArcs(
   halfW: number,
   halfH: number,
   hCss: number,
-  strength: number,
+  level: number,
   palette: readonly string[],
   enabled: boolean,
   only: 'behind' | 'front' | null,
   scratch: ArcScratch,
-  /** Round 76: the run's locked anger bonus (0/1/2); 0 reproduces the pre-76 frame exactly. */
-  bonus = 0,
+  /** How many slots are allowed to draw this frame (the unit ramps this on an upgrade). */
+  limit = slots.length,
+  /** 1 normally; fades to 0 over ~130 ms when the level resets, so the arcs do not vanish hard. */
+  fade = 1,
 ): number {
   if (!enabled || !(ageSec >= 0) || !(halfW > 0) || !(halfH > 0) || !(hCss > 0)) return 0;
   // An empty palette would make the per-arc index NaN; bail before touching the context's state so
@@ -369,17 +373,16 @@ export function drawPlateArcs(
   if (palette.length === 0) return 0;
   const a = ANGER_PLATE_ARC;
   const ms = ageSec * 1000;
-  // Round 76: the small plate draws at most 12 ribbons, however high the tier went. The base count
-  // still comes from the run's tier, so 低→中 still reads as 8→12.
+  // The small plate draws at most 12 ribbons, however high the level went. LV2 and LV3 are both 12
+  // there, so LV3 gets a small brightness/thickness lift instead of more paths.
   const countCap = hCss < a.smallH ? a.smallMaxCount : slots.length;
-  const live = Math.min(slots.length, arcCount(strength), countCap);
-  if (live <= 0) return 0;
+  const live = Math.min(slots.length, angerLevelArcs(level), Math.max(0, Math.floor(limit)), countCap);
+  if (live <= 0 || fade <= 0) return 0;
   const station = scratch.station;
   const stride = 5;
-  const bonusTiers = Math.max(0, Math.min(2, bonus));
-  const widthBoost = 1 + bonusTiers * a.boostWidthPerTier;
-  const alphaBoost = 1 + bonusTiers * a.boostAlphaPerTier;
-  const halfMax = Math.max(a.ribbonHalfMinPx, hCss * a.ribbonHalfH) * widthBoost;
+  const smallBoost = hCss < a.smallH ? 1 + Math.max(0, Math.min(3, level) - 2) * a.boostPerLevel : 1;
+  const alphaBoost = smallBoost * Math.min(1, Math.max(0, fade));
+  const halfMax = Math.max(a.ribbonHalfMinPx, hCss * a.ribbonHalfH) * smallBoost;
   const prevComposite = ctx.globalCompositeOperation;
   ctx.globalCompositeOperation = a.composite;
   let drawn = 0;
@@ -496,25 +499,52 @@ export function createArcFx(): FxUnit {
   let shoutRotation = 0;
   let scheduledCount = 0;
   let armed = false;
+  // Round 78: the level can change mid-shout. `shown` is the float slot count actually allowed to
+  // draw, ramped at one slot per 75 ms on upgrades; `fade` dims the field over ~130 ms when the
+  // level resets to 0. Neither re-schedules a slot or a timeline.
+  let shown = 0;
+  let fade = 1;
+  let lastAge = -1;
   return {
     id: 'arc',
     isEnabled: (settings: FxSettings) => settings.arcs !== false,
     schedule(ctx: FxFrameContext): void {
       shoutRotation = rotation;
       rotation = (rotation + 1) % 16;
-      scheduledCount = arcCount(ctx.strength);
+      scheduledCount = angerLevelArcs(ctx.level);
       plateArcSchedule(slots, shoutRotation, scheduledCount);
+      shown = scheduledCount;
+      fade = 1;
+      lastAge = -1;
       armed = true;
     },
     draw(ctx: FxFrameContext): void {
       if (!armed || !ctx.ctx) return;
-      // 低→高 while the plate is up: bring the extra slots in on this frame, with the shout's own
-      // rotation, exactly as the old full schedule would have prepared them.
-      const need = arcCount(ctx.strength);
-      if (need > scheduledCount) {
-        plateArcSchedule(slots, shoutRotation, need);
-        scheduledCount = need;
+      const target = angerLevelArcs(ctx.level);
+      if (lastAge >= 0) {
+        const elapsed = Math.max(0, ctx.ageSec - lastAge);
+        if (target > shown) {
+          // Upgrade: one new slot every 75 ms (inside the 60–90 ms band), same timelines.
+          shown = angerLevelRampCount(shown, target, elapsed);
+          fade = Math.min(1, fade + elapsed / 0.13);
+          const need = Math.ceil(shown);
+          if (need > scheduledCount) {
+            plateArcSchedule(slots, shoutRotation, need);
+            scheduledCount = need;
+          }
+        } else if (target < shown) {
+          // Reset: fade the field out over ~130 ms, then allow zero.
+          fade = angerLevelFadeStep(fade, elapsed);
+          if (fade === 0) {
+            shown = target;
+            fade = 1;
+          }
+        } else {
+          fade = Math.min(1, fade + elapsed / 0.13);
+        }
       }
+      lastAge = ctx.ageSec;
+      if (shown <= 0) return;
       drawPlateArcs(
         ctx.ctx,
         slots,
@@ -522,12 +552,13 @@ export function createArcFx(): FxUnit {
         ctx.halfInkW,
         ctx.halfInkH,
         ctx.hCss,
-        ctx.strength,
+        ctx.level,
         palette,
         true,
         ctx.pass === 'back' ? 'behind' : 'front',
         scratch,
-        ctx.bonus,
+        Math.floor(shown),
+        fade,
       );
     },
     release(): void {

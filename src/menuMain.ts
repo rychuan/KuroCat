@@ -2529,7 +2529,7 @@ async function bootstrap(): Promise<void> {
         case 'toggle-anger-plate-arcs':
           void applySettingsPatch({ angerPlateArcsEnabled: settings.angerPlateArcsEnabled === false });
           break;
-        // Round 76: 「跟随怒气」 — a run locks its tier, so a mid-shout flip applies next shout.
+        // Round 78: 「跟随怒气等级」 — a run locks the cap, so a mid-shout flip applies next shout.
         case 'toggle-anger-plate-follow-anger':
           void applySettingsPatch({ angerPlateFollowAnger: settings.angerPlateFollowAnger === false });
           break;

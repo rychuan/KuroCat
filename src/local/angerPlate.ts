@@ -86,7 +86,7 @@ export type { AngerPlateTint };
 
 // Round 66: the effects are their own modules; the plate owns only the mount and the pass loop.
 import { createPlateFx, type FxFrameContext, type FxUnit } from './angerPlateFx.ts';
-import { angerPlateTier } from './angerPlateBoost.ts';
+import { angerEffectiveLevel, angerLevelShakeRamp, angerLevelShakeTier } from './angerLevel.ts';
 
 type ThreeNamespace = typeof import('three');
 
@@ -855,8 +855,8 @@ export interface AngerPlateSettings {
   offsetX: number;
   offsetY: number;
   /**
-   * Round 76: let the shout's `annoy` raise the intensity tier above the manual 「强度」 baseline
-   * (never above 高). Default on; off means the manual tier is used verbatim, old behaviour.
+   * Round 78: let the live anger level set the intensity, capped by the manual 「强度」 + 1
+   * (manual low→LV1, mid→LV2, high→LV3). Default on; off fixes the manual tier's level.
    */
   followAnger: boolean;
 }
@@ -2540,13 +2540,16 @@ interface PlateMount {
   dpr: number;
   draw: PlateDraw;
   /**
-   * Round 76: the run's locked anger tier and bonus. Written once when a shout starts (never read
-   * from live `annoy` afterwards), so the arcs, the shake and the fit cannot change mid-shout; a
-   * mid-shout arcs switch re-enable uses these same values. While the plate is idle the tier tracks
-   * the manual 「强度」, so the next shout starts from the owner's baseline.
+   * Round 78: the run's locked manual cap and follow switch (a settings change mid-shout waits for
+   * the next one), plus the **live** effective level and its ramped shake tier. The level may rise or
+   * reset mid-shout (arcs ramp in / fade out, shake ramps over ~150 ms), while the fit is always
+   * measured against `runManualTier` — the highest level this run can ever reach.
    */
-  runTier: number;
-  runBonus: number;
+  runManualTier: number;
+  runFollow: boolean;
+  runLevel: number;
+  /** Float tier 0…2, ramped toward the level's tier at one tier per 150 ms. */
+  shakeTier: number;
   /**
    * Round 66: the effect units this mount owns (one instance each, created with the mount) and
    * whether each was enabled on the previous frame — the host releases a unit once when it turns off
@@ -3198,11 +3201,6 @@ function syncOverlay(mount: PlateMount, host: HTMLCanvasElement): CanvasRenderin
   return ctx;
 }
 
-/** Line width / brightness multiplier from the run's shake tier; structure never moves. */
-function arcStrength(timing: AngerPlateTiming): number {
-  return timing.shakeFactor / ANGER_PLATE_TIMING.shakeFactor;
-}
-
 /**
  * Paint one frame of the plate: the display copy (or the bake), centred on the placement, with the
  * entrance's own jitter, roll, scale and the phase's opacity. The same arithmetic the billboard used
@@ -3235,12 +3233,25 @@ function drawOverlay(
     // 「中」 tier, 0.011 at 低 and 0.034 at 高 (`ANGER_PLATE_SHAKE_TIERS`). Half the keyboard's NDC
     // width is its share of the box's width, so ~0.356 × 105 ≈ 7.4 px at the owner's window, i.e. the
     // 2.2 % of the board the owner asked for on round 22.
-    const amp = (timing.shakeFactor * keyboardWidthNdc * 0.5) * boxW;
+    // Round 78: the amplitude and roll are the level's **ramped** tier, not the run's locked tier.
+    // `phase.shakeX/Y/rotDeg` carry the envelope and sines from `runTiming`; scaling them here lets a
+    // mid-shout level change move toward the new tier over ~150 ms without touching pop/hold/fade.
+    const st = mount.shakeTier;
+    const lo = Math.min(2, Math.max(0, Math.floor(st)));
+    const hi = Math.min(2, lo + 1);
+    const f = st - lo;
+    const shakeFactorNow =
+      ANGER_PLATE_SHAKE_TIERS[lo].shakeFactor +
+      (ANGER_PLATE_SHAKE_TIERS[hi].shakeFactor - ANGER_PLATE_SHAKE_TIERS[lo].shakeFactor) * f;
+    const shakeRotNow =
+      ANGER_PLATE_SHAKE_TIERS[lo].shakeRotDeg +
+      (ANGER_PLATE_SHAKE_TIERS[hi].shakeRotDeg - ANGER_PLATE_SHAKE_TIERS[lo].shakeRotDeg) * f;
+    const amp = (shakeFactorNow * keyboardWidthNdc * 0.5) * boxW;
     draw.x += phase.shakeX * amp;
     // NDC y is up, the overlay's y is down.
     draw.y -= phase.shakeY * amp;
     // And a positive roll is counter-clockwise on screen, which is negative here for the same reason.
-    draw.rotDeg = phase.rotDeg;
+    draw.rotDeg = timing.shakeRotDeg > 0 ? phase.rotDeg * (shakeRotNow / timing.shakeRotDeg) : 0;
   }
   const w = (rect.width / 2) * boxW * phase.scale;
   const h = (rect.height / 2) * boxH * phase.scale;
@@ -3269,8 +3280,7 @@ function drawOverlay(
   frame.hCss = (rect.height / 2) * boxH;
   frame.halfInkW = (((rect.width / 2) * boxW) / 2) * inkW;
   frame.halfInkH = (((rect.height / 2) * boxH) / 2) * inkH;
-  frame.strength = arcStrength(timing);
-  frame.bonus = mount.runBonus;
+  frame.level = mount.runLevel;
   frame.pass = 'back';
   for (let i = 0; i < mount.fx.length; i += 1) {
     const unit = mount.fx[i];
@@ -3440,8 +3450,8 @@ export function stepAngerPlate(
   crossSince: number,
   dt: number,
   text: string,
-  /** The live anger value this frame; read only when a new shout starts (round 76). */
-  annoy = 0.45,
+  /** The live anger level (0…3) this frame; the run caps it with the locked manual tier. */
+  level = 0,
 ): number {
   // Round 37: take out overlays whose engine canvas was replaced (a 2D ↔ 3D switch). The mount that
   // owned one belongs to the disposed camera and is never stepped again, so this is the only place
@@ -3489,8 +3499,10 @@ export function stepAngerPlate(
       box: { left: 0, top: 0, width: 0, height: 0 },
       dpr: 1,
       draw: { x: 0, y: 0, rotDeg: 0, width: 0, height: 0, scale: 0, opacity: 0 },
-      runTier: clampAngerPlateShake(settings.shake),
-      runBonus: 0,
+      runManualTier: clampAngerPlateShake(settings.shake),
+      runFollow: settings.followAnger !== false,
+      runLevel: 0,
+      shakeTier: 0,
       fx,
       fxEnabled: fx.map(() => false),
       fxFrame: {
@@ -3501,8 +3513,7 @@ export function stepAngerPlate(
         hCss: 0,
         halfInkW: 0,
         halfInkH: 0,
-        strength: 1,
-        bonus: 0,
+        level: 0,
       },
       staleTimer: null,
       viewport: { width: 0, height: 0 },
@@ -3541,25 +3552,30 @@ export function stepAngerPlate(
   // plate onto itself), and that frame must answer `0` — no plate is on screen and none is coming for
   // this outburst.
   const firstCall = !mount.clock.primed;
-  // Round 76: snapshot the effective tier exactly once, on the frame the shout starts. The live
-  // `annoy` is never read again for this run (the arcs, the shake and the fit all keep this value);
-  // while idle the tier tracks the manual 「强度」 so the next shout starts from the owner's baseline.
+  // Round 78: the manual cap and the follow switch lock at the shout start; the live level does not.
+  // The fit below always measures the run's highest possible level (`manual + 1`), which is exactly
+  // `runManualTier`'s shake tier, so a mid-shout level rise can never leave the frame.
   const startsNow = !firstCall && crossSince !== mount.clock.seen;
   if (startsNow) {
     const manualTier = clampAngerPlateShake(settings.shake);
-    mount.runTier = angerPlateTier(manualTier, annoy, settings.followAnger);
-    mount.runBonus = mount.runTier - manualTier;
+    mount.runManualTier = manualTier;
+    mount.runFollow = settings.followAnger !== false;
+    mount.runLevel = angerEffectiveLevel(level, manualTier, mount.runFollow);
+    mount.shakeTier = angerLevelShakeTier(mount.runLevel);
   }
-  // 「强度」 (raised by the run's anger bonus) picks the timing table and 「持续」 its hold; index 1 is
-  // `ANGER_PLATE_TIMING` itself at the default 3 s, so the shipped look is byte-identical to rounds
-  // 22–28 when the bonus is 0, and the (tier, hold) lookup allocates nothing.
-  const timing = angerPlateTiming(mount.runTier, settings.hold);
+  // 「强度」 picks the timing table (the run's cap, and its max-clearance tier) and 「持续」 its hold.
+  // The live level only ramps the shake **amplitude/roll** inside `drawOverlay`; pop, hold and fade
+  // stay on this table and are never replayed by a level change.
+  const timing = angerPlateTiming(mount.runManualTier, settings.hold);
   const advance = advancePlate(mount.clock, dt, crossSince, timing, mount.advance);
   // The run's own table, not the one just read: a hold changed while this plate is on screen must
   // not stretch or cut this appearance, and the entrance and the placement are part of that
   // appearance (`PlateClock.timing`). It is also what this frame answers with, so the anger and the
   // plate are cut to the same length even when the setting moved mid-shout.
   const runTiming = advance.timing;
+  // Live level → effective level each frame, with a 150 ms-per-tier scalar ramp for the shake.
+  mount.runLevel = angerEffectiveLevel(level, mount.runManualTier, mount.runFollow);
+  mount.shakeTier = angerLevelShakeRamp(mount.shakeTier, angerLevelShakeTier(mount.runLevel), dt);
   const runSec = (runTiming.popMs + runTiming.holdMs + runTiming.fadeMs) / 1000;
   if (!advance.phase.visible) {
     if (mount.visible) hideMount(mount);
