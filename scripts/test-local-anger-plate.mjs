@@ -890,48 +890,6 @@ test('anger plate: bad offset values fall back per field and leave the rest alon
   assert.equal(clampAngerPlateOffset('Infinity'), 0);
 });
 
-test('anger plate: the position row resets both offsets and is not the content restore', () => {
-  // Round 66 C: one click writes 0 / 0 through the normal settings patch; it must not go anywhere
-  // near the content editor's two-step restore. Round 71 rebuilt the row into
-  // `位置 …… x: [ ] y: [ ] ↺` — same controls, same ids, one cluster — so the smoke checks here
-  // follow the new shape instead of the old flat one. Round 72 dropped the `|` between the fields.
-  const html = read('menu.html');
-  assert.match(html, /id="anger-plate-offset-row"/);
-  assert.match(html, /id="anger-plate-offset-x"[\s\S]{0,240}min="-50"[\s\S]{0,80}max="50"/);
-  assert.match(html, /id="anger-plate-offset-y"/);
-  assert.match(html, /id="anger-plate-offset-reset"/);
-  // Round 71: the whole cluster (axis labels, both fields and the ↺) rides in one container. Round 72
-  // removed the `|` that used to separate the two fields (the owner asked for two spaces instead), so
-  // the row must now contain no separator element at all — the gap is CSS, not markup.
-  assert.match(html, /class="anger-plate-offset-controls"/, '控件没有包进 .anger-plate-offset-controls（不会整簇靠右）');
-  assert.ok(
-    !html.includes('anger-plate-offset-sep'),
-    '位置行里还有分隔符元素（第 72 轮把 `|` 换成两个空格的空隙了）',
-  );
-  assert.ok(
-    html.indexOf('data-anger-plate-text="position"') < html.indexOf('class="anger-plate-offset-controls"'),
-    '「位置」标签被包进了控件容器（会跟着控件一起靠右）',
-  );
-  const menu = read('src/menuMain.ts');
-  assert.match(
-    menu,
-    /angerPlateOffsetResetEl\?\.addEventListener\('click', \(\) => \{\s*void applySettingsPatch\(\{ angerPlateOffsetX: 0, angerPlateOffsetY: 0 \}\);/,
-  );
-  assert.ok(!/angerPlateOffsetResetEl[\s\S]{0,300}restoreAngerPlateContent/.test(menu), '归零接上了内容还原');
-  // Round 69: the reset is the ↺ icon button now, and it stays a ONE-click action — no `is-armed`
-  // confirm state, unlike the content editor's restore (whose first click only arms because it would
-  // throw away edited lines). The glyph is in the markup; the word rides aria-label / title.
-  assert.match(html, /id="anger-plate-offset-reset"[\s\S]{0,240}>↺<\/button>/, '位置行的重置不是 ↺ 图标');
-  assert.ok(!/angerPlateOffsetResetEl[\s\S]{0,300}is-armed/.test(menu), '重置变成了两步确认（应该一次归零）');
-  assert.ok(
-    !/<button\b[^>]*id="anger-plate-offset-reset"[^>]*is-armed/.test(html),
-    '重置按钮带着 is-armed 类（它不该有确认态）',
-  );
-  assert.match(menu, /angerPlateOffsetX: clampAngerPlateOffset\(Number\(el\.value\) \/ 100\)/);
-  const strings = read('src/local/strings.ts');
-  for (const key of ['position', 'reset', 'clamped']) assert.ok(strings.includes(key + ':'), `strings 缺少 ${key}`);
-});
-
 // ------------------------------------------------------------------------------------------------
 // 2. painting
 // ------------------------------------------------------------------------------------------------

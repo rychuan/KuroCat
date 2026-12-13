@@ -239,6 +239,21 @@ test('anger plate: the position row is one line — x / y inputs and the reset b
   assert.ok(ROW.includes('id="anger-plate-offset-reset"'), '重置按钮不在位置行里（回到了独立一行）');
   assert.ok(!ROW.includes('% KW') && !ROW.includes('anger-plate-offset-unit'), '位置行还带着 % KW 后缀');
   assert.match(ROW, /data-anger-plate-title="offsetUnit"/, '单位提示没有放到行标题');
+  // Round 66–72 shape, kept here so the plate suite does not need a second copy of this test:
+  assert.match(ROW, /id="anger-plate-offset-x"[\s\S]{0,240}min="-50"[\s\S]{0,80}max="50"/);
+  assert.match(ROW, /id="anger-plate-offset-y"[\s\S]{0,240}min="-50"[\s\S]{0,80}max="50"/);
+  assert.match(ROW, /class="setting-label" data-anger-plate-text="position"/, '「位置」标识没了');
+  assert.ok(
+    ROW.indexOf('data-anger-plate-text="position"') < ROW.indexOf('class="anger-plate-offset-controls"'),
+    '「位置」标签被包进了控件容器（会跟着控件一起靠右）',
+  );
+  assert.ok(!ROW.includes('anger-plate-offset-sep'), '位置行里还有分隔符元素');
+  assert.match(ROW, /id="anger-plate-offset-reset"[\s\S]{0,240}>↺<\/button>/, '重置不是 ↺ 图标');
+  assert.ok(!/<button\b[^>]*id="anger-plate-offset-reset"[^>]*is-armed/.test(ROW), '重置带着 is-armed');
+  const strings = read('src/local/strings.ts');
+  for (const key of ['position', 'reset', 'clamped', 'offsetUnit']) {
+    assert.ok(strings.includes(key + ':'), `strings 缺少 ${key}`);
+  }
 
   // Round 69 (1): the 「位置」 label is back, and it is the row's first child — not an `x:`-suffix
   // trick, so the label's left edge is the row's content edge, the same one 尺寸 / 强度 / 持续 use.
@@ -356,6 +371,9 @@ test('anger plate: resetting writes both offsets to 0 and the inputs follow', ()
   assert.ok(!/angerPlateOffsetResetEl[\s\S]{0,300}restoreAngerPlateContent/.test(menu), '重置接上了内容还原');
   assert.match(menu, /angerPlateOffsetXEl\.value = String\(Math\.round\(x \* 100\)\)/, 'X 输入框不回显设置');
   assert.match(menu, /angerPlateOffsetYEl\.value = String\(Math\.round\(y \* 100\)\)/, 'Y 输入框不回显设置');
+  assert.match(menu, /angerPlateOffsetX: clampAngerPlateOffset\(Number\(el\.value\) \/ 100\)/);
+  assert.match(menu, /angerPlateOffsetY: clampAngerPlateOffset\(Number\(el\.value\) \/ 100\)/);
+  assert.ok(!/angerPlateOffsetResetEl[\s\S]{0,300}is-armed/.test(menu), '重置变成了两步确认');
   const plate = read('src/local/angerPlate.ts');
   assert.match(plate, /offsetX: 0,\s*\n\s*offsetY: 0,/, '默认偏移不是 0');
 });
