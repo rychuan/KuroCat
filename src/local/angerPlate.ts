@@ -2457,6 +2457,13 @@ export interface AngerLevelBadgeRect {
   top: number;
   width: number;
   height: number;
+  /**
+   * Round 93: the **drawn** (unrotated) size for the chosen shrink tier. `width`/`height` are the
+   * outer AABB (rotation + jitter); the renderer must use these inner values so a 64 × 22 tier really
+   * draws 64 × 22 instead of the full 88 × 30.
+   */
+  innerWidth: number;
+  innerHeight: number;
 }
 
 /**
@@ -2486,7 +2493,7 @@ export function angerLevelBadgeRect(
   } = {},
 ): AngerLevelBadgeRect {
   const B = ANGER_LEVEL_BADGE;
-  const hidden = { visible: false, left: 0, top: 0, width: 0, height: 0 };
+  const hidden = { visible: false, left: 0, top: 0, width: 0, height: 0, innerWidth: 0, innerHeight: 0 };
   const lv = Math.round(level);
   if (lv <= 0 || !(winW > 0) || !(winH > 0)) return hidden;
   const pop = Math.max(0.5, popScale);
@@ -2518,9 +2525,13 @@ export function angerLevelBadgeRect(
   let left: number = B.left;
   let width = 0;
   let height = 0;
+  let innerWidth = B.width * pop;
+  let innerHeight = B.height * pop;
   let top = cy - height / 2;
   // Assign a tier's outer box, anchored at the vertical centre (or the bubble's pushed-down top).
   const setTier = (innerW: number, innerH: number): void => {
+    innerWidth = innerW;
+    innerHeight = innerH;
     width = outer(innerW, innerH).width;
     height = outer(innerW, innerH).height;
   };
@@ -2593,7 +2604,7 @@ export function angerLevelBadgeRect(
       left = best.left;
       top = best.top;
     }
-    return { visible: true, left, top, width, height };
+    return { visible: true, left, top, width, height, innerWidth, innerHeight };
   }
 
   // No plate: the centred spot, clamped to the horizontal bound (shrink tiers if needed).
@@ -2603,7 +2614,7 @@ export function angerLevelBadgeRect(
     left = Math.min(B.left, rightBound - width);
     if (left < 0) continue;
     if (opts.bubbleBottom != null && top + height > topLimit) continue;
-    if (windowFits()) return { visible: true, left, top, width, height };
+    if (windowFits()) return { visible: true, left, top, width, height, innerWidth, innerHeight };
   }
   // An open bubble that forces the badge past the cat bound keeps the old "hide" answer: the top-left
   // fallback would sit on the bubble itself, which is worse than not showing it.
@@ -2613,7 +2624,7 @@ export function angerLevelBadgeRect(
   left = Math.min(B.left, Math.max(0, winW - B.gap - width));
   top = Math.min(B.left, Math.max(0, winH - B.gap - height));
   if (!windowFits()) return hidden;
-  return { visible: true, left, top, width, height };
+  return { visible: true, left, top, width, height, innerWidth, innerHeight };
 }
 
 /** The badge's red tint: the same 「赤红烈炎」 row the plate's second line uses. */
@@ -3726,8 +3737,8 @@ function drawLevelBadge(
   // Back to overlay CSS px: the plate's translate/rotate must not move the badge.
   ctx.setTransform(mount.dpr, 0, 0, mount.dpr, 0, 0);
   ctx.globalAlpha = 1;
-  const innerW = ANGER_LEVEL_BADGE.width * popScale;
-  const innerH = ANGER_LEVEL_BADGE.height * popScale;
+  const innerW = rect.innerWidth;
+  const innerH = rect.innerHeight;
   ctx.save();
   ctx.translate(rect.left + rect.width / 2 + jx, rect.top + rect.height / 2 + jy);
   ctx.rotate((rotDeg * Math.PI) / 180);

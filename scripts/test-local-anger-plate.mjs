@@ -6962,6 +6962,16 @@ test('round 93 repro: the owner 280 × 220 window — where the badge actually d
     });
     const ctx = m.overlay.getContext('2d');
     const badgeBlits = ctx.calls.filter((c) => c[0] === 'drawImage' && m.badgeBakes.includes(c[1]));
+    for (const row of frames) {
+      assert.equal(row.rect.visible, true, `280×220 LV${row.level}: badge 被隐藏`);
+      assert.ok(
+        row.rect.left >= 0 && row.rect.top >= 0 && row.rect.left + row.rect.width <= W + 1e-6 && row.rect.top + row.rect.height <= H + 1e-6,
+        `280×220 LV${row.level}: badge 不在窗口内`,
+      );
+    }
+    assert.equal(badgeBlits.length, 1, '280×220 上 badge 没有被画出来');
+    assert.equal(badgeBlits[0][4], frames[0].rect.innerWidth, 'blit 仍用全尺寸而不是缩小档');
+    assert.equal(badgeBlits[0][5], frames[0].rect.innerHeight, 'blit 高度仍用全尺寸而不是缩小档');
     console.log('[round93 repro]', JSON.stringify({
       rawLevel: m.rawLevel,
       bakes: m.badgeBakes.map(Boolean),
