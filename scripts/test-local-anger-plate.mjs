@@ -121,6 +121,9 @@ const {
   angerLevelShakeRamp,
   angerLevelTyping,
   angerLevelWantsOutburst,
+  angerLevelTailPoke,
+  angerLevelTailSync,
+  createAngerLevelTail,
 } = levelModule;
 
 const TEXT = '極・限界突破!!';
@@ -884,6 +887,103 @@ test('anger level: one second of continuous typing starts the outburst — mashi
   assert.equal(angerLevelWantsOutburst(1, 0, false, false), false);
 });
 
+test('anger level: every third tail click raises a level, and the first one bangs', () => {
+  const state = createAngerLevel(0);
+  const tail = createAngerLevelTail();
+  let prev = 0;
+  let isCross = false;
+  let crossAt = -1;
+  let bangs = 0;
+  const log = [];
+  const click = (t) => {
+    angerLevelTailPoke(state, tail, t);
+    if (angerLevelWantsOutburst(state.level, prev, isCross, true)) {
+      isCross = true;
+      crossAt = t;
+      bangs += 1;
+    }
+    prev = state.level;
+    log.push({ n: log.length + 1, pokes: tail.pokes, level: state.level, points: state.points, isCross });
+  };
+  click(0);
+  click(0.1);
+  click(0.2);
+  assert.equal(state.level, 1, `第 3 下后 LV${state.level}，不是 LV1`);
+  assert.equal(isCross, true, '第 3 下没有自动出牌');
+  assert.equal(crossAt, 0.2, `crossSince 记在 ${crossAt}`);
+  click(0.3);
+  click(0.4);
+  click(0.5);
+  assert.equal(state.level, 2, `第 6 下后 LV${state.level}，不是 LV2`);
+  click(0.6);
+  click(0.7);
+  click(0.8);
+  assert.equal(state.level, 3, `第 9 下后 LV${state.level}，不是 LV3`);
+  click(0.9);
+  click(1.0);
+  click(1.1);
+  assert.equal(state.level, 3, 'LV3 之后还在加');
+  assert.equal(state.points, 100);
+  assert.equal(bangs, 1, `出牌了 ${bangs} 次（只该在 LV1 那次出牌）`);
+  console.log('[round88 pokes]', JSON.stringify(log));
+  // Two clicks do nothing.
+  const s2 = createAngerLevel(0);
+  const t2 = createAngerLevelTail();
+  angerLevelTailPoke(s2, t2, 0);
+  angerLevelTailPoke(s2, t2, 0.1);
+  assert.equal(s2.level, 0, '点 2 下就升级了');
+  assert.equal(angerLevelWantsOutburst(s2.level, 0, false, true), false, '点 2 下就出牌了');
+  assert.equal(t2.pokes, 2);
+});
+
+test('anger level: a tail click 1.9 s later continues the count; 2 s resets it', () => {
+  const state = createAngerLevel(0);
+  const tail = createAngerLevelTail();
+  angerLevelTailPoke(state, tail, 0);
+  angerLevelTailPoke(state, tail, 0.1);
+  assert.equal(tail.pokes, 2);
+  // 1.9 s after the second click (still inside the life): the third click completes the trio.
+  angerLevelTailPoke(state, tail, 2.0);
+  assert.equal(state.level, 1, `1.9s 后第 3 下没有升到 LV1（LV${state.level}）`);
+  assert.equal(tail.pokes, 0);
+
+  // Six clicks (LV2), then 2 s of nothing: the frame tick clears the level and the sync clears the
+  // counter; the next three clicks start at LV1 again, not LV3.
+  const s2 = createAngerLevel(0);
+  const t2 = createAngerLevelTail();
+  for (const t of [0, 0.1, 0.2, 0.3, 0.4, 0.5]) angerLevelTailPoke(s2, t2, t);
+  assert.equal(s2.level, 2);
+  // One more click leaves the counter mid-trio (1); the 2 s reset must clear it as well.
+  angerLevelTailPoke(s2, t2, 0.6);
+  assert.equal(t2.pokes, 1);
+  angerLevelTick(s2, 3.0, 1 / 60);
+  angerLevelTailSync(s2, t2, 3.0);
+  assert.equal(s2.level, 0, '停 2 秒没有清零等级');
+  assert.equal(t2.pokes, 0, '停 2 秒没有清零点尾巴计数');
+  angerLevelTailPoke(s2, t2, 3.1);
+  angerLevelTailPoke(s2, t2, 3.2);
+  assert.equal(s2.level, 0, '归零后只点 2 下就升级了（计数没清）');
+  angerLevelTailPoke(s2, t2, 3.3);
+  assert.equal(s2.level, 1, `归零后第 3 下不是 LV1（LV${s2.level}）`);
+});
+
+test('anger level: tail clicks stack on typing (LV1 by typing, then 3 clicks = LV2)', () => {
+  const state = createAngerLevel(0);
+  const tail = createAngerLevelTail();
+  let nextKey = 0;
+  for (let i = 1; i <= 100; i += 1) {
+    const t = i / 100;
+    while (nextKey <= t + 1e-9) {
+      angerLevelOnRealKey(state, nextKey);
+      nextKey += 0.2;
+    }
+    angerLevelTick(state, t, 0.01);
+  }
+  assert.equal(state.level, 1, `打字 1 秒后 LV${state.level}`);
+  for (const t of [1.1, 1.2, 1.3]) angerLevelTailPoke(state, tail, t);
+  assert.equal(state.level, 2, `打字到 LV1 再点 3 下是 LV${state.level}，不是 LV2`);
+});
+
 test('anger level: the engine trigger replaces annoy and ignores the cooldown', () => {
   const engine = read('src/catEngine3d.ts');
   const code = engine.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
@@ -899,6 +999,12 @@ test('anger level: the engine trigger replaces annoy and ignores the cooldown', 
   assert.ok(wake.includes('this.isCross = true'), '起床气不再直接生气');
   assert.ok(wake.includes('this.crossSince = t'));
   assert.ok(!wake.includes('plateLevel'), '起床气被等级条件带走了');
+  // Round 88: the tail poke raises the level; it must not call `triggerCrossDemo` any more.
+  const tailStart = code.indexOf('triggerTailPokeDemo()');
+  const tail = code.slice(tailStart, code.indexOf('hitTestTailCurveInClientSpace', tailStart));
+  assert.ok(tail.includes('angerLevelTailPoke(this.plateLevel, this.tailLevel, this.elapsed)'), '点尾巴没有接等级');
+  assert.ok(!tail.includes('triggerCrossDemo'), '点尾巴还在直接 triggerCrossDemo');
+  assert.ok(code.includes('angerLevelTailSync(this.plateLevel, this.tailLevel, t)'), '每帧没有同步点尾巴计数');
 });
 
 test('anger level: after a 2 s stop the next 1 s of typing bangs again — the old cooldown is not consulted', () => {
@@ -5926,6 +6032,53 @@ test('anger plate: the plate fade multiplies into the arcs (0.75 at fadeT = 0.5)
       Math.abs(recB.fills[i].alpha - want) < 1e-9,
       `第 ${i} 个填充 alpha ${recB.fills[i].alpha} ≠ ${recA.fills[i].alpha} × 0.75`,
     );
+  }
+});
+
+test('anger plate: three tail clicks start one run and later levels do not replay the pop', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateHoldSec: 3, angerPlateFollowAnger: true, angerPlateLevelBadge: false });
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    const state = createAngerLevel(0);
+    const tail = createAngerLevelTail();
+    const run = makePlateRun();
+    const dt = 1 / 60;
+    const clicks = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2];
+    let nextClick = 0;
+    let cross = -100;
+    let prev = 0;
+    let isCross = false;
+    let pops = 0;
+    for (let frame = 0; frame <= Math.round(1.6 / dt); frame += 1) {
+      const t = frame * dt;
+      while (nextClick < clicks.length && clicks[nextClick] <= t + 1e-9) {
+        angerLevelTailPoke(state, tail, clicks[nextClick]);
+        nextClick += 1;
+      }
+      run.typing = angerLevelTyping(state, t);
+      run.silentSec = Math.max(0, t - state.lastRealKeyAt);
+      run.available = false;
+      run.active = false;
+      run.ended = false;
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, cross, dt, TEXT, state.level, run);
+      if (mount().advance.started) pops += 1;
+      angerLevelTick(state, t, dt, run);
+      angerLevelTailSync(state, tail, t);
+      if (angerLevelWantsOutburst(state.level, prev, isCross, true)) {
+        isCross = true;
+        cross = t;
+      }
+      prev = state.level;
+    }
+    assert.equal(state.level, 3, `12 下后 LV${state.level}`);
+    assert.equal(pops, 1, `pop 播了 ${pops} 次（升级不该重播）`);
+    assert.equal(mount().visible, true, '点尾巴期间字牌没有显示');
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
   }
 });
 

@@ -129,9 +129,14 @@ export {
   angerLevelTick,
   angerLevelTyping,
   angerLevelWantsOutburst,
+  angerLevelTailPoke,
+  angerLevelTailSync,
+  angerLevelRaiseLevel,
+  createAngerLevelTail,
   createAngerLevel,
 } from './angerLevel';
 export type { AngerLevelState } from './angerLevel';
+export type { AngerLevelTail } from './angerLevel';
 export type { AngerPlateRunFacts } from './angerLevel';
 export type {
   AngerPlateBakeParams,

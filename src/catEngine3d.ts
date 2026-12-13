@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, type AngerPlateRunFacts } from './local'
+import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -1773,6 +1773,8 @@ export class KuroCatEngine3D {
   private plateRun: AngerPlateRunFacts = { typing: false, silentSec: 0, available: false, active: false, ended: false };
   /** Round 87: last frame's raw level, so only a **rise** to LV1 starts an outburst. */
   private plateLevelPrev = 0;
+  /** Round 88: every third tail click raises one level; the counter follows the level's lifetime. */
+  private tailLevel = createAngerLevelTail();
   private lastPoke = -100;
   private isCross = false;
   private crossSince = -100;
@@ -6193,6 +6195,9 @@ export class KuroCatEngine3D {
     }
     this.tailLastPokeAt = this.elapsed;
     this.tailPokeTimes.push(this.elapsed);
+    // Round 88: a tail click is activity — same clock as the keyboard — and every third one levels
+    // the anger up by a whole step. The old 6 s window below still only drives the yowl sound.
+    angerLevelTailPoke(this.plateLevel, this.tailLevel, this.elapsed);
     this.sTailRecoil.kick(5.0);
     this.tailGlanceUntil = this.elapsed + 1.55;
     this.sSquash.kick(-0.35);
@@ -6213,7 +6218,6 @@ export class KuroCatEngine3D {
         this.tailYowlStartAt = this.elapsed;
         this.wakeRendering();
       });
-      this.triggerCrossDemo();
     } else {
       catAudio.playTailFlick(false);
     }
@@ -8273,6 +8277,8 @@ export class KuroCatEngine3D {
     // Round 83: the plate facts are final for this frame, so the level clears on the very frame the
     // plate's fade ends (and falls back to the 2 s clock when the plate could not run).
     if (this.plateLevel) angerLevelTick(this.plateLevel, t, dt, this.plateRun);
+    // Round 88: the level's 2 s reset also zeroes the tail-click counter.
+    if (this.plateLevel) angerLevelTailSync(this.plateLevel, this.tailLevel, t);
     // Round 87: the outburst is driven by the **rise** into LV1 (one second of continuous typing),
     // not by `annoy` and not by mashing. The level's own 2 s-silence reset is the throttle, so the
     // old 5 s cooldown deliberately does not apply here (`pokeAnnoy` keeps it for `annoy` itself).

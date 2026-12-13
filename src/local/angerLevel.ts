@@ -97,6 +97,47 @@ export function angerLevelTyping(state: AngerLevelState, now: number): boolean {
 }
 
 /**
+ * Round 88: the tail-click counter. It lives outside `AngerLevelState` (which stays exactly
+ * `level`/`points`/`lastRealKeyAt`) and every third click raises the level by one whole step. The
+ * counter follows the level's 2 s lifetime: a click after the pause starts it from 0, and
+ * `angerLevelTailSync` zeroes it on the frame the level is cleared.
+ */
+export interface AngerLevelTail {
+  pokes: number;
+}
+
+export function createAngerLevelTail(): AngerLevelTail {
+  return { pokes: 0 };
+}
+
+/** Raise one whole level (LV3 caps). Returns whether a level was actually added. */
+export function angerLevelRaiseLevel(state: AngerLevelState): boolean {
+  if (state.level >= ANGER_LEVEL.max) return false;
+  state.level += 1;
+  state.points = ANGER_LEVEL.thresholds[state.level];
+  return true;
+}
+
+/**
+ * One tail click. It counts as activity (the same `lastRealKeyAt` the keyboard uses), starts a fresh
+ * count after a 2 s pause, and every third click raises one level. Returns whether this click
+ * raised the level.
+ */
+export function angerLevelTailPoke(state: AngerLevelState, tail: AngerLevelTail, now: number): boolean {
+  if (now - state.lastRealKeyAt >= ANGER_LEVEL.resetSec) tail.pokes = 0;
+  angerLevelOnRealKey(state, now);
+  tail.pokes += 1;
+  if (tail.pokes < 3) return false;
+  tail.pokes = 0;
+  return angerLevelRaiseLevel(state);
+}
+
+/** Per-frame bookkeeping: the 2 s level reset also zeroes the tail counter. */
+export function angerLevelTailSync(state: AngerLevelState, tail: AngerLevelTail, now: number): void {
+  if (now - state.lastRealKeyAt >= ANGER_LEVEL.resetSec) tail.pokes = 0;
+}
+
+/**
  * Round 87: should this frame start an outburst? Only a **rise** into LV1 does — one second of
  * continuous typing — never mashing (three keys in 0.2 s leave the level at 0) and never while one is
  * already running. `eligible` is the engine's privacy/sleep/scruff gate. Cooldown is deliberately
