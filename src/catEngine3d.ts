@@ -8221,7 +8221,7 @@ export class KuroCatEngine3D {
     if (!isNaiwa && !this.privacyMode && !this.asleep && !scruffWanted) {
       // LOCAL-FORK: every number below comes from src/local/grumpy.ts.
       const grumpy = grumpyParams();
-      const plateSec = stepAngerPlate(THREE, this.scene, this.camera, this.desk.boardGroup, this.crossSince, dt, angerPlateText());
+      const plateSec = stepAngerPlate(THREE, this.scene, this.camera, this.desk.boardGroup, this.crossSince, dt, angerPlateText(), this.annoy);
       if (this.isCross) {
         // Always cool down even while the user keeps typing so the cat never stays stuck angry (#188).
         this.annoy = Math.max(0, this.annoy - 0.18 * dt);

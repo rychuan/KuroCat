@@ -614,6 +614,99 @@ test('anger plate: raising the tier reuses the same slots and timelines', () => 
   assert.ok(bytes < 16 * 144 * 8, `槽位仍按 144 代满额分配（${bytes}B）`);
 });
 
+/** Top-level arguments of the first `name(` call in `src`, nested commas respected. */
+function callArgs(src, name) {
+  const at = src.indexOf(`${name}(`);
+  assert.ok(at >= 0, `源码里没有 ${name}( 调用`);
+  let depth = 0;
+  let start = at + name.length + 1;
+  const args = [];
+  let quote = null;
+  for (let i = at + name.length; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quote) {
+      if (ch === '\\') i += 1;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(' || ch === '[' || ch === '{') {
+      depth += 1;
+      continue;
+    }
+    if (ch === ')' || ch === ']' || ch === '}') {
+      depth -= 1;
+      if (depth === 0 && ch === ')') {
+        args.push(src.slice(start, i).trim());
+        return args;
+      }
+      continue;
+    }
+    if (ch === ',' && depth === 1) {
+      args.push(src.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  assert.fail(`${name}( 调用没有闭合`);
+}
+
+test('anger plate: the engine really passes the live annoy into stepAngerPlate', () => {
+  // The round-76 feature was dead in production because the one call site omitted the 8th argument
+  // and it silently took the 0.45 default. This locks the production call itself, not a helper.
+  const engine = read('src/catEngine3d.ts');
+  const args = callArgs(engine, 'stepAngerPlate');
+  assert.equal(args.length, 8, `stepAngerPlate 只有 ${args.length} 个实参（annoy 没传）`);
+  assert.equal(args[7], 'this.annoy', `第 8 个实参不是 this.annoy：${args[7]}`);
+  // …and there is exactly one production call, so a second unpatched site cannot hide.
+  assert.equal(engine.split('stepAngerPlate(').length - 1, 1, 'catEngine3d.ts 里有多处 stepAngerPlate 调用');
+});
+
+test('anger plate: the engine order snapshots the trigger frame\'s annoy before the decay', async () => {
+  // catEngine3d calls stepAngerPlate *before* the state machine, and the isCross branch's
+  // `annoy -= 0.18 * dt` runs after it. So the next frame's step sees the trigger frame's value.
+  // The trigger value is chosen just above the 0.85 boundary: if the snapshot had read the decayed
+  // value it would fall to bonus 1, which the assertion would catch.
+  const THREE = await import('three');
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(22, 420 / 440, 0.1, 100);
+  camera.position.set(0.06, 4.31, 8.01);
+  camera.lookAt(new THREE.Vector3(0.06, 0.82, 0.36));
+  const board = new THREE.Group();
+  const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
+  [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+    keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
+  });
+  keys.instanceMatrix.needsUpdate = true;
+  board.add(keys);
+  scene.add(board);
+  scene.updateMatrixWorld(true);
+  const dt = 1 / 60;
+  const step = (crossSince, annoy) => stepAngerPlate(THREE, scene, camera, board, crossSince, dt, TEXT, annoy);
+  try {
+    setAngerPlateSettings({ angerPlateShake: 0, angerPlateHoldSec: 3, angerPlateFollowAnger: true });
+    step(-100, 0.5); // prime
+    // Trigger frame: step runs first with the pre-trigger annoy, then the state machine crosses.
+    const triggerAnnoy = 0.85 + 1e-4;
+    step(-100, triggerAnnoy - 1e-4);
+    // Next frame: step sees the new crossSince and the *undecayed* trigger value.
+    const snapshotAnnoy = triggerAnnoy;
+    step(1, snapshotAnnoy);
+    const mount = angerPlateMount(camera);
+    assert.ok(mount);
+    assert.equal(mount.runTier, 2, `快照档位 ${mount.runTier}，触发值 ${snapshotAnnoy}`);
+    assert.equal(mount.runBonus, 2, `快照 bonus ${mount.runBonus}，触发值 ${snapshotAnnoy}`);
+    // What the post-step decay would have produced on that frame — and what the snapshot avoided.
+    const decayed = triggerAnnoy - 0.18 * dt;
+    assert.equal(angerPlateBonus(decayed), 1, `衰减值 ${decayed} 的 bonus 不是 1，测试构造失效`);
+    assert.ok(Math.abs(decayed - triggerAnnoy + 0.18 * dt) < 1e-12);
+  } finally {
+    setAngerPlateSettings(null);
+  }
+});
+
 test('anger plate: the run snapshots its anger tier and never reads live annoy again', async () => {
   const THREE = await import('three');
   const scene = new THREE.Scene();
