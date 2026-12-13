@@ -127,9 +127,11 @@ export {
   angerLevelOnRealKey,
   angerLevelShakeTier,
   angerLevelTick,
+  angerLevelTyping,
   createAngerLevel,
 } from './angerLevel';
 export type { AngerLevelState } from './angerLevel';
+export type { AngerPlateRunFacts } from './angerLevel';
 export type {
   AngerPlateBakeParams,
   AngerPlateContentSettings,

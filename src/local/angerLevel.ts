@@ -11,14 +11,17 @@
  *   | → LV3 | 100           | +5.0 s      | 10              |
  *
  * "Typing" is the old adjacency test: the gap between the last two real keys is ≤ `runGapSec`
- * (0.2 s). A slower gap (> 0.2 s but < 2 s) **freezes** the points — no gain, no loss. Only two
- * seconds without any real key resets `points` and `level` to 0 (the owner's 「字牌消失/停手后怒气
- * 不再生效」). Key frequency above the threshold does not matter: 5 keys/s and 15 keys/s reach the
- * same levels after the same seconds.
+ * (0.2 s). A slower gap (> 0.2 s) **freezes** the points — no gain, no loss. Round 83: stopping does
+ * not clear the level by itself — the plate keeps its remaining hold, and the frame its fade ends is
+ * the frame `points`/`level` clear (the owner's 「字牌消失后怒气不再生效」). While typing, the engine
+ * tops the run's hold back up, so the plate stays on screen as long as the person keeps typing. The
+ * fixed `resetSec` survives only as the fallback for when no plate can be followed (switch off,
+ * privacy/sleep/scruff, no host, or no run on screen). Key frequency above the threshold does not
+ * matter: 5 keys/s and 15 keys/s reach the same levels after the same seconds.
  *
  * The level is **independent of `annoy`**: it keeps charging while `isCross` and through the
  * cooldown. Privacy / sleep / scruff stop real keys from reaching this module, so the points simply
- * freeze and the 2-second reset still runs on real time. Nothing is persisted: a fresh process
+ * freeze (and the fallback clock still runs on real time). Nothing is persisted: a fresh process
  * starts at LV0.
  */
 
@@ -30,7 +33,7 @@ export const ANGER_LEVEL = {
   rates: [20, 15, 10] as const,
   /** Adjacent keys at most this far apart count as typing; slower keys freeze the points. */
   runGapSec: 0.2,
-  /** No real key for this long → points and level reset to 0. */
+  /** Fallback only (round 83): silence clears the level when no plate run can be followed. */
   resetSec: 2,
   /** Arc count per level (LV0 draws none; the small-plate cap of 12 lives in the draw). */
   counts: [0, 8, 12, 16] as const,
@@ -58,12 +61,52 @@ export function angerLevelOnRealKey(state: AngerLevelState, now: number): void {
 }
 
 /**
- * One frame: reset on 2 s silence, freeze on a slow key (> `runGapSec`), otherwise add the current
- * stage's points. Crossing a threshold snaps `points` to that threshold so the next stage starts from
- * exactly 20 / 50 / 100 (the owner's arithmetic does not carry a fraction).
+ * Round 83: what the plate says about itself this frame. The engine fills `typing` **before** stepping
+ * the plate (the plate tops its hold up while that is true) and `stepAngerPlate` fills the three
+ * outputs in place — one object per engine, never allocated per frame.
+ *
+ *   - `available` — the plate could run this frame (switch on, a host, a bake, not privacy/asleep/
+ *     scruff). When it is false there is no 「字牌消失」 to follow, so the 2 s fallback rules.
+ *   - `active`    — a plate run is on screen right now.
+ *   - `ended`     — the run's fade ended on this frame; the level clears on the very same frame.
  */
-export function angerLevelTick(state: AngerLevelState, now: number, dt: number): void {
-  if (now - state.lastRealKeyAt >= ANGER_LEVEL.resetSec) {
+export interface AngerPlateRunFacts {
+  typing: boolean;
+  available: boolean;
+  active: boolean;
+  ended: boolean;
+}
+
+/** True while the last real key is close enough to count as continuous typing. */
+export function angerLevelTyping(state: AngerLevelState, now: number): boolean {
+  return now - state.lastRealKeyAt <= ANGER_LEVEL.runGapSec;
+}
+
+/**
+ * One frame: charge while typing, freeze on a slow key (> `runGapSec`), and clear the level.
+ *
+ * Round 83 replaced the fixed 2 s reset with **the plate's own disappearance**: while a run is on
+ * screen, stopping does not clear anything — the plate walks its remaining hold and fade, and the
+ * frame that ends the fade clears `points` and `level`. The 2 s clock survives only as the fallback
+ * for when there is no plate to follow (switch off, privacy/asleep/scruff, no host, or no run on
+ * screen at all), so the level cannot hang around as a zombie.
+ *
+ * Crossing a threshold snaps `points` to that threshold so the next stage starts from exactly
+ * 20 / 50 / 100 (the owner's arithmetic does not carry a fraction).
+ */
+export function angerLevelTick(
+  state: AngerLevelState,
+  now: number,
+  dt: number,
+  plate: AngerPlateRunFacts | null = null,
+): void {
+  if (plate && plate.available) {
+    if (plate.ended || (!plate.active && now - state.lastRealKeyAt >= ANGER_LEVEL.resetSec)) {
+      state.level = 0;
+      state.points = 0;
+      return;
+    }
+  } else if (now - state.lastRealKeyAt >= ANGER_LEVEL.resetSec) {
     state.level = 0;
     state.points = 0;
     return;

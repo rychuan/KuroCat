@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { angerLevelOnRealKey, angerLevelTick, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate } from './local'
+import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -1769,6 +1769,8 @@ export class KuroCatEngine3D {
   private annoy = 0;
   /** Round 78: the plate's anger level, charged by real keys and independent of `annoy`/isCross. */
   private plateLevel = createAngerLevel();
+  /** Round 83: the plate facts for this frame — mutated in place, never re-created. */
+  private plateRun: AngerPlateRunFacts = { typing: false, available: false, active: false, ended: false };
   private lastPoke = -100;
   private isCross = false;
   private crossSince = -100;
@@ -8223,15 +8225,20 @@ export class KuroCatEngine3D {
       (t < this.curiousUntil || (this.treatActive && (this.treatPhase === 'tracking' || this.treatPhase === 'approach')));
     const curious = clamp(this.sCurious.step(curiousNow ? 1 : 0, dt), 0, 1);
 
-    // Round 78: the level charges even during isCross/cooldown (it is not gated by the grumpy
-    // block); privacy/sleep/scruff only pause charging, the 2-second reset still runs on real time.
-    if (this.plateLevel) angerLevelTick(this.plateLevel, t, dt);
+    // Round 83: the level now clears on the frame the plate's fade ends, so its tick runs **after**
+    // the plate step (same frame). `typing` is read first — the plate tops its hold up while true —
+    // and the outputs are reset here so a frame that skips the plate (privacy/sleep/scruff) falls
+    // back to the 2 s clock instead of reusing stale facts.
+    this.plateRun.typing = this.plateLevel ? angerLevelTyping(this.plateLevel, t) : false;
+    this.plateRun.available = false;
+    this.plateRun.active = false;
+    this.plateRun.ended = false;
 
     // Grumpy annoyance state
     if (!isNaiwa && !this.privacyMode && !this.asleep && !scruffWanted) {
       // LOCAL-FORK: every number below comes from src/local/grumpy.ts.
       const grumpy = grumpyParams();
-      const plateSec = stepAngerPlate(THREE, this.scene, this.camera, this.desk.boardGroup, this.crossSince, dt, angerPlateText(), this.plateLevel.level);
+      const plateSec = stepAngerPlate(THREE, this.scene, this.camera, this.desk.boardGroup, this.crossSince, dt, angerPlateText(), this.plateLevel.level, this.plateRun);
       if (this.isCross) {
         // Always cool down even while the user keeps typing so the cat never stays stuck angry (#188).
         this.annoy = Math.max(0, this.annoy - 0.18 * dt);
@@ -8266,6 +8273,9 @@ export class KuroCatEngine3D {
       this.isCross = false;
       this.annoy = Math.max(0, this.annoy - 0.35 * dt);
     }
+    // Round 83: the plate facts are final for this frame, so the level clears on the very frame the
+    // plate's fade ends (and falls back to the 2 s clock when the plate could not run).
+    if (this.plateLevel) angerLevelTick(this.plateLevel, t, dt, this.plateRun);
     const cross = clamp(this.sCross.step(this.isCross ? 1 : 0, dt), 0, 1);
 
     // Calm idle fidgets & feline life vignettes (doze, yawn, stretch, groom, knead!)

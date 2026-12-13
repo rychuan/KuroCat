@@ -115,6 +115,7 @@ const {
   angerLevelRampCount,
   angerLevelFadeStep,
   angerLevelShakeRamp,
+  angerLevelTyping,
 } = levelModule;
 
 const TEXT = '極・限界突破!!';
@@ -698,7 +699,7 @@ test('anger level: leveling is time-based — the old key-count scheme is gone f
   assert.match(source, /thresholds:\s*\[0, 20, 50, 100\]/);
   assert.ok(/state\.points \+= ANGER_LEVEL\.rates\[state\.level\]/.test(source), 'tick 没有按阶段速率加点');
   const engine = read('src/catEngine3d.ts');
-  assert.ok(engine.includes('angerLevelTick(this.plateLevel, t, dt)'), '引擎 tick 没带 dt');
+  assert.ok(engine.includes('angerLevelTick(this.plateLevel, t, dt, this.plateRun)'), '引擎 tick 没带 dt / 字牌事实');
   assert.ok(engine.includes('angerLevelOnRealKey(this.plateLevel, this.elapsed)'));
 
   // The retired 「annoy → bonus」 module must not come back, in any spelling.
@@ -788,11 +789,225 @@ test('anger level: the engine really passes the live level into stepAngerPlate',
   // argument check must read the real call (LOCAL_GOTCHAS E.2).
   const code = engine.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
   assert.ok(code.includes('angerLevelOnRealKey(this.plateLevel, this.elapsed)'), '没有真实按键刷新入口');
-  assert.ok(code.includes('angerLevelTick(this.plateLevel, t, dt)'), '没有每帧 tick 入口');
+  assert.ok(code.includes('angerLevelTyping(this.plateLevel, t)'), '没有每帧「是否在打字」入口');
+  assert.ok(code.includes('angerLevelTick(this.plateLevel, t, dt, this.plateRun)'), '没有把字牌事实传给 tick');
   const args = callArgs(code, 'stepAngerPlate');
-  assert.equal(args.length, 8, `stepAngerPlate 只有 ${args.length} 个实参（level 没传）`);
+  assert.equal(args.length, 9, `stepAngerPlate 只有 ${args.length} 个实参（level/facts 没传）`);
   assert.equal(args[7], 'this.plateLevel.level', `第 8 个实参不是 this.plateLevel.level：${args[7]}`);
+  assert.equal(args[8], 'this.plateRun', `第 9 个实参不是 this.plateRun：${args[8]}`);
   assert.equal(code.split('stepAngerPlate(').length - 1, 1, 'catEngine3d.ts 里有多处 stepAngerPlate 调用');
+  // The tick must follow the step in the same frame — that is what puts the fade-end clear on the
+  // fade-end frame instead of one frame later.
+  assert.ok(
+    code.indexOf('stepAngerPlate(') < code.indexOf('angerLevelTick(this.plateLevel, t, dt, this.plateRun)'),
+    'tick 跑在 step 之前，清零会晚一帧',
+  );
+});
+
+/** Round 83: the engine's per-frame plate facts (one object, mutated in place). */
+function makePlateRun(typing = false) {
+  return { typing, available: false, active: false, ended: false };
+}
+
+test('anger level: the plate facts decide when the level clears', () => {
+  // `ended` clears on the very call — this is the fade-end frame.
+  const a = createAngerLevel(0);
+  angerLevelOnRealKey(a, 0);
+  a.level = 2;
+  a.points = 50;
+  angerLevelTick(a, 0.1, 1 / 60, makePlateRun(true));
+  assert.equal(a.level, 2, '有字牌在跑时提前清零了');
+  const ended = makePlateRun(false);
+  ended.available = true;
+  ended.ended = true;
+  angerLevelTick(a, 0.2, 1 / 60, ended);
+  assert.equal(a.level, 0, 'fade 结束那一帧没有清零');
+  assert.equal(a.points, 0);
+
+  // A running plate suppresses the 2 s fallback for as long as it is on screen.
+  const b = createAngerLevel();
+  b.level = 1;
+  b.points = 20;
+  for (let t = 0; t <= 6; t += 1 / 60) {
+    const run = makePlateRun(false);
+    run.available = true;
+    run.active = true;
+    angerLevelTick(b, t, 1 / 60, run);
+  }
+  assert.equal(b.level, 1, '字牌还在时被 2 秒兜底清掉了');
+  assert.equal(b.points, 20);
+
+  // No plate facts (`null`) → fallback exactly as before.
+  const c = createAngerLevel(0);
+  angerLevelOnRealKey(c, 0);
+  c.level = 2;
+  c.points = 50;
+  angerLevelTick(c, 1.99, 1 / 60, null);
+  assert.equal(c.level, 2, '1.99s 就清零了');
+  angerLevelTick(c, 2.0, 1 / 60, null);
+  assert.equal(c.level, 0, '2.00s 兜底没有清零');
+
+  // A plate that is available but has no run on screen is also "nothing to follow" → fallback.
+  const d = createAngerLevel(0);
+  angerLevelOnRealKey(d, 0);
+  d.level = 1;
+  d.points = 20;
+  const idle = makePlateRun(false);
+  idle.available = true;
+  angerLevelTick(d, 2.0, 1 / 60, idle);
+  assert.equal(d.level, 0, '没有字牌在跑时没有走兜底');
+});
+
+test('anger level: typing tops the plate up, so LV3 fits inside one 3 s-hold run', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateHoldSec: 3, angerPlateShake: 1, angerPlateFollowAnger: true });
+  try {
+    const { scene, camera, board, mount } = plateStage(THREE);
+    const state = createAngerLevel(0);
+    const run = makePlateRun();
+    const dt = 1 / 60;
+    const rows = [];
+    let nextKey = 0;
+    let cross = -100;
+    let pops = 0;
+    const createdAtOne = { value: 0 };
+    let bakesAtOne = 0;
+    for (let frame = 0; frame <= Math.round(8 / dt); frame += 1) {
+      const t = frame * dt;
+      while (nextKey <= t + 1e-9) {
+        angerLevelOnRealKey(state, nextKey);
+        nextKey += 0.2;
+      }
+      run.typing = angerLevelTyping(state, t);
+      run.available = false;
+      run.active = false;
+      run.ended = false;
+      if (t >= 0.2 && cross === -100) cross = t; // the outburst lands, the run starts next frame
+      stepAngerPlate(THREE, scene, camera, board, cross, dt, TEXT, state.level, run);
+      if (mount().advance.started) pops += 1;
+      angerLevelTick(state, t, dt, run);
+      if (t >= 1 && createdAtOne.value === 0) {
+        createdAtOne.value = dom.created();
+        bakesAtOne = mount().bakes;
+      }
+      if (Math.abs(t / 0.5 - Math.round(t / 0.5)) < 1e-9) {
+        rows.push({ t: +t.toFixed(2), level: state.level, points: +state.points.toFixed(1), onScreen: mount().visible });
+      }
+    }
+    // The whole point: at 8 s the level is 3 and the plate is still up (it never faded under the typist).
+    assert.equal(state.level, 3, `8 秒只到 LV${state.level}`);
+    assert.equal(state.points, 100);
+    assert.equal(mount().visible, true, '8 秒时字牌已经消失');
+    // Endurance cost: the run was started once, baked once, and created no new canvas after the first
+    // second — the 8 s were all hold top-up, no pop replay, no rebake.
+    assert.equal(pops, 1, `pop 播了 ${pops} 次`);
+    assert.equal(mount().bakes, 1, `烘焙了 ${mount().bakes} 次`);
+    assert.equal(dom.created(), createdAtOne.value, '续命期间新建了画布');
+    console.log('[round83 8s timeline]', JSON.stringify(rows));
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger level: stopping keeps the level until the plate fade ends, then clears it', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateHoldSec: 3, angerPlateShake: 1, angerPlateFollowAnger: true });
+  try {
+    const { scene, camera, board, mount } = plateStage(THREE);
+    const state = createAngerLevel(0);
+    const run = makePlateRun();
+    const dt = 1 / 60;
+    let nextKey = 0;
+    let cross = -100;
+    let lastKey = 0;
+    let endedAt = -1;
+    let levelAtStop = -1;
+    let pointsFrozen = -1;
+    const held = [];
+    for (let frame = 0; frame <= Math.round(12 / dt); frame += 1) {
+      const t = frame * dt;
+      const typingNow = t <= 2;
+      if (typingNow) {
+        while (nextKey <= t + 1e-9) {
+          angerLevelOnRealKey(state, nextKey);
+          nextKey += 0.2;
+          lastKey = nextKey - 0.2;
+        }
+      }
+      run.typing = angerLevelTyping(state, t);
+      run.available = false;
+      run.active = false;
+      run.ended = false;
+      if (t >= 0.2 && cross === -100) cross = t;
+      stepAngerPlate(THREE, scene, camera, board, cross, dt, TEXT, state.level, run);
+      angerLevelTick(state, t, dt, run);
+      if (Math.abs(t - 2) < dt / 2 + 1e-9) levelAtStop = state.level;
+      if (endedAt < 0 && run.ended) {
+        endedAt = t;
+        // The fade-end frame is the frame the level clears — not a frame later.
+        assert.equal(state.level, 0, `fade 结束那一帧 level=${state.level}（应为 0）`);
+        assert.equal(state.points, 0, `fade 结束那一帧 points=${state.points}`);
+      } else if (endedAt < 0 && t > 2.01) {
+        // The level never moves after the stop; points may still creep for the last ≤ 0.2 s of the
+        // typing window (the paper says "typing" is the gap test), then freeze with it.
+        assert.equal(state.level, levelAtStop, `t=${t.toFixed(2)} 停手后等级掉了`);
+        if (t > lastKey + 0.2 + dt) {
+          if (pointsFrozen < 0) pointsFrozen = state.points;
+          assert.equal(state.points, pointsFrozen, `t=${t.toFixed(2)} 停手后 points 变了`);
+          held.push(+t.toFixed(2));
+        }
+      }
+      if (endedAt >= 0) break;
+    }
+    assert.ok(endedAt > 0, '字牌一直没有走完淡出');
+    // Last key 2.0, typing window closes at 2.2, then the full 3 s hold + 260 ms fade.
+    assert.ok(endedAt > 5.3 && endedAt < 5.7, `fade 结束在 ${endedAt.toFixed(2)}s，不在 5.3–5.7s 区间`);
+    assert.ok(held.length > 170, `停手后只检查了 ${held.length} 帧`);
+    assert.equal(mount().visible, false, 'fade 结束后字牌还在屏上');
+    console.log('[round83 stop timeline]', JSON.stringify({ levelAtStop, pointsFrozen, endedAt: +endedAt.toFixed(2), heldFrames: held.length }));
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger level: with the plate switched off the 2 s clock is the fallback', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateEnabled: false });
+  try {
+    const { scene, camera, board } = plateStage(THREE);
+    const state = createAngerLevel(0);
+    const run = makePlateRun(true);
+    let nextKey = 0;
+    for (let frame = 0; frame <= Math.round(3.6 / (1 / 60)); frame += 1) {
+      const t = frame * (1 / 60);
+      // Type for 1.2 s: enough for LV1 even with no plate on screen.
+      if (t <= 1.2) {
+        while (nextKey <= t + 1e-9) {
+          angerLevelOnRealKey(state, nextKey);
+          nextKey += 0.2;
+        }
+      }
+      run.typing = angerLevelTyping(state, t);
+      run.available = false;
+      run.active = false;
+      run.ended = false;
+      stepAngerPlate(THREE, scene, camera, board, t > 0.05 ? 0.1 : -100, 1 / 60, TEXT, state.level, run);
+      angerLevelTick(state, t, 1 / 60, run);
+      if (Math.abs(t - 1.2) < 1 / 120) assert.equal(state.level, 1, '字牌关掉时 1.2 秒都没到 LV1');
+    }
+    assert.equal(run.available, false, '字牌关掉时 facts 还说可用');
+    assert.equal(run.active, false);
+    assert.equal(state.level, 0, '字牌关掉后停手 2 秒兜底没有清零');
+    assert.equal(state.points, 0);
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
 });
 
 test('anger level: one copy, one ledger — no old scheme wording survives', () => {

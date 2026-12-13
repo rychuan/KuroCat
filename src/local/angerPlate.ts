@@ -87,6 +87,7 @@ export type { AngerPlateTint };
 // Round 66: the effects are their own modules; the plate owns only the mount and the pass loop.
 import { createPlateFx, type FxFrameContext, type FxUnit } from './angerPlateFx.ts';
 import { angerEffectiveLevel, angerLevelShakeRamp, angerLevelShakeTier } from './angerLevel.ts';
+import type { AngerPlateRunFacts } from './angerLevel.ts';
 
 type ThreeNamespace = typeof import('three');
 
@@ -1567,10 +1568,12 @@ export function platePhase(
   ageSec: number,
   timing = ANGER_PLATE_TIMING,
   out: PlatePhase = createPlatePhase(),
+  /** Round 83: extra hold the run has earned by being typed on (ms); fade shifts back by this much. */
+  holdBonusMs = 0,
 ): PlatePhase {
   const ms = ageSec * 1000;
   const popEnd = timing.popMs;
-  const holdEnd = popEnd + timing.holdMs;
+  const holdEnd = popEnd + timing.holdMs + Math.max(0, holdBonusMs);
   const end = holdEnd + timing.fadeMs;
   if (!(ageSec >= 0) || ms >= end) return hidePhase(out);
 
@@ -1626,7 +1629,7 @@ export function platePhase(
   //    value, which is exactly 1 because the breath runs a whole number of cycles across the hold —
   //    and nothing else moves: a plate that shrinks or breathes on its way out reads as "it changed
   //    its mind".
-  out.scale = breathScale(timing.holdMs, timing);
+  out.scale = breathScale(timing.holdMs + Math.max(0, holdBonusMs), timing);
   const fadeT = (ms - holdEnd) / timing.fadeMs;
   out.opacity = 1 - fadeT * fadeT;
   return out;
@@ -1662,6 +1665,13 @@ export interface PlateClock {
    * peak-frame scan, so one run is measured against **one** table rather than two.
    */
   timing: AngerPlateTiming;
+  /**
+   * Round 83: extra hold (ms) this run has earned by being typed on. While the person is typing, the
+   * clock is topped up so the remaining hold stays at the run's full `holdMs`; once typing stops the
+   * bonus freezes and the run walks its remaining hold and fade normally. Reset when a fresh shout
+   * restarts the clock, never touched by a settings change.
+   */
+  holdBonus: number;
 }
 
 export interface PlateAdvance {
@@ -1673,7 +1683,7 @@ export interface PlateAdvance {
 }
 
 export function createPlateClock(): PlateClock {
-  return { primed: false, seen: Number.NaN, age: -1, timing: ANGER_PLATE_TIMING };
+  return { primed: false, seen: Number.NaN, age: -1, timing: ANGER_PLATE_TIMING, holdBonus: 0 };
 }
 
 export function advancePlate(
@@ -1682,6 +1692,8 @@ export function advancePlate(
   crossSince: number,
   timing = ANGER_PLATE_TIMING,
   out: PlateAdvance = { phase: createPlatePhase(), started: false, age: -1, timing: ANGER_PLATE_TIMING },
+  /** Round 83: while true, keep the run's remaining hold topped up to its `holdMs`. */
+  extendHold = false,
 ): PlateAdvance {
   if (!clock.primed) {
     clock.primed = true;
@@ -1698,6 +1710,7 @@ export function advancePlate(
   if (crossSince !== clock.seen) {
     clock.seen = crossSince;
     clock.age = 0;
+    clock.holdBonus = 0;
     started = true;
     // A new shout walks the table that is in force **now** — this is the only place a settings
     // change takes effect (see `PlateClock.timing`).
@@ -1715,7 +1728,14 @@ export function advancePlate(
     return out;
   }
   clock.age += Math.max(0, dt);
-  const phase = platePhase(clock.age, clock.timing, out.phase);
+  // The owner's round-83 rule: while typing, the remaining hold is refilled to `holdMs`, so the
+  // plate cannot drift into its fade under a typist's hands. Only the hold moves — the pop is long
+  // over, the bake and the timeline are untouched.
+  if (extendHold) {
+    const held = clock.age * 1000 - clock.timing.popMs;
+    if (held > clock.holdBonus) clock.holdBonus = held;
+  }
+  const phase = platePhase(clock.age, clock.timing, out.phase, clock.holdBonus);
   if (!phase.visible) clock.age = -1;
   out.started = started;
   out.age = clock.age;
@@ -3452,7 +3472,19 @@ export function stepAngerPlate(
   text: string,
   /** The live anger level (0…3) this frame; the run caps it with the locked manual tier. */
   level = 0,
+  /**
+   * Round 83: the engine's per-frame facts object (one per engine, mutated in place). `typing` is the
+   * input — while true the run's remaining hold is topped back up to `holdMs`; the three outputs say
+   * whether a plate could run, whether a run is on screen, and whether this is the frame its fade
+   * ended (the level clears that same frame).
+   */
+  run: AngerPlateRunFacts | null = null,
 ): number {
+  if (run) {
+    run.available = false;
+    run.active = false;
+    run.ended = false;
+  }
   // Round 37: take out overlays whose engine canvas was replaced (a 2D ↔ 3D switch). The mount that
   // owned one belongs to the disposed camera and is never stepped again, so this is the only place
   // that can reclaim it.
@@ -3543,6 +3575,7 @@ export function stepAngerPlate(
   // Calm: nothing started, nothing running. This is the whole per-frame cost of the feature — plus,
   // while the pool is still short of a line (round 36), queueing the next warm-up slice.
   if (mount.clock.primed && mount.clock.age < 0 && crossSince === mount.clock.seen) {
+    if (run) run.available = true;
     if (mount.warm === 'idle') queueWarm(camera, boardGroup, mount, text);
     return 0;
   }
@@ -3567,7 +3600,7 @@ export function stepAngerPlate(
   // The live level only ramps the shake **amplitude/roll** inside `drawOverlay`; pop, hold and fade
   // stay on this table and are never replayed by a level change.
   const timing = angerPlateTiming(mount.runManualTier, settings.hold);
-  const advance = advancePlate(mount.clock, dt, crossSince, timing, mount.advance);
+  const advance = advancePlate(mount.clock, dt, crossSince, timing, mount.advance, run?.typing === true);
   // The run's own table, not the one just read: a hold changed while this plate is on screen must
   // not stretch or cut this appearance, and the entrance and the placement are part of that
   // appearance (`PlateClock.timing`). It is also what this frame answers with, so the anger and the
@@ -3578,6 +3611,11 @@ export function stepAngerPlate(
   mount.shakeTier = angerLevelShakeRamp(mount.shakeTier, angerLevelShakeTier(mount.runLevel), dt);
   const runSec = (runTiming.popMs + runTiming.holdMs + runTiming.fadeMs) / 1000;
   if (!advance.phase.visible) {
+    if (run) {
+      run.available = true;
+      // `mount.visible` is still the previous frame's: the fade ended on this frame exactly then.
+      run.ended = mount.visible;
+    }
     if (mount.visible) hideMount(mount);
     // Two ways in. The frame the fade ends: the plate is gone, but the caller still needs this run's
     // length to close the outburst on this very frame (`runSec`, not 0 — 0 would hand the ending back
@@ -3654,6 +3692,10 @@ export function stepAngerPlate(
   // Round 41: lock this run to this row until `hideMount`.
   mount.lockedRow = row;
   mount.visible = true;
+  if (run) {
+    run.available = true;
+    run.active = true;
+  }
   armStale(mount);
   return runSec;
 }
