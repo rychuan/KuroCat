@@ -7,7 +7,7 @@ import {
   formatBubbleForVk,
   resolveKeyByVk,
 } from './keyboardLayout';
-import { angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './local'
+import { angerLevelOnRealKey, angerLevelTick, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevel, createAngerLevelTail, angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './local'
 import { macbookFinishes } from './macbookFinish';
 import { paintMacBookLegend } from './macbookLegend';
 import {
@@ -2376,6 +2376,14 @@ export class KuroCatEngine {
   private curiousUntil = -10000;
   private curiousAmount = 0;
   private annoy = 0;
+  /**
+   * Round 90: the same shared level model as the 3D engine, with **no plate** — no `stepAngerPlate`,
+   * no `AngerPlateRunFacts`, no badge/arcs. `outburstOver` therefore keeps its default `plateSec = 0`
+   * (cap / early), which is the intentional 2D/3D difference.
+   */
+  private levelState = createAngerLevel();
+  private levelTail = createAngerLevelTail();
+  private levelPrev = 0;
   private lastPokeAt = -10000;
   private isCross = false;
   private crossSince = -10000;
@@ -3617,6 +3625,9 @@ export class KuroCatEngine {
     }
     this.tailLastPokeAt = now;
     this.tailPokeTimes.push(now);
+    // Round 90: a tail click counts as activity and every third one raises a whole level, exactly as
+    // in 3D. The 6 s window above still only drives the yowl sound.
+    if (this.levelState) angerLevelTailPoke(this.levelState, this.levelTail, now / 1000);
     this.tailRecoilSpring.kick(5.2);
     this.tailGlanceUntil = now + 1550;
     this.earTwitchRight = 1;
@@ -3643,7 +3654,6 @@ export class KuroCatEngine {
         this.tailYowlStartAt = ts;
         this.wakeAction(ts);
       });
-      this.triggerCrossDemo();
     } else {
       catAudio.playTailFlick(false);
     }
@@ -3777,6 +3787,8 @@ export class KuroCatEngine {
     this.lastKeySynthetic = synthetic;
     if (!synthetic) {
       this.lastRealKeyAt = now;
+      // Round 90: the shared level clock is in **seconds**; the 2D engine's `now` is ms.
+      if (this.levelState) angerLevelOnRealKey(this.levelState, now / 1000);
       this.recentKeyTimes.push(now);
       if (this.recentKeyTimes.length > 26) this.recentKeyTimes.shift();
 
@@ -4715,6 +4727,12 @@ export class KuroCatEngine {
     this.curiousAmount = Math.max(0, Math.min(1.2, this.curiousSpring.step(curiousNow ? 1 : 0, dt)));
     const curiousClamped = Math.min(1, this.curiousAmount);
 
+    // Round 90: the shared level tick/sync runs every frame (outside the grumpy gate), so its 2 s
+    // reset never stalls in privacy/sleep/scruff just like 3D. `now` is ms; the level model is seconds.
+    if (this.levelState) {
+      angerLevelTick(this.levelState, now / 1000, dt);
+      angerLevelTailSync(this.levelState, this.levelTail, now / 1000);
+    }
     // Annoyance accumulates from sustained furious typing (>8.5 CPS) or key mashing (in onKeyDown),
     // caps grumpy outbursts to <=4.5s with an 8s cooldown so continuous typing never traps the cat angry (#188)
     if (isCatMode && !this.privacyMode && !this.asleep && !scruffWanted) {
@@ -4739,19 +4757,33 @@ export class KuroCatEngine {
         if (now - this.lastPokeAt > grumpy.decayAfterSec * 1000) {
           this.annoy = Math.max(0, this.annoy - grumpy.decayPerSec * dt);
         }
-        if (this.annoy >= grumpy.angerThreshold) {
-          this.isCross = true;
-          this.crossSince = now;
-          this.crossHuffDir = this.cursorRelX >= 0.5 ? -1 : 1;
-          this.thumpPhase = 0;
-          this.curiousUntil = -10000;
-          this.idleAct = null;
-        }
+        // Round 90: `annoy` no longer starts an outburst; it stays as the cap/early input to
+        // `outburstOver` below (and only its own cooldown/gain rules remain).
       }
     } else {
       this.isCross = false;
       this.annoy = Math.max(0, this.annoy - 0.35 * dt);
     }
+    // Round 90: the LV1 rise is the only automatic trigger. The level's 2 s reset is the throttle,
+    // so the old cooldown is deliberately not an input; the isCross side effects are the same ones
+    // the annoyed-threshold branch used to set.
+    const levelNow = this.levelState ? this.levelState.level : 0;
+    if (
+      angerLevelWantsOutburst(
+        levelNow,
+        this.levelPrev,
+        this.isCross,
+        isCatMode && !this.privacyMode && !this.asleep && !scruffWanted,
+      )
+    ) {
+      this.isCross = true;
+      this.crossSince = now;
+      this.crossHuffDir = this.cursorRelX >= 0.5 ? -1 : 1;
+      this.thumpPhase = 0;
+      this.curiousUntil = -10000;
+      this.idleAct = null;
+    }
+    this.levelPrev = levelNow;
     // Moving the mouse never cancels grumpy mode; only cooling down naturally (or demo button) clears it
     const crossTarget = this.isCross ? 1 : 0;
     this.crossAmount = Math.max(0, Math.min(1, this.crossSpring.step(crossTarget, dt)));

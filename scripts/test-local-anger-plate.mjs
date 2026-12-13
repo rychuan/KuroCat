@@ -6487,3 +6487,92 @@ test('anger plate: a level-up cross-fades to the next row — one font tier, fra
     dom.restoreDom();
   }
 });
+
+// ------------------------------------------------------------------------------------------------
+// 16. round 90: the 2D engine shares the level model and stays visually inert.
+// ------------------------------------------------------------------------------------------------
+
+test('2D engine: shares every level entry point, copies no judgement, and owns no plate', () => {
+  const raw = read('src/catEngine.ts');
+  const code = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  for (const fn of [
+    'angerLevelOnRealKey(',
+    'angerLevelTick(',
+    'angerLevelWantsOutburst(',
+    'angerLevelTailPoke(',
+    'angerLevelTailSync(',
+    'createAngerLevel(',
+    'createAngerLevelTail(',
+  ]) {
+    assert.ok(code.includes(fn), `2D 没有接 ${fn}`);
+  }
+  for (const banned of ['stepAngerPlate', 'drawPlateArcs', 'createPlateFx', 'levelBadge', 'ANGER_PLATE']) {
+    assert.ok(!code.includes(banned), `2D 引进了字牌视觉：${banned}`);
+  }
+  // The 2D outburst keeps its own cap/early rule: `outburstOver` with no plateSec.
+  assert.ok(
+    /outburstOver\(\s*crossAge \/ 1000,\s*this\.annoy,\s*grumpy\s*\)/.test(code),
+    '2D 的 outburstOver 多了参数（2D 应始终 plateSec=0）',
+  );
+  // The tail's third click no longer calls triggerCrossDemo; the yowl stays.
+  const tailStart = code.indexOf('public triggerTailPokeDemo()');
+  const tail = code.slice(tailStart, code.indexOf('spinePoint(', tailStart));
+  assert.ok(tail.includes('angerLevelTailPoke(this.levelState, this.levelTail, now / 1000)'), '2D 点尾巴没接等级');
+  assert.ok(!tail.includes('triggerCrossDemo'), '2D 点尾巴还在直接 triggerCrossDemo');
+  assert.ok(tail.includes('playTailFlick(true'), '2D 尾巴尖叫被带走了');
+  // No second judgement: the old annoy threshold must not set isCross, and 2D never reads the level
+  // internals or re-implements a threshold / 2 s rule of its own.
+  assert.ok(!code.includes('this.annoy >= grumpy.angerThreshold'), '2D 还留着 annoy 阈值触发');
+  for (const banned of ['levelState.points', 'points >=', 'runGapSec', 'resetSec', 'ANGER_LEVEL.']) {
+    assert.ok(!code.includes(banned), `2D 自己复制了等级判定：${banned}`);
+  }
+});
+
+test('2D vs 3D levels: the same input timeline gives the same levels and LV1 moment', () => {
+  // 2D feeds the shared functions with milliseconds converted by `/1000`; 3D feeds seconds. The same
+  // logical timeline must produce the same level sequence and the same LV1 trigger time.
+  const simulate = (toSec) => {
+    const state = createAngerLevel(0);
+    const tail = createAngerLevelTail();
+    const clicks = [1.5, 1.6, 1.7, 3.5, 3.6, 3.7];
+    let nextKey = 0;
+    let nextClick = 0;
+    let prev = 0;
+    let isCross = false;
+    let bangAt = null;
+    const levels = [];
+    for (let i = 1; i <= 900; i += 1) {
+      const tSec = i / 100;
+      const now = toSec(tSec);
+      while (nextKey <= tSec + 1e-9 && tSec <= 2) {
+        angerLevelOnRealKey(state, toSec(nextKey));
+        nextKey += 0.2;
+      }
+      while (nextClick < clicks.length && clicks[nextClick] <= tSec) {
+        angerLevelTailPoke(state, tail, toSec(clicks[nextClick]));
+        nextClick += 1;
+      }
+      angerLevelTick(state, now, 0.01);
+      angerLevelTailSync(state, tail, now);
+      if (angerLevelWantsOutburst(state.level, prev, isCross, true)) {
+        isCross = true;
+        bangAt = tSec;
+      }
+      prev = state.level;
+      levels.push(state.level);
+    }
+    return { levels, bangAt };
+  };
+  // 2D hands the shared functions `now / 1000`; 3D already works in seconds.
+  const twoD = simulate((sec) => (sec * 1000) / 1000);
+  const threeD = simulate((sec) => sec);
+  const firstDiff = twoD.levels.findIndex((v, i) => v !== threeD.levels[i]);
+  assert.equal(
+    firstDiff,
+    -1,
+    `2D/3D 的等级序列在第 ${firstDiff} 格（t=${((firstDiff + 1) / 100).toFixed(2)}s）不同：${twoD.levels[firstDiff]} vs ${threeD.levels[firstDiff]}`,
+  );
+  assert.equal(twoD.bangAt, threeD.bangAt, `2D 在 ${twoD.bangAt} 出牌、3D 在 ${threeD.bangAt}`);
+  assert.equal(twoD.bangAt, 1, `LV1 出牌在 ${twoD.bangAt}s，不是 1.00s`);
+  assert.equal(threeD.levels[399], 3, '4.00s 时不是 LV3');
+});
