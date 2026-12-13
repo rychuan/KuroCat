@@ -42,10 +42,10 @@ fn default_anger_plate_arcs_enabled() -> bool {
     true
 }
 
-/// Round 78/82: let the live anger level set the intensity, capped by the manual tier + 1. The
-/// level is charged by time spent typing (20 / 50 / 100 points at 20 / 15 / 10 per second; a gap
-/// over 0.2 s freezes it, 2 s without a real key resets it). On by default; a wrong type falls
-/// back to on rather than rejecting the whole settings file.
+/// Round 78/82/84: let the live anger level set the intensity, capped by the manual tier + 1. The
+/// level is charged by time spent typing (20 / 50 / 100 points at 20 / 15 / 50÷3 per second, i.e.
+/// LV1/2/3 at 1 / 3 / 6 s; a gap over 0.2 s freezes it, a plate fade ends it). On by default; a
+/// wrong type falls back to on rather than rejecting the whole settings file.
 fn default_anger_plate_follow_anger() -> bool {
     true
 }
@@ -58,6 +58,23 @@ where
     Ok(match raw {
         serde_json::Value::Bool(value) => value,
         _ => default_anger_plate_follow_anger(),
+    })
+}
+
+/// Round 85: the left-middle `LV.n` badge is on out of the box. Off means no badge bake, no badge
+/// warm-up and no badge canvas; the anger level keeps ticking for the arcs.
+fn default_anger_plate_level_badge() -> bool {
+    true
+}
+
+fn deserialize_anger_plate_level_badge<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    Ok(match raw {
+        serde_json::Value::Bool(value) => value,
+        _ => default_anger_plate_level_badge(),
     })
 }
 
@@ -1019,6 +1036,11 @@ pub struct AppSettings {
     )]
     pub anger_plate_follow_anger: bool,
     #[serde(
+        default = "default_anger_plate_level_badge",
+        deserialize_with = "deserialize_anger_plate_level_badge"
+    )]
+    pub anger_plate_level_badge: bool,
+    #[serde(
         default = "default_anger_plate_offset",
         deserialize_with = "deserialize_anger_plate_offset"
     )]
@@ -1131,6 +1153,7 @@ impl Default for AppSettings {
             anger_plate_enabled: default_anger_plate_enabled(),
             anger_plate_arcs_enabled: default_anger_plate_arcs_enabled(),
             anger_plate_follow_anger: default_anger_plate_follow_anger(),
+            anger_plate_level_badge: default_anger_plate_level_badge(),
             anger_plate_offset_x: default_anger_plate_offset(),
             anger_plate_offset_y: default_anger_plate_offset(),
             anger_plate_scale: default_anger_plate_scale(),
@@ -1680,6 +1703,26 @@ mod tests {
         value["angerPlateFollowAnger"] = serde_json::json!(false);
         let off: AppSettings = serde_json::from_value(value).unwrap();
         assert!(!off.anger_plate_follow_anger);
+    }
+
+    /// Round 85: `angerPlateLevelBadge` is on by default, round-trips, and a wrong type costs only
+    /// this one field (it reads as on) instead of failing the file.
+    #[test]
+    fn anger_plate_level_badge_defaults_true_and_tolerates_bad_types() {
+        assert!(default_anger_plate_level_badge());
+        assert!(AppSettings::default().anger_plate_level_badge);
+
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value["angerPlateLevelBadge"] = serde_json::Value::String("off".into());
+        value["angerPlateScale"] = serde_json::json!(1.2);
+        let parsed: AppSettings = serde_json::from_value(value).expect("bad bool must not fail the file");
+        assert!(parsed.anger_plate_level_badge);
+        assert_eq!(parsed.anger_plate_scale, 1.2);
+
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value["angerPlateLevelBadge"] = serde_json::json!(false);
+        let off: AppSettings = serde_json::from_value(value).unwrap();
+        assert!(!off.anger_plate_level_badge);
     }
 
     /// The hold's whole contract: three tiers, 3.0 by default, and a value that is not one of them

@@ -129,6 +129,7 @@ interface AppSettings {
   angerPlateEnabled?: boolean;
   angerPlateArcsEnabled?: boolean;
   angerPlateFollowAnger?: boolean;
+  angerPlateLevelBadge?: boolean;
   angerPlateOffsetX?: number;
   angerPlateOffsetY?: number;
   angerPlateScale?: number;
@@ -897,6 +898,7 @@ function syncAngerPlateControls(): void {
   setToggleSwitch('sw-anger-plate', settings.angerPlateEnabled !== false);
   setToggleSwitch('sw-anger-plate-arcs', settings.angerPlateArcsEnabled !== false);
   setToggleSwitch('sw-anger-plate-follow-anger', settings.angerPlateFollowAnger !== false);
+  setToggleSwitch('sw-anger-plate-level-badge', settings.angerPlateLevelBadge !== false);
   const scale = clampAngerPlateScale(settings.angerPlateScale ?? 1);
   // Never fight the pointer: while the owner drags, the slider is the source of truth.
   if (angerPlateScaleEl && document.activeElement !== angerPlateScaleEl) {
@@ -2532,6 +2534,10 @@ async function bootstrap(): Promise<void> {
         // Round 78: 「跟随怒气等级」 — a run locks the cap, so a mid-shout flip applies next shout.
         case 'toggle-anger-plate-follow-anger':
           void applySettingsPatch({ angerPlateFollowAnger: settings.angerPlateFollowAnger === false });
+          break;
+        // Round 85: the left-middle LV badge has its own switch; the level keeps ticking without it.
+        case 'toggle-anger-plate-level-badge':
+          void applySettingsPatch({ angerPlateLevelBadge: settings.angerPlateLevelBadge === false });
           break;
         case 'toggle-top':
           void applySettingsPatch({ alwaysOnTop: !settings.alwaysOnTop });

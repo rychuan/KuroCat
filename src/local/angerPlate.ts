@@ -860,6 +860,11 @@ export interface AngerPlateSettings {
    * (manual low→LV1, mid→LV2, high→LV3). Default on; off fixes the manual tier's level.
    */
   followAnger: boolean;
+  /**
+   * Round 85: the left-middle `LV.n` badge. Default **on**; off = 0 badge bake / 0 badge warm-up /
+   * 0 badge canvas, while the level keeps ticking for the arcs exactly as before.
+   */
+  levelBadge: boolean;
 }
 
 /** What an older `settings.json` (no `angerPlate*` keys) has to behave like. */
@@ -872,6 +877,7 @@ export const ANGER_PLATE_DEFAULT_SETTINGS: AngerPlateSettings = {
   offsetX: 0,
   offsetY: 0,
   followAnger: true,
+  levelBadge: true,
 };
 
 /**
@@ -892,6 +898,7 @@ export function normalizeAngerPlateSettings(
     angerPlateOffsetX?: unknown;
     angerPlateOffsetY?: unknown;
     angerPlateFollowAnger?: unknown;
+    angerPlateLevelBadge?: unknown;
   } | null,
 ): AngerPlateSettings {
   return {
@@ -903,6 +910,7 @@ export function normalizeAngerPlateSettings(
     offsetX: clampAngerPlateOffset(raw?.angerPlateOffsetX ?? 0),
     offsetY: clampAngerPlateOffset(raw?.angerPlateOffsetY ?? 0),
     followAnger: raw?.angerPlateFollowAnger !== false,
+    levelBadge: raw?.angerPlateLevelBadge !== false,
   };
 }
 
@@ -2388,6 +2396,132 @@ export const ANGER_PLATE_POOL = {
   maxBakes: 8,
 } as const;
 
+// ---------------------------------------------------------------------------------------------
+// Round 85: the left-middle `LV.n` badge. Its geometry is a pure function so the tests can assert
+// the 76 × 26 default, the 1.12 pop envelope and every avoidance rule without a real window.
+// ---------------------------------------------------------------------------------------------
+
+export const ANGER_LEVEL_BADGE = {
+  /** Default box in CSS px at the 420 × 440 reference window. */
+  width: 76,
+  height: 26,
+  /** Left inset of the un-popped box; the vertical centre is `0.5 × window height`. */
+  left: 16,
+  /** The badge's own small bake (4× supersampled when painted). */
+  bakeW: 384,
+  bakeH: 96,
+  /** Level-up pop: 1.00 → 1.12 → 1.00 over 200 ms, once per level. */
+  popScale: 0.12,
+  popMs: 200,
+  /** The right edge may not pass `min(92, 0.26 × window width)` (the cat's projection). */
+  rightMax: 92,
+  rightOfWindow: 0.26,
+  /** Bubble clearance: the badge's top must stay at least this far below the bubble's bottom. */
+  gap: 8,
+  /** Never below `0.72 × window height`. */
+  bottomLimit: 0.72,
+  /** Space is short: shrink once to this, and hide if it still does not fit. */
+  minWidth: 64,
+  minHeight: 22,
+} as const;
+
+/** The badge's lettering, indexed by level (LV0 draws nothing). */
+export const ANGER_LEVEL_BADGE_TEXTS = ['', 'LV.1', 'LV.2', 'LV.3 MAX'] as const;
+
+export interface AngerLevelBadgeRect {
+  visible: boolean;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Where the badge goes, in overlay CSS px. Pure and allocation-light (one object per call, and the
+ * caller draws at most once a frame):
+ *
+ *   - level 0 → hidden; the box is `width × height` at `left`, vertically centred, scaled by
+ *     `popScale` **around its own centre** so the pop's 1.12 envelope is what the bounds below check;
+ *   - the right edge is clamped to `min(rightMax, rightOfWindow × winW)`; if that would push the box
+ *     off the left edge it shrinks once to `minWidth × minHeight`, then hides;
+ *   - an open bubble pushes it down (`top ≥ bubbleBottom + gap`), but never below `bottomLimit`;
+ *   - the main plate's ink (expanded by `gap`) pushes it up or down by at most 32 px; if it still
+ *     collides, the badge hides and **never moves the plate**.
+ */
+export function angerLevelBadgeRect(
+  winW: number,
+  winH: number,
+  level: number,
+  popScale = 1,
+  opts: { bubbleBottom?: number; plate?: { left: number; top: number; right: number; bottom: number } | null } = {},
+): AngerLevelBadgeRect {
+  const B = ANGER_LEVEL_BADGE;
+  const hidden = { visible: false, left: 0, top: 0, width: 0, height: 0 };
+  const lv = Math.round(level);
+  if (lv <= 0 || !(winW > 0) || !(winH > 0)) return hidden;
+  const scale = Math.max(0.5, popScale);
+  let width = B.width * scale;
+  let height = B.height * scale;
+  const cx = B.left + B.width / 2;
+  const cy = winH / 2;
+  let left = cx - width / 2;
+  let top = cy - height / 2;
+  const rightBound = Math.min(B.rightMax, B.rightOfWindow * winW, winW - B.gap);
+  if (left + width > rightBound) left = rightBound - width;
+  if (left < 0) {
+    // One shrink to the minimum, then hide: the plan says never squeeze the plate instead.
+    width = B.minWidth;
+    height = B.minHeight;
+    left = Math.max(0, rightBound - width);
+    top = cy - height / 2;
+  }
+  if (left < 0 || left + width > rightBound + 1e-6) return hidden;
+  const topLimit = B.bottomLimit * winH;
+  if (opts.bubbleBottom != null) {
+    const minTop = opts.bubbleBottom + B.gap;
+    if (top < minTop) top = minTop;
+  }
+  if (opts.plate) {
+    const p = opts.plate;
+    const hit = (): boolean =>
+      left < p.right + B.gap && left + width > p.left - B.gap && top < p.bottom + B.gap && top + height > p.top - B.gap;
+    if (hit()) {
+      const candidates = [p.bottom + B.gap, p.top - B.gap - height];
+      let placed = false;
+      for (const candidate of candidates) {
+        if (candidate >= 0 && candidate + height <= topLimit && Math.abs(candidate - top) <= 32) {
+          top = candidate;
+          placed = !hit();
+          if (placed) break;
+        }
+      }
+      if (!placed) return hidden;
+    }
+  }
+  if (top < 0 || top + height > topLimit + 1e-6) return hidden;
+  return { visible: true, left, top, width, height };
+}
+
+/** The badge's red tint: the same 「赤红烈炎」 row the plate's second line uses. */
+const ANGER_LEVEL_BADGE_TINT: AngerPlateTint = ANGER_PLATE_TINTS[1];
+
+const ANGER_LEVEL_BADGE_PARAMS: AngerPlateBakeParams = {
+  ...ANGER_PLATE_BAKE,
+  canvasW: ANGER_LEVEL_BADGE.bakeW,
+  canvasH: ANGER_LEVEL_BADGE.bakeH,
+  baseSizeMax: 64,
+  baseSizeMin: 18,
+  padFactor: 0.45,
+};
+
+const ANGER_LEVEL_BADGE_PLAN: PlateBakePlan = {
+  canvasW: ANGER_LEVEL_BADGE.bakeW,
+  canvasH: ANGER_LEVEL_BADGE.bakeH,
+  drawW: ANGER_LEVEL_BADGE.bakeW * 4,
+  drawH: ANGER_LEVEL_BADGE.bakeH * 4,
+  supersample: 4,
+};
+
 /** One baked line: the bake, the layout it was fitted with, and its display copy (round 35). */
 interface PlateBake {
   /** The pool key this bake is stored under (the text, or a de-duplicated composite for duplicates). */
@@ -2570,6 +2704,20 @@ interface PlateMount {
   runLevel: number;
   /** Float tier 0…2, ramped toward the level's tier at one tier per 150 ms. */
   shakeTier: number;
+  /** Round 85: the raw level this frame (badge source) and the previous frame's (upgrade detector). */
+  rawLevel: number;
+  rawLevelPrev: number;
+  /** Round 85: the row index this run ended on (upgrades move it); `-1` when nothing was shown. */
+  runRowIndex: number;
+  /** Round 85: the row the next baked frame should cross-fade to, once its bake exists. */
+  pendingRow: PlateRow | null;
+  /** Round 85: the outgoing canvas during the 120 ms row cross-fade, and when it started. */
+  outgoingSource: CanvasImageSource | null;
+  transitionAt: number;
+  /** Round 85: the three pre-baked badge canvases (LV1…LV3), or `null` until warmed. */
+  badgeBakes: (HTMLCanvasElement | null)[];
+  /** Round 85: age at which the last level-up pop started, or `-1`. */
+  badgePopAt: number;
   /**
    * Round 66: the effect units this mount owns (one instance each, created with the mount) and
    * whether each was enabled on the previous frame — the host releases a unit once when it turns off
@@ -2715,8 +2863,11 @@ function hideMount(mount: PlateMount): void {
   clearStaleTimer(mount);
   // Round 36: a line that has been on screen is spent — the next shout takes the next one. Read before
   // `visible` is cleared, and only for a plate that really was shown: a hide with nothing on screen
-  // (the stale timer firing while calm) must not skip a line nobody has seen.
-  if (mount.visible) plateLine += 1;
+  // (the stale timer firing while calm) must not skip a line nobody has seen. Round 85: an upgrade
+  // moved the run to a later row; the next shout continues after **that** row, so the cursor does not
+  // jump twice (once for the upgrade, once for the hide).
+  if (mount.visible) plateLine = mount.runRowIndex >= 0 ? mount.runRowIndex + 1 : plateLine + 1;
+  mount.runRowIndex = -1;
   mount.visible = false;
   // Round 66: every effect forgets its run (the arc's next shout schedules a fresh rotation).
   for (let i = 0; i < mount.fx.length; i += 1) {
@@ -2725,6 +2876,14 @@ function hideMount(mount: PlateMount): void {
   }
   // Round 41: the run is over, so the next shout selects from the current content again.
   mount.lockedRow = null;
+  // Round 85: a row switch that never found its bake and a half-done cross-fade both end here; the
+  // badge bakes stay (they are level-independent and pre-warmed for the next shout).
+  mount.pendingRow = null;
+  mount.outgoingSource = null;
+  mount.transitionAt = -1;
+  mount.rawLevel = 0;
+  mount.rawLevelPrev = 0;
+  mount.badgePopAt = -1;
   const overlay = mount.overlay;
   if (overlay) {
     // Empty, then 0 × 0 — the one portable way to hand the backing store back. A full-window
@@ -2877,10 +3036,26 @@ function bakeMount(mount: PlateMount, row: PlateRow, rect: NdcRect, deviceWidth:
   const { canvasW, canvasH } = plan;
   canvas.width = canvasW;
   canvas.height = canvasH;
-  const params =
+  const baseParams =
     canvasW === ANGER_PLATE_BAKE.canvasW && canvasH === ANGER_PLATE_BAKE.canvasH
       ? ANGER_PLATE_BAKE
       : { ...ANGER_PLATE_BAKE, canvasW, canvasH };
+  // Round 85: every row in this locale shares one font-size tier — the smallest fitted size of the
+  // pool — so switching rows on a level-up cannot change the type size. A short row is simply
+  // narrower and stays centred; it is no longer blown up. Measured once per bake at the bake's own
+  // canvas size, which is where the old per-row fit lived.
+  const allRows = mountRows(text);
+  const common =
+    allRows.length > 1
+      ? allRows.reduce(
+          (min, candidate) => Math.min(min, layoutPlate(candidate.line.text, measure, baseParams).baseSize),
+          baseParams.baseSizeMax,
+        )
+      : baseParams.baseSizeMax;
+  const params =
+    allRows.length > 1
+      ? { ...baseParams, baseSizeMax: common, baseSizeMin: Math.min(baseParams.baseSizeMin, common) }
+      : baseParams;
   const layout = layoutPlate(text, measure, params);
   // 3) paint it, in this row's own colours (round 41). The palette travels with the row, so two rows
   //    that say the same text in different colours are two different bakes — `indexOf` is gone.
@@ -3318,14 +3493,74 @@ function drawOverlay(
     }
     unit.draw(frame);
   }
-  ctx.globalAlpha = phase.opacity;
   const source = mount.copy ?? mount.canvas;
+  // Round 85: a level-up row switch is a 120 ms cross-fade between two already-baked rows, sharing
+  // this frame's quad. Nothing else about the run changes.
+  let fadeT = 1;
+  if (mount.transitionAt >= 0) {
+    fadeT = Math.min(1, Math.max(0, (advance.age - mount.transitionAt) / 0.12));
+  }
+  if (mount.outgoingSource && fadeT < 1) {
+    ctx.globalAlpha = phase.opacity * (1 - fadeT);
+    ctx.drawImage(mount.outgoingSource, -w / 2, -h / 2, w, h);
+  }
+  ctx.globalAlpha = phase.opacity * (mount.outgoingSource ? fadeT : 1);
   if (source) ctx.drawImage(source, -w / 2, -h / 2, w, h);
+  if (fadeT >= 1) {
+    mount.outgoingSource = null;
+    mount.transitionAt = -1;
+  }
   ctx.globalAlpha = 1;
   frame.pass = 'front';
   for (let i = 0; i < mount.fx.length; i += 1) {
     if (mount.fxEnabled[i]) mount.fx[i].draw(frame);
   }
+  // Round 85: the badge is drawn last, in overlay px (not the plate's transformed space), so it is
+  // independent of the plate's position, offset and transforms.
+  drawLevelBadge(ctx, mount, advance, settings);
+}
+
+/**
+ * Paint the left-middle `LV.n` badge. Pure geometry (`angerLevelBadgeRect`) decides whether and
+ * where; this only blits an already-baked canvas. The level is `mount.rawLevel` — deliberately not
+ * `mount.runLevel`, which is capped by the manual tier.
+ */
+function drawLevelBadge(
+  ctx: CanvasRenderingContext2D,
+  mount: PlateMount,
+  advance: PlateAdvance,
+  settings: AngerPlateSettings,
+): void {
+  if (!settings.levelBadge) return;
+  const level = mount.rawLevel;
+  if (level <= 0) return;
+  const bake = mount.badgeBakes[level - 1];
+  if (!bake) return;
+  let popScale = 1;
+  if (mount.badgePopAt >= 0) {
+    const popSec = ANGER_LEVEL_BADGE.popMs / 1000;
+    const elapsed = advance.age - mount.badgePopAt;
+    if (elapsed >= 0 && elapsed < popSec) {
+      popScale = 1 + ANGER_LEVEL_BADGE.popScale * Math.sin(Math.PI * (elapsed / popSec));
+    } else if (elapsed >= popSec) {
+      mount.badgePopAt = -1;
+    }
+  }
+  const plate =
+    mount.visible && mount.draw.width > 0
+      ? {
+          left: mount.draw.x - mount.draw.width / 2,
+          top: mount.draw.y - mount.draw.height / 2,
+          right: mount.draw.x + mount.draw.width / 2,
+          bottom: mount.draw.y + mount.draw.height / 2,
+        }
+      : null;
+  const rect = angerLevelBadgeRect(mount.box.width, mount.box.height, level, popScale, { plate });
+  if (!rect.visible) return;
+  // Back to overlay CSS px: the plate's translate/rotate must not move the badge.
+  ctx.setTransform(mount.dpr, 0, 0, mount.dpr, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.drawImage(bake, rect.left, rect.top, rect.width, rect.height);
 }
 
 /**
@@ -3413,11 +3648,60 @@ function warmMount(
   mount.dpr = readDpr();
   const rows = mountRows(text);
   const missing = rows.find((row) => !mount.pool.has(row.key));
-  // `bakeMount` has left `'idle'` behind it when lines are still missing; a slice that found nothing
-  // to bake, or could not bake it, is the last one.
-  if (missing === undefined || !bakeMount(mount, missing, rect, (rect.width / 2) * mount.box.width * mount.dpr)) {
-    mount.warm = 'done';
+  // Round 85: once the plate pool is complete the same idle slices warm the badge, one label at a
+  // time. With the badge switch off this branch never runs — no bake, no warm-up, no canvas.
+  let baked = false;
+  if (missing !== undefined) {
+    baked = bakeMount(mount, missing, rect, (rect.width / 2) * mount.box.width * mount.dpr);
   }
+  if (!baked && settings.levelBadge) baked = badgeBakeSlice(mount);
+  // `bakeMount` has left `'idle'` behind it when lines are still missing; a slice that found nothing
+  // to bake, or could not bake it, is the last one. Round 85: the badge is the other thing this
+  // warm-up owes, and only when its switch is on.
+  if (!baked) {
+    mount.warm = 'done';
+    return;
+  }
+  const stillMissing = mountRows(text).some((row) => !mount.pool.has(row.key));
+  const badgeOwed = settings.levelBadge && mount.badgeBakes.some((bake) => !bake);
+  mount.warm = stillMissing || badgeOwed ? 'idle' : 'done';
+}
+
+/**
+ * Bake the next missing badge label (LV1 → LV2 → LV3), one per idle slice. The three labels share one
+ * `384 × 96` canvas size and one red tint; `paintBake` does the 4× supersampling exactly as the plate
+ * does. Returns whether this slice baked anything.
+ */
+function badgeBakeSlice(mount: PlateMount): boolean {
+  for (let level = 1; level <= 3; level += 1) {
+    if (mount.badgeBakes[level - 1]) continue;
+    const canvas = document.createElement('canvas');
+    canvas.width = ANGER_LEVEL_BADGE.bakeW;
+    canvas.height = ANGER_LEVEL_BADGE.bakeH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+    const measure = (ch: string, size: number): number => {
+      ctx.font = plateFont(size);
+      const w = ctx.measureText(ch).width;
+      return Number.isFinite(w) && w > 0 ? w : size * 0.5;
+    };
+    const line: AngerPlateLine = {
+      text: ANGER_LEVEL_BADGE_TEXTS[level],
+      edge: ANGER_PLATE_EDGE,
+      ...ANGER_LEVEL_BADGE_TINT,
+    };
+    paintBake(
+      ctx,
+      line.text,
+      measure,
+      ANGER_LEVEL_BADGE_PARAMS,
+      ANGER_LEVEL_BADGE_PLAN,
+      platePaletteForLine(line),
+    );
+    mount.badgeBakes[level - 1] = canvas;
+    return true;
+  }
+  return false;
 }
 
 /** Queue one warm-up slice for a mount that is owed one. */
@@ -3536,6 +3820,14 @@ export function stepAngerPlate(
       runFollow: settings.followAnger !== false,
       runLevel: 0,
       shakeTier: 0,
+      rawLevel: 0,
+      rawLevelPrev: 0,
+      runRowIndex: -1,
+      pendingRow: null,
+      outgoingSource: null,
+      transitionAt: -1,
+      badgeBakes: [null, null, null],
+      badgePopAt: -1,
       fx,
       fxEnabled: fx.map(() => false),
       fxFrame: {
@@ -3611,6 +3903,26 @@ export function stepAngerPlate(
   // Live level → effective level each frame, with a 150 ms-per-tier scalar ramp for the shake.
   mount.runLevel = angerEffectiveLevel(level, mount.runManualTier, mount.runFollow);
   mount.shakeTier = angerLevelShakeRamp(mount.shakeTier, angerLevelShakeTier(mount.runLevel), dt);
+  // Round 85: the **raw** level is the badge's only source (the manual cap never lowers it), and a
+  // genuine rise is what queues the next row and the badge's 200 ms pop. `level` can reset to 0
+  // mid-run; only a rise is an event.
+  const rawLevel = Math.max(0, Math.min(3, Math.round(level) || 0));
+  if (startsNow) mount.rawLevelPrev = rawLevel;
+  if (rawLevel > mount.rawLevelPrev) {
+    mount.rawLevelPrev = rawLevel;
+    if (mount.runFollow) {
+      const rows = mountRows(text);
+      if (rows.length > 1) {
+        const at = rows.findIndex((candidate) => candidate.key === mount.key);
+        const next = rows[at >= 0 ? (at + 1) % rows.length : 0];
+        if (next && next.key !== mount.key) mount.pendingRow = next;
+      }
+    }
+    if (advance.phase.visible) mount.badgePopAt = advance.age;
+  } else if (rawLevel < mount.rawLevelPrev) {
+    mount.rawLevelPrev = rawLevel;
+  }
+  mount.rawLevel = rawLevel;
   const runSec = (runTiming.popMs + runTiming.holdMs + runTiming.fadeMs) / 1000;
   if (!advance.phase.visible) {
     if (run) {
@@ -3665,6 +3977,23 @@ export function stepAngerPlate(
   }
   mount.dpr = readDpr();
   const deviceWidth = (rect.width / 2) * mount.box.width * mount.dpr;
+  // Round 85: a queued level-up row switches as soon as its bake exists. The switch only swaps the
+  // `drawImage` source over 120 ms — the clock, arcs, shake, holdBonus and fit are not touched, and
+  // nothing is baked here (`pendingRow` waits for the idle warm-up otherwise).
+  if (mount.runRowIndex < 0) mount.runRowIndex = plateLine;
+  if (mount.pendingRow) {
+    const nextBake = mount.pool.get(mount.pendingRow.key);
+    if (nextBake) {
+      if (mount.key !== nextBake.key) {
+        mount.outgoingSource = mount.copy ?? mount.canvas;
+        mount.transitionAt = advance.age;
+        useBake(mount, nextBake);
+        mount.lockedRow = mount.pendingRow;
+        mount.runRowIndex += 1;
+      }
+      mount.pendingRow = null;
+    }
+  }
   // Round 41: pick the row this frame draws. While a run is on screen its row is locked, so a content
   // edit that arrives mid-shout waits for the next one; the first frame selects from the current rows
   // (the rotation cursor first, which is what tells two rows with the same text apart).

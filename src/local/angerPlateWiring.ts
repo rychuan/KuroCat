@@ -50,6 +50,7 @@ export interface AngerPlateSettingsPayload {
   angerPlateEnabled?: unknown
   angerPlateArcsEnabled?: unknown
   angerPlateFollowAnger?: unknown
+  angerPlateLevelBadge?: unknown
   angerPlateOffsetX?: unknown
   angerPlateOffsetY?: unknown
   angerPlateScale?: unknown
