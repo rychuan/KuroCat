@@ -2,10 +2,14 @@
  * LOCAL FORK CUSTOMIZATIONS — this file is OURS, not upstream's.
  *
  * The full-body rage gag, modelled on the Xiaohongshu clip 「升级了一下键盘猫」: while the cat is
- * annoyed it now levels up in place — LV:1 → LV:2 → LV:3 MAX — with violet fire (white-hot at the
- * base), a glowing keyboard, manga crackle bolts, the four shout words (ゴゴゴゴ / バチバチ!! /
- * キィィン!! / 極・限界突破!!), a starburst behind the head and a camera kick that grows with the
- * level. Everything is procedural canvas + three.js primitives: no video frame is shipped.
+ * annoyed it now levels up in place — LV:1 → LV:2 → LV:3 MAX — with procedural fire, a glowing
+ * keyboard, manga crackle bolts, the four shout words (ゴゴゴゴ / バチバチ!! / キィィン!! /
+ * 極・限界突破!!), a starburst behind the head and a camera kick that grows with the level.
+ * Round 43 re-keys the fire from two more clips: 「用代码画出温暖的火焰」 supplies the multi-colour
+ * fluid flame (white-hot base → yellow → orange → red → magenta tip, with a cool violet foot), and
+ * 「火爆点方法论」 supplies the MAX「爆点」 ball — a dark body carved with glowing arcs that throws a
+ * shockwave, sparks, big/small embers and smoke before it dissolves. Everything is procedural canvas
+ * + three.js primitives: no video frame is shipped.
  *
  * Like the anger plate, `three` is only `import type`d and the namespace is injected by the engine,
  * so the game bundle, the menus and `scripts/test-*.mjs` can all load this module without pulling
@@ -162,6 +166,24 @@ export const RAGE_FX_EMBER_SLOTS = 36;
 /** Segments per bolt. */
 const BOLT_SEGMENTS = 5;
 
+/**
+ * The MAX-tier「爆点」, re-keyed from the 「火爆点方法论」 notes: the ball forms while a swirl draws
+ * it, the blast throws sparks and big particles outward, smoke lingers, and the whole loop dissolves
+ * before it starts again. One period is deliberately shorter than the outburst so MAX keeps breathing.
+ */
+export const RAGE_FX_BURST = {
+  periodSec: 2.4,
+  formSec: 0.22,
+  blastAtSec: 0.15,
+  dissolveAtSec: 1.15,
+  dissolveSec: 0.6,
+  ballSize: 0.95,
+  ballLift: 0.52,
+  sparkCount: 22,
+  particleCount: 12,
+  smokeCount: 9,
+} as const;
+
 /** Synthesised rumble/crackle. Quiet on purpose; set `enabled: false` to silence the gag. */
 export const RAGE_FX_SOUND = {
   enabled: true,
@@ -215,6 +237,11 @@ interface TextBake {
 
 interface RageTextures {
   flame: THREE.CanvasTexture;
+  flameInner: THREE.CanvasTexture;
+  burstBall: THREE.CanvasTexture;
+  smoke: THREE.CanvasTexture;
+  streak: THREE.CanvasTexture;
+  ring: THREE.CanvasTexture;
   glow: THREE.CanvasTexture;
   burst: THREE.CanvasTexture;
   vignette: THREE.CanvasTexture;
@@ -231,8 +258,26 @@ interface EmberSlot {
 
 interface FlameSlot {
   sprite: THREE.Sprite;
+  inner: THREE.Sprite;
   phase: number;
   tint: THREE.Color;
+}
+
+interface SparkSlot {
+  sprite: THREE.Sprite;
+  angle: number;
+  speed: number;
+  rise: number;
+  spin: number;
+  delay: number;
+  len: number;
+}
+
+interface SmokeSlot {
+  sprite: THREE.Sprite;
+  angle: number;
+  delay: number;
+  drift: number;
 }
 
 interface TextSlot {
@@ -335,35 +380,190 @@ function bakeWordTexture(
 
 function buildTextures(THREE_: ThreeNamespace): RageTextures {
   const flame = makeTexture(THREE_, 256, 320, (ctx, w, h) => {
-    // Teardrop outer body: violet at the shoulders, magenta at the tips.
-    const outer = ctx.createLinearGradient(0, h, 0, 0);
-    outer.addColorStop(0, 'rgba(255,255,255,0.95)');
-    outer.addColorStop(0.18, 'rgba(233,213,255,0.95)');
-    outer.addColorStop(0.46, 'rgba(192,132,252,0.92)');
-    outer.addColorStop(0.78, 'rgba(168,85,247,0.55)');
-    outer.addColorStop(1, 'rgba(126,34,206,0)');
-    ctx.shadowColor = 'rgba(192,132,252,0.85)';
-    ctx.shadowBlur = 26;
-    ctx.fillStyle = outer;
-    ctx.beginPath();
-    ctx.moveTo(w * 0.5, h * 0.98);
-    ctx.bezierCurveTo(w * 0.06, h * 0.72, w * 0.22, h * 0.34, w * 0.5, h * 0.02);
-    ctx.bezierCurveTo(w * 0.78, h * 0.34, w * 0.94, h * 0.72, w * 0.5, h * 0.98);
-    ctx.closePath();
-    ctx.fill();
-    // White-hot core at the base.
-    ctx.shadowBlur = 18;
-    const core = ctx.createLinearGradient(0, h * 0.95, 0, h * 0.45);
+    ctx.globalCompositeOperation = 'lighter';
+    // Three ribbon tongues, each a different height/lean, so the silhouette is asymmetric and the
+    // fire reads as flowing code rather than a symmetric teardrop. The ramp is the first clip's:
+    // white-hot base → yellow → orange → red → magenta tip, with a cool violet-green foot.
+    const tongues = [
+      { cx: 0.5, half: 0.36, lean: 0.03, top: 0.02, alpha: 1 },
+      { cx: 0.39, half: 0.2, lean: -0.16, top: 0.2, alpha: 0.72 },
+      { cx: 0.62, half: 0.17, lean: 0.15, top: 0.3, alpha: 0.58 },
+    ];
+    for (const t of tongues) {
+      const cx = w * t.cx;
+      const tipX = w * (t.cx + t.lean);
+      const top = h * t.top;
+      const grad = ctx.createLinearGradient(0, h, 0, top);
+      grad.addColorStop(0, `rgba(255,255,255,${0.9 * t.alpha})`);
+      grad.addColorStop(0.08, `rgba(212,255,168,${0.82 * t.alpha})`);
+      grad.addColorStop(0.24, `rgba(255,230,102,${0.92 * t.alpha})`);
+      grad.addColorStop(0.52, `rgba(255,159,28,${0.9 * t.alpha})`);
+      grad.addColorStop(0.76, `rgba(255,77,46,${0.72 * t.alpha})`);
+      grad.addColorStop(1, 'rgba(255,45,150,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(cx - w * t.half, h * 0.99);
+      ctx.bezierCurveTo(
+        cx - w * t.half * 1.12, h * 0.62,
+        tipX - w * t.half * 0.42, h * (t.top + 0.24),
+        tipX, top,
+      );
+      ctx.bezierCurveTo(
+        tipX + w * t.half * 0.5, h * (t.top + 0.3),
+        cx + w * t.half * 1.18, h * 0.66,
+        cx + w * t.half, h * 0.99,
+      );
+      ctx.closePath();
+      ctx.fill();
+    }
+    // White-hot core, plus a cool violet foot so the base still belongs to KuroCat.
+    const core = ctx.createLinearGradient(0, h * 0.96, 0, h * 0.24);
     core.addColorStop(0, 'rgba(255,255,255,1)');
-    core.addColorStop(0.5, 'rgba(245,208,254,0.9)');
-    core.addColorStop(1, 'rgba(245,208,254,0)');
+    core.addColorStop(0.38, 'rgba(255,247,214,0.92)');
+    core.addColorStop(0.72, 'rgba(255,196,110,0.5)');
+    core.addColorStop(1, 'rgba(255,159,28,0)');
     ctx.fillStyle = core;
     ctx.beginPath();
-    ctx.moveTo(w * 0.5, h * 0.94);
-    ctx.bezierCurveTo(w * 0.28, h * 0.76, w * 0.34, h * 0.5, w * 0.5, h * 0.3);
-    ctx.bezierCurveTo(w * 0.66, h * 0.5, w * 0.72, h * 0.76, w * 0.5, h * 0.94);
+    ctx.moveTo(w * 0.5, h * 0.95);
+    ctx.bezierCurveTo(w * 0.32, h * 0.78, w * 0.38, h * 0.44, w * 0.52, h * 0.2);
+    ctx.bezierCurveTo(w * 0.62, h * 0.44, w * 0.68, h * 0.78, w * 0.5, h * 0.95);
     ctx.closePath();
     ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+    const foot = ctx.createLinearGradient(0, h, 0, h * 0.7);
+    foot.addColorStop(0, 'rgba(150,110,255,0.5)');
+    foot.addColorStop(0.55, 'rgba(90,220,200,0.28)');
+    foot.addColorStop(1, 'rgba(90,220,200,0)');
+    ctx.fillStyle = foot;
+    ctx.beginPath();
+    ctx.ellipse(w * 0.5, h * 0.97, w * 0.3, h * 0.11, 0, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  const flameInner = makeTexture(THREE_, 128, 256, (ctx, w, h) => {
+    ctx.globalCompositeOperation = 'lighter';
+    const grad = ctx.createLinearGradient(0, h, 0, h * 0.08);
+    grad.addColorStop(0, 'rgba(255,255,255,0.98)');
+    grad.addColorStop(0.34, 'rgba(255,244,196,0.9)');
+    grad.addColorStop(0.68, 'rgba(255,196,92,0.62)');
+    grad.addColorStop(1, 'rgba(255,122,26,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.5, h * 0.98);
+    ctx.bezierCurveTo(w * 0.14, h * 0.78, w * 0.3, h * 0.34, w * 0.54, h * 0.03);
+    ctx.bezierCurveTo(w * 0.72, h * 0.38, w * 0.86, h * 0.76, w * 0.5, h * 0.98);
+    ctx.closePath();
+    ctx.fill();
+  });
+
+  const burstBall = makeTexture(THREE_, 256, 256, (ctx, w, h) => {
+    const cx = w / 2;
+    const cy = h / 2;
+    const r = w * 0.335;
+    // Warm halo, then the dark carved body, then glowing arcs — the note's FireSlash ball.
+    ctx.shadowColor = 'rgba(255,138,31,0.9)';
+    ctx.shadowBlur = 26;
+    ctx.fillStyle = 'rgba(38,10,6,0.98)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    const body = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.4, 4, cx, cy, r);
+    body.addColorStop(0, 'rgba(90,30,14,1)');
+    body.addColorStop(0.55, 'rgba(36,10,8,1)');
+    body.addColorStop(1, 'rgba(9,4,8,1)');
+    ctx.fillStyle = body;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.97, 0, Math.PI * 2);
+    ctx.fill();
+    // Carved spiral bands: thick orange strokes with a thin white-hot centre, then dark cuts.
+    const arcs = [
+      [0.22, -2.5, 0.6, 9],
+      [0.36, 0.8, 3.7, 12],
+      [0.5, 2.6, 5.4, 10],
+      [0.62, -0.6, 1.9, 8],
+      [0.72, 3.4, 5.9, 7],
+    ] as const;
+    for (const [rr, a0, a1, lw] of arcs) {
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(255,122,26,0.95)';
+      ctx.lineWidth = lw;
+      ctx.shadowColor = 'rgba(255,159,28,0.95)';
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * rr, a0, a1);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,244,196,0.95)';
+      ctx.lineWidth = Math.max(1.4, lw * 0.22);
+      ctx.shadowBlur = 5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * rr, a0 + 0.06, a1 - 0.06);
+      ctx.stroke();
+      // A dark notch across the band keeps it looking carved instead of painted on.
+      const mid = (a0 + a1) / 2;
+      ctx.strokeStyle = 'rgba(12,5,8,0.9)';
+      ctx.lineWidth = Math.max(2, lw * 0.7);
+      ctx.shadowBlur = 0;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * rr, mid - 0.045, mid + 0.045);
+      ctx.stroke();
+    }
+    ctx.shadowBlur = 12;
+    ctx.strokeStyle = 'rgba(255,171,64,0.8)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.99, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  });
+
+  const smoke = makeTexture(THREE_, 128, 128, (ctx, w, h) => {
+    for (let i = 0; i < 7; i += 1) {
+      const x = w * (0.28 + 0.44 * hash01(i + 1));
+      const y = h * (0.3 + 0.4 * hash01(i + 11));
+      const r = w * (0.16 + 0.14 * hash01(i + 21));
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, 'rgba(196,148,128,0.3)');
+      g.addColorStop(0.65, 'rgba(126,96,92,0.16)');
+      g.addColorStop(1, 'rgba(90,70,70,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+
+  const streak = makeTexture(THREE_, 32, 128, (ctx, w, h) => {
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, 'rgba(255,255,255,0)');
+    g.addColorStop(0.18, 'rgba(255,244,196,0.95)');
+    g.addColorStop(0.55, 'rgba(255,196,92,0.8)');
+    g.addColorStop(1, 'rgba(255,93,58,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.5, 0);
+    ctx.lineTo(w * 0.82, h * 0.32);
+    ctx.quadraticCurveTo(w * 0.5, h, w * 0.18, h * 0.32);
+    ctx.closePath();
+    ctx.fill();
+  });
+
+  const ring = makeTexture(THREE_, 512, 512, (ctx, w, h) => {
+    const cx = w / 2;
+    const cy = h / 2;
+    ctx.strokeStyle = 'rgba(255,196,110,0.85)';
+    ctx.lineWidth = 10;
+    ctx.shadowColor = 'rgba(255,138,31,0.9)';
+    ctx.shadowBlur = 22;
+    ctx.beginPath();
+    ctx.arc(cx, cy, w * 0.36, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,250,235,0.75)';
+    ctx.lineWidth = 3;
+    ctx.shadowBlur = 8;
+    ctx.beginPath();
+    ctx.arc(cx, cy, w * 0.355, 0, Math.PI * 2);
+    ctx.stroke();
   });
 
   const glow = makeTexture(THREE_, 256, 256, (ctx, w, h) => {
@@ -468,7 +668,20 @@ function buildTextures(THREE_: ThreeNamespace): RageTextures {
     }),
   } as Record<RageLevel, TextBake>;
 
-  return { flame, glow, burst, vignette, flash, texts, badges };
+  return {
+    flame,
+    flameInner,
+    burstBall,
+    smoke,
+    streak,
+    ring,
+    glow,
+    burst,
+    vignette,
+    flash,
+    texts,
+    badges,
+  };
 }
 
 /** Quiet synthesised rumble + a crackle on every level-up. Best effort: failures are silent. */
@@ -617,6 +830,12 @@ class RageRig {
 
   private readonly flames: FlameSlot[] = [];
   private readonly embers: EmberSlot[] = [];
+  private readonly sparks: SparkSlot[] = [];
+  private readonly particles: SparkSlot[] = [];
+  private readonly smokePuffs: SmokeSlot[] = [];
+  private readonly ball: THREE.Sprite;
+  private readonly ballGlow: THREE.Sprite;
+  private readonly shock: THREE.Sprite;
   private readonly texts: Record<'chant' | 'spark' | 'ring' | 'limit', TextSlot>;
   private readonly badge: TextSlot;
   private readonly boardGlow: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
@@ -639,6 +858,8 @@ class RageRig {
   private boltLevel: RageLevel | 0 = 0;
   private lastBoltAt = -1;
   private pulse = 0;
+  private burstClock = -1;
+  private burstLevel: RageLevel = 1;
 
   private readonly sound = new RageSound();
   private readonly basePos: THREE.Vector3;
@@ -675,12 +896,14 @@ class RageRig {
 
     this.textures = buildTextures(THREE_);
 
-    const flameColors = ['#e9d5ff', '#d8b4fe', '#c084fc', '#f0abfc'];
+    const flameColors = ['#ffffff', '#fff1c9', '#ffe0a3', '#ffc49a', '#e9d5ff'];
     for (let i = 0; i < RAGE_FX_FLAME_SLOTS; i += 1) {
       const sprite = this.makeSprite(this.textures.flame, 1);
-      this.group.add(sprite);
+      const inner = this.makeSprite(this.textures.flameInner, 0, '#fff3cf');
+      this.group.add(sprite, inner);
       this.flames.push({
         sprite,
+        inner,
         phase: hash01(i + 1) * Math.PI * 2,
         tint: new THREE_.Color(flameColors[i % flameColors.length]),
       });
@@ -708,6 +931,69 @@ class RageRig {
     this.group.add(this.burst);
     this.burst2 = this.makeSprite(this.textures.burst, 0.12, '#f0abfc');
     this.group.add(this.burst2);
+
+    // The 「爆点球」 itself renders with normal blending so its carved dark body stays dark; the halo,
+    // shockwave, sparks and embers are additive on top.
+    this.ballGlow = this.makeSprite(this.textures.glow, 0, '#ff9f1c');
+    this.ballGlow.renderOrder = 58;
+    this.group.add(this.ballGlow);
+    this.shock = this.makeSprite(this.textures.ring, 0, '#ffc46e');
+    this.shock.renderOrder = 58;
+    this.group.add(this.shock);
+    this.ball = this.makeSprite(
+      this.textures.burstBall,
+      0,
+      '#ffffff',
+      THREE_.NormalBlending,
+    );
+    this.ball.renderOrder = 59;
+    this.group.add(this.ball);
+
+    for (let i = 0; i < RAGE_FX_BURST.sparkCount; i += 1) {
+      const sprite = this.makeSprite(this.textures.streak, 0, i % 4 === 0 ? '#fff7dc' : '#ffb347');
+      this.group.add(sprite);
+      this.sparks.push({
+        sprite,
+        angle: hash01(i * 4.7 + 1) * Math.PI * 2,
+        speed: 0.55 + 0.85 * hash01(i * 2.9 + 2),
+        rise: -0.1 + 0.55 * hash01(i * 6.1 + 3),
+        spin: hash01(i * 5.3 + 4) * Math.PI * 2,
+        delay: 0.16 + 0.12 * hash01(i * 7.7 + 5),
+        len: 0.18 + 0.16 * hash01(i * 3.3 + 6),
+      });
+    }
+    for (let i = 0; i < RAGE_FX_BURST.particleCount; i += 1) {
+      const sprite = this.makeSprite(
+        this.textures.glow,
+        0,
+        i % 3 === 0 ? '#fff1c9' : i % 3 === 1 ? '#ff9f1c' : '#ff5d3a',
+      );
+      this.group.add(sprite);
+      this.particles.push({
+        sprite,
+        angle: hash01(i * 5.9 + 7) * Math.PI * 2,
+        speed: 0.35 + 0.6 * hash01(i * 4.1 + 8),
+        rise: 0.1 + 0.45 * hash01(i * 8.3 + 9),
+        spin: 0,
+        delay: 0.2 + 0.14 * hash01(i * 6.7 + 10),
+        len: 0.12 + 0.1 * hash01(i * 2.7 + 11),
+      });
+    }
+    for (let i = 0; i < RAGE_FX_BURST.smokeCount; i += 1) {
+      const sprite = this.makeSprite(
+        this.textures.smoke,
+        0,
+        i % 2 === 0 ? '#c49a86' : '#8a6f68',
+        THREE_.NormalBlending,
+      );
+      this.group.add(sprite);
+      this.smokePuffs.push({
+        sprite,
+        angle: hash01(i * 3.9 + 12) * Math.PI * 2,
+        delay: 0.24 + 0.16 * hash01(i * 5.1 + 13),
+        drift: 0.28 + 0.34 * hash01(i * 7.3 + 14),
+      });
+    }
 
     for (let i = 0; i < RAGE_FX_EMBER_SLOTS; i += 1) {
       const sprite = this.makeSprite(this.textures.glow, 0);
@@ -783,7 +1069,12 @@ class RageRig {
     };
   }
 
-  private makeSprite(map: THREE.Texture, opacity: number, color = '#ffffff'): THREE.Sprite {
+  private makeSprite(
+    map: THREE.Texture,
+    opacity: number,
+    color = '#ffffff',
+    blending: THREE.Blending = this.THREE_.AdditiveBlending,
+  ): THREE.Sprite {
     const THREE_ = this.THREE_;
     const mat = new THREE_.SpriteMaterial({
       map,
@@ -791,7 +1082,7 @@ class RageRig {
       transparent: true,
       opacity,
       depthWrite: false,
-      blending: THREE_.AdditiveBlending,
+      blending,
       sizeAttenuation: true,
     });
     const sprite = new THREE_.Sprite(mat);
@@ -897,6 +1188,15 @@ class RageRig {
     this.group.visible = true;
     this.level = level;
 
+    if (level !== this.burstLevel) {
+      this.burstLevel = level;
+      this.burstClock = level === 3 ? 0 : -1;
+    }
+    if (level === 3 && this.burstClock >= 0) {
+      const dt = Math.min(0.1, Math.max(0, frame.dt));
+      this.burstClock = (this.burstClock + dt) % RAGE_FX_BURST.periodSec;
+    }
+
     this.applyCamera(camera, t, level, intensity, true);
 
     headMount.updateMatrixWorld(false);
@@ -920,9 +1220,11 @@ class RageRig {
       const sprite = slot.sprite;
       if (i >= cfg.flameCount) {
         sprite.visible = false;
+        slot.inner.visible = false;
         continue;
       }
       sprite.visible = true;
+      slot.inner.visible = true;
       const tall = i >= 10;
       const side = (i - 10) % 2 === 0 ? -1 : 1;
       const row = Math.floor((i - 10) / 2);
@@ -946,12 +1248,21 @@ class RageRig {
         0.14 * Math.sin(t * (8.5 + (i % 4)) + slot.phase) +
         0.08 * Math.sin(t * 21.7 + slot.phase * 2.3);
       const height = cfg.flameHeight * hMul * flicker * (0.92 + 0.08 * intensity);
-      const width = height * cfg.flameWidth;
-      sprite.position.set(x, baseY + height * 0.48, z);
+      // The first clip's fire is not a static tongue: it shears and leans as it climbs.
+      const sway = Math.sin(t * (2.1 + (i % 3) * 0.4) + slot.phase) * 0.055 * height;
+      const width = height * cfg.flameWidth * (0.92 + 0.08 * Math.sin(t * 6.3 + slot.phase));
+      sprite.position.set(x + sway, baseY + height * 0.48, z);
       sprite.scale.set(width, height, 1);
       sprite.material.color.copy(slot.tint);
       sprite.material.opacity = cfg.flameOpacity * intensity * (0.78 + 0.22 * flicker);
-      sprite.material.rotation = Math.sin(t * 2.4 + slot.phase) * 0.1;
+      sprite.material.rotation = Math.sin(t * 2.4 + slot.phase) * 0.16;
+
+      // A thinner, hotter tongue inside the same silhouette — the "rolling" read of the reference.
+      const innerH = height * (0.62 + 0.08 * Math.sin(t * 7.1 + slot.phase));
+      slot.inner.position.set(x + sway * 1.25, baseY + innerH * 0.46, z + 0.015);
+      slot.inner.scale.set(innerH * cfg.flameWidth * 0.44, innerH, 1);
+      slot.inner.material.opacity = sprite.material.opacity * 0.58;
+      slot.inner.material.rotation = -Math.sin(t * 3.3 + slot.phase) * 0.2;
     }
 
     // --- rising embers -------------------------------------------------------------------------
@@ -973,6 +1284,103 @@ class RageRig {
       sprite.scale.setScalar(size);
       sprite.material.color.copy(slot.tint);
       sprite.material.opacity = cfg.flameOpacity * 0.72 * Math.sin(Math.PI * cycle) * intensity;
+    }
+
+    // --- 「爆点」 ball, sparks, particles and smoke (MAX only) -----------------------------------
+    const burstAge = level === 3 ? this.burstClock : -1;
+    const burstOn = burstAge >= 0 && burstAge < RAGE_FX_BURST.dissolveAtSec + RAGE_FX_BURST.dissolveSec;
+    const bx = cx;
+    const by = this.box.max.y + RAGE_FX_BURST.ballLift;
+    const bz = this.box.max.z + 0.05;
+    if (!burstOn) {
+      this.ball.visible = false;
+      this.ballGlow.visible = false;
+      this.shock.visible = false;
+      for (const s of this.sparks) s.sprite.visible = false;
+      for (const s of this.particles) s.sprite.visible = false;
+      for (const s of this.smokePuffs) s.sprite.visible = false;
+    } else {
+      const form = clamp01(burstAge / RAGE_FX_BURST.formSec);
+      const ease = 1 - Math.pow(1 - form, 3);
+      const dissolve = clamp01(
+        (burstAge - RAGE_FX_BURST.dissolveAtSec) / RAGE_FX_BURST.dissolveSec,
+      );
+      const fade = 1 - dissolve;
+      this.ball.visible = true;
+      this.ball.position.set(bx, by, bz);
+      this.ball.scale.setScalar(
+        RAGE_FX_BURST.ballSize * (0.16 + 0.84 * ease) * (1 + 0.05 * Math.sin(t * 6.4)) * (1 + 0.18 * dissolve),
+      );
+      this.ball.material.opacity = 0.96 * ease * fade * intensity;
+      this.ball.material.rotation = t * 0.95;
+
+      this.ballGlow.visible = true;
+      this.ballGlow.position.set(bx, by, bz - 0.02);
+      this.ballGlow.scale.setScalar(
+        RAGE_FX_BURST.ballSize * (0.5 + 1.5 * ease) * (1 + 0.1 * Math.sin(t * 8.1)),
+      );
+      this.ballGlow.material.opacity = 0.42 * ease * fade * intensity;
+
+      const shockU = (burstAge - RAGE_FX_BURST.blastAtSec) / 0.82;
+      this.shock.visible = shockU > 0 && shockU < 1;
+      if (this.shock.visible) {
+        this.shock.position.set(bx, by - 0.05, bz);
+        this.shock.scale.setScalar(0.8 + shockU * 3.8);
+        this.shock.material.opacity = 0.62 * Math.pow(1 - shockU, 2.2) * intensity;
+        this.shock.material.rotation = t * 0.18;
+      }
+
+      const sparkU = (slot: SparkSlot): number => (burstAge - slot.delay) / 0.92;
+      for (const slot of this.sparks) {
+        const u = sparkU(slot);
+        if (u <= 0 || u >= 1) {
+          slot.sprite.visible = false;
+          continue;
+        }
+        slot.sprite.visible = true;
+        const travel = slot.speed * (1 - Math.pow(1 - u, 2));
+        const sx = bx + Math.cos(slot.angle) * travel;
+        const sz = bz + Math.sin(slot.angle) * travel * 0.72;
+        const sy = by + slot.rise * u - 0.3 * u * u;
+        slot.sprite.position.set(sx, sy, sz);
+        slot.sprite.scale.set(0.045, slot.len * (1.05 - 0.35 * u), 1);
+        slot.sprite.material.rotation = -Math.atan2(sx - bx, sy - by);
+        slot.sprite.material.opacity = 0.92 * Math.pow(1 - u, 1.3) * intensity;
+      }
+
+      for (const slot of this.particles) {
+        const u = sparkU(slot);
+        if (u <= 0 || u >= 1) {
+          slot.sprite.visible = false;
+          continue;
+        }
+        slot.sprite.visible = true;
+        const travel = slot.speed * (1 - Math.pow(1 - u, 1.8));
+        const px = bx + Math.cos(slot.angle) * travel * 1.25;
+        const pz = bz + Math.sin(slot.angle) * travel * 0.85;
+        const py = by + slot.rise * u - 0.16 * u * u;
+        slot.sprite.position.set(px, py, pz);
+        slot.sprite.scale.setScalar((0.09 + slot.len * 0.5) * (1 - 0.35 * u));
+        slot.sprite.material.opacity = 0.62 * Math.pow(1 - u, 1.5) * intensity;
+      }
+
+      for (const slot of this.smokePuffs) {
+        const u = (burstAge - slot.delay) / 1.55;
+        if (u <= 0 || u >= 1) {
+          slot.sprite.visible = false;
+          continue;
+        }
+        slot.sprite.visible = true;
+        const dist = slot.drift * (0.35 + 0.65 * u);
+        slot.sprite.position.set(
+          bx + Math.cos(slot.angle) * dist,
+          by - 0.12 + 0.38 * u,
+          bz + Math.sin(slot.angle) * dist * 0.7,
+        );
+        slot.sprite.scale.setScalar(0.2 + 0.62 * u);
+        slot.sprite.material.opacity = 0.26 * Math.sin(Math.PI * u) * intensity;
+        slot.sprite.material.rotation = slot.angle + u * 0.6;
+      }
     }
 
     // --- lightning -----------------------------------------------------------------------------
@@ -1127,6 +1535,8 @@ class RageRig {
   idle(camera: THREE.PerspectiveCamera | null): void {
     this.wasActive = false;
     this.group.visible = false;
+    this.burstClock = -1;
+    this.burstLevel = 1;
     this.sound.stop();
     if (camera && this.camApplied) {
       camera.position.copy(this.basePos);
@@ -1147,8 +1557,15 @@ class RageRig {
       const geo = (obj as THREE.Mesh).geometry;
       if (geo) geo.dispose();
     });
-    const texKeys: Array<'flame' | 'glow' | 'burst' | 'vignette' | 'flash'> = [
+    const texKeys: Array<
+      'flame' | 'flameInner' | 'burstBall' | 'smoke' | 'streak' | 'ring' | 'glow' | 'burst' | 'vignette' | 'flash'
+    > = [
       'flame',
+      'flameInner',
+      'burstBall',
+      'smoke',
+      'streak',
+      'ring',
       'glow',
       'burst',
       'vignette',

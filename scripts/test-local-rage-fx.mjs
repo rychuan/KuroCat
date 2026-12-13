@@ -16,6 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  RAGE_FX_BURST,
   RAGE_FX_FLAME_SLOTS,
   RAGE_FX_LEVELS,
   RAGE_FX_SOUND,
@@ -102,6 +103,16 @@ test('the four shout words from the clip are the ones baked', () => {
     ring: 'キィィン!!',
     limit: '極・限界突破!!',
   });
+});
+
+test('the MAX burst keeps the note\'s order: form → blast → dissolve → rest', () => {
+  const B = RAGE_FX_BURST;
+  assert.ok(B.formSec > 0, '球体没有成形时间');
+  assert.ok(B.blastAtSec >= 0 && B.blastAtSec < B.formSec, '火花必须在球体成形前后立刻炸开');
+  assert.ok(B.dissolveAtSec > B.blastAtSec + 0.5, '球体在火花还没走完时就开始溶解');
+  assert.ok(B.dissolveAtSec + B.dissolveSec < B.periodSec, '周期结束时必须留出安静的空档');
+  assert.ok(B.sparkCount >= 12 && B.particleCount >= 6 && B.smokeCount >= 6, '粒子/烟雾数量太少');
+  assert.ok(B.ballSize > 0.5, '爆点球太小，看不出是爆点');
 });
 
 test('intensity fades in with cross and age', () => {
