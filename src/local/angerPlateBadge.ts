@@ -11,6 +11,14 @@
 /** Gap between the plate's ink top and the badge's ink bottom, in CSS px before the component scale. */
 export const ANGER_PLATE_BADGE_GAP = 6;
 
+/**
+ * Owner decision, 2026-12-13: the badge's font is **0.85 ×** the plate's. Same type size made
+ * `LV.3 MAX` wider than a short shouted line (the badge is sized by its own character count), so the
+ * badge steps down once, permanently. This is the **baseline**, not the space-deficiency ladder
+ * below: if space runs out it still shrinks further (0.75 → 0.65), never hides.
+ */
+export const ANGER_PLATE_BADGE_FONT_SCALE = 0.85;
+
 export interface BadgeInk {
   left: number;
   right: number;
@@ -47,11 +55,12 @@ export function badgeShiftIntoBox(rect: BadgeInk, boxW: number, boxH: number): {
 }
 
 /**
- * The fit degradation ladder: translate first (the caller), then try to keep the badge's font scale
- * at 1.00, 0.85, 0.75. It never returns `null`/hidden — the badge is always drawn.
+ * The space-deficiency ladder, as **absolute** multiples of the plate's font: the first entry is the
+ * baseline `ANGER_PLATE_BADGE_FONT_SCALE` (0.85), then 0.75 and 0.65. Translate first (the caller);
+ * the ladder only shrinks the badge and never hides it.
  */
 export function badgeScaleLadder(): readonly number[] {
-  return [1, 0.85, 0.75];
+  return [ANGER_PLATE_BADGE_FONT_SCALE, 0.75, 0.65];
 }
 
 /**

@@ -6708,13 +6708,14 @@ test('round 95: the arc envelope is the union of the plate and the badge, centre
 });
 
 test('round 95: the window shift and the 1 / 0.85 / 0.75 ladder never hide the badge', () => {
-  assert.deepEqual([...badgeLadder()], [1, 0.85, 0.75]);
+  assert.deepEqual([...badgeLadder()], [0.85, 0.75, 0.65]);
   assert.equal(badgeInside({ left: 10, top: 10, right: 80, bottom: 30 }, 280, 220), true);
   assert.equal(badgeInside({ left: -2, top: 10, right: 60, bottom: 30 }, 280, 220), false);
   assert.deepEqual(badgeShift({ left: -5, top: -3, right: 60, bottom: 30 }, 100, 50), { dx: 5, dy: 3 });
-  // 280 × 220, owner-scale plate 38 × 11.9, LV.3 MAX wider than the plate: fully inside at scale 1.
+  // The 280 × 220 layout must start from the 0.85 baseline, not the old 1.00 / a mixed ladder.
+  assert.equal(badgeLadder()[0], 0.85, '空间降级阶梯的第一档不是字号基准 0.85（两套基准混用了）');
   const plateInk = { left: -19, right: 19, top: -5.95, bottom: 5.95 };
-  for (const badgeWidth of [56, 72]) {
+  for (const badgeWidth of [48, 61]) {
     const local = placeBadge(plateInk, badgeWidth, 14);
     const screen = { left: local.left + 149, top: local.top + 119, right: local.right + 149, bottom: local.bottom + 119 };
     assert.equal(badgeInside(screen, 280, 220), true, `280×220 的 LV.3 MAX（宽 ${badgeWidth}）出窗`);
@@ -6754,8 +6755,8 @@ test('round 95: runtime badge follows the row tint and the plate font size exact
     const bake = bakes[0];
     // Same type size: the badge bake uses the plate layout's own base size, so the on-screen ratio is 1.
     assert.ok(
-      Math.abs(bake.layout.baseSize / m.layout.baseSize - 1) <= 0.01,
-      `badge/主牌字号比 ${(bake.layout.baseSize / m.layout.baseSize).toFixed(3)} 不是 1.00`,
+      Math.abs(bake.layout.baseSize / m.layout.baseSize - 0.85) <= 0.01,
+      `badge/主牌字号比 ${(bake.layout.baseSize / m.layout.baseSize).toFixed(3)} 不是 0.85`,
     );
     // Colour: the bake carries the current row's line, not a hard-coded red.
     assert.equal(bake.line.fillSolid, m.line.fillSolid, 'badge 没有跟随当前行的 fillSolid');
@@ -6781,6 +6782,12 @@ test('round 95: runtime badge follows the row tint and the plate font size exact
       screenLeft >= -1 && screenTop >= -1 && screenLeft + blit[4] <= W + 1 && screenTop + blit[5] <= H + 1,
       `280×220 下 badge 出窗：left=${screenLeft.toFixed(1)} top=${screenTop.toFixed(1)} ${blit[4].toFixed(1)}×${blit[5].toFixed(1)}`,
     );
+    console.log('[round96 badge]', JSON.stringify({
+      ratio: +(bake.layout.baseSize / m.layout.baseSize).toFixed(4),
+      plate: { x: +m.draw.x.toFixed(1), y: +m.draw.y.toFixed(1), w: +m.draw.width.toFixed(1), h: +m.draw.height.toFixed(1) },
+      badgeScreen: { left: +(screenLeft).toFixed(1), top: +(screenTop).toFixed(1), right: +(screenLeft + blit[4]).toFixed(1), bottom: +(screenTop + blit[5]).toFixed(1), w: +blit[4].toFixed(1), h: +blit[5].toFixed(1) },
+      plateScale: +m.fit.scale.toFixed(3),
+    }));
     // LV0 draws no badge at all.
     const before = m.badgePool.size;
     stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 0);

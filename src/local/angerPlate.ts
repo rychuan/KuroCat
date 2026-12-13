@@ -3412,7 +3412,6 @@ function layoutBadge(
   baseSize: number,
   k: number,
   plateInk: { left: number; right: number; top: number; bottom: number },
-  phase: PlatePhase,
   boxW: number,
   boxH: number,
   draw: PlateDraw,
@@ -3420,18 +3419,22 @@ function layoutBadge(
   const level = mount.rawLevel;
   if (level < 1 || !(k > 0)) return null;
   for (const scale of badgeScaleLadder()) {
-    const bake = badgeBakeFor(mount, level, line, baseSize);
+    // The ladder value is the badge font as a fraction of the plate's own base size (0.85 baseline,
+    // then 0.75 / 0.65 when space is short). The host scale `k` is still the plate's, so the badge
+    // shares the whole component's transform.
+    const bake = badgeBakeFor(mount, level, line, baseSize * scale);
     if (!bake) return null;
     const ink = {
-      left: bake.layout.ink.left * k * scale,
-      right: bake.layout.ink.right * k * scale,
-      top: bake.layout.ink.top * k * scale,
-      bottom: bake.layout.ink.bottom * k * scale,
+      left: bake.layout.ink.left * k,
+      right: bake.layout.ink.right * k,
+      top: bake.layout.ink.top * k,
+      bottom: bake.layout.ink.bottom * k,
     };
-    const gap = ANGER_PLATE_BADGE_GAP * phase.scale * scale;
+    // The gap is a screen-space design constant (6 CSS px); it is not part of the plate's scale.
+    const gap = ANGER_PLATE_BADGE_GAP;
     const place = plateBadgePlacement(plateInk, ink.right - ink.left, ink.bottom - ink.top, gap);
-    const width = bake.canvasW * k * scale;
-    const height = bake.canvasH * k * scale;
+    const width = bake.canvasW * k;
+    const height = bake.canvasH * k;
     // Anchor the baked canvas so its ink right/bottom hit the planned ink right/bottom.
     const left = place.right - ink.right;
     const top = place.bottom - ink.bottom;
@@ -3516,7 +3519,7 @@ function drawOverlay(
   // Round 95: lay the badge out before the FX frame so the arcs can wrap the whole component.
   const badgeDraw =
     settings.levelBadge && mount.line
-      ? layoutBadge(mount, mount.line, layoutNow ? layoutNow.baseSize : 0, sx, plateInk, phase, boxW, boxH, draw)
+      ? layoutBadge(mount, mount.line, layoutNow ? layoutNow.baseSize : 0, sx, plateInk, boxW, boxH, draw)
       : null;
   let outgoingBadgeDraw: BadgeFrameDraw | null = null;
   if (badgeDraw && mount.transitionAt >= 0 && mount.outgoingLine) {
@@ -3527,7 +3530,6 @@ function drawOverlay(
       layoutNow ? layoutNow.baseSize : 0,
       sx,
       plateInk,
-      phase,
       boxW,
       boxH,
       probeDraw,
