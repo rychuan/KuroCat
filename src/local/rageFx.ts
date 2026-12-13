@@ -81,9 +81,9 @@ export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
     catGlowScale: 2.2,
     catGlowOpacity: 0.14,
     wordScale: 1.1,
-    warpCount: 6,
-    warpOpacity: 0.35,
-    warpSpeed: 0.55,
+    warpCount: 16,
+    warpOpacity: 0.5,
+    warpSpeed: 0.7,
     badgeScale: 0.34,
     textOpacity: 0.9,
   },
@@ -96,9 +96,9 @@ export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
     catGlowScale: 3.0,
     catGlowOpacity: 0.24,
     wordScale: 1.28,
-    warpCount: 12,
-    warpOpacity: 0.5,
-    warpSpeed: 0.8,
+    warpCount: 36,
+    warpOpacity: 0.7,
+    warpSpeed: 1.0,
     badgeScale: 0.38,
     textOpacity: 1,
   },
@@ -111,9 +111,9 @@ export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
     catGlowScale: 4.2,
     catGlowOpacity: 0.36,
     wordScale: 1.5,
-    warpCount: 18,
-    warpOpacity: 0.65,
-    warpSpeed: 1.1,
+    warpCount: 64,
+    warpOpacity: 0.9,
+    warpSpeed: 1.3,
     badgeScale: 0.44,
     textOpacity: 1,
   },
@@ -122,7 +122,7 @@ export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
 /** Number of flame sprites the rig allocates once (one shared pool across levels). */
 export const RAGE_FX_FLAME_SLOTS = 8;
 /** Number of background warp shards the rig allocates once. */
-export const RAGE_FX_WARP_SLOTS = 20;
+export const RAGE_FX_WARP_SLOTS = 64;
 
 /** Synthesised rumble/crackle. Quiet on purpose; set `enabled: false` to silence the gag. */
 export const RAGE_FX_SOUND = {
@@ -390,28 +390,20 @@ function buildTextures(THREE_: ThreeNamespace): RageTextures {
   });
 
   const shard = makeTexture(THREE_, 64, 64, (ctx, w, h) => {
-    // A soft, slightly rounded square: tinted per shard and stretched by the sprite scale, it reads
-    // as the reference's neon rectangle without needing a bloom pass.
-    const halo = ctx.createRadialGradient(w / 2, h / 2, 2, w / 2, h / 2, w / 2);
-    halo.addColorStop(0, 'rgba(255,255,255,0.55)');
-    halo.addColorStop(0.55, 'rgba(255,255,255,0.16)');
-    halo.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = halo;
-    ctx.fillRect(0, 0, w, h);
-
-    ctx.shadowColor = 'rgba(255,110,60,0.95)';
-    ctx.shadowBlur = 12;
-    const body = ctx.createLinearGradient(0, h * 0.24, 0, h * 0.76);
-    body.addColorStop(0, 'rgba(255,255,255,0)');
-    body.addColorStop(0.22, 'rgba(255,255,255,0.95)');
-    body.addColorStop(0.78, 'rgba(255,255,255,0.95)');
-    body.addColorStop(1, 'rgba(255,255,255,0)');
+    // The reference is solid neon rectangles; real UnrealBloom supplies the halo, so keep the
+    // texture itself crisp instead of baking a second glow into it.
+    ctx.shadowColor = 'rgba(255,255,255,0.8)';
+    ctx.shadowBlur = 5;
+    const body = ctx.createLinearGradient(0, h * 0.2, 0, h * 0.8);
+    body.addColorStop(0, 'rgba(255,255,255,0.78)');
+    body.addColorStop(0.5, 'rgba(255,255,255,1)');
+    body.addColorStop(1, 'rgba(255,255,255,0.78)');
     ctx.fillStyle = body;
-    const x = w * 0.34;
-    const y = h * 0.28;
-    const rw = w * 0.32;
-    const rh = h * 0.44;
-    const r = Math.min(rw, rh) * 0.3;
+    const x = w * 0.2;
+    const y = h * 0.2;
+    const rw = w * 0.6;
+    const rh = h * 0.6;
+    const r = Math.min(rw, rh) * 0.18;
     ctx.beginPath();
     ctx.moveTo(x + r, y);
     ctx.lineTo(x + rw - r, y);
@@ -678,17 +670,18 @@ class RageRig {
         this.textures.shard,
         0,
         warpColors[i % warpColors.length],
+        this.THREE_.NormalBlending,
       );
       sprite.renderOrder = 55;
       this.group.add(sprite);
       this.warp.push({
         sprite,
-        x: (hash01(i * 2.7 + 1) - 0.5) * 4.4,
-        y: 0.2 + hash01(i * 5.3 + 2) * 2.4,
-        speed: 0.6 + 1.1 * hash01(i * 7.1 + 3),
-        size: 0.05 + 0.07 * hash01(i * 3.7 + 4),
+        x: (hash01(i * 2.7 + 1) - 0.5) * 5.2,
+        y: 0.1 + hash01(i * 5.3 + 2) * 2.9,
+        speed: 1.8 + 2.4 * hash01(i * 7.1 + 3),
+        size: 0.12 + 0.22 * hash01(i * 3.7 + 4),
         phase: hash01(i * 9.3 + 5),
-        spin: (hash01(i * 4.9 + 6) - 0.5) * 0.7,
+        spin: (hash01(i * 4.9 + 6) - 0.5) * 0.24,
       });
     }
 
@@ -800,7 +793,7 @@ class RageRig {
     const cx = (this.box.min.x + this.box.max.x) / 2;
 
     // --- background warp shards ----------------------------------------------------------------
-    const warpSpan = 4.5;
+    const warpSpan = 7.5;
     for (let i = 0; i < this.warp.length; i += 1) {
       const slot = this.warp[i];
       const sprite = slot.sprite;
@@ -811,14 +804,13 @@ class RageRig {
       sprite.visible = true;
       const travel = (slot.phase * warpSpan + t * slot.speed * cfg.warpSpeed) % warpSpan;
       sprite.position.set(
-        slot.x + Math.sin(t * 0.4 + slot.phase * 7) * 0.12,
-        slot.y + Math.sin(t * 0.6 + slot.phase * 5) * 0.05,
-        -5.2 + travel,
+        slot.x + Math.sin(t * 0.4 + slot.phase * 7) * 0.08,
+        slot.y + Math.sin(t * 0.6 + slot.phase * 5) * 0.04,
+        -8.2 + travel,
       );
-      sprite.scale.set(slot.size, slot.size * 4.2, 1);
-      sprite.material.opacity =
-        cfg.warpOpacity * intensity * (0.68 + 0.32 * Math.sin(t * 2.4 + slot.phase * 6.1));
-      sprite.material.rotation = slot.spin + Math.sin(t * 0.7 + slot.phase * 5) * 0.16;
+      sprite.scale.set(slot.size, slot.size, 1);
+      sprite.material.opacity = cfg.warpOpacity * intensity * (0.9 + 0.1 * Math.sin(t * 2.4 + slot.phase * 6.1));
+      sprite.material.rotation = slot.spin;
     }
 
     // --- flames --------------------------------------------------------------------------------
@@ -961,15 +953,16 @@ export function stepRageFx(
   boardGroup: THREE.Object3D,
   headMount: THREE.Object3D,
   frame: RageFxFrame,
-): void {
+): boolean {
   const active = frame.active && frame.cross > 0.02;
   if (!active) {
     if (RIG) RIG.idle();
-    return;
+    return false;
   }
   if (!RIG || RIG.scene !== scene) {
     if (RIG) RIG.dispose();
     RIG = new RageRig(THREE_, scene);
   }
   RIG.step(camera, boardGroup, headMount, frame);
+  return true;
 }

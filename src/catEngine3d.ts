@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { angerPerSecond, angerPlateText, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, stepRageFx } from './local'
+import { RageBloom } from './catRageBloom';
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -2041,9 +2042,16 @@ export class KuroCatEngine3D {
   private pendingHandoverFrom: CatSkinConfig | null = null;
   private pendingHandoverTarget: CatSkinConfig | null = null;
   private readonly handleContextRestored = (): void => {
+    this.rageBloom?.dispose();
+    this.rageBloom = null;
+    this.rageBloomUnavailable = false;
     this.applyChromaKeyState();
     this.wakeRendering();
   };
+
+  private rageBloom: RageBloom | null = null;
+  private rageBloomOn = false;
+  private rageBloomUnavailable = false;
 
   constructor(canvas: HTMLCanvasElement, options?: { embedded?: boolean; stageHost?: HandoverStageHost }) {
     this.canvas = canvas;
@@ -3824,6 +3832,8 @@ export class KuroCatEngine3D {
       this.renderer.setSize(w, h, false);
     }
     this.viewportSize.set(w, h);
+    this.rageBloom?.setPixelRatio(this.renderer.getPixelRatio());
+    this.rageBloom?.setSize(w, h);
     if (stageViewActive && g) {
       // Anchor camera.aspect to the un-expanded base stage before applying setViewOffset so
       // a prior wide-window resize (e.g. delayed Wayland/KWin shrink, #210) never stretches framing.
@@ -4004,6 +4014,8 @@ export class KuroCatEngine3D {
       }
       this.renderer.setPixelRatio(prevDpr);
       this.renderer.setSize(prevW, prevH, false);
+      this.rageBloom?.setPixelRatio(prevDpr);
+      this.rageBloom?.setSize(prevW, prevH);
       this.camera.aspect = prevAspect;
       if (prevView && prevView.enabled) {
         this.camera.setViewOffset(
@@ -4216,6 +4228,8 @@ export class KuroCatEngine3D {
     this.cancelHandover();
     this.cancelInactiveNaiwaDispose();
     this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored);
+    this.rageBloom?.dispose();
+    this.rageBloom = null;
     this.stop();
     if (this.knittingProps3d) {
       this.scene.remove(this.knittingProps3d.root);
@@ -4322,7 +4336,25 @@ export class KuroCatEngine3D {
       this.updateNameTag3D(dt);
       this.catRoot.updateMatrixWorld(true);
     }
-    this.renderer.render(this.scene, this.camera);
+    if (this.rageBloomOn) {
+      const bloom = this.ensureRageBloom();
+      if (bloom) {
+        try {
+          bloom.render();
+        } catch {
+          // A driver that cannot render half-float targets must not take the pet down.
+          this.rageBloomUnavailable = true;
+          this.rageBloom?.dispose();
+          this.rageBloom = null;
+          this.renderer.setRenderTarget(null);
+          this.renderer.render(this.scene, this.camera);
+        }
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
 
     if (this.rafId !== frameId) return;
 
@@ -9868,6 +9900,32 @@ export class KuroCatEngine3D {
     this.updateScreenEffects(dt, t, cross, dizzy);
   }
 
+  private ensureRageBloom(): RageBloom | null {
+    if (this.rageBloom) return this.rageBloom;
+    if (this.rageBloomUnavailable) return null;
+    const caps = this.renderer.capabilities as { isWebGL2?: boolean };
+    if (caps.isWebGL2 === false) {
+      this.rageBloomUnavailable = true;
+      return null;
+    }
+    const ext = this.renderer.extensions;
+    if (!ext.has('EXT_color_buffer_half_float') && !ext.has('EXT_color_buffer_float')) {
+      this.rageBloomUnavailable = true;
+      return null;
+    }
+    try {
+      const bloom = new RageBloom(this.renderer, this.scene, this.camera);
+      bloom.setPixelRatio(this.renderer.getPixelRatio());
+      const size = this.renderer.getSize(new THREE.Vector2());
+      bloom.setSize(size.x, size.y);
+      this.rageBloom = bloom;
+      return bloom;
+    } catch {
+      this.rageBloomUnavailable = true;
+      return null;
+    }
+  }
+
   private updateScreenEffects(dt: number, t: number, cross: number, dizzy: number): void {
     const isNaiwa = this.currentSkin?.id === 'naiwa';
     if (!isNaiwa && cross > 0.25) {
@@ -9883,7 +9941,7 @@ export class KuroCatEngine3D {
 
     // Fork rage FX: the LV tiers, fire, bolts, shouts and the camera kick ride the same anger
     // signal the plate uses, so the two can never disagree about when the cat is cross.
-    stepRageFx(THREE, this.scene, this.camera, this.desk.boardGroup, this.headMount, {
+    this.rageBloomOn = stepRageFx(THREE, this.scene, this.camera, this.desk.boardGroup, this.headMount, {
       active: !isNaiwa && !this.privacyMode && !this.asleep && this.scruffAmt < 0.05,
       cross,
       anger: this.annoy,
