@@ -1,258 +1,69 @@
 /**
  * LOCAL FORK CUSTOMIZATIONS — this file is OURS, not upstream's.
  *
- * The plate the cat slaps up over the right-hand end of the keyboard the moment it loses its
- * temper: per-glyph jittered lettering with a single hard ink outline, a size-scaled extrusion and a
- * flat white paint job. The owner picked this look out of the prototype (variant **5 「收敛版」** of
- * `plate-clarity.html` — the variant whose whole point is readability at the pet's real size: the
- * wobble is halved, the outline is one pass painted at the glyph's own origin, and the fill is
- * plain #FFFFFF instead of the lilac→white→purple ramp); the numbers below are that prototype's,
- * re-expressed relative to the font size so one bake is correct at any resolution.
+ * The plate the cat slaps up over the right-hand end of the keyboard when it loses its temper:
+ * per-glyph jittered lettering, one hard ink outline, a size-scaled extrusion and a flat white paint.
+ * The look is the owner's pick from `plate-clarity.html` variant **5 「收敛版」** — the variant built
+ * for readability at pet size — and every geometric number below is expressed relative to the font
+ * size, so one bake is correct at any resolution.
  *
- * Round `local/5.2.4-21` opened the letters up and thinned the outline (overlap 0.20 → 0.13,
- * strokeWidthFactor 0.23 → 0.17) because at the pet's real ~35 px per glyph the strokes of
- * 「限界突破」were still crowding each other, made the extrusion honest by deriving its step count
- * from the font size instead of pinning it at 9, and gave the entrance back its punch: a 0.62 →
- * 1.14 → 1.00 pop with a 0.45 s positional + roll jitter, then a 3.0 s hold with a light breath so
- * the shout is actually readable instead of blinking past in 1.4 s.
+ * What is shipped and why (the reasons are the part a later round must not lose):
  *
- * Round `local/5.2.4-22` is the owner's three complaints in one pass — 「重叠还是太多 / 粗细再减 /
- * 抖动再强」. Advances now keep 95 % of the glyph width (**overlap 0.13 → 0.05**), the outline and its
- * inner purple line go thinner again (**0.17 → 0.13** and **0.06 → 0.05**), and the entrance shiver
- * is roughly twice the travel over a third more time (**0.012 → 0.022 × the keyboard's projected
- * width, 0.45 s → 0.60 s, ±2° → ±3.5°**, and the pop 0.62 → **1.20** → 1.00 inside 220 ms).
+ *   - **solid `#FFFFFF` fill**, no gradient: the lilac→white→purple ramp read as washed out at ~30 px.
+ *   - **One outline pass, not jittered**, `strokeWidthFactor` 0.13 ≈ 10 px at the shipped 79.30 px
+ *     Hiragino fit: painting it two or three times at slightly different offsets is a smudge at this
+ *     size, so the outline is clean by construction.
+ *   - **No blur.** The rim is a hard `#D946EF` band (`glowBandFactor` 0.10 × size) plus a
+ *     `#7C3AED` step (`hardEdgeFactor` 0.04 × size) between fill and navy outline. Round 23's
+ *     `shadowBlur = 0.08 × size` spread the edge over 1–2 CSS px and was the owner's 「模糊」; a
+ *     Gaussian is still applied when `glowBlurFactor > 0`, so that look is one number away.
+ *   - **`canvasW` 640 and `widthFactor` 0.70.** The fit loop shrinks the type until it fits the bake
+ *     canvas, so wider advances (overlap 0, round 62) in a 560 canvas would have shrunk the type
+ *     instead of spacing it; widening the canvas keeps the fitted size at 79.30 px and the quad at
+ *     0.70 of the keyboard's projected width, i.e. the glyphs land ~1.7 px taller, not smaller.
+ *   - **The on-screen size floor is off** (`policy.minInkHeightCssPx = 0`, round 24): round 23 grew
+ *     the quad 1.678× at `settings.scale` 0.47 and the owner refused the bigger plate. The
+ *     `plateFitScale` / `plateFitRect` growth stays as a documented one-constant fallback, and
+ *     `maxInkWidthVsKeyboard` remains an **upper bound**, never a magnifier.
+ *   - **Hiragino Sans** leads `ANGER_PLATE_FONT_STACK`. Toppan Bunkyu was tried and reverted: it ships
+ *     under `AssetsV2`, which WKWebView's WebContent process cannot see, so the app silently painted
+ *     Hiragino while Chrome measured Toppan. `plateFontFellBack` stays exported/tested but is not
+ *     called by the bake path (it was a warn-in-every-log line either way).
+ *   - **Settings:** on/off (off = no mount, bake or projection); a relative size multiplier 0.8–1.4
+ *     applied to the final quad about its right/bottom edges and clamped by `plateScaleFit` against
+ *     the window and the cat's lower eyelid at the **worst frame of the entrance**; three intensity
+ *     tiers that move only `shakeFactor` / `shakeRotDeg` / `popPeak` (中 *is* the base timing table);
+ *     and a hold of 2 / 3 / 5 s, i.e. lifetimes 2.48 / 3.48 / 5.48 s because the 220 ms pop and
+ *     260 ms fade are feel, not duration. A run locks its `timing`, so a mid-shout change applies to
+ *     the next shout only.
+ *   - **Position offsets** (round 66) are in keyboard-projected-width units, x right / y down. They
+ *     are applied **after** the size fit and the automatic nudge; the worst-frame scan then gives
+ *     back only the offset the window cannot hold (never the size), and the effective value is display
+ *     state — it is not written back, so a bigger window restores the request by itself.
+ *   - **Bake size** is `ceil(3 × 1.25 × displayed CSS width)`, capped at 1600 texels; the bake paints
+ *     at 4× and box-filters down, then releases the supersample store. At the owner's 0.47 the old
+ *     fixed 640 was already ~6 texels per CSS px, so the derived size mainly serves `scale` 1.0.
+ *   - **The bake is warmed during calm frames** (`ANGER_PLATE_WARM`): on WKWebView the first angry
+ *     frame cost 48–56 ms vs ~1 ms normal; one idle slice later the shout finds the bake waiting and
+ *     the first angry frame costs 2–3 ms. The pool warms/caches **one line per slice**, and a stale
+ *     bake is still remade on the frame that needs it.
+ *   - **The plate is painted on a 2D overlay**, not in the 3D scene (round 35): the engine caps its
+ *     pixel ratio at 1.25, so a 104.7 CSS px quad was ~131 device px there; the overlay paints at the
+ *     screen's real pixel ratio (~209 device px) with document order and `pointer-events` doing the
+ *     layering. `three` is only ever `import type`d.
+ *   - **Effects are their own modules** (round 66): `angerPlateFx.ts` defines `FxUnit`/frames and
+ *     `mount.fx`; `angerPlateFxArc.ts` owns the arcs. The host runs one reusable frame context through
+ *     two passes, `back` → plate → `front`, and a disabled unit is released, never drawn.
+ *   - **Zero allocation on a visible frame**: projections write into the mount's scratch objects and
+ *     `plateFitScale` reads its switch before building anything.
  *
- * The spacing relaxation is why `canvasW` grew 560 → **640**: the fit loop below shrinks the base
- * size until the string fits the *bake canvas*, so a looser string in a 560-wide canvas would have
- * dropped the type from 73.04 px to 66.89 px — trading legibility for spacing, which the owner
- * explicitly refused. Widening the canvas keeps the fitted size at **79.30 px** (measured ink
- * 560 × 124 bake px vs round 21's 482 × 118, i.e. nothing shrank) and, with `widthFactor` raised
- * 0.62 → 0.70 to match, the glyphs land **1.7 px taller** on the pet (ink 45.5 px vs 43.9 px) while
- * the drawn outline is still *thinner* in absolute terms (3.78 px vs 4.61 px at real size).
+ * Two halves on purpose: everything above the mount is pure (no DOM, no THREE, no clock) and tested in
+ * plain Node by `scripts/test-local-anger-plate.mjs`; the mount projects the keyboard's top-right
+ * corner, bakes once, and draws the overlay while the plate is on screen.
  *
- * Round `local/5.2.4-24` is the owner's 「现在字太大了，尺寸要回到原来那版」 plus 「清晰度另想办法」, and it
- * takes round 23 apart into its two halves:
- *
- *   1. **The size floor is off** (`policy.minInkHeightCssPx` 34 → **0**). Round 23 grew the quad 1.678×
- *      at `settings.scale` 0.47 to buy pixels; the owner does not want the bigger plate, so the floor
- *      is back to 0 and the quad is round 22's again — measured at the engine's default camera,
- *      420 × 440 window, 65 % layout, `settings.scale` 0.47: **104.7 × 32.7 CSS px** quad and
- *      **89.1 × 19.6 CSS px** of ink (the stub-metric numbers `scripts/test-local-anger-plate.mjs`
- *      locks; the real Hiragino bake measures **88.995 × 17.985 CSS px**, see round 25 below and the
- *      report). The whole `plateFitScale` /
- *      `plateFitRect` machinery stays — the floor is a number, not a code path, so the growth is one
- *      constant away if it is ever wanted back. `maxInkWidthVsKeyboard` 1.0 stays as the **upper
- *      bound** it always was, never as a magnifier;
- *   2. **Clarity comes from the painting instead of the pixels.** At `scale` 0.47 the bake is 640 px
- *      wide for a 104.7 px quad = **6.11 texels per CSS px** (4.89 per *device* px: the scene caps
- *      its pixel ratio at 1.25), so resolution was never the problem — a `shadowBlur = 0.08 × size`
- *      halo on 17-odd px of ink was: a Gaussian of radius 0.08 × 79.3 bake px = 6.3 texels ≈ 1.3
- *      CSS px smears the outline outward by 1–2 px on every side, which is exactly the 「糊」. So the
- *      halo becomes a **hard `#D946EF` band** (`shadowBlur` **0**, visible thickness `glowBandFactor`
- *      **0.10 × size**), the `#7C3AED` step between white and navy thickens `0.012 → 0.040 × size`,
- *      the lean/rotation/wave that the downscale has to re-sample drop `−8° → −4°`, `±4° → ±2°` and
- *      `0.07 → 0.04`, and the bake itself now paints at **4× and box-filters down**
- *      (`ANGER_PLATE_BAKE_SIZE.supersample`), which is the one change that costs milliseconds instead
- *      of pixels.
- *
- * Round `local/5.2.4-26` is an **audit round, not a look round**: every visual number above is
- * byte-identical to round 24's, and the one thing it changes is the typeface, back to where round 24
- * had it. `ANGER_PLATE_FONT_STACK` leads with **Hiragino Sans** again.
- *
- * Round 25 had put **Toppan Bunkyu Midashi Gothic** in front of it, and that was measured wrong in the
- * app even though it measured right in a browser. The face ships as a *downloadable* system font asset
- * (`/System/Library/AssetsV2/com_apple_MobileAsset_Font8/…`), and Tauri renders this WebView with
- * **WKWebView**, whose WebContent process does not see fonts under `AssetsV2` — every face in
- * `/System/Library/Fonts` is visible, and Toppan is not. So in the shipped app no spelling of the
- * family resolved (not the family name, not the `… Extrabold` full name, not the PostScript name, not
- * the Japanese 「凸版文久見出しゴシック」, not a `@font-face { src: local(…) }` alias) and the plate
- * painted Hiragino Sans all along. Only Blink — a real Chrome canvas, which is where round 25's numbers
- * came from — resolved it, which is why round 25's report and the app's actual pixels disagreed.
- *
- * The owner's decision is therefore to keep **Hiragino** and stop paying for the experiment:
- *
- *   1. **The stack is Hiragino-first again**, with the same fallbacks behind it. One constant
- *      (`ANGER_PLATE_FONT_FAMILY`) plus its stack is the whole typeface story; changing face again is
- *      changing that one line, not hunting through the file. `plateFont()` is still the single font
- *      string the bake and the measure share, and no font data is embedded or bundled — Toppan is
- *      commercially licensed, Hiragino is the OS's, and neither is ours to ship;
- *   2. **The fallback warning is gone.** `plateFontFellBack` used to run from `bakeMount` and log a
- *      `console.warn` whenever the family did not resolve. With Hiragino first that condition is
- *      always false on macOS, and while Toppan was first it was always true — either way it was a line
- *      of noise in every user's log, and it is now **not called from the bake path at all**. The probe
- *      itself stays exported and unit-tested (its arithmetic is the guard you want the day the constant
- *      changes again); re-enabling it is one call in `bakeMount`, not a rewrite.
- *
- * What the return to Hiragino does to the numbers (real Chrome canvas, the shipped bake path, 0.47 /
- * 65 % — measured for this round, see the report): the **quad is untouched** at 104.7 × 32.7 CSS px,
- * because its size is the placement's (`widthFactor` × the keyboard's projection, height from the
- * reference canvas's aspect) and no part of it comes from font metrics; the **fitted base size** comes
- * back from round 25's 81.58 px to **79.30 px**, because Hiragino W9's advances are ~7.7 % wider per em
- * than Toppan's and the fit loop sizes the string to the 640-px canvas rather than to a number; the
- * texture, the plan and the extruded step count are **unchanged** (640 × 200, `supersample` 4, 5
- * steps); and the ink box measures **532.91 × 103.48 bake px** on that 640 × 200 canvas, which is
- * **87.2 × 16.9 CSS px** on the quad — measured now, and 1.4 px shorter than round 22's 89.0 × 18.0
- * because round 24 halved both the lean (−8° → −4°) and the roll (±4° → ±2°), which are the two
- * parameters that stretch the *box* rather than the glyphs. (Round 25's 88.995 × 17.985 matches round
- * 22's box rather than round 24's, on a face the app never painted — see the report.)
- *
- * The tests lock the parts a later round could silently break: the stack's order (Hiragino first,
- * `Hiragino Kaku Gothic ProN` / `PingFang SC` / `sans-serif` behind it), `plateFont` as the only font
- * string in the file, no embedded font data, the probe's own arithmetic (equal widths = fallback), and
- * that the bake path does not call the probe.
- *
- * (`document.fonts.check` is deliberately *not* the probe: both engines answer `true` for
- * `"__anger_plate_missing_font__"`, so it cannot tell the two states apart.)
- *
- * Round `local/5.2.4-27` is the one that makes the plate **configurable**, and it changes no pixel of
- * the shipped look (every default below reproduces round 26 exactly):
- *
- *   1. **A switch** (`anger_plate_enabled`). Off means no mount, no texture, no bake and no projection
- *      — `stepAngerPlate` returns before it even looks a mount up, so the feature costs one branch.
- *      The menu draws it in the 「表情互动」 card, next to the `data-emotion="angry"` button whose
- *      expression is what the plate illustrates;
- *   2. **A relative size multiplier** (`anger_plate_scale`, 0.8–1.4, 1.0 = follow the pet). It is
- *      applied to the **final quad** (`plateScaleRect`), about the same right and bottom edges
- *      round 23's floor used, so the plate only ever grows leftwards and upwards. The multiplier is
- *      **clamped to the room there actually is** (`plateScaleFit`): it measures the worst frame of
- *      the entrance — the pop's overshoot and the shake's travel, at whichever tier is selected —
- *      against the window's four edges and against the cat's lower eyelid
- *      (`ANGER_PLATE_POLICY.eyelidClearanceVsKeyboardWidth`), and answers the largest multiplier
- *      that still clears both. At the owner's window that ceiling is ≈1.25, so the top of the slider
- *      is honest about being a ceiling rather than pretending to work;
- *   3. **Three intensity tiers** (`anger_plate_shake` 0/1/2). `ANGER_PLATE_SHAKE_TIERS` moves exactly
- *      three numbers — `shakeFactor`, `shakeRotDeg`, `popPeak` — and index 1 is the `ANGER_PLATE_TIMING`
- *      table above, so 「中」 *is* rounds 22–26 and cannot drift from them. The glyphs and the
- *      220 + 3000 + 260 ms lifetime are the same at all three.
- *
- * None of the three re-bakes the texture when nothing about the resolution changed: the bake is still
- * sized from the quad's **displayed CSS width** (`plateBakePlan`) and still only re-runs when
- * `plateBakeStale` decides the texture became too coarse, so changing the size (or the tier, which
- * does not touch the texture at all) re-places the quad and nothing else.
- *
- * Round `local/5.2.4-29` adds the fourth setting and the only one that touches the lifetime: **how long
- * the plate stays up**. `anger_plate_hold_sec` is the *hold* segment, 2 / 3 / 5 s in the menu's 「持续」
- * row, 3 s by default (so the shipped look is round 28's, byte for byte). The 220 ms pop and the 260 ms
- * fade are hand feel rather than duration and are **not** settings, which is why the three answers are
- * lifetimes of 2.48 / 3.48 / 5.48 s — the menu's tooltip spells that arithmetic out so nobody reads
- * 「3 秒」 as the total. Only `holdMs` moves: `ANGER_PLATE_HOLD_TIMINGS` is the 3 × 3 (tier, hold)
- * matrix built once at module load, and `PlateClock.timing` locks one run onto one entry so a change
- * made while the plate is on screen neither cuts this shout short nor stretches it — the next outburst
- * gets the new value.
- *
- * The settings themselves arrive through `angerPlateWiring.ts` (one `kuro-settings` subscription plus
- * one startup pull per window); this file only owns the state and the arithmetic, which is why every
- * number above stays unit-testable in plain Node.
- *
- * Also from round 26, all engineering — none of it moves a pixel:
- *
- *   - the 4× supersample canvas is now **released explicitly** (`width = height = 0`) right after the
- *     downscale, instead of waiting for a GC to drop a 8.2 MB (0.47) / 15.6 MB (`settings.scale` 1.0)
- *     backing store;
- *   - the bake no longer allocates a 640 × 200 canvas and then throws it away: the texture size is
- *     computed first and the canvas is sized **once**;
- *   - the displayed path allocates nothing: the eight corner projections reuse a scratch pair, and
- *     `boardNdcRect` / `plateNdcRect` / `plateLocalQuad` write into the mount's own objects via their
- *     optional `out` argument, while `plateFitScale` reads its switch before building anything and
- *     `plateBakeStale` asks for a bare width (`plateBakeWidth`) instead of a `{ canvasW, canvasH }` pair.
- *     Measured on the shipped code: **0 objects per visible frame** (was **9**: three axis arrays, the
- *     board box, the base rect, two `plateInkFraction` pairs and the local quad);
- *   - the two places that clamp a stroke to a minimum width share one constant
- *     (`ANGER_PLATE_MIN_STROKE_PX`) instead of each carrying their own `1.1`, so the ink box the layout
- *     measures and the ink the painter paints cannot drift apart.
- *
- * Note on the owner's diagnosis: on its own `widthFactor` cannot shrink the baked type — the fit
- * loop measures against the canvas, not the screen — but it *does* set how far the finished bake is
- * scaled down, so both levers are needed and both are locked in
- * `scripts/test-local-anger-plate.mjs`.
- *
- * Round `local/5.2.4-23` is the owner's 「文字还是模糊」, and the diagnosis this time is **not how it
- * is painted — it is how few pixels there are to paint into**. The whole 3D scene is drawn at no more
- * than 1.25 device pixels per CSS pixel (`catEngine3d.ts` `setPixelRatio(Math.min(1.25, dpr))`), and
- * the owner runs `settings.scale = 0.47`, which pulls the camera 2.13× back; the plate rides the
- * keyboard's projection, so at that scale its ink was only 19.6 × 89.1 CSS px — 24.5 × 111 of the
- * *1.25-px* pixels this renderer ever has, i.e. glyph stems a pixel or two wide. So this round adds
- * pixels and takes softness out, in three parts:
- *
- *   1. **A floor under the on-screen size** (`policy.minInkHeightCssPx = 34`): if the projected ink is
- *      shorter than that, the whole quad is scaled up about its **right and bottom** edges, so it only
- *      ever grows leftwards and upwards and never sinks into the keyboard it hangs off. It stops at
- *      whichever comes first — the narrow window, or the width of the board itself
- *      (`policy.maxInkWidthVsKeyboard`), because a plate wider than its keyboard swallows the keys and
- *      climbs into the cat's face. At 0.47 both caps bite at 1.678× and the ink comes out **32.9 px**
- *      (65 % layout) and **31.6 px** (108 %) tall instead of 34, which is the honest maximum: at 34
- *      the 108 % plate's ink would cross the cat's lower eyelid on the entrance's peak frame. At
- *      `settings.scale` 1.0 the floor never fires at all — the ink is already 43.9 / 41.8 px;
- *   2. **A bake sized in device pixels** (`plateBakeSize`): `ceil(3 × 1.25 × the displayed CSS width)`,
- *      capped at 1600, instead of a hard-wired 640. At the owner's 0.47 the plate used to be so small
- *      that 640 already over-sampled it ~5×, so this part is nearly a no-op there; at
- *      `settings.scale` 1.0 it takes the texture from 640 to ~880 and it is what keeps the new, larger
- *      plate at ≥3× once the floor above grows it;
- *   3. **Less softness**: the outer glow's blur drops 0.20 → **0.08 × size** and is painted **once**
- *      (it used to be stroked twice, and two glow passes stack into a grey halo), the inner purple line
- *      is gone (two rings at this resolution pollute each other into mush), and a hard `#7C3AED` edge
- *      is added between the white fill and the dark outline, so the transition reads
- *      「白 → 硬紫边 → 深描边 → 光晕」 instead of one long blur.
- *
- * Nothing about the type or the motion moved: `overlap` 0.05, `strokeWidthFactor` 0.13, `sizeJitter`
- * 0.08, the wave/rotation/lean, `fillMode` solid, the 220 + 3000 + 260 ms life and the 0.022 ×
- * keyboard-width shiver are all round 22's.
- *
- * **Round 33** kept every one of those numbers and changed how four of them *land*:
- *
- *   - the white top highlight is painted in `gradient` mode only — on the solid white fill it could do
- *     nothing inside the glyph, so all it did was wash out the hard edge and the outline's top-left
- *     (`drawPlate`, step 6);
- *   - the quad samples its texture through a mip chain, uploaded and blended premultiplied
- *     (`ANGER_PLATE_SAMPLING`) — the bake is 640 texels wide behind a quad ~131 device px wide, and
- *     four-tap bilinear made its thin edges crawl. The mips are the experiment (one flag to undo);
- *     the premultiplied alpha is not;
- *   - the fade eases in (`1 − t²`) instead of dissolving on a straight line (`platePhase`, step 4);
- *   - the shiver's envelope is squared, and its first 100 ms are part noise (`plateShakeEnvelope`,
- *     `ANGER_PLATE_SHAKE_BURST`) — three pure sines all start at zero, so the frame the plate lands
- *     on used to be its calmest;
- *   - and the size the pet really used is reported to the menu (`onAngerPlateFit`): the slider goes
- *     to 1.4×, a typical window stops near 1.25×, and until now nothing read `plateScaleFit.clamped`.
- *
- * **Round 34** is about *when* the bake happens, and changes no pixel of the plate:
- *
- *   - the bake is no longer made on the first frame of the first outburst. An idle callback bakes it
- *     ahead of time (`ANGER_PLATE_WARM`, `warmMount`), through the same projection as the angry frame
- *     (`projectPlate`), and the outburst finds it waiting;
- *   - `paintBake` rasterises its downscale before releasing the 4× canvas, which halves the bake in
- *     WKWebView.
- *
- * The numbers that decided it are in `ANGER_PLATE_WARM`'s comment: measured in WKWebView, the first
- * angry frame cost 48–56 ms against ~1 ms for a normal frame. With both changes it costs 2–3 ms.
- *
- * **Round 35** moves the plate out of the 3D scene. Until now it was a textured quad in the scene
- * (`CanvasTexture` on a billboard 1.2 units in front of the camera), which meant it was drawn at
- * whatever pixel ratio the engine renders the *cat* at: `catEngine3d` caps the whole scene at
- * `min(1.25, devicePixelRatio)`, so on a Retina display 104.7 CSS px of plate came to ~131 device px
- * no matter how fine the bake was. The plate is not 3D — it never occludes anything and nothing
- * occludes it — so it is now painted by a plain 2D `<canvas>` laid over the engine's own canvas, at
- * the screen's real pixel ratio (`ANGER_PLATE_OVERLAY`): the same quad is ~209 device px wide there.
- * The bake, the placement, the timing and every visual constant are untouched; what changed is only
- * the last step between the baked pixels and the screen. `ANGER_PLATE_SAMPLING` went with the
- * texture (mipmaps and premultiplied upload are WebGL ideas; a 2D canvas composites that way by
- * default), and so did `renderOrder` (document order and `pointer-events` do that job now).
- *
- * Two halves on purpose:
- *
- *   1. everything above the mount is pure — no DOM, no THREE, no clock — so
- *      `scripts/test-local-anger-plate.mjs` can assert the typography and the lifecycle in plain
- *      Node;
- *   2. the mount at the bottom bakes once — ahead of the first outburst when its idle callback gets
- *      there first, otherwise on that outburst's first frame — and then projects the keyboard's
- *      top-right corner every frame while the plate is on screen.
- *
- * `three` is only ever `import type`d. The menus and the OBS overlay import the `./local` barrel,
- * and a top-level `import * as THREE` here would drag the whole engine into those bundles.
- *
- * Honest limitation: the layout wobble (glyph size, baseline, rotation) is still *procedural* — a
- * seeded PRNG, not hand lettering — so two bakes of the same text are pixel-identical and neither
- * is drawn by a human. Since variant 5 the outline itself is no longer jittered at all, which is
- * exactly why the glyphs read cleanly at 30-odd px on screen.
+ * Honest limitation: the layout wobble is procedural (a seeded PRNG), so two bakes of the same text are
+ * pixel-identical and neither was drawn by a human. That is deliberate — it is why the glyphs read
+ * cleanly at 30-odd px.
  */
 
 import type * as THREE from 'three';
@@ -2673,41 +2484,22 @@ export function createPlateScratch(THREE_: ThreeNamespace): PlateScratch {
 /**
  * The idle warm-up of the bake (round 34).
  *
- * Until round 33 the texture was baked on the first frame of the first outburst, synchronously.
- * Measured in WKWebView — the engine the macOS app runs in — by loading this module's shipped code
- * path in a WKWebView with a real WebGL frame behind it, at the owner's 640 × 200 bake, that frame took
- * **48–56 ms where a normal frame takes ~1 ms**: three dropped frames at 60 Hz, landing on exactly the
- * moment the cat snaps angry. Even with the font already warm the same frame cost 19–22 ms. (Headless
- * Chrome — a stand-in for the Windows build's engine, not a measurement of it — is far cheaper: 24–29 ms
- * cold, 2.5 ms for the bake once warm. Most of this round matters on macOS.)
+ * On WKWebView — the engine the macOS app runs — the first angry frame used to bake synchronously:
+ * **48–56 ms**, three dropped frames at 60 Hz, landing exactly when the cat snaps; even with the font
+ * warm it cost 19–22 ms. Two changes bring it to **2–3 ms**:
  *
- * Two changes follow, and together they bring the first angry frame down to **2–3 ms**:
+ *   1. `paintBake` rasterises the downscale before releasing the 4× canvas (the bake itself goes from
+ *      19–22 ms to 9–10 ms);
+ *   2. the bake moves off the angry frame: the mount is made on the first calm frame and one idle
+ *      callback later bakes against the same projection the first angry frame would use, so the shout
+ *      finds it waiting. The bake cost is paid while the cat is calm (9–15 ms warm font, 32–34 ms on
+ *      the process's first bake).
  *
- *   1. `paintBake` rasterises its downscale before it releases the 4× canvas (see the end of that
- *      function). The bake itself goes from 19–22 ms to **9–10 ms**. Every bake pays this, warm or
- *      not — it turned up while measuring the warm-up;
- *   2. the bake is moved off the angry frame. The mount is made on the first calm frame; one idle
- *      callback later the plate is baked against the same projection the first angry frame would use
- *      (`projectPlate`), and the outburst finds it waiting. The cost is not gone — the callback holds
- *      the main thread for the bake, 9–15 ms with the font warm and 32–34 ms when it is the process's
- *      first — it is paid while the cat is calm instead of at the start of the shout.
- *
- * An outburst that gets there first still bakes on its own frame, as before: 40–42 ms in a cold
- * process.
- *
- * What it does **not** cover, on purpose:
- *
- *   - a re-bake (the text changed, or the placement outgrew the canvas — `plateBakeStale`) still
- *     happens on the frame that needs it. By then the font is warm, so it is a 9–10 ms bake;
- *   - the plate's shader program is compiled the first time the mesh is drawn. That puts the first
- *     frame in which the plate is ever drawn at 7–8 ms instead of 2–3 ms, once per process. It belongs
- *     to the renderer, which this module never sees;
- *   - it is one attempt per mount. The late callback after an outburst that beat it finds nothing to
- *     do, and nothing is queued again (switching the plate off and on does not re-warm a mount whose
- *     callback found it off).
- *
- * Memory: a session in which the cat never gets angry now holds one 640 × 200 canvas and its texture
- * (~1.2 MB) that it did not before. After any outburst that memory was held anyway.
+ * Not covered on purpose: a re-bake (text changed, or the placement outgrew the canvas —
+ * `plateBakeStale`) still happens on the frame that needs it (9–10 ms with a warm font); the shader
+ * program compiles on the first drawn frame, once per process; and it is one attempt per mount —
+ * switching the plate off and on does not re-warm a mount whose callback found it off. Memory: a calm
+ * session now holds one bake canvas (~1.2 MB) it did not before; any shout would have held it anyway.
  */
 export const ANGER_PLATE_WARM = {
   /**
