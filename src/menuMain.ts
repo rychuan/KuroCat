@@ -466,7 +466,7 @@ const emotionHotkeysKbdEl = document.getElementById('emotion-hotkeys-kbd') as HT
 const angerPlateScaleEl = document.getElementById('anger-plate-scale') as HTMLInputElement | null;
 const angerPlateOffsetXEl = document.getElementById('anger-plate-offset-x') as HTMLInputElement | null;
 const angerPlateOffsetYEl = document.getElementById('anger-plate-offset-y') as HTMLInputElement | null;
-const angerPlateOffsetResetEl = document.getElementById('anger-plate-offset-reset');
+const angerPlateOffsetResetEl = document.getElementById('anger-plate-offset-reset') as HTMLButtonElement | null;
 const angerPlateOffsetClampedEl = document.getElementById('anger-plate-offset-clamped');
 const angerPlateScaleValueEl = document.getElementById('anger-plate-scale-value') as HTMLSpanElement | null;
 const btnPauseHotkeyEl = document.getElementById('btn-pause-hotkey') as HTMLButtonElement | null;
@@ -820,12 +820,16 @@ function fillAngerPlateLabels(): void {
     const key = el.dataset.angerPlateHint as AngerPlateHintKey | undefined;
     if (key) el.title = angerPlateHint(key, undefined, holdSec);
   });
-  // Round 67: the position row's unit lives in its title (the row is one line: `x: [ ] y: [ ] 重置`).
+  // Round 67: the position row's unit lives in its title (the row is one line: `位置 x: [ ] y: [ ] ↺`).
+  // Round 69: the ↺ reset carries `data-anger-plate-title="reset"`, so it is filled by this same pass.
   document.querySelectorAll<HTMLElement>('[data-anger-plate-title]').forEach((el) => {
     const key = el.dataset.angerPlateTitle as AngerPlateLabelKey | undefined;
     if (key) el.title = angerPlateLabel(key);
   });
   angerPlateScaleEl?.setAttribute('aria-label', angerPlateLabel('scale'));
+  // Round 69: the position row's reset is the ↺ icon button now — the glyph is the markup and the word
+  // is this `aria-label` (its `title` comes from `data-anger-plate-title="reset"` just above).
+  angerPlateOffsetResetEl?.setAttribute('aria-label', angerPlateLabel('reset'));
 }
 
 /** `1.0×` / `0.85×` / `1.4×` — one decimal at least, two when the slider's 0.05 step needs it. */

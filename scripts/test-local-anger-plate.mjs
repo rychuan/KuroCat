@@ -861,6 +861,15 @@ test('anger plate: the position row resets both offsets and is not the content r
     /angerPlateOffsetResetEl\?\.addEventListener\('click', \(\) => \{\s*void applySettingsPatch\(\{ angerPlateOffsetX: 0, angerPlateOffsetY: 0 \}\);/,
   );
   assert.ok(!/angerPlateOffsetResetEl[\s\S]{0,300}restoreAngerPlateContent/.test(menu), '归零接上了内容还原');
+  // Round 69: the reset is the ↺ icon button now, and it stays a ONE-click action — no `is-armed`
+  // confirm state, unlike the content editor's restore (whose first click only arms because it would
+  // throw away edited lines). The glyph is in the markup; the word rides aria-label / title.
+  assert.match(html, /id="anger-plate-offset-reset"[\s\S]{0,240}>↺<\/button>/, '位置行的重置不是 ↺ 图标');
+  assert.ok(!/angerPlateOffsetResetEl[\s\S]{0,300}is-armed/.test(menu), '重置变成了两步确认（应该一次归零）');
+  assert.ok(
+    !/<button\b[^>]*id="anger-plate-offset-reset"[^>]*is-armed/.test(html),
+    '重置按钮带着 is-armed 类（它不该有确认态）',
+  );
   assert.match(menu, /angerPlateOffsetX: clampAngerPlateOffset\(Number\(el\.value\) \/ 100\)/);
   const strings = read('src/local/strings.ts');
   for (const key of ['position', 'reset', 'clamped']) assert.ok(strings.includes(key + ':'), `strings 缺少 ${key}`);

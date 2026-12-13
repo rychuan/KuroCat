@@ -1030,6 +1030,10 @@
                 （和「Orca 桥」那个 span 一样的做法）。三条长说明走 title（属性没法用
                 data-i18n），键是 data-anger-plate-hint="scale|shake|hold"，同一次填充里由
                 angerPlateHint() 写进 title；hold 那条按当前档位算出「停留 X 秒…总 Y 秒」。
+                轮 69：位置行补回「位置」标签（data-anger-plate-text="position"，仍在第 67 轮那个
+                单行 setting-row 里）；重置从文字按钮换成与内容编辑器还原同一套 ↺ 图标按钮，所以它
+                不再带 data-anger-plate-text（那会把字形写成「重置」），改由 data-anger-plate-title="reset"
+                拿 title、menuMain.ts 的 fillAngerPlateLabels() 补 aria-label。
               -->
               <div class="anger-plate-block" id="anger-plate-block">
                 <button class="toggle-row sub-toggle-row" data-action="toggle-anger-plate" type="button" role="switch" aria-checked="true" id="sw-anger-plate">
@@ -1078,7 +1082,7 @@
                   id="anger-plate-offset-row"
                   data-anger-plate-title="offsetUnit"
                   title="单位：% 键盘宽（1.0 = 一个键盘宽）"
-                ><span class="anger-plate-offset-axis" aria-hidden="true">x:</span><input
+                ><span class="setting-label" data-anger-plate-text="position">位置</span><span class="anger-plate-offset-axis" aria-hidden="true">x:</span><input
                     class="nametag-input anger-plate-offset-input"
                     id="anger-plate-offset-x"
                     type="number"
@@ -1099,11 +1103,12 @@
                     aria-label="Y"
                     data-anger-plate-offset="y"
                   /><button
-                    class="anger-plate-offset-reset"
+                    class="inline-wardrobe-mini-btn anger-plate-icon-btn"
                     id="anger-plate-offset-reset"
                     type="button"
-                    data-anger-plate-text="reset"
-                  >重置</button><span
+                    data-anger-plate-title="reset"
+                    title="重置"
+                  >↺</button><span
                     class="anger-plate-offset-clamped hidden"
                     id="anger-plate-offset-clamped"
                     data-anger-plate-text="clamped"

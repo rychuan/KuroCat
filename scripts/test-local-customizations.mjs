@@ -756,6 +756,38 @@ function divSpan(html, openAt) {
 }
 
 /**
+ * Round 69: the owner asked for the block's label texts to share one left edge (「电弧」 and the
+ * restored 「位置」 vs. 尺寸 / 强度 / 持续). The alignment itself is measured in real Chrome by
+ * `scripts/test-local-anger-plate-offset-row.mjs`; what is locked here is the one rule that makes it
+ * possible — without it the two switches fall back to `.sub-toggle-row { padding: 3px 2px }` and
+their labels sit 2 px left of every `.setting-row`. Delete the rule and this test goes red (and the
+ * Chrome measurement in the other file goes red too).
+ */
+test('the anger plate block aligns its toggle rows with its setting rows', () => {
+  const overrides = stripComments(read('src/local/menu-overrides.css'));
+  const rules = ruleBodies(overrides, '#anger-plate-block .toggle-row.sub-toggle-row');
+  assert.ok(
+    rules.length > 0,
+    lost('src/local/menu-overrides.css 里没有 #anger-plate-block .toggle-row.sub-toggle-row 规则（「电弧」又会比「尺寸」左 2px）'),
+  );
+  assert.match(
+    rules[0],
+    /padding-left:\s*4px/,
+    lost('字牌块里的开关行不再补回 4px 的左内边距（标签会退回 2px）'),
+  );
+  // …and the row above is still a full-width switch: the bleed is what keeps the whole row clickable.
+  assert.match(
+    rules[0],
+    /padding-right:\s*4px/,
+    lost('开关行只补了左边——开关会歪出其它控件 2px'),
+  );
+  assert.ok(
+    !/margin:\s*0/.test(rules[0]),
+    lost('开关行把 margin 归零了（整行可点的热区外溢没了）'),
+  );
+});
+
+/**
  * Round 28's fix has to cover round 29's row too. The rule is scoped by `#anger-plate-block`, so it
  * only reaches labels that really sit inside that element — and 「持续」 was added a round later,
  * below 「强度」, where a careless re-insertion (or an upstream rewrite of the emotions card) could

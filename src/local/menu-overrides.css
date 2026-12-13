@@ -65,6 +65,29 @@
   min-width: 0;
 }
 
+/*
+ * Round 69, owner report: the five label texts of this block (尺寸 / 强度 / 持续 / 电弧 / 位置) did
+ * not share one left edge — 「电弧」 sat 2 px left of the three setting rows.
+ *
+ * Cause, from the boxes rather than from taste: upstream's `.toggle-row` bleeds 4 px out of its
+ * parent (`width: calc(100% + 8px); margin: 0 -4px`) and pads 4 px back in, so a toggle row's text
+ * starts where a `.setting-row`'s text starts. But `.sub-toggle-row` (the class both switches in
+ * this block carry) then overrides the padding to `3px 2px`, which leaves the label 2 px short.
+ * Measured in Chrome at a 298 px menu: 「尺寸」=20.5 px, 「电弧」=18.5 px.
+ *
+ * Fix on our side only: give the block's toggle rows the 4 px the geometry above already assumes.
+ * The bleed stays (`margin: 0 -4px` untouched), so the whole row is still the switch's hit area and
+ * the hover wash still covers the full card width; only the text and the track inside move 2 px.
+ * The block's title row (「愤怒字牌」) carries the same class, so it lands on the same edge — a single
+ * rule keeps the whole block aligned instead of leaving the heading 2 px out on its own.
+ * `src/pet.css` / `src/style.css` are untouched; (1,2,0) here outranks `.sub-toggle-row`'s (0,1,0)
+ * wherever the two files are loaded, and nothing outside `#anger-plate-block` is affected.
+ */
+#anger-plate-block .toggle-row.sub-toggle-row {
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
 /* ---- anger plate: the round-42 content editor ------------------------------ */
 
 /*
@@ -259,8 +282,11 @@
   color: #fbbf24;
 }
 
-/* Round 67: the plate's position row stays on ONE line at the menu's 298 px width:
-   `x: [ ] y: [ ] 重置` — no `% KW` text (the row title carries the unit), no wrapping. */
+/* Round 67: the plate's position row stays on ONE line at the menu's 298 px width; round 69 put the
+   missing 「位置」 label back at its left end: `位置 x: [ ] y: [ ] ↺` — no `% KW` text (the row title
+   carries the unit), no wrapping. The label is a plain `.setting-label`, so it lands on the same left
+   edge as 尺寸 / 强度 / 持续, and because it is `flex: 0 0 auto` (rule above) it cannot be squeezed
+   into an ellipsis by the two fixed-width number fields. */
 #anger-plate-block .anger-plate-offset-row {
   display: flex;
   flex-wrap: nowrap;
@@ -285,25 +311,17 @@
   padding: 1px 3px;
 }
 
-/* A text button, not a block: the owner asked for `重置` to sit inline after the two fields. */
-#anger-plate-block .anger-plate-offset-reset {
-  flex: 0 0 auto;
-  width: auto;
-  height: 22px;
-  padding: 0 4px;
-  border: 0;
-  background: transparent;
-  color: #f0abfc;
-  font: inherit;
-  font-size: 0.6875rem;
-  line-height: 1;
-  cursor: pointer;
-}
-
-#anger-plate-block .anger-plate-offset-reset:hover {
-  color: #ffffff;
-  text-decoration: underline;
-}
+/*
+ * Round 69: the reset is no longer a `重置` text button — it is the same ↺ icon button the content
+ * editor's restore uses (`.inline-wardrobe-mini-btn.anger-plate-icon-btn`, 24 × 24, glyph in the
+ * markup, words in `aria-label` / `title`). It therefore needs no rule of its own: the icon-button
+ * layout above already covers it. The old `.anger-plate-offset-reset` (purple text, hover underline)
+ * is gone with the glyph.
+ *
+ * It is deliberately NOT armed (`is-armed`): the owner wants one click to zero both offsets, so there
+ * is no 3 s confirm state and no extra class — unlike the content restore below, whose first click
+ * only arms because it throws away edited lines.
+ */
 
 /* The clamped badge is inline and tiny: the row never grows a second line for it. */
 #anger-plate-block .anger-plate-offset-clamped {
