@@ -52,13 +52,6 @@ const {
   angerPlateHoldSecs,
   angerPlateLine,
   angerPlateMount,
-  ANGER_LEVEL_BADGE,
-  ANGER_LEVEL_BADGE_TEXTS,
-  ANGER_LEVEL_BADGE_PARAMS,
-  ANGER_LEVEL_BADGE_TINT,
-  angerLevelBadgeRect,
-  angerLevelBadgePopScale,
-  angerLevelBadgeJitter,
   plateBadgeFont,
   angerPlateSettings,
   angerPlateTiming,
@@ -6300,167 +6293,6 @@ test('anger plate: three tail clicks start one run and later levels do not repla
 //     tier, a locked outer frame).
 // ------------------------------------------------------------------------------------------------
 
-test('anger level badge: 88 × 30 on the left, hidden at LV0, pop and every avoidance rule', () => {
-  assert.deepEqual([...ANGER_LEVEL_BADGE_TEXTS], ['', 'LV.1', 'LV.2', 'LV.3 MAX']);
-  assert.equal(angerLevelBadgeRect(420, 440, 0).visible, false, 'LV0 还在显示 badge');
-  const one = angerLevelBadgeRect(420, 440, 1);
-  assert.equal(one.visible, true);
-  assert.deepEqual([one.left, one.top, one.width, one.height], [16, 205, 88, 30], '默认 badge 不是 16/205/88×30');
-  assert.ok(one.left + one.width <= Math.min(ANGER_LEVEL_BADGE.rightMax, 0.26 * 420) + 1e-9, '默认 badge 右沿越界');
-  // The 1.12 level-up pop envelope also has to fit the same bounds.
-  const popped = angerLevelBadgeRect(420, 440, 3, 1 + ANGER_LEVEL_BADGE.popScale);
-  assert.ok(popped.visible, 'pop 峰值时 badge 被隐藏了');
-  assert.ok(popped.left >= 0 && popped.left + popped.width <= Math.min(ANGER_LEVEL_BADGE.rightMax, 0.26 * 420) + 1e-9, 'pop 包络右沿出界');
-  assert.ok(popped.top >= 0 && popped.top + popped.height <= 0.72 * 440 + 1e-9, 'pop 包络上下出界');
-  // Narrow window: the right bound is the smaller of rightMax and 26 % of the width.
-  const narrow = angerLevelBadgeRect(300, 440, 1);
-  assert.ok(narrow.left + narrow.width <= Math.min(ANGER_LEVEL_BADGE.rightMax, 0.26 * 300) + 1e-9, '窄窗 badge 右沿越界');
-  // Bubble: top must stay below the bubble's bottom + 8 px, and hide if that breaks the 0.72 limit.
-  const bubbled = angerLevelBadgeRect(420, 440, 1, 1, { bubbleBottom: 150 });
-  assert.ok(bubbled.top >= 158 - 1e-9, `气泡下方 badge top=${bubbled.top}`);
-  assert.equal(angerLevelBadgeRect(420, 440, 1, 1, { bubbleBottom: 300 }).visible, false, '气泡压低后越界还显示');
-  // Main plate: round 86 — a colliding plate pushes the badge **below** it (visible, not hidden),
-  // while a plate that does not overlap keeps the centred spot.
-  const blockedPlate = { left: 0, top: 190, right: 120, bottom: 250 };
-  const blocked = angerLevelBadgeRect(420, 440, 2, 1, { plate: blockedPlate });
-  assert.equal(blocked.visible, true, '与主牌相撞时 badge 被直接隐藏（round 85 的 bug）');
-  assert.ok(
-    !(blocked.left < blockedPlate.right + 8 && blocked.left + blocked.width > blockedPlate.left - 8 &&
-      blocked.top < blockedPlate.bottom + 8 && blocked.top + blocked.height > blockedPlate.top - 8),
-    '挪开后的 badge 仍然压着主牌',
-  );
-  const clear = angerLevelBadgeRect(420, 440, 2, 1, { plate: { left: 120, top: 190, right: 300, bottom: 250 } });
-  assert.equal(clear.visible, true, '不撞主牌时 badge 被藏了');
-});
-
-test('anger level badge: the real 247 × 77 plate never hides it (round 86)', () => {
-  const intersects = (r, p) =>
-    r.left < p.right + 8 && r.left + r.width > p.left - 8 && r.top < p.bottom + 8 && r.top + r.height > p.top - 8;
-  const table = [];
-  for (const cx of [190, 200, 210]) {
-    for (const cy of [200, 207, 220, 240]) {
-      const plate = { left: cx - 247 / 2, top: cy - 77 / 2, right: cx + 247 / 2, bottom: cy + 77 / 2 };
-      for (const level of [1, 2, 3]) {
-        const rect = angerLevelBadgeRect(420, 440, level, 1, { plate });
-        assert.equal(rect.visible, true, `cx=${cx} cy=${cy} LV${level}: badge 被隐藏`);
-        assert.ok(!intersects(rect, plate), `cx=${cx} cy=${cy} LV${level}: badge 与主牌相交`);
-        assert.ok(rect.left >= 0 && rect.left + rect.width <= Math.min(ANGER_LEVEL_BADGE.rightMax, 0.26 * 420) + 1e-9, `cx=${cx} cy=${cy}: 右沿越界`);
-        assert.ok(rect.top >= 0 && rect.top + rect.height <= 0.72 * 440 + 1e-9, `cx=${cx} cy=${cy}: 上下越界`);
-        table.push({ cx, cy, level, rect });
-      }
-    }
-  }
-  console.log('[round86 badge table]', JSON.stringify(table));
-  // The 1.12 pop envelope is held to the same non-intersection rule.
-  const plate = { left: 200 - 247 / 2, top: 220 - 77 / 2, right: 200 + 247 / 2, bottom: 220 + 77 / 2 };
-  const popped = angerLevelBadgeRect(420, 440, 3, 1 + ANGER_LEVEL_BADGE.popScale, { plate });
-  assert.equal(popped.visible, true, 'pop 峰值时 badge 被隐藏');
-  assert.ok(!intersects(popped, plate), 'pop 峰值 badge 与主牌相交');
-  // Extremely narrow window: hiding is allowed, but a visible answer may never sit on the plate.
-  const narrowPlate = { left: 130 - 247 / 2, top: 220 - 77 / 2, right: 130 + 247 / 2, bottom: 220 + 77 / 2 };
-  const narrow = angerLevelBadgeRect(260, 440, 3, 1.12, { plate: narrowPlate });
-  if (narrow.visible) {
-    assert.ok(!intersects(narrow, narrowPlate), '窄窗里 badge 可见却压着主牌');
-    assert.ok(narrow.left >= 0 && narrow.left + narrow.width <= Math.min(ANGER_LEVEL_BADGE.rightMax, 0.26 * 260) + 1e-9, '窄窗 badge 右沿越界');
-  }
-  console.log('[round86 narrow]', JSON.stringify(narrow));
-});
-
-test('anger level badge: with idle callbacks never firing, the visible LV1 frame still bakes and draws it', async () => {
-  const THREE = await import('three');
-  const dom = installCountingCanvasDom();
-  const prevIdle = globalThis.requestIdleCallback;
-  // The WKWebView failure mode: the API exists, the callback never runs.
-  globalThis.requestIdleCallback = () => 1;
-  setAngerPlateSettings({ angerPlateLevelBadge: true, angerPlateHoldSec: 5 });
-  try {
-    const stage = plateStage(THREE);
-    const mount = () => angerPlateMount(stage.camera);
-    idleQueue.length = 0;
-    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 1);
-    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 1);
-    assert.equal(mount().visible, true);
-    assert.ok(mount().badgeBakes[0], 'idle 不回调时可见帧没有同步烘 LV1 badge');
-    assert.equal(mount().badgeBakes[1], null, '同步补烘多烘了 LV2');
-    assert.equal(mount().badgeBakes[2], null, '同步补烘多烘了 LV3');
-    const overlayCtx = mount().overlay.getContext('2d');
-    const blits = overlayCtx.calls.filter((c) => c[0] === 'drawImage' && c[1] === mount().badgeBakes[0]);
-    assert.ok(blits.length >= 1, 'idle 不回调时 badge 没有被画出来');
-  } finally {
-    globalThis.requestIdleCallback = prevIdle;
-    setAngerPlateSettings(null);
-    dom.restoreDom();
-  }
-});
-
-test('anger level badge: off means no bake / no canvas; on pre-warms the three labels', async () => {
-  const THREE = await import('three');
-  const off = installCountingCanvasDom();
-  setAngerPlateSettings({ angerPlateLevelBadge: false });
-  try {
-    const stage = plateStage(THREE);
-    const mount = () => angerPlateMount(stage.camera);
-    for (let i = 0; i < 6; i += 1) {
-      calm(THREE, stage);
-      runIdle();
-    }
-    assert.deepEqual(mount().badgeBakes, [null, null, null], '关闭时 badge 被烘焙了');
-    const before = off.created();
-    for (let i = 0; i < 3; i += 1) {
-      calm(THREE, stage);
-      runIdle();
-    }
-    assert.equal(off.created(), before, '关闭时 idle 还在建 badge 画布');
-  } finally {
-    setAngerPlateSettings(null);
-    off.restoreDom();
-  }
-
-  const on = installCountingCanvasDom();
-  setAngerPlateSettings({ angerPlateLevelBadge: true });
-  try {
-    const stage = plateStage(THREE);
-    const mount = () => angerPlateMount(stage.camera);
-    for (let i = 0; i < 8; i += 1) {
-      calm(THREE, stage);
-      runIdle();
-    }
-    assert.ok(mount().badgeBakes.every(Boolean), `开启时 badge 没有预热齐：${mount().badgeBakes.map(Boolean)}`);
-    assert.equal(mount().badgeBakes.length, 3);
-    assert.ok(on.created() > 0, '开启时 badge 一张画布都没建');
-  } finally {
-    setAngerPlateSettings(null);
-    on.restoreDom();
-  }
-});
-
-test('anger level badge: reads the raw level; the hidden manual tier never caps it', async () => {
-  // Source: the draw path asks `mount.rawLevel`.
-  const src = read('src/local/angerPlate.ts');
-  const start = src.indexOf('function drawLevelBadge');
-  const drawBody = src.slice(start, src.indexOf('\n}\n', src.indexOf('ctx.drawImage(bake', start)));
-  assert.ok(drawBody.includes('mount.rawLevel'), 'badge 没读 rawLevel');
-  assert.ok(!drawBody.includes('mount.runLevel'), 'badge 读了 effective level');
-  // Behaviour: manual 「低」 caps the run's effective level at LV1, but a raw LV3 must still be seen.
-  const THREE = await import('three');
-  const dom = installCountingCanvasDom();
-  setAngerPlateSettings({ angerPlateShake: 0, angerPlateFollowAnger: true, angerPlateLevelBadge: true });
-  try {
-    const stage = plateStage(THREE);
-    const mount = () => angerPlateMount(stage.camera);
-    calm(THREE, stage);
-    runIdle();
-    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 3);
-    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 3);
-    assert.equal(mount().rawLevel, 3, 'rawLevel 不是 3');
-    // Round 94: the manual cap is gone; even the hidden shake=0 must not lower the effective level.
-    assert.equal(mount().runLevel, 3, `手动 shake=0 仍应到 LV3，实得 ${mount().runLevel}`);
-  } finally {
-    setAngerPlateSettings(null);
-    dom.restoreDom();
-  }
-});
-
 test('anger plate: a level-up cross-fades to the next row — one font tier, frame not moved', async () => {
   const ROWS = ['BB!!', 'AAAAAAAAAAAAAA!!', 'CCCC!!'];
   const THREE = await import('three');
@@ -6522,100 +6354,6 @@ test('anger plate: a level-up cross-fades to the next row — one font tier, fra
     dom.restoreDom();
   }
 });
-
-test('anger level badge: off → warm done → on re-arms on the same mount and shows at LV1', async () => {
-  const THREE = await import('three');
-  const dom = installCountingCanvasDom();
-  setAngerPlateSettings({ angerPlateLevelBadge: false, angerPlateHoldSec: 5 });
-  try {
-    const stage = plateStage(THREE);
-    const mount = () => angerPlateMount(stage.camera);
-    idleQueue.length = 0;
-    for (let i = 0; i < 4; i += 1) {
-      calm(THREE, stage);
-      runIdle();
-    }
-    assert.deepEqual(mount().badgeBakes, [null, null, null], '前提：关闭态本就不该烘 badge');
-    assert.equal(mount().warm, 'done', '前提：关闭态的预热应该已经完成');
-    // Turn it on: the next calm frame must re-arm the finished warm-up.
-    setAngerPlateSettings({ angerPlateLevelBadge: true, angerPlateHoldSec: 5 });
-    calm(THREE, stage);
-    assert.equal(idleQueue.length, 1, 'off→on 之后 calm 没有重新排队');
-    for (let i = 0; i < 3; i += 1) {
-      runIdle();
-      calm(THREE, stage);
-    }
-    assert.ok(mount().badgeBakes.every(Boolean), `off→on 之后 badge 没预热齐：${mount().badgeBakes.map(Boolean)}`);
-    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 1);
-    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 1);
-    assert.equal(mount().visible, true);
-    const overlayCtx = mount().overlay.getContext('2d');
-    const blits = overlayCtx.calls.filter((c) => c[0] === 'drawImage' && c[1] === mount().badgeBakes[0]);
-    assert.ok(blits.length >= 1, 'off→on 之后 LV1 仍然没有画 badge');
-  } finally {
-    setAngerPlateSettings(null);
-    dom.restoreDom();
-  }
-});
-
-test('anger level badge: round-92 type, colour, pop curve, levelled jitter and worst frame', () => {
-  const B = ANGER_LEVEL_BADGE;
-  assert.deepEqual([B.width, B.height, B.bakeW, B.bakeH], [88, 30, 384, 128], 'badge 尺寸不是 88×30 / 384×128');
-  assert.equal(B.popMs, 200);
-  // Upright 900 of the plate's own family — no italic.
-  const font = plateBadgeFont(20);
-  assert.equal(font, `900 20px ${ANGER_PLATE_FONT_STACK}`);
-  assert.ok(!font.includes('italic'), 'badge 字体还是 italic');
-  assert.equal(ANGER_LEVEL_BADGE_PARAMS.skewDeg, 0, 'badge 还有倾斜');
-  assert.ok(ANGER_LEVEL_BADGE_PARAMS.charRotDeg <= 1, 'badge 逐字旋转超过 1°');
-  assert.equal(ANGER_LEVEL_BADGE_PARAMS.strokeWidthFactor, BAKE.strokeWidthFactor, '描边参数没复用主牌');
-  // Full 「赤红烈炎」.
-  assert.deepEqual(
-    [ANGER_LEVEL_BADGE_TINT.glow, ANGER_LEVEL_BADGE_TINT.hardEdge, ANGER_LEVEL_BADGE_TINT.fillSolid],
-    ['#F43F5E', '#BE123C', '#FF7B7B'],
-  );
-  // Pop: 1.00 → 1.12 → 1.00 at 0 / 100 / 200 ms.
-  assert.equal(angerLevelBadgePopScale(0), 1);
-  assert.ok(Math.abs(angerLevelBadgePopScale(0.1) - 1.12) < 1e-9, `pop 峰值 ${angerLevelBadgePopScale(0.1)}`);
-  assert.equal(angerLevelBadgePopScale(0.2), 1);
-  assert.equal(angerLevelBadgePopScale(0.5), 1);
-  // Levelled jitter: each tier stays inside its own bound; LV0 is exactly zero.
-  const tiers = [
-    [1, 0.4, 0.25],
-    [2, 0.7, 0.45],
-    [3, 1.0, 0.65],
-  ];
-  for (const [level, px, deg] of tiers) {
-    let maxX = 0;
-    let maxY = 0;
-    let maxDeg = 0;
-    for (let i = 0; i < 200; i += 1) {
-      const j = angerLevelBadgeJitter(level, i / 60);
-      maxX = Math.max(maxX, Math.abs(j.x));
-      maxY = Math.max(maxY, Math.abs(j.y));
-      maxDeg = Math.max(maxDeg, Math.abs(j.deg));
-      assert.deepEqual(j, angerLevelBadgeJitter(level, i / 60), '抖动不是确定性的');
-    }
-    assert.ok(maxX <= px + 1e-9 && maxY <= px + 1e-9, `LV${level} 抖动 ${maxX}px 超过 ${px}px`);
-    assert.ok(maxDeg <= deg + 1e-9, `LV${level} 旋转 ${maxDeg}° 超过 ${deg}°`);
-    assert.ok(maxX > px * 0.8, `LV${level} 抖动没有真正动起来（${maxX}px）`);
-  }
-  const zero = angerLevelBadgeJitter(0, 3);
-  assert.deepEqual(zero, { x: 0, y: 0, deg: 0 }, 'LV0 还在抖');
-  // Worst frame: 1.12 pop × LV3 jitter × roll, against the real plate and the window.
-  const plate = { left: 200 - 247 / 2, top: 220 - 77 / 2, right: 200 + 247 / 2, bottom: 220 + 77 / 2 };
-  const worst = angerLevelBadgeRect(420, 440, 3, 1.12, { plate, jitterPx: 1.0, rotDeg: 0.65 });
-  assert.equal(worst.visible, true, '最坏帧 badge 被隐藏');
-  const hit = (r, p) =>
-    r.left < p.right + 8 && r.left + r.width > p.left - 8 && r.top < p.bottom + 8 && r.top + r.height > p.top - 8;
-  assert.ok(!hit(worst, plate), '最坏帧 badge 与主牌相交');
-  assert.ok(worst.left >= 0 && worst.left + worst.width <= Math.min(B.rightMax, 0.26 * 420) + 1e-9, '最坏帧右沿越界');
-  assert.ok(worst.top >= 0 && worst.top + worst.height <= 0.72 * 440 + 1e-9, '最坏帧上下越界');
-});
-
-// ------------------------------------------------------------------------------------------------
-// 16. round 90: the 2D engine shares the level model and stays visually inert.
-// ------------------------------------------------------------------------------------------------
 
 test('2D engine: shares every level entry point, copies no judgement, and owns no plate', () => {
   const raw = read('src/catEngine.ts');
@@ -6709,74 +6447,6 @@ test('2D vs 3D levels: the same input timeline gives the same levels and LV1 mom
 //     `plate: null`). These locks assert the CONDITIONAL DRAW PATHS with a spy context, the exact
 //     call-site arguments in BOTH engines, and the ordering / same-frame / dedup invariants.
 // ------------------------------------------------------------------------------------------------
-
-test('round 91 lock: a visible LV1+ plate really blits the badge canvas (spy, not geometry only)', async () => {
-  const THREE = await import('three');
-  const dom = installCountingCanvasDom();
-  setAngerPlateSettings({ angerPlateLevelBadge: true, angerPlateHoldSec: 5 });
-  try {
-    const stage = plateStage(THREE);
-    const mount = () => angerPlateMount(stage.camera);
-    // Warm the badge labels while calm, then shout at raw LV2.
-    for (let i = 0; i < 8; i += 1) { calm(THREE, stage); runIdle(); }
-    assert.ok(mount().badgeBakes.every(Boolean), '前提：badge 没预热齐');
-    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 2);
-    const sec = stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 2);
-    assert.ok(sec > 0 && mount().visible, '前提：字牌没可见');
-    const overlayCtx = mount().overlay.getContext('2d');
-    const badge = mount().badgeBakes[1]; // LV2
-    const blits = overlayCtx.calls.filter((c) => c[0] === 'drawImage' && c[1] === badge);
-    assert.equal(blits.length, 1, `可见的 LV2 帧没有把 badge 画进覆盖层（画了 ${blits.length} 次）——round 85 的死功能形态`);
-    const blit = blits[0];
-    // The badge rides overlay CSS px at the rect the geometry function answers for the REAL plate.
-    const rect = angerLevelBadgeRect(mount().box.width, mount().box.height, 2, 1, {
-      plate: {
-        left: mount().draw.x - mount().draw.width / 2,
-        top: mount().draw.y - mount().draw.height / 2,
-        right: mount().draw.x + mount().draw.width / 2,
-        bottom: mount().draw.y + mount().draw.height / 2,
-      },
-    });
-    assert.equal(rect.visible, true, '真实主牌几何下 badge 被判不可见（round 85 的真凶）');
-    // Round 92: the blit is the unrotated badge centred in the (jitter/rotation-reserving) rect.
-    assert.ok(Math.abs(blit[4] - ANGER_LEVEL_BADGE.width) < 1e-9, `badge blit 宽 ${blit[4]} ≠ ${ANGER_LEVEL_BADGE.width}`);
-    assert.ok(Math.abs(blit[5] - ANGER_LEVEL_BADGE.height) < 1e-9, `badge blit 高 ${blit[5]} ≠ ${ANGER_LEVEL_BADGE.height}`);
-    assert.ok(blit[2] <= 0 && blit[3] <= 0, 'badge blit 不是以中心为原点');
-    // LV0 must NOT blit any badge even though the plate is visible.
-    overlayCtx.calls.length = 0;
-    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 0);
-    const zeroBlits = overlayCtx.calls.filter((c) => c[0] === 'drawImage' && mount().badgeBakes.includes(c[1]));
-    assert.equal(zeroBlits.length, 0, 'LV0 还在画 badge');
-  } finally {
-    setAngerPlateSettings(null);
-    dom.restoreDom();
-  }
-});
-
-test('round 91 lock: badge off means the visible plate blits no badge canvas at all (spy)', async () => {
-  const THREE = await import('three');
-  const dom = installCountingCanvasDom();
-  setAngerPlateSettings({ angerPlateLevelBadge: false, angerPlateHoldSec: 5 });
-  try {
-    const stage = plateStage(THREE);
-    const mount = () => angerPlateMount(stage.camera);
-    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 3);
-    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 3);
-    assert.ok(mount().visible, '前提：字牌没可见');
-    const overlayCtx = mount().overlay.getContext('2d');
-    const badgeCanvases = mount().badgeBakes.filter(Boolean);
-    const blits = overlayCtx.calls.filter((c) => c[0] === 'drawImage' && badgeCanvases.includes(c[1]));
-    assert.equal(blits.length, 0, '关掉 badge 后可见帧还在画 badge');
-    // The off-switch is an early return in drawLevelBadge; pin it in source too (with bakes absent
-    // the spy alone cannot see a removed guard — round 91 R2).
-    const src = read('src/local/angerPlate.ts').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-    const body = src.slice(src.indexOf('function drawLevelBadge'));
-    assert.ok(/if \(!settings\.levelBadge\) return;/.test(body), 'drawLevelBadge 丢了 off 早退守卫');
-  } finally {
-    setAngerPlateSettings(null);
-    dom.restoreDom();
-  }
-});
 
 test('round 91 lock: the 3D engine passes every level entry point with the exact arguments', () => {
   const code = read('src/catEngine3d.ts').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
@@ -6953,163 +6623,6 @@ function ownerStage(THREE, width, height, renderScale = 0.5) {
   return { scene, camera, board, mount };
 }
 
-test('round 93 repro: the owner 280 × 220 window — where the badge actually disappears', async () => {
-  const THREE = await import('three');
-  const W = 280;
-  const H = 220;
-  const dom = installCountingCanvasDom(makeFakeHost(W, H));
-  const prevWindow = globalThis.window;
-  globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
-  setAngerPlateSettings({
-    angerPlateScale: 0.5,
-    angerPlateShake: 1,
-    angerPlateHoldSec: 3,
-    angerPlateOffsetX: -0.1,
-    angerPlateOffsetY: -0.1,
-    angerPlateLevelBadge: true,
-    angerPlateFollowAnger: true,
-  });
-  try {
-    const stage = ownerStage(THREE, W, H, 0.5);
-    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 0);
-    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 1);
-    const m = stage.mount();
-    const plate = {
-      left: m.draw.x - m.draw.width / 2,
-      top: m.draw.y - m.draw.height / 2,
-      right: m.draw.x + m.draw.width / 2,
-      bottom: m.draw.y + m.draw.height / 2,
-    };
-    const frames = [1, 2, 3].map((level) => {
-      const rect = angerLevelBadgeRect(W, H, level, 1, { plate }); // 88 × 30 before the fix
-      return { level, rect };
-    });
-    const ctx = m.overlay.getContext('2d');
-    const badgeBlits = ctx.calls.filter((c) => c[0] === 'drawImage' && m.badgeBakes.includes(c[1]));
-    for (const row of frames) {
-      assert.equal(row.rect.visible, true, `280×220 LV${row.level}: badge 被隐藏`);
-      assert.ok(
-        row.rect.left >= 0 && row.rect.top >= 0 && row.rect.left + row.rect.width <= W + 1e-6 && row.rect.top + row.rect.height <= H + 1e-6,
-        `280×220 LV${row.level}: badge 不在窗口内`,
-      );
-    }
-    assert.equal(badgeBlits.length, 1, '280×220 上 badge 没有被画出来');
-    assert.equal(badgeBlits[0][4], frames[0].rect.innerWidth, 'blit 仍用全尺寸而不是缩小档');
-    assert.equal(badgeBlits[0][5], frames[0].rect.innerHeight, 'blit 高度仍用全尺寸而不是缩小档');
-    console.log('[round93 repro]', JSON.stringify({
-      rawLevel: m.rawLevel,
-      bakes: m.badgeBakes.map(Boolean),
-      badgeBlits: badgeBlits.length,
-      blit: badgeBlits[0] || null,
-      window: `${W}x${H}`,
-      plate: {
-        left: +plate.left.toFixed(1), top: +plate.top.toFixed(1),
-        right: +plate.right.toFixed(1), bottom: +plate.bottom.toFixed(1),
-        width: +m.draw.width.toFixed(1), height: +m.draw.height.toFixed(1),
-        cx: +m.draw.x.toFixed(1), cy: +m.draw.y.toFixed(1),
-      },
-      bottomLimit: 0.72 * H,
-      frames,
-    }));
-  } finally {
-    globalThis.window = prevWindow;
-    setAngerPlateSettings(null);
-    dom.restoreDom();
-  }
-});
-
-test('round 93: the owner 280 × 220 real geometry keeps the badge visible at LV1/2/3', async () => {
-  const THREE = await import('three');
-  const W = 280;
-  const H = 220;
-  const dom = installCountingCanvasDom(makeFakeHost(W, H));
-  const prevWindow = globalThis.window;
-  globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
-  setAngerPlateSettings({
-    angerPlateScale: 0.5,
-    angerPlateShake: 1,
-    angerPlateHoldSec: 3,
-    angerPlateOffsetX: -0.1,
-    angerPlateOffsetY: -0.1,
-    angerPlateLevelBadge: true,
-    angerPlateFollowAnger: true,
-  });
-  try {
-    const stage = ownerStage(THREE, W, H, 0.5);
-    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 0);
-    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 1);
-    const m = stage.mount();
-    const plate = {
-      left: m.draw.x - m.draw.width / 2,
-      top: m.draw.y - m.draw.height / 2,
-      right: m.draw.x + m.draw.width / 2,
-      bottom: m.draw.y + m.draw.height / 2,
-    };
-    const overlapRatio = (r, p) => {
-      const w = Math.max(0, Math.min(r.left + r.width, p.right) - Math.max(r.left, p.left));
-      const h = Math.max(0, Math.min(r.top + r.height, p.bottom) - Math.max(r.top, p.top));
-      return (w * h) / (r.width * r.height);
-    };
-    const rows = [];
-    for (const level of [1, 2, 3]) {
-      for (const pop of [1, 1 + ANGER_LEVEL_BADGE.popScale]) {
-        const rect = angerLevelBadgeRect(W, H, level, pop, {
-          plate,
-          jitterPx: ANGER_LEVEL_BADGE.jitterPx[level],
-          rotDeg: ANGER_LEVEL_BADGE.jitterDeg[level],
-        });
-        assert.equal(rect.visible, true, `280×220 LV${level} pop${pop}: badge 被隐藏`);
-        assert.ok(
-          rect.left >= 0 && rect.top >= 0 && rect.left + rect.width <= W + 1e-6 && rect.top + rect.height <= H + 1e-6,
-          `280×220 LV${level} pop${pop}: badge 不在窗口内 (${rect.left},${rect.top},${rect.width}×${rect.height})`,
-        );
-        const ratio = overlapRatio(rect, plate);
-        assert.ok(ratio <= 0.25, `280×220 LV${level} pop${pop}: 与主牌重叠 ${(ratio * 100).toFixed(1)}% > 25%`);
-        rows.push({ level, pop: +pop.toFixed(2), rect, overlap: +(ratio * 100).toFixed(1) });
-      }
-    }
-    console.log('[round93 fixed]', JSON.stringify({ plate, rows }));
-  } finally {
-    globalThis.window = prevWindow;
-    setAngerPlateSettings(null);
-    dom.restoreDom();
-  }
-});
-
-test('round 93: a 200 × 160 window still shows the 44 × 16 fallback badge', () => {
-  const rect = angerLevelBadgeRect(200, 160, 3, 1.12, { jitterPx: 1, rotDeg: 0.65 });
-  assert.equal(rect.visible, true, '200×160 时 badge 被隐藏');
-  assert.ok(rect.left >= 0 && rect.top >= 0 && rect.left + rect.width <= 200 + 1e-6 && rect.top + rect.height <= 160 + 1e-6, '200×160 badge 不在窗口内');
-  assert.ok(rect.width < 88, '200×160 没有缩到小档');
-});
-
-test('round 93: a fully blocked plate falls back to the least-overlapping corner, overlap ≤ 25%', () => {
-  const plate = { left: 0, top: 0, right: 280, bottom: 200 };
-  const rect = angerLevelBadgeRect(280, 220, 3, 1, { plate });
-  assert.equal(rect.visible, true, '四面都被主牌挡住时 badge 被隐藏');
-  assert.ok(rect.left >= 0 && rect.top >= 0 && rect.left + rect.width <= 280 && rect.top + rect.height <= 220, '兜底 badge 不在窗口内');
-  const w = Math.max(0, Math.min(rect.left + rect.width, plate.right) - Math.max(rect.left, plate.left));
-  const h = Math.max(0, Math.min(rect.top + rect.height, plate.bottom) - Math.max(rect.top, plate.top));
-  const ratio = (w * h) / (rect.width * rect.height);
-  assert.ok(ratio <= 0.25 + 1e-9, `兜底与主牌重叠 ${(ratio * 100).toFixed(1)}% > 25%`);
-  console.log('[round93 fallback]', JSON.stringify({ rect, overlap: +(ratio * 100).toFixed(1) }));
-});
-
-test('round 93: the window-containment priority lets the badge sit below 0.72H instead of hiding', () => {
-  // A plate band at the top: left/below-then-above all fail inside the cat bound, but the window still
-  // has room below. The soft bottomLimit must choose the 64 × 22 tier there, not a tiny corner.
-  const plate = { left: 0, top: 0, right: 280, bottom: 160 };
-  const rect = angerLevelBadgeRect(280, 220, 1, 1, { plate });
-  assert.equal(rect.visible, true);
-  assert.ok(rect.top >= 158.4 - 1e-9, 'badge 没有落到 0.72H 之下');
-  assert.equal(rect.width, 64, `软 bottomLimit 下应选 64 宽档，实得 ${rect.width}`);
-  assert.ok(rect.left + rect.width <= 280 && rect.top + rect.height <= 220);
-});
-
-// ------------------------------------------------------------------------------------------------
-// 18. round 94: 「蓄力时长」 T / T+2 / T+5, 12/16/20 arcs, and the two retired settings.
-// ------------------------------------------------------------------------------------------------
-
 test('round 94: the hidden shake/follow fields never cap, gate or change the level', () => {
   // The level policy ignores both legacy inputs (the manual cap and the off-branch are gone).
   assert.equal(angerEffectiveLevel(3, 0, true), 3, 'shake=低 还压着 LV3');
@@ -7142,4 +6655,140 @@ test('round 94: the plate step reserves the highest tier and uses T as the silen
   assert.match(code, /\(run\?\.silentSec \?\? 0\) >= angerLevelChargeSec\(\)/);
   // The user-facing hold is now the charge time, but the wire field is unchanged.
   assert.match(code, /setAngerLevelChargeSec\(activeSettings\.hold\)/);
+});
+
+// ------------------------------------------------------------------------------------------------
+// 19. round 95: the badge is part of the plate component (plan-15 route B).
+// ------------------------------------------------------------------------------------------------
+
+const {
+  ANGER_PLATE_BADGE_GAP,
+  plateBadgePlacement: placeBadge,
+  badgeInsideBox: badgeInside,
+  badgeShiftIntoBox: badgeShift,
+  badgeScaleLadder: badgeLadder,
+  plateComponentUnion: badgeUnion,
+} = await import('../src/local/angerPlateBadge.ts');
+
+test('round 95: the badge shares the plate transform — no independent pop, jitter or setTransform', () => {
+  const src = read('src/local/angerPlate.ts');
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  for (const gone of ['badgePopAt', 'angerLevelBadgePopScale', 'angerLevelBadgeJitter', 'angerLevelBadgeRect']) {
+    assert.ok(!code.includes(gone), `旧独立 badge 代码还在：${gone}`);
+  }
+  // Exactly one transform switch inside drawOverlay; the badge uses the plate's ctx after it.
+  const overlayStart = code.indexOf('function drawOverlay(');
+  const overlayEnd = code.indexOf('function armStale(', overlayStart);
+  const overlay = code.slice(overlayStart, overlayEnd);
+  assert.equal(overlay.split('setTransform(').length - 1, 1, 'drawOverlay 里出现了第二个 setTransform（badge 被拆回独立坐标系）');
+  assert.match(code, /ctx\.drawImage\(badgeDraw\.bake\.canvas/, 'badge 没有在主牌同一个 ctx 里绘制');
+  assert.match(code, /plateComponentUnion\(plateInk, badgeDraw/, '电弧包络没有用主牌 + badge 的并集');
+  assert.match(code, /frame\.centerX = union\.centerX/, '电弧中心没有移到组件中心');
+});
+
+test('round 95: badge placement is one line above, right-aligned, with a 6 px gap', () => {
+  const plateInk = { left: -19, right: 19, top: -6, bottom: 6 };
+  const box = placeBadge(plateInk, 70, 14);
+  assert.equal(ANGER_PLATE_BADGE_GAP, 6);
+  assert.equal(box.right, plateInk.right, 'badge 没有右对齐主牌');
+  assert.equal(box.bottom, plateInk.top - 6, 'badge 与主牌间距不是 6px');
+  assert.equal(box.left, plateInk.right - 70, 'badge 宽度没有决定左沿（可能还在按固定宽度裁）');
+  // A badge wider than the plate extends past its left edge instead of being clipped.
+  assert.ok(box.left < plateInk.left, 'badge 比主牌宽时被裁到主牌左沿');
+});
+
+test('round 95: the arc envelope is the union of the plate and the badge, centred on both', () => {
+  const plateInk = { left: -19, right: 19, top: -6, bottom: 6 };
+  const badge = placeBadge(plateInk, 70, 14);
+  const union = badgeUnion(plateInk, badge);
+  assert.equal(union.ink.top, badge.top, '包络顶没有覆盖 badge');
+  assert.equal(union.ink.left, badge.left, '包络左沿没有覆盖 badge');
+  assert.equal(union.ink.bottom, plateInk.bottom, '包络底不是主牌');
+  assert.equal(union.centerY, (badge.top + plateInk.bottom) / 2, '电弧中心不是并集中心');
+});
+
+test('round 95: the window shift and the 1 / 0.85 / 0.75 ladder never hide the badge', () => {
+  assert.deepEqual([...badgeLadder()], [1, 0.85, 0.75]);
+  assert.equal(badgeInside({ left: 10, top: 10, right: 80, bottom: 30 }, 280, 220), true);
+  assert.equal(badgeInside({ left: -2, top: 10, right: 60, bottom: 30 }, 280, 220), false);
+  assert.deepEqual(badgeShift({ left: -5, top: -3, right: 60, bottom: 30 }, 100, 50), { dx: 5, dy: 3 });
+  // 280 × 220, owner-scale plate 38 × 11.9, LV.3 MAX wider than the plate: fully inside at scale 1.
+  const plateInk = { left: -19, right: 19, top: -5.95, bottom: 5.95 };
+  for (const badgeWidth of [56, 72]) {
+    const local = placeBadge(plateInk, badgeWidth, 14);
+    const screen = { left: local.left + 149, top: local.top + 119, right: local.right + 149, bottom: local.bottom + 119 };
+    assert.equal(badgeInside(screen, 280, 220), true, `280×220 的 LV.3 MAX（宽 ${badgeWidth}）出窗`);
+  }
+  // Plate extra scale loss: the fit does not look at the badge at all (0% by construction).
+  const src = read('src/local/angerPlate.ts');
+  const stripped = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const fitStart = stripped.indexOf('export function plateScaleFit(');
+  const fitEnd = stripped.indexOf('\nexport function ', fitStart + 10);
+  const fitBody = stripped.slice(fitStart, fitEnd > 0 ? fitEnd : undefined);
+  assert.ok(!fitBody.toLowerCase().includes('badge'), 'plateScaleFit 被 badge 改写了（主牌会被额外缩小）');
+});
+
+test('round 95: runtime badge follows the row tint and the plate font size exactly', async () => {
+  const THREE = await import('three');
+  const W = 280;
+  const H = 220;
+  const dom = installCountingCanvasDom(makeFakeHost(W, H));
+  const prevWindow = globalThis.window;
+  globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+  setAngerPlateSettings({
+    angerPlateScale: 0.5,
+    angerPlateShake: 1,
+    angerPlateHoldSec: 3,
+    angerPlateOffsetX: -0.1,
+    angerPlateOffsetY: -0.1,
+    angerPlateLevelBadge: true,
+    angerPlateFollowAnger: true,
+  });
+  try {
+    const stage = ownerStage(THREE, W, H, 0.5);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 0);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 3);
+    const m = stage.mount();
+    const bakes = [...m.badgePool.values()];
+    assert.equal(bakes.length, 1, `280×220 上 badge bake 数 ${bakes.length}`);
+    const bake = bakes[0];
+    // Same type size: the badge bake uses the plate layout's own base size, so the on-screen ratio is 1.
+    assert.ok(
+      Math.abs(bake.layout.baseSize / m.layout.baseSize - 1) <= 0.01,
+      `badge/主牌字号比 ${(bake.layout.baseSize / m.layout.baseSize).toFixed(3)} 不是 1.00`,
+    );
+    // Colour: the bake carries the current row's line, not a hard-coded red.
+    assert.equal(bake.line.fillSolid, m.line.fillSolid, 'badge 没有跟随当前行的 fillSolid');
+    assert.equal(bake.palette.fillSolid, m.line.fillSolid, 'badge 的绘制调色板还是固定红');
+    assert.equal(bake.palette.glow, m.line.glow, 'badge 的绘制调色板没有跟随当前行的 glow');
+    assert.equal(bake.palette.hardEdge, m.line.hardEdge, 'badge 的绘制调色板没有跟随当前行的 hardEdge');
+    // Width is not the old 88 × 30 / 384 × 128 constant.
+    assert.notEqual(bake.canvasW, 384, 'badge bake 宽度还是固定 384');
+    // The runtime blit is fully inside the 280 × 220 window (owner's real window).
+    const overlayCtx = m.overlay.getContext('2d');
+    const blit = overlayCtx.calls.find((c) => c[0] === 'drawImage' && c[1] === bake.canvas);
+    assert.ok(blit, 'badge 没有被画出来');
+    // Whole-component transform: the badge is drawn at exactly the plate's bake→CSS scale (no
+    // independent pop factor and no second transform).
+    const plateK = m.draw.width / Math.max(1, m.canvasW);
+    assert.ok(
+      Math.abs(blit[4] - bake.canvasW * plateK) <= 1e-6,
+      `badge 宽度 ${blit[4]} ≠ bake 宽 × 主牌缩放 ${(bake.canvasW * plateK).toFixed(2)}（独立 pop/缩放残留）`,
+    );
+    const screenLeft = blit[2] + m.draw.x;
+    const screenTop = blit[3] + m.draw.y;
+    assert.ok(
+      screenLeft >= -1 && screenTop >= -1 && screenLeft + blit[4] <= W + 1 && screenTop + blit[5] <= H + 1,
+      `280×220 下 badge 出窗：left=${screenLeft.toFixed(1)} top=${screenTop.toFixed(1)} ${blit[4].toFixed(1)}×${blit[5].toFixed(1)}`,
+    );
+    // LV0 draws no badge at all.
+    const before = m.badgePool.size;
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 0);
+    assert.equal(m.badgePool.size, before, 'LV0 还在烘 badge');
+    assert.match(read('src/local/angerPlate.ts'), /settings\.levelBadge/, 'draw path 丢了 levelBadge 开关');
+  } finally {
+    globalThis.window = prevWindow;
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
 });

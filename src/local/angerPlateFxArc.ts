@@ -397,6 +397,9 @@ export function drawPlateArcs(
   limit = slots.length,
   /** 1 normally; fades to 0 over ~130 ms when the level resets, so the arcs do not vanish hard. */
   fade = 1,
+  /** Round 95: the union centre of the plate + badge, in plate-local CSS px (default the quad centre). */
+  centerX = 0,
+  centerY = 0,
 ): number {
   if (!enabled || !(ageSec >= 0) || !(halfW > 0) || !(halfH > 0) || !(hCss > 0)) return 0;
   // An empty palette would make the per-arc index NaN; bail before touching the context's state so
@@ -445,8 +448,8 @@ export function drawPlateArcs(
 
     // ---- anchor on the rim and fire outward ---------------------------------------------------
     const inset = behind ? a.behindInset : 1;
-    const ax = Math.cos(angle) * halfW * inset;
-    const ay = Math.sin(angle) * halfH * inset;
+    const ax = centerX + Math.cos(angle) * halfW * inset;
+    const ay = centerY + Math.sin(angle) * halfH * inset;
     const dx = Math.cos(angle);
     const dy = Math.sin(angle);
     // The travel normal — the prototype's `(-l, o) / |(o, l)|` (lines 54–56), which for a unit direction
@@ -599,6 +602,8 @@ export function createArcFx(): FxUnit {
         scratch,
         Math.floor(shown),
         fade * plateOpacity,
+        ctx.centerX,
+        ctx.centerY,
       );
     },
     release(): void {

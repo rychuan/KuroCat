@@ -41,6 +41,9 @@ export interface FxFrameContext {
    * multiply their alpha by it so a topped-up plate's final fade takes the arcs with it.
    */
   plateOpacity: number;
+  /** Round 95: the union centre of the plate ink and the LV badge, in plate-local CSS px. */
+  centerX: number;
+  centerY: number;
 }
 
 /** The settings slice an effect may gate itself on. */
