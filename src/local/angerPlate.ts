@@ -117,7 +117,7 @@ export const ANGER_PLATE_PALETTE = {
 } as const;
 
 /** `ANGER_PLATE_PALETTE` with its colours widened to `string` — what a tinted palette is. */
-export type AngerPlatePalette = { [K in keyof typeof ANGER_PLATE_PALETTE]: string };
+type AngerPlatePalette = { [K in keyof typeof ANGER_PLATE_PALETTE]: string };
 
 const TINT_PALETTES: readonly AngerPlatePalette[] = ANGER_PLATE_TINTS.map((tint) => ({
   ...ANGER_PLATE_PALETTE,
@@ -135,7 +135,7 @@ export function platePalette(line: number): AngerPlatePalette {
  * `bakeMount` paints with now — the line's own colours move with the line, so two rows that say the same
  * text in different colours are two different bakes.
  */
-export function platePaletteForLine(line: AngerPlateLine): AngerPlatePalette {
+function platePaletteForLine(line: AngerPlateLine): AngerPlatePalette {
   return {
     ...ANGER_PLATE_PALETTE,
     fillSolid: line.fillSolid,
@@ -500,7 +500,7 @@ export function plateBakeWidth(
 }
 
 /** A whole bake, planned before anything is allocated: the texture it ends up as, and the canvas it is painted on. */
-export interface PlateBakePlan {
+interface PlateBakePlan {
   /** The texture's width and height — what the quad samples. */
   canvasW: number;
   canvasH: number;
@@ -1112,7 +1112,7 @@ function hashText(text: string): number {
 }
 
 /** Deterministic 32-bit PRNG — the prototype's, so a bake is reproducible frame to frame. */
-export function mulberry32(seed: number): () => number {
+function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) | 0;
@@ -1220,7 +1220,7 @@ function clampSize(value: number, min: number, max: number): number {
  * narrower or wider than the ink on screen and the plate would either clip its rim or float in its
  * padding. That is why this is not a literal in either place.
  */
-export const ANGER_PLATE_MIN_STROKE_PX = 1.1;
+const ANGER_PLATE_MIN_STROKE_PX = 1.1;
 
 /**
  * Union of every glyph's painted ink after its own rotation and the string's lean: the em box grown
@@ -1441,7 +1441,7 @@ export interface PlatePhase {
 }
 
 /** A phase object with every field at its hidden value — also the shape `platePhase` mutates. */
-export function createPlatePhase(): PlatePhase {
+function createPlatePhase(): PlatePhase {
   return { visible: false, scale: 0, opacity: 0, shake: 0, shakeX: 0, shakeY: 0, rotDeg: 0 };
 }
 
@@ -2247,7 +2247,7 @@ export function inkRectPx(
 // ---------------------------------------------------------------------------------------------
 
 /** Reusable objects for the keyboard projection, so a visible plate allocates nothing per frame. */
-export interface PlateScratch {
+interface PlateScratch {
   box: THREE.Box3;
   corners: THREE.Vector3[];
   /**
@@ -2296,7 +2296,7 @@ export const ANGER_PLATE_WARM = {
 } as const;
 
 /** The engine canvas's box on screen, CSS px, refreshed in place every visible frame. */
-export interface PlateHostBox {
+interface PlateHostBox {
   left: number;
   top: number;
   width: number;
@@ -2308,7 +2308,7 @@ export interface PlateHostBox {
  * position and motion in one plain object — which is what the tests read instead of looking for an
  * object in the scene.
  */
-export interface PlateDraw {
+interface PlateDraw {
   /** Centre of the plate, jitter included. */
   x: number;
   y: number;
@@ -2359,7 +2359,7 @@ export const ANGER_PLATE_POOL = {
 } as const;
 
 /** One baked line: the bake, the layout it was fitted with, and its display copy (round 35). */
-export interface PlateBake {
+interface PlateBake {
   /** The pool key this bake is stored under (the text, or a de-duplicated composite for duplicates). */
   key: string;
   text: string;
@@ -2376,7 +2376,7 @@ export interface PlateBake {
 }
 
 /** One row of the effective rotation, with the pool key it is stored under. */
-export interface PlateRow {
+interface PlateRow {
   key: string;
   line: AngerPlateLine;
   index: number;
@@ -2476,7 +2476,7 @@ export function angerPlateCurrentText(locale: string): string {
   return rows[((plateLine % rows.length) + rows.length) % rows.length].line.text;
 }
 
-export interface PlateMount {
+interface PlateMount {
   clock: PlateClock;
   advance: PlateAdvance;
   lastStepMs: number;
@@ -3005,7 +3005,7 @@ function plateBakeStale(bake: PlateBake, rect: NdcRect, viewportWidth: number): 
   return want > bake.canvasW * 1.2;
 }
 
-export interface PlateLocalQuad {
+interface PlateLocalQuad {
   /** Centre of the quad in camera-local units. */
   x: number;
   y: number;

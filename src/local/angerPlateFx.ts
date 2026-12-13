@@ -18,7 +18,7 @@
 import { createArcFx } from './angerPlateFxArc.ts';
 
 /** Which side of the plate's `drawImage` an effect is painting. */
-export type FxPass = 'back' | 'front';
+type FxPass = 'back' | 'front';
 
 /** Per-mount frame context, mutated in place by the host. All sizes are the plate's local CSS px. */
 export interface FxFrameContext {

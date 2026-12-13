@@ -136,10 +136,12 @@ export const ANGER_PLATE_ARC = {
 } as const;
 
 /** One concurrent slot. Written in place by `plateArcSchedule`; never allocated per frame. */
-export interface PlateArcSlot {
+interface PlateArcSlot {
   /**
    * `starts[g]` is the absolute ms at which generation `g` was born, `starts[g] < starts[g + 1]`.
-   * Filled up to `gens`; the array itself is allocated once (`createArcSlots`) and reused per shout.
+   * **Allocated on first use** and sized to exactly the generations this slot's own hashes produce;
+   * the timeline never changes for a slot, so it is built once per mount and only its phase is
+   * rewritten per shout. Reused for the whole mount.
    */
   starts: Float64Array;
   /** How many entries of `starts` are valid. */
@@ -196,10 +198,15 @@ export function arcPalette(): readonly string[] {
   return PROTO_PALETTE;
 }
 
-/** A fresh, fully preallocated slot table — the pool the prototype builds once (`wm = 16`). */
+/**
+ * A fresh slot table with **empty** timelines. The prototype builds `wm = 16` meshes up front; here
+ * the sixteen slots are cheap records and each slot's `starts` array is allocated on first use by
+ * `plateArcSchedule`, sized to that slot's own generations (≈ 52–60 entries for the shipped lives,
+ * versus the 144-entry worst-case cap). At the low tier only the first 8 slots are ever touched.
+ */
 export function createArcSlots(): PlateArcSlot[] {
   return Array.from({ length: ANGER_PLATE_ARC.pool }, (_, i) => ({
-    starts: new Float64Array(ANGER_PLATE_ARC.maxGens),
+    starts: new Float64Array(0),
     gens: 0,
     phase: 0,
     seed: i * 31 + 7,
@@ -228,27 +235,50 @@ export function arcLifeMs(seed: number, gen: number): number {
  *
  * This is the **only** place that allocates, and only into arrays `createArcSlots` already built.
  */
+/**
+ * Build (once) a slot's generation timeline and set its phase for this shout. The timeline depends
+ * only on the slot's seed, so it is allocated and filled exactly once per mount — sized to the
+ * generations the slot actually has (52–60 for the shipped lives), not the 144-entry safety cap.
+ */
+function ensureSlot(slot: PlateArcSlot, rotation: number): void {
+  if (slot.gens === 0) {
+    const { maxLifeMs, maxGens, birthSpreadMs } = ANGER_PLATE_ARC;
+    const spread = arcHash(slot.seed * 5.3 + 7);
+    let at = spread * birthSpreadMs;
+    // Count first, so the array is allocated once at its exact length.
+    let count = 1;
+    let probe = at;
+    while (count < maxGens) {
+      probe += arcLifeMs(slot.seed, count - 1);
+      if (probe > maxLifeMs) break;
+      count += 1;
+    }
+    const starts = new Float64Array(count);
+    starts[0] = at;
+    for (let g = 1; g < count; g += 1) {
+      at += arcLifeMs(slot.seed, g - 1);
+      starts[g] = at;
+    }
+    slot.starts = starts;
+    slot.gens = count;
+  }
+  slot.phase = arcHash(slot.seed * 2.9 + 11) * Math.PI * 2 + (rotation * Math.PI) / 8;
+}
+
+/**
+ * Prepare `count` slots for one shout: allocate/fill each one's timeline on first use and set its
+ * phase. `count` defaults to the whole pool (the tests' entry point); the effect unit passes
+ * `arcCount(strength)`, so the low/middle tiers never touch the slots they cannot draw. A later
+ * promotion mid-shout calls this again with the larger count and the same rotation — the extra
+ * timelines are identical to what a full schedule would have produced.
+ */
 export function plateArcSchedule(
   out: PlateArcSlot[],
   rotation = 0,
+  count = out.length,
 ): readonly PlateArcSlot[] {
-  const { maxLifeMs, maxGens, birthSpreadMs, pool } = ANGER_PLATE_ARC;
-  for (let i = 0; i < out.length && i < pool; i += 1) {
-    const slot = out[i];
-    const spread = arcHash(slot.seed * 5.3 + 7);
-    let at = spread * birthSpreadMs;
-    let g = 0;
-    slot.starts[0] = at;
-    slot.gens = 1;
-    while (g + 1 < maxGens) {
-      at += arcLifeMs(slot.seed, g);
-      if (at > maxLifeMs) break;
-      g += 1;
-      slot.starts[g] = at;
-      slot.gens = g + 1;
-    }
-    slot.phase = arcHash(slot.seed * 2.9 + 11) * Math.PI * 2 + (rotation * Math.PI) / 8;
-  }
+  const live = Math.max(0, Math.min(count, out.length, ANGER_PLATE_ARC.pool));
+  for (let i = 0; i < live; i += 1) ensureSlot(out[i], rotation);
   return out;
 }
 
@@ -256,7 +286,7 @@ export function plateArcSchedule(
  * The generation alive at `ms`, or `-1` before the first birth. Binary search over the slot's own
  * boundaries — pure, order-independent, no cursor to keep in sync across the back/front passes.
  */
-export function arcGenerationAt(slot: PlateArcSlot, ms: number): number {
+function arcGenerationAt(slot: PlateArcSlot, ms: number): number {
   const { starts, gens } = slot;
   if (gens <= 0 || ms < starts[0]) return -1;
   let lo = 0;
@@ -274,7 +304,7 @@ export function arcGenerationAt(slot: PlateArcSlot, ms: number): number {
 // ---------------------------------------------------------------------------------------------
 
 /** The slice of `CanvasRenderingContext2D` the arcs need — the tests pass a recording stub. */
-export interface PlateArcContext {
+interface PlateArcContext {
   globalAlpha: number;
   globalCompositeOperation: GlobalCompositeOperation;
   fillStyle: string | CanvasGradient | CanvasPattern;
@@ -289,7 +319,7 @@ export interface PlateArcContext {
  * Station scratch: `[cx, cy, nx, ny, taper]` per point, `segments + 1` points. Allocated once by
  * `createArcScratch()` and rewritten in place, so a frame allocates nothing.
  */
-export interface ArcScratch {
+interface ArcScratch {
   station: Float32Array;
 }
 
@@ -446,17 +476,28 @@ export function createArcFx(): FxUnit {
   // Fixed for the whole life of the mount: the prototype's six colours, nothing from the row.
   const palette = arcPalette();
   let rotation = 0;
+  let shoutRotation = 0;
+  let scheduledCount = 0;
   let armed = false;
   return {
     id: 'arc',
     isEnabled: (settings: FxSettings) => settings.arcs !== false,
-    schedule(_ctx: FxFrameContext): void {
-      plateArcSchedule(slots, rotation);
+    schedule(ctx: FxFrameContext): void {
+      shoutRotation = rotation;
       rotation = (rotation + 1) % 16;
+      scheduledCount = arcCount(ctx.strength);
+      plateArcSchedule(slots, shoutRotation, scheduledCount);
       armed = true;
     },
     draw(ctx: FxFrameContext): void {
       if (!armed || !ctx.ctx) return;
+      // 低→高 while the plate is up: bring the extra slots in on this frame, with the shout's own
+      // rotation, exactly as the old full schedule would have prepared them.
+      const need = arcCount(ctx.strength);
+      if (need > scheduledCount) {
+        plateArcSchedule(slots, shoutRotation, need);
+        scheduledCount = need;
+      }
       drawPlateArcs(
         ctx.ctx,
         slots,

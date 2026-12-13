@@ -98,13 +98,13 @@ export const ANGER_PLATE_CONTENT = {
 } as const;
 
 /** `#RRGGBB`, both cases; no `#RGB`, alpha, `rgb()` or colour names. */
-export const ANGER_PLATE_HEX_PATTERN = /^#[0-9A-Fa-f]{6}$/;
+const ANGER_PLATE_HEX_PATTERN = /^#[0-9A-Fa-f]{6}$/;
 
 /**
  * The same fallback `strings.ts` has always used: exact locale first, then Chinese for any `zh-*`
  * variant we do not ship, English for everything else.
  */
-export function pickAngerPlateLocale<T>(table: Record<string, T>, locale: string): T {
+function pickAngerPlateLocale<T>(table: Record<string, T>, locale: string): T {
   const hit = table[locale];
   if (hit) return hit;
   return locale.toLowerCase().startsWith('zh') ? table['zh-CN'] : table['en-US'];
@@ -116,7 +116,7 @@ export function angerPlateDefaultTexts(locale: string): readonly string[] {
 }
 
 /** The tint row `index` uses; any integer is accepted and wraps the five schemes. */
-export function angerPlateTintFor(index: number): AngerPlateTint {
+function angerPlateTintFor(index: number): AngerPlateTint {
   const n = ANGER_PLATE_TINTS.length;
   return ANGER_PLATE_TINTS[((index % n) + n) % n];
 }
@@ -141,7 +141,7 @@ export function angerPlateDefaultLines(locale: string): AngerPlateLine[] {
  * text cycles the locale's five defaults (duplicates are legal in this model) while the colours keep
  * cycling by position. Used only to fill a row that cannot be read — never to invent a colour.
  */
-export function angerPlateDefaultLineAt(locale: string, index: number): AngerPlateLine {
+function angerPlateDefaultLineAt(locale: string, index: number): AngerPlateLine {
   const texts = angerPlateDefaultTexts(locale);
   return angerPlateLineAt(texts[index % texts.length], index);
 }
@@ -151,7 +151,7 @@ export function isAngerPlateHex(value: string): boolean {
 }
 
 /** What a stored text becomes after trimming, and why it may be unusable. */
-export interface AngerPlateTextCheck {
+interface AngerPlateTextCheck {
   text: string;
   ok: boolean;
   reason?: 'empty' | 'too-long' | 'control';
@@ -167,7 +167,7 @@ export function checkAngerPlateText(raw: string): AngerPlateTextCheck {
 }
 
 /** The first thing wrong with a stored row, or `null`. Duplicate texts are allowed by design. */
-export function angerPlateLineProblem(line: Partial<AngerPlateLine>): string | null {
+function angerPlateLineProblem(line: Partial<AngerPlateLine>): string | null {
   const check = checkAngerPlateText(line.text ?? '');
   if (!check.ok) return `text: ${check.reason}`;
   for (const key of ANGER_PLATE_COLOR_KEYS) {
@@ -177,7 +177,7 @@ export function angerPlateLineProblem(line: Partial<AngerPlateLine>): string | n
 }
 
 /** The first thing wrong with a locale's override, or `null`. */
-export function angerPlateLocaleProblem(lines: readonly Partial<AngerPlateLine>[]): string | null {
+function angerPlateLocaleProblem(lines: readonly Partial<AngerPlateLine>[]): string | null {
   if (lines.length < ANGER_PLATE_CONTENT.minLines || lines.length > ANGER_PLATE_CONTENT.maxLines) {
     return `line count ${lines.length} outside ${ANGER_PLATE_CONTENT.minLines}..=${ANGER_PLATE_CONTENT.maxLines}`;
   }
