@@ -16,7 +16,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  RAGE_FX_BURST,
   RAGE_FX_FLAME_SLOTS,
   RAGE_FX_LEVELS,
   RAGE_FX_SOUND,
@@ -69,31 +68,24 @@ test('every tier escalates the spectacle', () => {
     for (const key of [
       'flameCount',
       'flameHeight',
+      'flameWidth',
       'flameOpacity',
       'catGlowScale',
       'catGlowOpacity',
-      'boardGlowOpacity',
-      'boltCount',
-      'boltOpacity',
-      'burstScale',
-      'burstOpacity',
-      'emberCount',
       'wordScale',
-      'screenGlowOpacity',
-      'flashStrength',
       'badgeScale',
-      'shakeAmp',
-      'shakeRoll',
       'textOpacity',
     ]) {
       assert.ok(cur[key] >= prev[key], `${key} 在 LV:${i + 1} 反而变小了`);
     }
   }
-  assert.ok(RAGE_FX_LEVELS[3].shakeAmp > RAGE_FX_LEVELS[1].shakeAmp * 3, 'MAX 的镜头震动要明显更狠');
-  assert.equal(RAGE_FX_LEVELS[1].boltCount, 0, 'LV:1 还没有闪电');
-  assert.ok(RAGE_FX_LEVELS[1].burstOpacity <= 0.1, 'LV:1 只有极淡的星爆底子');
-  assert.ok(RAGE_FX_LEVELS[3].burstOpacity >= RAGE_FX_LEVELS[2].burstOpacity * 1.5, 'MAX 的星爆要压过 LV:2');
+  assert.equal(RAGE_FX_LEVELS[1].flameCount, 4, 'LV:1 只需要四簇火');
   assert.equal(RAGE_FX_LEVELS[3].flameCount, RAGE_FX_FLAME_SLOTS, 'MAX 用满所有火苗槽位');
+  for (const tier of Object.values(RAGE_FX_LEVELS)) {
+    assert.ok(!('shakeAmp' in tier), '画面不再抖动');
+    assert.ok(!('boltCount' in tier), '闪电层已移除');
+    assert.ok(!('burstOpacity' in tier), '爆点层已移除');
+  }
 });
 
 test('the four shout words from the clip are the ones baked', () => {
@@ -103,16 +95,6 @@ test('the four shout words from the clip are the ones baked', () => {
     ring: 'キィィン!!',
     limit: '極・限界突破!!',
   });
-});
-
-test('the MAX burst keeps the note\'s order: form → blast → dissolve → rest', () => {
-  const B = RAGE_FX_BURST;
-  assert.ok(B.formSec > 0, '球体没有成形时间');
-  assert.ok(B.blastAtSec >= 0 && B.blastAtSec < B.formSec, '火花必须在球体成形前后立刻炸开');
-  assert.ok(B.dissolveAtSec > B.blastAtSec + 0.5, '球体在火花还没走完时就开始溶解');
-  assert.ok(B.dissolveAtSec + B.dissolveSec < B.periodSec, '周期结束时必须留出安静的空档');
-  assert.ok(B.sparkCount >= 12 && B.particleCount >= 6 && B.smokeCount >= 6, '粒子/烟雾数量太少');
-  assert.ok(B.ballSize > 0.5, '爆点球太小，看不出是爆点');
 });
 
 test('intensity fades in with cross and age', () => {
