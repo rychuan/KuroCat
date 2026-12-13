@@ -1,35 +1,36 @@
 /**
- * Round 78 (batch 1): the plate's anger **level**, charged by real typing.
+ * Round 82: the plate's anger level is charged by **time spent typing**, not by key count.
  *
- * **One burst, one charge.** A "burst" is three real keys whose **adjacent gaps** each stay ≤
- * `runGapSec` (0.2 s). A gap **above** the threshold but below the 2-second reset **freezes** the
- * run: the counter neither grows nor clears, so slowing down only stops progress. Only two seconds
- * without any key clears it. When the third key lands the model charges **0.45 once**, then sets
- * `runKeys = 0` so the 4th and 5th keys of the same mash do **not** charge again. The rhythm is
- * exactly 3 / 6 / 9 keys → LV1 / LV2 / LV3 for every qualifying interval (50–190 ms).
+ * `points` starts at 0 and climbs while the person is typing; the threshold and the speed depend on
+ * the current stage, exactly matching the owner's numbers:
  *
- * There is no continuous CPS channel for the level: sustained typing is not a burst, and `annoy`'s own
- * CPS energy (`(cps − 5) × 0.09`/s) is untouched and unrelated. Each full 0.45 raises the level by
- * one, capped at 3; LV3 stops charging.
+ *   | stage | target points | typing time | points / second |
+ *   |-------|---------------|-------------|-----------------|
+ *   | → LV1 | 20            | 1.0 s       | 20              |
+ *   | → LV2 | 50            | +2.0 s      | 15              |
+ *   | → LV3 | 100           | +5.0 s      | 10              |
  *
- * The level is **independent of `annoy`**: it keeps charging while `isCross` (the outburst) and
- * through the cooldown, because it answers 「how hard has the person been hammering the keys」, not
- * 「is the cat angry right now」. The only way down is the **2-second rule**: `now − lastRealKeyAt >=
- * 2.0` drops straight to LV0 and empties the charge (not one level at a time). Every real key resets
- * that clock, even a key too slow to charge anything; synthetic/demo keys never reach this module.
+ * "Typing" is the old adjacency test: the gap between the last two real keys is ≤ `runGapSec`
+ * (0.2 s). A slower gap (> 0.2 s but < 2 s) **freezes** the points — no gain, no loss. Only two
+ * seconds without any real key resets `points` and `level` to 0 (the owner's 「字牌消失/停手后怒气
+ * 不再生效」). Key frequency above the threshold does not matter: 5 keys/s and 15 keys/s reach the
+ * same levels after the same seconds.
  *
- * Privacy / sleep / scruff pause new charge but the 2-second reset is still checked against real
- * time by the caller. Nothing is persisted: a fresh process starts at LV0.
+ * The level is **independent of `annoy`**: it keeps charging while `isCross` and through the
+ * cooldown. Privacy / sleep / scruff stop real keys from reaching this module, so the points simply
+ * freeze and the 2-second reset still runs on real time. Nothing is persisted: a fresh process
+ * starts at LV0.
  */
 
 export const ANGER_LEVEL = {
   max: 3,
-  /** Energy one level costs, and one burst's reward. */
-  step: 0.45,
-  burstReward: 0.45,
-  /** Adjacent keys at most this far apart count toward the run; slower keys freeze it. */
+  /** Points needed for LV1 / LV2 / LV3 (index = level); LV0 is 0. */
+  thresholds: [0, 20, 50, 100] as const,
+  /** Points per second while typing at LV0 / LV1 / LV2; LV3 stops. */
+  rates: [20, 15, 10] as const,
+  /** Adjacent keys at most this far apart count as typing; slower keys freeze the points. */
   runGapSec: 0.2,
-  /** No real key for this long → LV0 immediately. */
+  /** No real key for this long → points and level reset to 0. */
   resetSec: 2,
   /** Arc count per level (LV0 draws none; the small-plate cap of 12 lives in the draw). */
   counts: [0, 8, 12, 16] as const,
@@ -38,61 +39,44 @@ export const ANGER_LEVEL = {
 /** Mutable state, one per engine. Never re-created per frame. */
 export interface AngerLevelState {
   level: number;
-  charge: number;
+  /** Accumulated anger points, 0…100. */
+  points: number;
   /** Engine time of the last real (non-repeat, non-synthetic) key, or -Infinity at startup. */
   lastRealKeyAt: number;
-  /** Keys in the current burst run; reset to 0 on every burst. */
-  runKeys: number;
 }
 
 export function createAngerLevel(lastRealKeyAt = Number.NEGATIVE_INFINITY): AngerLevelState {
-  return { level: 0, charge: 0, lastRealKeyAt, runKeys: 0 };
-}
-
-const EPS = 1e-9;
-
-/** Spend full steps: level up while charge ≥ step, capped; at LV3 charge is dropped. */
-function levelUp(state: AngerLevelState): void {
-  while (state.level < ANGER_LEVEL.max && state.charge >= ANGER_LEVEL.step - EPS) {
-    state.charge -= ANGER_LEVEL.step;
-    state.level += 1;
-  }
-  if (state.level >= ANGER_LEVEL.max) state.charge = 0;
+  return { level: 0, points: 0, lastRealKeyAt };
 }
 
 /**
- * A real key at `now`. Always refreshes the 2-second clock. The run counter charges exactly once per
- * three keys: keys 3, 6, 9 … raise the level; 4, 5, 7, 8 do nothing. Deliberately **not** gated on
- * `isCross` — that is the whole point of the level model.
+ * A real key at `now`. It only refreshes the typing clock (and the 2-second reset clock); the points
+ * are gained per frame inside `angerLevelTick`, never per key.
  */
 export function angerLevelOnRealKey(state: AngerLevelState, now: number): void {
-  // Judge the run by the gap between *adjacent* keys. A gap above `runGapSec` but below the 2 s
-  // reset **freezes** the counter (no increment, no clear); only the 2 s reset clears it.
-  const gap = now - state.lastRealKeyAt;
   state.lastRealKeyAt = now;
-  if (!Number.isFinite(gap) || gap >= ANGER_LEVEL.resetSec) {
-    state.runKeys = 1; // first key ever, or the first key after the 2 s reset
-  } else if (gap <= ANGER_LEVEL.runGapSec) {
-    state.runKeys += 1;
-  }
-  if (state.runKeys < 3) return;
-  // Third key of this run: one burst, then zero the counter so the 4th/5th cannot re-charge.
-  state.runKeys = 0;
-  if (state.level >= ANGER_LEVEL.max) return;
-  state.charge += ANGER_LEVEL.burstReward;
-  levelUp(state);
 }
 
 /**
- * One frame: only the 2-second reset lives here now. Charging is exclusively key-driven (and the
- * engine ignores real keys during privacy/sleep/scruff, so those pause charging by construction).
+ * One frame: reset on 2 s silence, freeze on a slow key (> `runGapSec`), otherwise add the current
+ * stage's points. Crossing a threshold snaps `points` to that threshold so the next stage starts from
+ * exactly 20 / 50 / 100 (the owner's arithmetic does not carry a fraction).
  */
-export function angerLevelTick(state: AngerLevelState, now: number): void {
+export function angerLevelTick(state: AngerLevelState, now: number, dt: number): void {
   if (now - state.lastRealKeyAt >= ANGER_LEVEL.resetSec) {
     state.level = 0;
-    state.charge = 0;
-    state.runKeys = 0;
+    state.points = 0;
+    return;
   }
+  if (state.level >= ANGER_LEVEL.max) return;
+  if (now - state.lastRealKeyAt > ANGER_LEVEL.runGapSec) return; // freeze: no gain, no reset
+  state.points += ANGER_LEVEL.rates[state.level] * Math.max(0, dt);
+  const target = ANGER_LEVEL.thresholds[state.level + 1];
+  if (state.points >= target - 1e-9) {
+    state.level += 1;
+    state.points = ANGER_LEVEL.thresholds[state.level];
+  }
+  if (state.level >= ANGER_LEVEL.max) state.points = ANGER_LEVEL.thresholds[ANGER_LEVEL.max];
 }
 
 /** Arc count for a level, 0/8/12/16. */

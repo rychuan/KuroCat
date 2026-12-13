@@ -587,120 +587,123 @@ function keyRun(times) {
   return { state, steps };
 }
 
-test('anger level: keys 3 / 6 / 9 are LV1 / LV2 / LV3 at 50 / 100 / 150 / 190 ms', () => {
-  // The run is judged by the gap between adjacent keys (≤ ANGER_LEVEL.runGapSec), so normal human
-  // mashing at any of these intervals must produce the same 3/6/9 rhythm.
-  for (const interval of [0.05, 0.1, 0.15, 0.19]) {
-    assert.ok(interval <= ANGER_LEVEL.runGapSec, `${interval} 超过门槛，测试前提失效`);
-    const times = Array.from({ length: 9 }, (_, i) => i * interval);
-    const { steps } = keyRun(times);
-    const levels = steps.map((s) => s.level);
-    assert.deepEqual(levels, [0, 0, 1, 1, 1, 2, 2, 2, 3], `${interval * 1000}ms 序列等级 ${levels}`);
-    assert.deepEqual(steps.map((s) => s.runKeys), [1, 2, 0, 1, 2, 0, 1, 2, 0], `${interval * 1000}ms 的 runKeys 不对`);
-    for (const step of steps) assert.equal(step.charge, 0, `${interval * 1000}ms 出现残留 charge ${step.charge}`);
-  }
-});
-
-test('anger level: a slow key freezes the run — it never clears it', () => {
-  // 3 fast (LV1) → 2 keys at 500 ms (gap > runGapSec, freeze) → 3 fast (LV2). Only the 2-second
-  // silence may clear the run; slowing down just stops progress.
-  const gapSec = ANGER_LEVEL.runGapSec;
-  const times = [0, 0.1, 0.2, 0.7, 1.2, 1.3, 1.4, 1.5];
-  assert.ok(0.7 - 0.2 > gapSec && 1.2 - 0.7 > gapSec, '慢键间隔必须超过门槛');
-  const steps = keyRun(times).steps;
-  assert.deepEqual(steps.map((s) => s.level), [0, 0, 1, 1, 1, 1, 1, 2], '混合序列等级不对');
-  assert.deepEqual(steps.map((s) => s.runKeys), [1, 2, 0, 0, 0, 1, 2, 0], '冻结时 runKeys 变了（应保持 0）');
-  assert.equal(steps[5].level, 1, '慢键把等级推上去了');
-});
-
-test('anger level: slow keys keep the 2 s clock alive without leveling or clearing', () => {
+/** Simulate real typing at a fixed interval for `duration` seconds, one tick per 1/60 s. */
+function typeRun(interval, duration, dt = 1 / 60) {
   const state = createAngerLevel(0);
-  for (const t of [0, 0.1, 0.2]) angerLevelOnRealKey(state, t);
-  assert.equal(state.level, 1, '前置 3 下没有到 LV1');
-  assert.equal(state.runKeys, 0);
-  for (let t = 0.7; t <= 5.2; t += 0.5) {
-    angerLevelOnRealKey(state, t);
-    angerLevelTick(state, t);
-    assert.equal(state.level, 1, `t=${t.toFixed(1)} 慢打把等级变成了 ${state.level}`);
-    assert.equal(state.runKeys, 0, `t=${t.toFixed(1)} 慢打改了 runKeys`);
+  const changes = [];
+  let lastLevel = 0;
+  let nextKey = 0;
+  for (let t = 0; t <= duration + 1e-9; t += dt) {
+    while (nextKey <= t + 1e-9) {
+      angerLevelOnRealKey(state, nextKey);
+      nextKey += interval;
+    }
+    angerLevelTick(state, t, dt);
+    if (state.level !== lastLevel) {
+      changes.push({ level: state.level, t: +(t + dt).toFixed(4), points: +state.points.toFixed(3) });
+      lastLevel = state.level;
+    }
   }
+  return { state, changes };
+}
+
+test('anger level: points accumulate by typing time — 20 / 50 / 100 at 1 / 3 / 8 s', () => {
+  const { changes } = typeRun(0.2, 8.5);
+  assert.deepEqual(changes.map((c) => c.level), [1, 2, 3], `升级序列 ${JSON.stringify(changes)}`);
+  assert.ok(Math.abs(changes[0].t - 1.0) <= 1 / 60 + 1e-9, `LV1 在 ${changes[0].t}s，不是 1.0s`);
+  assert.ok(Math.abs(changes[1].t - 3.0) <= 1 / 60 + 1e-9, `LV2 在 ${changes[1].t}s，不是 3.0s`);
+  assert.ok(Math.abs(changes[2].t - 8.0) <= 1 / 60 + 1e-9, `LV3 在 ${changes[2].t}s，不是 8.0s`);
+  assert.deepEqual(changes.map((c) => c.points), [20, 50, 100]);
 });
 
-test('anger level: the run gap is one constant — 0.12 stops 125 ms, 0.2 lets it through', () => {
-  const original = ANGER_LEVEL.runGapSec;
-  assert.equal(original, 0.2, 'runGapSec 的出厂值变了');
-  try {
-    ANGER_LEVEL.runGapSec = 0.12;
-    const blocked = createAngerLevel(0);
-    for (let i = 0; i < 9; i += 1) angerLevelOnRealKey(blocked, i * 0.125);
-    assert.equal(blocked.level, 0, `0.12 门槛下 125ms 升到了 LV${blocked.level}`);
-    assert.equal(blocked.runKeys, 1, `0.12 门槛下 runKeys 不是冻结在 1：${blocked.runKeys}`);
-    ANGER_LEVEL.runGapSec = 0.2;
-    const allowed = createAngerLevel(0);
-    for (let i = 0; i < 9; i += 1) angerLevelOnRealKey(allowed, i * 0.125);
-    assert.equal(allowed.level, 3, `0.2 门槛下 125ms 只到了 LV${allowed.level}`);
-    assert.equal(allowed.runKeys, 0);
-  } finally {
-    ANGER_LEVEL.runGapSec = original;
-  }
+test('anger level: the stage times do not depend on key frequency (15 keys/s)', () => {
+  const { changes } = typeRun(1 / 15, 8.5);
+  assert.deepEqual(changes.map((c) => c.level), [1, 2, 3]);
+  assert.ok(Math.abs(changes[0].t - 1.0) <= 1 / 60 + 1e-9, `15/s LV1 在 ${changes[0].t}s`);
+  assert.ok(Math.abs(changes[1].t - 3.0) <= 1 / 60 + 1e-9, `15/s LV2 在 ${changes[1].t}s`);
+  assert.ok(Math.abs(changes[2].t - 8.0) <= 1 / 60 + 1e-9, `15/s LV3 在 ${changes[2].t}s`);
 });
 
-test('anger level: the 4th and 5th keys of one burst never charge again', () => {
-  const { steps } = keyRun([0, 0.05, 0.1, 0.15, 0.2]);
-  const lv1 = steps[2];
-  assert.equal(lv1.level, 1);
-  assert.equal(lv1.charge, 0);
-  for (const step of steps.slice(3)) {
-    assert.equal(step.level, 1, `第 4/5 下把等级推到了 ${step.level}`);
-    assert.equal(step.charge, 0, `第 4/5 下又充了 charge ${step.charge}`);
-  }
-});
-
-test('anger level: no CPS rate channel — only the 3/6/9 bursts move the level', () => {
-  // 8 keys/s (125 ms) is inside the 0.2 s adjacent-gap rule, so it bursts every third key; what is
-  // gone is the old per-second `(cps−5)×0.09` charge: `charge` stays exactly 0 between bursts.
-  // NOTE: this replaces the previous 「8 keys/s stays LV0」 expectation, which cannot coexist with
-  // the owner's 150 ms → 3/6/9 requirement (125 ms ≤ 200 ms is necessarily a run too).
+test('anger level: a 1 s pause freezes the points and resumes from the same value', () => {
   const state = createAngerLevel(0);
-  for (let i = 0; i < 40; i += 1) {
-    const t = i * 0.125;
-    angerLevelOnRealKey(state, t);
-    angerLevelTick(state, t);
-    assert.equal(state.charge, 0, `第 ${i + 1} 键出现了 CPS 残留 charge ${state.charge}`);
-    assert.equal(state.level, Math.min(3, Math.floor((i + 1) / 3)), `第 ${i + 1} 键等级 ${state.level}`);
+  let t = 0;
+  const dt = 1 / 60;
+  for (; t < 0.5; t += dt) {
+    if (Math.abs(t - 0.4) < dt / 2) angerLevelOnRealKey(state, t);
+    angerLevelTick(state, t, dt);
   }
-  assert.equal(state.level, 3);
+  const lastKey = state.lastRealKeyAt;
+  // Let the 0.2 s typing grace expire, then record the frozen value.
+  for (; t < lastKey + 0.25; t += dt) angerLevelTick(state, t, dt);
+  const frozen = state.points;
+  assert.ok(frozen > 0 && state.level === 0, `暂停前 points ${frozen}`);
+  for (; t < lastKey + 1.25; t += dt) {
+    angerLevelTick(state, t, dt);
+    assert.equal(state.level, 0);
+    assert.equal(state.points, frozen, '暂停期间 points 变了（应冻结）');
+  }
+  // Resume typing: the next key is <2s after the last, so nothing resets and points continue.
+  const resume = lastKey + 1.3;
+  angerLevelOnRealKey(state, resume);
+  angerLevelTick(state, resume, dt);
+  assert.ok(state.points > frozen, `继续打字后 points 没有从 ${frozen} 接着涨`);
+  assert.equal(state.level, 0);
 });
 
-test('anger level: 2.0 s without a real key still resets straight to LV0', () => {
-  const { state } = keyRun([0, 0.05, 0.1, 0.15, 0.2, 0.25]);
-  assert.equal(state.level, 2);
-  angerLevelTick(state, 0.25 + 1.99);
-  assert.equal(state.level, 2, '1.99s 就归零了');
-  angerLevelTick(state, 0.25 + 2.0);
-  assert.equal(state.level, 0, '2.00s 没有直接归零');
-  assert.equal(state.charge, 0);
-  assert.equal(state.runKeys, 0);
+test('anger level: 2.0 s without a real key resets points and level', () => {
+  const state = createAngerLevel(0);
+  for (const t of [0, 0.2, 0.4]) angerLevelOnRealKey(state, t);
+  for (let t = 0.4; t <= 1.0; t += 1 / 60) angerLevelTick(state, t, 1 / 60);
+  assert.ok(state.points > 0);
+  const last = state.lastRealKeyAt;
+  angerLevelTick(state, last + 1.99, 1 / 60);
+  assert.ok(state.points > 0, '1.99s 就清零了');
+  angerLevelTick(state, last + 2.0, 1 / 60);
+  assert.equal(state.level, 0);
+  assert.equal(state.points, 0, '2.00s points 没清零');
 });
 
-test('anger level: the annoy burst channel is untouched', () => {
-  // `annoy` still counts 「≥3 keys in 0.2 s」 on every key (3, 4, 5 all fire) — that is the grumpy
-  // rhythm the owner approved; only the level uses the once-per-run counter.
-  assert.equal(isMashingBurst(2), false);
-  assert.equal(isMashingBurst(3), true);
-  assert.equal(isMashingBurst(4), true);
-  assert.equal(isMashingBurst(5), true);
+test('anger level: stage rates are 20 / 15 / 10 points per second', () => {
+  const stepFor = (level, from, seconds) => {
+    const state = { level, points: from, lastRealKeyAt: 0 };
+    let nextKey = 0;
+    for (let t = 0; t < seconds; t += 1 / 60) {
+      while (nextKey <= t + 1e-9) {
+        angerLevelOnRealKey(state, nextKey);
+        nextKey += 0.1; // 10 keys/s: always inside runGapSec
+      }
+      angerLevelTick(state, t, 1 / 60);
+    }
+    return state;
+  };
+  const lv1 = stepFor(1, 20, 1);
+  assert.ok(Math.abs(lv1.points - 35) <= 0.35, `LV1 一秒后 points ${lv1.points}，应约 35`);
+  const lv2 = stepFor(2, 50, 1);
+  assert.ok(Math.abs(lv2.points - 60) <= 0.25, `LV2 一秒后 points ${lv2.points}，应约 60`);
+});
+
+test('anger level: LV3 caps points at 100 and stops growing', () => {
+  const state = createAngerLevel(0);
+  state.level = 3;
+  state.points = 100;
+  state.lastRealKeyAt = 0;
+  for (let t = 0; t < 5; t += 1 / 60) {
+    if (t % 0.2 < 1 / 60) angerLevelOnRealKey(state, t);
+    angerLevelTick(state, t, 1 / 60);
+    assert.equal(state.level, 3);
+    assert.equal(state.points, 100);
+  }
+});
+
+test('anger level: leveling is time-based — no key-count / runKeys charge remains', () => {
+  const source = read('src/local/angerLevel.ts');
+  assert.ok(!/runKeys/.test(source), '还留着 runKeys 计数');
+  assert.match(source, /rates:\s*\[20, 15, 10\]/);
+  assert.match(source, /thresholds:\s*\[0, 20, 50, 100\]/);
+  assert.ok(/state\.points \+= ANGER_LEVEL\.rates\[state\.level\]/.test(source), 'tick 没有按阶段速率加点');
   const engine = read('src/catEngine3d.ts');
-  assert.ok(engine.includes('const burstNow = isMashingBurst(burst, grumpy) && this.currentSkin?.id !== \'naiwa\';'), 'annoy burst 判定被改了');
-  assert.ok(engine.includes('if (burstNow) {\n        this.pokeAnnoy(grumpy.burstReward);'), 'pokeAnnoy 的 burst 计费被改了');
-  assert.ok(engine.includes('angerLevelOnRealKey(this.plateLevel, this.elapsed)'), '等级没有按新的一次性 burst 计数接入');
-  assert.ok(!engine.includes('angerLevelOnRealKey(this.plateLevel, this.elapsed, burstNow)'), '等级还在复用旧 burst 布尔值');
-  assert.ok(engine.includes('private plateLevel = createAngerLevel();'));
-  assert.ok(engine.includes('angerLevelTick(this.plateLevel, t)'));
-  assert.ok(
-    engine.indexOf('angerLevelTick(') < engine.indexOf('// Grumpy annoyance state'),
-    '等级 tick 被放进了 grumpy 块（isCross 时会被跳过）',
-  );
+  assert.ok(engine.includes('angerLevelTick(this.plateLevel, t, dt)'), '引擎 tick 没带 dt');
+  assert.ok(engine.includes('angerLevelOnRealKey(this.plateLevel, this.elapsed)'));
 });
 
 test('anger level: live upgrades reuse the pool, ramp in, and the fit reserves the cap', async () => {

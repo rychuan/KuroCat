@@ -8225,7 +8225,7 @@ export class KuroCatEngine3D {
 
     // Round 78: the level charges even during isCross/cooldown (it is not gated by the grumpy
     // block); privacy/sleep/scruff only pause charging, the 2-second reset still runs on real time.
-    if (this.plateLevel) angerLevelTick(this.plateLevel, t);
+    if (this.plateLevel) angerLevelTick(this.plateLevel, t, dt);
 
     // Grumpy annoyance state
     if (!isNaiwa && !this.privacyMode && !this.asleep && !scruffWanted) {
