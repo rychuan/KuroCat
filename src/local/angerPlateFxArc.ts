@@ -74,10 +74,8 @@ export const ANGER_PLATE_ARC = {
   // ---- straight off the prototype ------------------------------------------------------------
   /** `Bi = 14` (line 18): stations per ribbon, i.e. 15 points and 14 quads. */
   segments: 14,
-  /** `wm = 16` (line 19): the pool. Only the first `counts[tier]` are ever used, as in the prototype. */
+  /** `wm = 16` (line 19): the pool. Only the first `angerLevelArcs(level)` are ever used. */
   pool: 16,
-  /** The prototype's `data-count` buttons: 8 / 12 / 16, with 12 the selected one. */
-  counts: [8, 12, 16],
   /** `n = 1.4 + rand * 3.2` (line 48): an arc's length, in the prototype's world units. */
   lenMin: 1.4,
   lenSpan: 3.2,
@@ -172,12 +170,6 @@ function arcDraw(seed: number, gen: number, stream: number): number {
   return arcHash(seed * 1.7 + gen * 13.37 + stream * 71.3);
 }
 
-/** Concurrent arcs for a strength tier. 低/中/高 → 8 / 12 / 16, the prototype's own three buttons. */
-export function arcCount(strength: number): number {
-  const tier = strength < 0.75 ? 0 : strength < 1.25 ? 1 : 2;
-  return ANGER_PLATE_ARC.counts[tier];
-}
-
 /**
  * `Ra = ["#8be9ff","#4cc9ff","#a78bfa","#ffffff","#ff5cf0","#7dffea"]` — the prototype's own six,
  * in the prototype's own order and case. Not derived from anything in the product.
@@ -238,9 +230,9 @@ export function arcLifeMs(seed: number, gen: number): number {
 /**
  * Fill every slot's generation timeline for one shout. Deterministic: same inputs, same boundaries.
  *
- * The tier does not enter here: `arcCount(strength)` decides how many slots are *drawn* from the
- * pool, so switching 低→高 mid-shout just brings the extra slots in, each on its own unchanged
- * timeline. `rotation` shifts every slot's anchor phase (the old per-shout rotation).
+ * The live level does not enter here: `angerLevelArcs(level)` decides how many slots are *drawn*
+ * from the pool, so a mid-shout level rise just brings the extra slots in, each on its own unchanged
+ * timeline. `rotation` shifts every slot's anchor phase.
  *
  * This is the **only** place that allocates, and only into arrays `createArcSlots` already built.
  */
@@ -277,7 +269,7 @@ function ensureSlot(slot: PlateArcSlot, rotation: number): void {
 /**
  * Prepare `count` slots for one shout: allocate/fill each one's timeline on first use and set its
  * phase. `count` defaults to the whole pool (the tests' entry point); the effect unit passes
- * `arcCount(strength)`, so the low/middle tiers never touch the slots they cannot draw. A later
+ * `angerLevelArcs(level)`, so the lower levels never touch the slots they cannot draw. A later
  * promotion mid-shout calls this again with the larger count and the same rotation — the extra
  * timelines are identical to what a full schedule would have produced.
  */

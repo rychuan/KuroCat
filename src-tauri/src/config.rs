@@ -42,8 +42,10 @@ fn default_anger_plate_arcs_enabled() -> bool {
     true
 }
 
-/// Round 78: let the live anger level set the intensity, capped by the manual tier + 1. On by
-/// default; a wrong type falls back to on rather than rejecting the whole settings file.
+/// Round 78/82: let the live anger level set the intensity, capped by the manual tier + 1. The
+/// level is charged by time spent typing (20 / 50 / 100 points at 20 / 15 / 10 per second; a gap
+/// over 0.2 s freezes it, 2 s without a real key resets it). On by default; a wrong type falls
+/// back to on rather than rejecting the whole settings file.
 fn default_anger_plate_follow_anger() -> bool {
     true
 }

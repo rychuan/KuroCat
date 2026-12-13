@@ -16,7 +16,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -95,7 +95,6 @@ const {
   ANGER_PLATE_ARC: ARC,
   plateArcSchedule,
   drawPlateArcs,
-  arcCount,
   arcPalette,
   arcLifeMs,
   createArcSlots,
@@ -449,7 +448,7 @@ test('anger plate: the arc constants are the prototype\'s own numbers', () => {
   // `nextAt = now + 0.045 + rand * 0.12` (77), `blending: AdditiveBlending` (37).
   assert.equal(ARC.segments, 14, '段数不是原型的 Bi = 14');
   assert.equal(ARC.pool, 16, '池子不是原型的 wm = 16');
-  assert.deepEqual([...ARC.counts], [8, 12, 16], '并发条数不是原型的 8 / 12 / 16 三档');
+  assert.deepEqual([...ANGER_LEVEL.counts], [0, 8, 12, 16], '等级条数不是 0 / 8 / 12 / 16 四档');
   assert.equal(ARC.lenMin, 1.4);
   assert.equal(ARC.lenSpan, 3.2);
   assert.equal(ARC.angleSpread, 1.2);
@@ -507,23 +506,23 @@ test('anger plate: the arcs keep firing for the whole plate life, not just the f
   let dense = 0;
   for (let t = 200; t <= 5400; t += 20) {
     sampled += 1;
-    if (drawAt(fx, t) >= Math.floor(arcCount(1) * 0.8)) dense += 1;
+    if (drawAt(fx, t) >= Math.floor(angerLevelArcs(2) * 0.8)) dense += 1;
   }
   const ratio = dense / sampled;
   assert.ok(ratio >= 0.85, `≥80% 条数的帧只占 ${(ratio * 100).toFixed(1)}%`);
 });
 
-test('anger plate: the 「强度」 row picks the prototype\'s 8 / 12 / 16', () => {
-  // The plate's 强度 tiers reach this module as `shakeFactor / ANGER_PLATE_TIMING.shakeFactor`,
-  // i.e. 0.011/0.022 = 0.5 (低), 1.0 (中), 0.034/0.022 ≈ 1.545 (高).
-  assert.equal(arcCount(0.5), 8, '低档不是 8 条');
-  assert.equal(arcCount(1), 12, '中档不是 12 条');
-  assert.ok(Math.abs(arcCount(0.034 / 0.022) - 16) === 0, '高档不是 16 条');
-  assert.equal(arcCount(0), 8, '低于低档还要再少');
-  assert.equal(arcCount(9), 16, '高于高档还要再多');
-  // The tier only changes how many slots are live — never a slot's own geometry.
-  const low = arcFixtures(73.4, 0.5);
-  const high = arcFixtures(73.4, 0.034 / 0.022);
+test('anger plate: the arc count comes only from the level — 8 / 12 / 16', () => {
+  // Round 82: the count has a single source, `ANGER_LEVEL.counts` via `angerLevelArcs`. The old
+  // `arcCount(strength)` (strength-driven) is gone; LV0 draws none.
+  assert.equal(angerLevelArcs(0), 0, 'LV0 不该画电弧');
+  assert.equal(angerLevelArcs(1), 8, 'LV1 不是 8 条');
+  assert.equal(angerLevelArcs(2), 12, 'LV2 不是 12 条');
+  assert.equal(angerLevelArcs(3), 16, 'LV3 不是 16 条');
+  assert.equal(angerLevelArcs(99), 16, '高于 LV3 还要再多');
+  // The level only changes how many slots are live — never a slot's own geometry.
+  const low = arcFixtures(73.4);
+  const high = arcFixtures(73.4);
   assert.deepEqual(
     [...low.slots[3].starts.subarray(0, 8)],
     [...high.slots[3].starts.subarray(0, 8)],
@@ -574,17 +573,6 @@ function callArgs(src, name) {
     }
   }
   assert.fail(`${name}( 调用没有闭合`);
-}
-
-/** Feed real keys at `times` into a fresh level state and record what each key did. */
-function keyRun(times) {
-  const state = createAngerLevel(0);
-  const steps = [];
-  for (const t of times) {
-    angerLevelOnRealKey(state, t);
-    steps.push({ t: +t.toFixed(3), runKeys: state.runKeys, level: state.level, charge: +state.charge.toFixed(6) });
-  }
-  return { state, steps };
 }
 
 /** Simulate real typing at a fixed interval for `duration` seconds, one tick per 1/60 s. */
@@ -695,15 +683,41 @@ test('anger level: LV3 caps points at 100 and stops growing', () => {
   }
 });
 
-test('anger level: leveling is time-based — no key-count / runKeys charge remains', () => {
+test('anger level: leveling is time-based — the old key-count scheme is gone for good', () => {
   const source = read('src/local/angerLevel.ts');
-  assert.ok(!/runKeys/.test(source), '还留着 runKeys 计数');
+  assert.ok(!/runKeys|runStartAt/.test(source), '还留着 runKeys/runStartAt 计数');
+  // Round 82: the state is exactly level / points / lastRealKeyAt.
+  const shape = source.slice(source.indexOf('interface AngerLevelState'));
+  const fields = shape
+    .slice(0, shape.indexOf('}'))
+    .split('\n')
+    .map((line) => line.match(/^\s+(\w+)\??:/)?.[1])
+    .filter(Boolean);
+  assert.deepEqual(fields, ['level', 'points', 'lastRealKeyAt'], `AngerLevelState 字段变成 ${fields.join('/')}`);
   assert.match(source, /rates:\s*\[20, 15, 10\]/);
   assert.match(source, /thresholds:\s*\[0, 20, 50, 100\]/);
   assert.ok(/state\.points \+= ANGER_LEVEL\.rates\[state\.level\]/.test(source), 'tick 没有按阶段速率加点');
   const engine = read('src/catEngine3d.ts');
   assert.ok(engine.includes('angerLevelTick(this.plateLevel, t, dt)'), '引擎 tick 没带 dt');
   assert.ok(engine.includes('angerLevelOnRealKey(this.plateLevel, this.elapsed)'));
+
+  // The retired 「annoy → bonus」 module must not come back, in any spelling.
+  assert.ok(!existsSync(path.join(ROOT, 'src/local/angerPlateBoost.ts')), 'angerPlateBoost.ts 又回来了');
+  for (const rel of [
+    'src/local/angerPlate.ts',
+    'src/local/angerPlateFx.ts',
+    'src/local/angerPlateFxArc.ts',
+    'src/local/angerPlateContent.ts',
+    'src/local/angerLevel.ts',
+  ]) {
+    const src = read(rel);
+    for (const banned of ['angerPlateBonus', 'angerPlateTier', 'angerPlateBoost', 'arcCount(', 'ANGER_PLATE_ARC.counts']) {
+      assert.ok(!src.includes(banned), `${rel} 还留着 ${banned}`);
+    }
+    // The strength path never reads `annoy` any more (comments stripped first, GOTCHAS E.2).
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert.ok(!/\bannoy\b/.test(code), `${rel} 的强度路径还在读 annoy`);
+  }
 });
 
 test('anger level: live upgrades reuse the pool, ramp in, and the fit reserves the cap', async () => {
@@ -770,10 +784,37 @@ test('anger level: live upgrades reuse the pool, ramp in, and the fit reserves t
 
 test('anger level: the engine really passes the live level into stepAngerPlate', () => {
   const engine = read('src/catEngine3d.ts');
-  const args = callArgs(engine, 'stepAngerPlate');
+  // Strip comments first: a doc comment mentioning the call must not satisfy the assertion, and the
+  // argument check must read the real call (LOCAL_GOTCHAS E.2).
+  const code = engine.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  assert.ok(code.includes('angerLevelOnRealKey(this.plateLevel, this.elapsed)'), '没有真实按键刷新入口');
+  assert.ok(code.includes('angerLevelTick(this.plateLevel, t, dt)'), '没有每帧 tick 入口');
+  const args = callArgs(code, 'stepAngerPlate');
   assert.equal(args.length, 8, `stepAngerPlate 只有 ${args.length} 个实参（level 没传）`);
   assert.equal(args[7], 'this.plateLevel.level', `第 8 个实参不是 this.plateLevel.level：${args[7]}`);
-  assert.equal(engine.split('stepAngerPlate(').length - 1, 1, 'catEngine3d.ts 里有多处 stepAngerPlate 调用');
+  assert.equal(code.split('stepAngerPlate(').length - 1, 1, 'catEngine3d.ts 里有多处 stepAngerPlate 调用');
+});
+
+test('anger level: one copy, one ledger — no old scheme wording survives', () => {
+  // Gate 5: the nine catalogs say the same thing (time-based level, manual is the cap) and none of
+  // them still promises the retired "baseline / up to two tiers / locked for the whole shout".
+  const strings = read('src/local/strings.ts');
+  for (const banned of ['baseline', 'up to two tiers', 'locked for the whole shout']) {
+    assert.ok(!strings.includes(banned), `strings.ts 还留着旧语义：${banned}`);
+  }
+  const hints = [...strings.matchAll(/followAngerHint: '([^']+)'/g)].map((m) => m[1]);
+  assert.equal(hints.length, 9, `followAngerHint 只有 ${hints.length} 条（应 9 条）`);
+  for (const hint of hints) {
+    assert.match(hint, /LV1\/2\/3/, `有一条文案没写清「低/中/高 = LV1/2/3」：${hint}`);
+  }
+  // One ledger: LOCAL_FORK documents the live call with the level argument and the level module,
+  // and no longer claims the call has no argument or that there are only four settings.
+  const ledger = read('LOCAL_FORK.md');
+  for (const stale of ['不加参数', '四个设置字段']) {
+    assert.ok(!ledger.includes(stale), `LOCAL_FORK.md 还留着旧账：${stale}`);
+  }
+  assert.ok(ledger.includes('this.plateLevel.level'), 'LOCAL_FORK.md 没登记第 8 个实参');
+  assert.ok(ledger.includes('angerLevel.ts'), 'LOCAL_FORK.md 没登记 angerLevel.ts');
 });
 
 test('anger plate: respawn cadence, opacity and the 10 % dark lives are the prototype\'s', () => {
@@ -818,7 +859,7 @@ test('anger plate: respawn cadence, opacity and the 10 % dark lives are the prot
   let live = 0;
   let painted = 0;
   for (let t = 200; t <= 5400; t += 20) {
-    live += arcCount(1);
+    live += angerLevelArcs(2);
     painted += drawAt(fx, t);
   }
   const visible = painted / live;
@@ -5314,7 +5355,7 @@ test('anger plate: arc slots start empty and grow only where scheduled (lazy-all
     assert.equal(slot.gens, 0, `新建池的第 ${i} 槽 gens 不是 0`);
   }
   // Scheduling the low tier (8) touches exactly the first 8 slots; the rest stay empty.
-  plateArcSchedule(slots, 0, arcCount(0.5));
+  plateArcSchedule(slots, 0, angerLevelArcs(1));
   for (let i = 0; i < 8; i += 1) {
     assert.ok(slots[i].gens > 0, `低档排程后第 ${i} 槽没有时间线`);
     assert.equal(slots[i].starts.length, slots[i].gens, `第 ${i} 槽的 starts 长度 ${slots[i].starts.length} 不等于实际代数 ${slots[i].gens}（按档精确分配才对）`);
