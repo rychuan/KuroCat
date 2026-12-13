@@ -820,6 +820,11 @@ function fillAngerPlateLabels(): void {
     const key = el.dataset.angerPlateHint as AngerPlateHintKey | undefined;
     if (key) el.title = angerPlateHint(key, undefined, holdSec);
   });
+  // Round 67: the position row's unit lives in its title (the row is one line: `x: [ ] y: [ ] 重置`).
+  document.querySelectorAll<HTMLElement>('[data-anger-plate-title]').forEach((el) => {
+    const key = el.dataset.angerPlateTitle as AngerPlateLabelKey | undefined;
+    if (key) el.title = angerPlateLabel(key);
+  });
   angerPlateScaleEl?.setAttribute('aria-label', angerPlateLabel('scale'));
 }
 

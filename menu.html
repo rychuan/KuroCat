@@ -1073,9 +1073,12 @@
                   </span>
                   <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
                 </button>
-                <div class="setting-row anger-plate-offset-row" id="anger-plate-offset-row">
-                  <span class="setting-label" data-anger-plate-text="position">位置</span>
-                  <input
+                <div
+                  class="setting-row anger-plate-offset-row"
+                  id="anger-plate-offset-row"
+                  data-anger-plate-title="offsetUnit"
+                  title="单位：% 键盘宽（1.0 = 一个键盘宽）"
+                ><span class="anger-plate-offset-axis" aria-hidden="true">x:</span><input
                     class="nametag-input anger-plate-offset-input"
                     id="anger-plate-offset-x"
                     type="number"
@@ -1083,10 +1086,9 @@
                     max="50"
                     step="1"
                     inputmode="numeric"
+                    aria-label="X"
                     data-anger-plate-offset="x"
-                  />
-                  <span class="anger-plate-offset-unit">% KW</span>
-                  <input
+                  /><span class="anger-plate-offset-axis" aria-hidden="true">y:</span><input
                     class="nametag-input anger-plate-offset-input"
                     id="anger-plate-offset-y"
                     type="number"
@@ -1094,17 +1096,18 @@
                     max="50"
                     step="1"
                     inputmode="numeric"
+                    aria-label="Y"
                     data-anger-plate-offset="y"
-                  />
-                  <span class="anger-plate-offset-unit">% KW</span>
-                  <button
-                    class="inline-wardrobe-mini-btn anger-plate-offset-reset"
+                  /><button
+                    class="anger-plate-offset-reset"
                     id="anger-plate-offset-reset"
                     type="button"
                     data-anger-plate-text="reset"
-                  >归零</button>
-                  <span class="anger-plate-offset-clamped hidden" id="anger-plate-offset-clamped" data-anger-plate-text="clamped">已限制</span>
-                </div>
+                  >重置</button><span
+                    class="anger-plate-offset-clamped hidden"
+                    id="anger-plate-offset-clamped"
+                    data-anger-plate-text="clamped"
+                  >已限制</span></div>
                 <!--
                   Round 42/50: the content editor. Explicit-save drafts; every row is one line of text
                   plus a five-preset colour chooser (the six-colour model stays in settings.json).

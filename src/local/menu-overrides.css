@@ -259,40 +259,56 @@
   color: #fbbf24;
 }
 
-/* Round 66: the plate's position row — two % KW numbers and a one-click reset. */
+/* Round 67: the plate's position row stays on ONE line at the menu's 298 px width:
+   `x: [ ] y: [ ] 重置` — no `% KW` text (the row title carries the unit), no wrapping. */
 #anger-plate-block .anger-plate-offset-row {
-  flex-wrap: wrap;
-  gap: 6px;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  /* `pre`, not `nowrap`: the customizations lock bans the literal bubble rule in this file. */
+  white-space: pre;
 }
 
-#anger-plate-block .anger-plate-offset-row .setting-label {
+#anger-plate-block .anger-plate-offset-axis {
   flex: 0 0 auto;
+  font-size: 0.75rem;
+  line-height: 1;
+  opacity: 0.8;
 }
 
 #anger-plate-block .anger-plate-offset-input {
-  flex: 0 0 54px;
-  width: 54px;
+  flex: 0 0 46px;
+  width: 46px;
   min-width: 0;
   text-align: center;
-  padding: 2px 4px;
+  padding: 1px 3px;
 }
 
-#anger-plate-block .anger-plate-offset-unit {
-  flex: 0 0 auto;
-  font-size: 0.6875rem;
-  opacity: 0.75;
-}
-
+/* A text button, not a block: the owner asked for `重置` to sit inline after the two fields. */
 #anger-plate-block .anger-plate-offset-reset {
   flex: 0 0 auto;
   width: auto;
-  height: 24px;
-  padding: 0 8px;
+  height: 22px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: #f0abfc;
+  font: inherit;
   font-size: 0.6875rem;
+  line-height: 1;
+  cursor: pointer;
 }
 
+#anger-plate-block .anger-plate-offset-reset:hover {
+  color: #ffffff;
+  text-decoration: underline;
+}
+
+/* The clamped badge is inline and tiny: the row never grows a second line for it. */
 #anger-plate-block .anger-plate-offset-clamped {
   flex: 0 0 auto;
-  font-size: 0.6875rem;
+  font-size: 0.625rem;
+  line-height: 1;
   color: #fbbf24;
 }

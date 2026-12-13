@@ -100,18 +100,18 @@ setAngerPlateLocaleSource(getActiveLocale);
  * empty `<span data-anger-plate-text="…">` placeholders and `menuMain.ts` fills them from here, the
  * same way the 「Orca 桥」 button's hint is filled.
  */
-export type AngerPlateLabelKey = 'title' | 'scale' | 'shake' | 'hold' | 'arcs' | 'position' | 'reset' | 'clamped' | 'low' | 'mid' | 'high' | 's2' | 's3' | 's5';
+export type AngerPlateLabelKey = 'title' | 'scale' | 'shake' | 'hold' | 'arcs' | 'position' | 'reset' | 'clamped' | 'offsetUnit' | 'low' | 'mid' | 'high' | 's2' | 's3' | 's5';
 
 const ANGER_PLATE_LABELS: Record<string, Record<AngerPlateLabelKey, string>> = {
-  'zh-CN': { title: '愤怒字牌', scale: '尺寸', shake: '强度', hold: '持续', arcs: '电弧', position: '位置', reset: '归零', clamped: '已限制', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
-  'zh-TW': { title: '憤怒字牌', scale: '尺寸', shake: '強度', hold: '持續', arcs: '電弧', position: '位置', reset: '歸零', clamped: '已限制', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
-  'en-US': { title: 'Rage sign', scale: 'Size', shake: 'Intensity', hold: 'Duration', arcs: 'Arcs', position: 'Position', reset: 'Reset', clamped: 'Clamped', low: 'Low', mid: 'Mid', high: 'High', s2: '2s', s3: '3s', s5: '5s' },
-  'ja-JP': { title: '怒りの看板', scale: 'サイズ', shake: '強さ', hold: '表示', arcs: 'アーク', position: '位置', reset: 'リセット', clamped: '制限中', low: '弱', mid: '中', high: '強', s2: '2s', s3: '3s', s5: '5s' },
-  'ko-KR': { title: 'Rage sign', scale: '크기', shake: '강도', hold: '지속', arcs: 'Arcs', position: 'Position', reset: 'Reset', clamped: 'Clamped', low: '약', mid: '중', high: '강', s2: '2s', s3: '3s', s5: '5s' },
-  'de-DE': { title: 'Rage sign', scale: 'Größe', shake: 'Stärke', hold: 'Dauer', arcs: 'Arcs', position: 'Position', reset: 'Reset', clamped: 'Clamped', low: 'Niedrig', mid: 'Mittel', high: 'Hoch', s2: '2s', s3: '3s', s5: '5s' },
-  'es-ES': { title: 'Rage sign', scale: 'Tamaño', shake: 'Intensidad', hold: 'Duración', arcs: 'Arcs', position: 'Position', reset: 'Reset', clamped: 'Clamped', low: 'Baja', mid: 'Media', high: 'Alta', s2: '2s', s3: '3s', s5: '5s' },
-  'pt-BR': { title: 'Rage sign', scale: 'Tamanho', shake: 'Intensidade', hold: 'Duração', arcs: 'Arcs', position: 'Position', reset: 'Reset', clamped: 'Clamped', low: 'Baixa', mid: 'Média', high: 'Alta', s2: '2s', s3: '3s', s5: '5s' },
-  'ru-RU': { title: 'Rage sign', scale: 'Размер', shake: 'Сила', hold: 'Время', arcs: 'Arcs', position: 'Position', reset: 'Reset', clamped: 'Clamped', low: 'Низкая', mid: 'Средняя', high: 'Высокая', s2: '2s', s3: '3s', s5: '5s' },
+  'zh-CN': { title: '愤怒字牌', scale: '尺寸', shake: '强度', hold: '持续', arcs: '电弧', position: '位置', reset: '重置', clamped: '已限制', offsetUnit: '单位：% 键盘宽（1.0 = 一个键盘宽）', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
+  'zh-TW': { title: '憤怒字牌', scale: '尺寸', shake: '強度', hold: '持續', arcs: '電弧', position: '位置', reset: '重置', clamped: '已限制', offsetUnit: '單位：% 鍵盤寬（1.0 = 一個鍵盤寬）', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
+  'en-US': { title: 'Rage sign', scale: 'Size', shake: 'Intensity', hold: 'Duration', arcs: 'Arcs', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Low', mid: 'Mid', high: 'High', s2: '2s', s3: '3s', s5: '5s' },
+  'ja-JP': { title: '怒りの看板', scale: 'サイズ', shake: '強さ', hold: '表示', arcs: 'アーク', position: '位置', reset: 'リセット', clamped: '制限中', offsetUnit: '単位：キーボード幅の %（1.0 = キーボード幅 1 個分）', low: '弱', mid: '中', high: '強', s2: '2s', s3: '3s', s5: '5s' },
+  'ko-KR': { title: 'Rage sign', scale: '크기', shake: '강도', hold: '지속', arcs: 'Arcs', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: '약', mid: '중', high: '강', s2: '2s', s3: '3s', s5: '5s' },
+  'de-DE': { title: 'Rage sign', scale: 'Größe', shake: 'Stärke', hold: 'Dauer', arcs: 'Arcs', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Niedrig', mid: 'Mittel', high: 'Hoch', s2: '2s', s3: '3s', s5: '5s' },
+  'es-ES': { title: 'Rage sign', scale: 'Tamaño', shake: 'Intensidad', hold: 'Duración', arcs: 'Arcs', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Baja', mid: 'Media', high: 'Alta', s2: '2s', s3: '3s', s5: '5s' },
+  'pt-BR': { title: 'Rage sign', scale: 'Tamanho', shake: 'Intensidade', hold: 'Duração', arcs: 'Arcs', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Baixa', mid: 'Média', high: 'Alta', s2: '2s', s3: '3s', s5: '5s' },
+  'ru-RU': { title: 'Rage sign', scale: 'Размер', shake: 'Сила', hold: 'Время', arcs: 'Arcs', position: 'Position', reset: 'Reset', clamped: 'Clamped', offsetUnit: 'Unit: % of keyboard width (1.0 = one keyboard width)', low: 'Низкая', mid: 'Средняя', high: 'Высокая', s2: '2s', s3: '3s', s5: '5s' },
 };
 
 /** One of the plate's menu labels, keyed by the resolved locale. */
