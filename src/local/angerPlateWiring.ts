@@ -42,6 +42,7 @@ export const ANGER_PLATE_FIT_EVENT = 'kuro-anger-plate-fit'
 /** The `kuro-settings` payload's four fields, in the camelCase the Rust side serializes. */
 export interface AngerPlateSettingsPayload {
   angerPlateEnabled?: unknown
+  angerPlateArcsEnabled?: unknown
   angerPlateScale?: unknown
   angerPlateShake?: unknown
   angerPlateHoldSec?: unknown

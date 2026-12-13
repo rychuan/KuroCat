@@ -1090,6 +1090,11 @@ export interface AngerPlateSettings {
    * 2.48 / 3.48 / 5.48 s — see `ANGER_PLATE_HOLD_RANGE`.
    */
   hold: number;
+  /**
+   * Round 65: the edge-leak arcs. Default **on**; off means the overlay paints the plate alone — no
+   * bake, revision or visibility change follows from it (only `drawOverlay`'s arc block is skipped).
+   */
+  arcs: boolean;
 }
 
 /** What an older `settings.json` (no `angerPlate*` keys) has to behave like. */
@@ -1098,6 +1103,7 @@ export const ANGER_PLATE_DEFAULT_SETTINGS: AngerPlateSettings = {
   scale: 1,
   shake: 1,
   hold: ANGER_PLATE_HOLD_RANGE.default,
+  arcs: true,
 };
 
 /**
@@ -1114,6 +1120,7 @@ export function normalizeAngerPlateSettings(
     angerPlateScale?: unknown;
     angerPlateShake?: unknown;
     angerPlateHoldSec?: unknown;
+    angerPlateArcsEnabled?: unknown;
   } | null,
 ): AngerPlateSettings {
   return {
@@ -1121,6 +1128,7 @@ export function normalizeAngerPlateSettings(
     scale: clampAngerPlateScale(raw?.angerPlateScale ?? 1),
     shake: clampAngerPlateShake(raw?.angerPlateShake ?? 1),
     hold: clampAngerPlateHoldSec(raw?.angerPlateHoldSec ?? ANGER_PLATE_HOLD_RANGE.default),
+    arcs: raw?.angerPlateArcsEnabled !== false,
   };
 }
 
@@ -1204,6 +1212,7 @@ export function setAngerPlateSettings(
     angerPlateScale?: unknown;
     angerPlateShake?: unknown;
     angerPlateHoldSec?: unknown;
+    angerPlateArcsEnabled?: unknown;
     angerPlateContent?: unknown;
   } | null,
 ): AngerPlateSettings {
@@ -3467,30 +3476,23 @@ function syncOverlay(mount: PlateMount, host: HTMLCanvasElement): CanvasRenderin
 // ---------------------------------------------------------------------------------------------
 
 /**
- * The six-of-eight sector picks, in the order the bursts take them: top, top-right, bottom-right,
- * bottom, left, top-left (the index is `−90° + 45° × n`, canvas y down). Six distinct sectors, spread
- * around the ring rather than parked on the two sides; `arcRotation` shifts the whole set by one
- * sector per shout so consecutive shouts do not repeat the same six.
- */
-const ANGER_PLATE_ARC_SECTORS = [0, 1, 3, 4, 6, 7] as const;
-
-/**
  * Edge-leak tuning, all lengths in units of the plate's drawn height `H` (the quad's, not the ink's:
  * `H` is 73.4 CSS px at `settings.scale` 1.0 and 32.7 at the owner's 0.47, which is what the small-
  * size degrade keys on).
  */
 export const ANGER_PLATE_ARC = {
-  /** Concurrent slots, and the hard silence after `windowMs` (「2 秒之后一笔都不画」). */
-  count: 6,
+  /** Concurrent slots — one per octant (`octant = i + rotation mod 8`) — and the 2 s hard window. */
+  count: 8,
   windowMs: 2000,
-  /** First life, 500–900 ms; the respawn's life is clipped to the window (`plateArcSchedule`). */
-  durMinMs: 500,
+  /** First life, 840–900 ms; the respawn's life is clipped to the window (`plateArcSchedule`). */
+  durMinMs: 840,
   durMaxMs: 900,
   /** Silence between a slot's two lives, 40–120 ms. */
   gapMinMs: 40,
   gapMaxMs: 120,
-  lenMin: 0.6,
-  lenMax: 0.85,
+  /** Round 65 「稍短」: 0.40–0.55 × H (was 0.60–0.85). */
+  lenMin: 0.4,
+  lenMax: 0.55,
   steps: 5,
   /** How far the arc leans along the edge (the reference's `skim`): its whole character. */
   skim: 0.72,
@@ -3504,20 +3506,21 @@ export const ANGER_PLATE_ARC = {
   coreFactor: 0.6,
   branchFactor: 0.55,
   branchMin: 2,
-  colors: { main: '#D946EF', core: '#FFFFFF' },
+  /** Main/branch colours follow the row (glow / hardEdge); the core is always white. */
+  coreColor: '#FFFFFF',
 } as const;
 
 /** One concurrent slot. Written in place by `plateArcSchedule`; never allocated per frame. */
 export interface PlateArcBurst {
-  /** 0–420 ms, staggered so the six do not appear on the same frame. */
+  /** 0–420 ms, staggered so the eight do not appear on the same frame. */
   birthMs: number;
-  /** First life, 500–900 ms (see `ANGER_PLATE_ARC_LIFE1`). */
+  /** First life, 840–900 ms. */
   lifeMs: number;
   /** Absolute start of the single respawn, `birthMs + lifeMs + gap`. */
   respawnMs: number;
-  /** Second life, 500–900 ms, clipped so it never runs past the 2 s window. */
+  /** Second life, clipped at 900 ms and at the 2 s window end. */
   respawnLifeMs: number;
-  /** Length in `H`, 0.6–0.85 (the shipped minimum when degraded). */
+  /** Length in `H`, 0.40–0.55 (the shipped minimum when degraded). */
   lenFactor: number;
   /** 0…7, `−90° + 45° × octant` in the plate's local space (canvas y down). */
   octant: number;
@@ -3533,15 +3536,7 @@ export interface PlateArcBurst {
 }
 
 /**
- * First-life table, by slot. Chosen so the six deaths are spread over 900–1320 ms (births are 0, 84,
- * 168, 252, 336, 420 and these add 880–900): the six respawns then land spread out, and at most two
- * slots are ever between lives at once — which is what keeps ≥4 arcs on screen from 400 ms on. A
- * hashed life would cluster the deaths and drop the count to 2 (measured), so this one number is a
- * table rather than a draw.
- */
-const ANGER_PLATE_ARC_LIFE1 = [880, 900, 860, 880, 900, 840] as const;
-
-/** Deterministic 0…1 hash — the reference's, so the schedule can be reasoned about offline. */
+ /** Deterministic 0…1 hash — the reference's, so the schedule can be reasoned about offline. */
 function arcHash(k: number): number {
   const x = Math.sin(k * 127.1 + 311.7) * 43758.5453;
   return x - Math.floor(x);
@@ -3549,12 +3544,11 @@ function arcHash(k: number): number {
 
 /**
  * Fill `out` (exactly `ANGER_PLATE_ARC.count` slots) for one shout. Deterministic: same inputs, same
- * table. Six slots live at the same time: births are staggered 0–420 ms, each lives 500–900 ms and
- * respawns once in the same sector; the second life is clipped to the 2 s window, so every slot is
- * present until the end unless its two lives plus the gap cannot reach it (the first two, whose root
- * sectors are re-covered by later slots).
+ * table. Round 65: **one slot per octant**, so the eight arcs ring the plate; the hash only decides
+ * the stagger, length, branch count and width. Each slot lives 840–900 ms and respawns once in the
+ * same sector, the second life clipped to the 2 s window.
  *
- * `rotation` (0…7) shifts the sector pick, and the mount advances it once per shout.
+ * `rotation` (0…7) shifts which slot takes which octant; the mount advances it once per shout.
  */
 export function plateArcSchedule(
   hCss: number,
@@ -3567,21 +3561,24 @@ export function plateArcSchedule(
   const strengthTier = Math.max(0.7, Math.min(1.4, strength));
   for (let i = 0; i < count; i += 1) {
     const burst = out[i];
-    burst.birthMs = Math.round((i * 420) / Math.max(1, count - 1));
-    burst.lifeMs = Math.max(durMinMs, Math.min(durMaxMs, ANGER_PLATE_ARC_LIFE1[i % ANGER_PLATE_ARC_LIFE1.length]));
+    // Evenly spaced 0–420 ms, then a small hashed nudge: the hash decides the birth order, the ticks
+    // stay far enough apart that the eight never appear together on one frame.
+    const span = Math.max(1, count - 1);
+    const nudge = (arcHash(i * 5.3 + 7) - 0.5) * 40;
+    burst.birthMs = Math.max(0, Math.min(420, Math.round((i * 420) / span + nudge)));
+    burst.lifeMs = durMinMs + Math.floor(arcHash(i * 3.7 + 1) * (durMaxMs - durMinMs + 1));
     const gap = gapMinMs + Math.floor(arcHash(i * 11.1 + 5) * (gapMaxMs - gapMinMs + 1));
     burst.respawnMs = burst.birthMs + burst.lifeMs + gap;
     const room = windowMs - burst.respawnMs;
-    // One respawn only; its length fills the rest of the 2 s window, kept inside the 500–900 range
-    // whenever there is room for it (there always is with this life table).
-    burst.respawnLifeMs = room >= durMinMs ? Math.min(durMaxMs, room) : room > 0 ? room : 0;
+    // One respawn only; its length fills the rest of the 2 s window (clipped at 900, and at the
+    // window's end when there is less room than a full life).
+    burst.respawnLifeMs = room > 0 ? Math.min(durMaxMs, room) : 0;
     burst.lenFactor = small ? lenMin : lenMin + arcHash(i * 4.4 + 6) * (lenMax - lenMin);
-    burst.octant = (ANGER_PLATE_ARC_SECTORS[i % ANGER_PLATE_ARC_SECTORS.length] + rotation) % 8;
+    burst.octant = (i + rotation) % 8;
     burst.branches = small ? 1 : ANGER_PLATE_ARC.branchMin + (arcHash(i * 2.7 + 3) < 0.5 ? 0 : 1);
     burst.widthFactor = arcHash(i * 6.1 + 2);
     burst.jitterMs = 45 + arcHash(i * 8.8 + 4) * 15;
-    // 2 of 6 (~30 %) start under the plate: the table is fixed, so the count is a property of the
-    // shipped hash, not a random draw at runtime.
+    // 2 of 8 (25 %, 「约 30%」) start under the plate.
     burst.behind = arcHash(i * 9.3 + 17) < 0.3;
     burst.seed = i * 13 + 5;
   }
@@ -3606,7 +3603,11 @@ export interface PlateArcContext {
 /**
  * Paint the arcs of one frame in the plate's local space (origin = the plate's centre, canvas y down),
  * **before** the plate itself so a `behind` run's first third is covered by it. Returns how many
- * bursts were painted — `0` once the 2 s window has passed, which is the hard stop the tests count.
+ * bursts were painted — `0` once the 2 s window has passed (the hard stop the tests count) and `0`
+ * whenever `enabled` is false (the menu's 「电弧」 switch; nothing else changes).
+ *
+ * `glow` and `branchColor` are read from the row in play every frame — main arc and branches — so a
+ * line/preset change moves the colour without touching the schedule. The core stays white.
  *
  * Nothing allocates: points go into `points` / `branch`, and the same polyline is replayed for the
  * white core instead of building a path object.
@@ -3619,15 +3620,18 @@ export function drawPlateArcs(
   halfH: number,
   hCss: number,
   strength: number,
+  glow: string,
+  branchColor: string,
+  enabled: boolean,
   points: Float32Array,
   branch: Float32Array,
 ): number {
   const ms = ageSec * 1000;
-  if (!(ms >= 0) || ms >= ANGER_PLATE_ARC.windowMs || !(halfW > 0) || !(halfH > 0)) return 0;
+  if (!enabled || !(ms >= 0) || ms >= ANGER_PLATE_ARC.windowMs || !(halfW > 0) || !(halfH > 0)) return 0;
   const small = hCss < ANGER_PLATE_ARC.smallH;
   const s = Math.max(0.7, Math.min(1.2, strength));
   const alphaScale = Math.min(1, 0.8 + 0.2 * s);
-  const { steps, skim, colors } = ANGER_PLATE_ARC;
+  const { steps, skim, coreColor } = ANGER_PLATE_ARC;
   const tan = Math.PI / 2;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -3676,14 +3680,14 @@ export function drawPlateArcs(
     }
     // Main (magenta) then the white core over the identical polyline.
     ctx.globalAlpha = op * alphaScale;
-    ctx.strokeStyle = colors.main;
+    ctx.strokeStyle = glow;
     ctx.lineWidth = mainW;
     ctx.beginPath();
     ctx.moveTo(points[0], points[1]);
     for (let i = 1; i <= steps; i += 1) ctx.lineTo(points[i * 2], points[i * 2 + 1]);
     ctx.stroke();
     ctx.globalAlpha = op * 0.95 * alphaScale;
-    ctx.strokeStyle = colors.core;
+    ctx.strokeStyle = coreColor;
     ctx.lineWidth = coreW;
     ctx.beginPath();
     ctx.moveTo(points[0], points[1]);
@@ -3708,7 +3712,7 @@ export function drawPlateArcs(
         branch[seg * 2 + 1] = by;
       }
       ctx.globalAlpha = op * alphaScale;
-      ctx.strokeStyle = colors.main;
+      ctx.strokeStyle = branchColor;
       ctx.lineWidth = branchW;
       ctx.beginPath();
       ctx.moveTo(branch[0], branch[1]);
@@ -3743,6 +3747,8 @@ function drawOverlay(
   rect: NdcRect,
   keyboardWidthNdc: number,
   timing: AngerPlateTiming,
+  line: AngerPlateLine,
+  arcsOn: boolean,
 ): void {
   const phase = advance.phase;
   const boxW = mount.box.width;
@@ -3775,17 +3781,23 @@ function drawOverlay(
   ctx.setTransform(mount.dpr, 0, 0, mount.dpr, 0, 0);
   ctx.translate(draw.x, draw.y);
   if (phase.shake > 0) ctx.rotate((-draw.rotDeg * Math.PI) / 180);
-  // Round 63: the leaks belong to this shout, not this frame — schedule all six once, when the run
+  // Round 63: the leaks belong to this shout, not this frame — schedule all eight once, when the run
   // starts (or at the first painted frame of a mount that appeared mid-shout), then only advance.
-  if (advance.started || !mount.arcRunActive) {
-    plateArcSchedule(
-      (rect.height / 2) * boxH,
-      arcStrength(timing),
-      mount.arcBursts,
-      mount.arcRotation,
-    );
-    mount.arcRotation = (mount.arcRotation + 1) % 8;
-    mount.arcRunActive = true;
+  // Round 65: the 「电弧」 switch only skips this block; no bake, revision or visibility is touched.
+  if (arcsOn) {
+    if (advance.started || !mount.arcRunActive) {
+      plateArcSchedule(
+        (rect.height / 2) * boxH,
+        arcStrength(timing),
+        mount.arcBursts,
+        mount.arcRotation,
+      );
+      mount.arcRotation = (mount.arcRotation + 1) % 8;
+      mount.arcRunActive = true;
+    }
+  } else {
+    // Re-arm: flipping the switch on mid-shout schedules at that frame's age.
+    mount.arcRunActive = false;
   }
   // Before the plate: a `behind` burst's inner third is covered by `drawImage` below; the rest sit
   // outside the ink and read as crawling along the edge. Anchors use the **ink** extents (the quad
@@ -3805,6 +3817,9 @@ function drawOverlay(
     (((rect.height / 2) * boxH) / 2) * inkH,
     (rect.height / 2) * boxH,
     arcStrength(timing),
+    line.glow,
+    line.hardEdge,
+    arcsOn,
     mount.arcPoints,
     mount.arcBranch,
   );
@@ -4115,7 +4130,7 @@ export function stepAngerPlate(
   // No 2d context on the overlay: same answer as no bake.
   if (!ctx) return 0;
   mount.lastStepMs = nowMs();
-  drawOverlay(ctx, mount, advance, rect, keyboardWidthNdc, runTiming);
+  drawOverlay(ctx, mount, advance, rect, keyboardWidthNdc, runTiming, row.line, settings.arcs);
   mount.overlay!.style.visibility = 'visible';
   // Round 41: lock this run to this row until `hideMount`.
   mount.lockedRow = row;

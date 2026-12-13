@@ -126,6 +126,7 @@ interface AppSettings {
   whiteKeyboard?: boolean;
   /** The anger plate's settings (`LOCAL_FORK.md` #23); absent = on / 1.0× / 中档 / 持续 3 秒. */
   angerPlateEnabled?: boolean;
+  angerPlateArcsEnabled?: boolean;
   angerPlateScale?: number;
   angerPlateShake?: number;
   angerPlateHoldSec?: number;
@@ -848,6 +849,7 @@ function updateAngerPlateScaleVisual(value: number): void {
 function syncAngerPlateControls(): void {
   fillAngerPlateLabels();
   setToggleSwitch('sw-anger-plate', settings.angerPlateEnabled !== false);
+  setToggleSwitch('sw-anger-plate-arcs', settings.angerPlateArcsEnabled !== false);
   const scale = clampAngerPlateScale(settings.angerPlateScale ?? 1);
   // Never fight the pointer: while the owner drags, the slider is the source of truth.
   if (angerPlateScaleEl && document.activeElement !== angerPlateScaleEl) {
@@ -2474,6 +2476,10 @@ async function bootstrap(): Promise<void> {
         // The anger plate's switch (`LOCAL_FORK.md` #23): off means no mount and no bake at all.
         case 'toggle-anger-plate':
           void applySettingsPatch({ angerPlateEnabled: settings.angerPlateEnabled === false });
+          break;
+        // Round 65: the arcs have their own switch; the plate itself keeps running either way.
+        case 'toggle-anger-plate-arcs':
+          void applySettingsPatch({ angerPlateArcsEnabled: settings.angerPlateArcsEnabled === false });
           break;
         case 'toggle-top':
           void applySettingsPatch({ alwaysOnTop: !settings.alwaysOnTop });

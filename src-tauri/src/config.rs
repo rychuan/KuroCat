@@ -36,6 +36,12 @@ fn default_anger_plate_enabled() -> bool {
     true
 }
 
+/// Round 65: the edge-leak arcs are on out of the box too; `false` only stops the overlay painting
+/// them (the plate itself, its bake and its visibility are untouched).
+fn default_anger_plate_arcs_enabled() -> bool {
+    true
+}
+
 /// **Relative** multiplier on the plate's final size, 1.0 = follow the pet's own scaling.
 /// Clamped to 0.8…1.4 by `normalize_anger_plate_scale` on load and by the frontend whenever it is
 /// read (`normalizeAngerPlateSettings` in `src/local/angerPlate.ts`), because a hand-edited
@@ -951,6 +957,8 @@ pub struct AppSettings {
     pub white_keyboard: bool,
     #[serde(default = "default_anger_plate_enabled")]
     pub anger_plate_enabled: bool,
+    #[serde(default = "default_anger_plate_arcs_enabled")]
+    pub anger_plate_arcs_enabled: bool,
     #[serde(
         default = "default_anger_plate_scale",
         deserialize_with = "deserialize_anger_plate_scale"
@@ -1052,6 +1060,7 @@ impl Default for AppSettings {
             trackpad_enabled: false,
             white_keyboard: false,
             anger_plate_enabled: default_anger_plate_enabled(),
+            anger_plate_arcs_enabled: default_anger_plate_arcs_enabled(),
             anger_plate_scale: default_anger_plate_scale(),
             anger_plate_shake: default_anger_plate_shake(),
             anger_plate_hold_sec: default_anger_plate_hold_sec(),
@@ -1471,6 +1480,7 @@ mod tests {
         }"#;
         let parsed: AppSettings = serde_json::from_str(legacy).expect("legacy json should parse");
         assert!(parsed.anger_plate_enabled, "字牌默认必须是开着的");
+        assert!(parsed.anger_plate_arcs_enabled, "电弧默认必须是开着的");
         assert_eq!(parsed.anger_plate_scale, 1.0, "尺寸默认必须是 1.0（跟随宠物缩放）");
         assert_eq!(parsed.anger_plate_shake, 1, "强度默认必须是中档");
         assert_eq!(parsed.anger_plate_hold_sec, 3.0, "持续默认必须是 3 秒（总 3.48 秒）");
@@ -1478,6 +1488,7 @@ mod tests {
         // Default (a fresh install) agrees with the legacy-load answer.
         let fresh = AppSettings::default();
         assert!(fresh.anger_plate_enabled);
+        assert!(fresh.anger_plate_arcs_enabled);
         assert_eq!(fresh.anger_plate_scale, 1.0);
         assert_eq!(fresh.anger_plate_shake, 1);
         assert_eq!(fresh.anger_plate_hold_sec, 3.0);
@@ -1485,12 +1496,17 @@ mod tests {
         // CamelCase round-trip: what `update_settings` stores and what `kuro-settings` carries.
         let mut s = AppSettings::default();
         s.anger_plate_enabled = false;
+        s.anger_plate_arcs_enabled = false;
         s.anger_plate_scale = 1.35;
         s.anger_plate_shake = 2;
         s.anger_plate_hold_sec = 5.0;
         let serialized = serde_json::to_value(&s).expect("settings should serialize");
         assert_eq!(
             serialized.get("angerPlateEnabled").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert_eq!(
+            serialized.get("angerPlateArcsEnabled").and_then(|v| v.as_bool()),
             Some(false)
         );
         assert_eq!(
@@ -1509,6 +1525,7 @@ mod tests {
         let round_tripped: AppSettings =
             serde_json::from_value(serialized).expect("round-trip should parse");
         assert!(!round_tripped.anger_plate_enabled);
+        assert!(!round_tripped.anger_plate_arcs_enabled);
         assert_eq!(round_tripped.anger_plate_scale, 1.35);
         assert_eq!(round_tripped.anger_plate_shake, 2);
         assert_eq!(round_tripped.anger_plate_hold_sec, 5.0);

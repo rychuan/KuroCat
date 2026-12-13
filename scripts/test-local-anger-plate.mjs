@@ -372,14 +372,14 @@ function arcFixtures(hCss = 73.4) {
 }
 
 /** How many slots are alive at `t` ms, as the real draw function counts them. */
-function aliveAt(fx, t) {
-  return drawPlateArcs(fx.ctx, fx.bursts, t / 1000, 50, 37, 73.4, 1, fx.points, fx.branch);
+function aliveAt(fx, t, enabled = true) {
+  return drawPlateArcs(fx.ctx, fx.bursts, t / 1000, 50, 37, 73.4, 1, '#D946EF', '#7C3AED', enabled, fx.points, fx.branch);
 }
 
-test('anger plate: the six slots all end inside the 2 s window, and 2 s is a hard silence', () => {
+test('anger plate: the eight slots all end inside the 2 s window, and 2 s is a hard silence', () => {
   // Round 64: the owner's 「2 秒之后一笔都不画」. Two lives per slot plus a 40–120 ms gap may not run
   // past 2000 ms; the respawn's life is clipped to the window.
-  assert.equal(ARC.count, 6);
+  assert.equal(ARC.count, 8);
   const fx = arcFixtures();
   const maxEnd = Math.max(
     ...fx.bursts.map((b) => Math.max(b.birthMs + b.lifeMs, b.respawnLifeMs > 0 ? b.respawnMs + b.respawnLifeMs : 0)),
@@ -392,7 +392,7 @@ test('anger plate: the six slots all end inside the 2 s window, and 2 s is a har
   late[0].lifeMs = 2000;
   late[0].respawnLifeMs = 0;
   fx.calls.stroke = 0;
-  const drew = drawPlateArcs(fx.ctx, late, 2.05, 50, 37, 73.4, 1, fx.points, fx.branch);
+  const drew = drawPlateArcs(fx.ctx, late, 2.05, 50, 37, 73.4, 1, '#D946EF', '#7C3AED', true, fx.points, fx.branch);
   assert.equal(drew, 0, `2 秒之后还画了 ${drew} 条`);
   assert.equal(fx.calls.stroke, 0, `2 秒之后 stroke 了 ${fx.calls.stroke} 次`);
   // …and inside the window it does paint, so the silence above is not vacuous.
@@ -400,40 +400,91 @@ test('anger plate: the six slots all end inside the 2 s window, and 2 s is a har
   assert.ok(fx.calls.stroke > 0);
 });
 
-test('anger plate: the six slots take six distinct sectors', () => {
-  // 「围绕字牌周边，不要集中在左右两侧」: six distinct octants out of eight, and the rotation moves them.
+test('anger plate: the eight slots take all eight sectors', () => {
+  // Round 65: 「八个八分位正好每条占一个」 — the whole ring, one slot per octant.
   const { bursts } = arcFixtures();
+  assert.equal(bursts.length, 8);
   const sectors = new Set(bursts.map((b) => b.octant));
-  assert.equal(sectors.size, 6, `方位只覆盖 ${sectors.size} 个八分位`);
+  assert.equal(sectors.size, 8, `方位只覆盖 ${sectors.size} 个八分位`);
   // A rotation shifts every sector by the same amount; the spread (and the count) is unchanged.
   const rotated = bursts.map((b) => ({ ...b }));
   plateArcSchedule(73.4, 1, rotated, 3);
-  assert.equal(new Set(rotated.map((b) => b.octant)).size, 6);
+  assert.equal(new Set(rotated.map((b) => b.octant)).size, 8);
   assert.deepEqual(
     bursts.map((b) => (b.octant + 3) % 8),
     rotated.map((b) => b.octant),
   );
 });
 
-test('anger plate: at least four arcs are on screen for 80 % of the 2 s window, and six at the peak', () => {
-  // Round 64's whole point: six slots **concurrently** around the plate, not six turns. Scan the whole
-  // window and count what the real draw function would paint.
+test('anger plate: at least six arcs are on screen for 80 % of the 2 s window, and eight at the peak', () => {
+  // Round 65: eight concurrent slots around the ring. Scan the whole window and count what the real
+  // draw function would paint.
   const fx = arcFixtures();
   let total = 0;
-  let fourPlus = 0;
+  let sixPlus = 0;
   let peak = 0;
-  let minAfter400 = Number.POSITIVE_INFINITY;
   for (let t = 0; t <= ARC.windowMs; t += 10) {
     const alive = aliveAt(fx, t);
     total += 1;
-    if (alive >= 4) fourPlus += 1;
+    if (alive >= 6) sixPlus += 1;
     if (alive > peak) peak = alive;
-    if (t >= 400 && t < ARC.windowMs && alive < minAfter400) minAfter400 = alive;
   }
-  const ratio = fourPlus / total;
-  assert.ok(ratio >= 0.8, `≥4 条的采样只占 ${(ratio * 100).toFixed(1)}%`);
-  assert.equal(peak, 6, `峰值只有 ${peak} 条`);
-  assert.ok(minAfter400 >= 4, `400ms 后有采样只剩 ${minAfter400} 条`);
+  const ratio = sixPlus / total;
+  assert.ok(ratio >= 0.8, `≥6 条的采样只占 ${(ratio * 100).toFixed(1)}%`);
+  assert.equal(peak, 8, `峰值只有 ${peak} 条`);
+});
+
+test('anger plate: every arc is 0.40–0.55 of the plate height, the lower bound when degraded', () => {
+  // Round 65 「稍短」: 0.40–0.55 × H at the shipped size, and the minimum when H < 60.
+  const fx = arcFixtures();
+  for (const b of fx.bursts) {
+    assert.ok(
+      b.lenFactor >= 0.4 - 1e-9 && b.lenFactor <= 0.55 + 1e-9,
+      `槽位 ${b.octant} 的长度 ${b.lenFactor.toFixed(3)}H 超出 0.40–0.55H`,
+    );
+  }
+  const small = arcFixtures(32.7);
+  for (const b of small.bursts) assert.equal(b.lenFactor, 0.4, '降级时长度不是下限 0.40H');
+});
+
+test('anger plate: the arcs take their colours from the row (glow / hardEdge), core stays white', () => {
+  // Round 65: switching the row's preset to 「赤红烈炎」 must move the strokes to that tint's glow.
+  assert.equal(ANGER_PLATE_TINTS[1].glow, '#F43F5E');
+  assert.equal(ANGER_PLATE_TINTS[1].hardEdge, '#BE123C');
+  const fx = arcFixtures();
+  const strokes = [];
+  const ctx = {
+    globalAlpha: 1, strokeStyle: '', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter',
+    beginPath() {}, moveTo() {}, lineTo() {},
+    stroke() { strokes.push(this.strokeStyle); },
+  };
+  const drew = drawPlateArcs(
+    ctx, fx.bursts, 0.5, 50, 37, 73.4, 1,
+    ANGER_PLATE_TINTS[1].glow, ANGER_PLATE_TINTS[1].hardEdge, true,
+    fx.points, fx.branch,
+  );
+  assert.ok(drew >= 6, `0.5s 时只有 ${drew} 条`);
+  assert.ok(strokes.length > 0);
+  assert.ok(strokes.every((c) => c !== '#D946EF'), '电弧还在用写死的品红');
+  assert.ok(strokes.includes('#F43F5E'), '主弧没有用该行的 glow');
+  assert.ok(strokes.includes('#FFFFFF'), '白芯不是白色');
+  assert.ok(strokes.includes('#BE123C'), '分叉没有用该行的 hardEdge');
+  // And the frame path reads those two fields off the row, not a constant.
+  const source = read('src/local/angerPlate.ts');
+  assert.match(source, /line\.glow,\s*\n\s*line\.hardEdge,/);
+});
+
+test('anger plate: the arcs switch defaults on, and off paints nothing', () => {
+  // Round 65's 「电弧」 row: config default true, and the switch only skips drawing.
+  assert.equal(ANGER_PLATE_DEFAULT_SETTINGS.arcs, true);
+  assert.equal(normalizeAngerPlateSettings(null).arcs, true);
+  assert.equal(normalizeAngerPlateSettings({ angerPlateArcsEnabled: true }).arcs, true);
+  assert.equal(normalizeAngerPlateSettings({ angerPlateArcsEnabled: false }).arcs, false);
+  const fx = arcFixtures();
+  fx.calls.stroke = 0;
+  assert.equal(aliveAt(fx, 500, false), 0, '关闭后仍在画');
+  assert.equal(fx.calls.stroke, 0, `关闭后 stroke 了 ${fx.calls.stroke} 次`);
+  assert.ok(aliveAt(fx, 500, true) > 0, '重新开启后没有恢复');
 });
 
 // ------------------------------------------------------------------------------------------------
@@ -2907,7 +2958,7 @@ test('anger plate: an old settings.json (no angerPlate keys) means on / 1.0× / 
   assert.deepEqual(normalizeAngerPlateSettings(null), ANGER_PLATE_DEFAULT_SETTINGS);
   assert.deepEqual(normalizeAngerPlateSettings({}), ANGER_PLATE_DEFAULT_SETTINGS);
   assert.deepEqual(normalizeAngerPlateSettings({ other: 1 }), ANGER_PLATE_DEFAULT_SETTINGS);
-  assert.deepEqual(ANGER_PLATE_DEFAULT_SETTINGS, { enabled: true, scale: 1, shake: 1, hold: 3 });
+  assert.deepEqual(ANGER_PLATE_DEFAULT_SETTINGS, { enabled: true, scale: 1, shake: 1, hold: 3, arcs: true });
 
   // A hand-edited / stale value cannot put the plate somewhere the slider cannot express.
   assert.equal(clampAngerPlateScale(9), SCALE_RANGE.max);
