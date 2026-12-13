@@ -6576,3 +6576,220 @@ test('2D vs 3D levels: the same input timeline gives the same levels and LV1 mom
   assert.equal(twoD.bangAt, 1, `LV1 出牌在 ${twoD.bangAt}s，不是 1.00s`);
   assert.equal(threeD.levels[399], 3, '4.00s 时不是 LV3');
 });
+
+// ------------------------------------------------------------------------------------------------
+// 14. round 91: reverse locks for rounds 84–90. Two shipped features were "all tests green but dead"
+//     (round 76's 8th argument never passed; round 85's badge never blitted because the tests used
+//     `plate: null`). These locks assert the CONDITIONAL DRAW PATHS with a spy context, the exact
+//     call-site arguments in BOTH engines, and the ordering / same-frame / dedup invariants.
+// ------------------------------------------------------------------------------------------------
+
+test('round 91 lock: a visible LV1+ plate really blits the badge canvas (spy, not geometry only)', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateLevelBadge: true, angerPlateHoldSec: 5 });
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    // Warm the badge labels while calm, then shout at raw LV2.
+    for (let i = 0; i < 8; i += 1) { calm(THREE, stage); runIdle(); }
+    assert.ok(mount().badgeBakes.every(Boolean), '前提：badge 没预热齐');
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 2);
+    const sec = stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 2);
+    assert.ok(sec > 0 && mount().visible, '前提：字牌没可见');
+    const overlayCtx = mount().overlay.getContext('2d');
+    const badge = mount().badgeBakes[1]; // LV2
+    const blits = overlayCtx.calls.filter((c) => c[0] === 'drawImage' && c[1] === badge);
+    assert.equal(blits.length, 1, `可见的 LV2 帧没有把 badge 画进覆盖层（画了 ${blits.length} 次）——round 85 的死功能形态`);
+    const blit = blits[0];
+    // The badge rides overlay CSS px at the rect the geometry function answers for the REAL plate.
+    const rect = angerLevelBadgeRect(mount().box.width, mount().box.height, 2, 1, {
+      plate: {
+        left: mount().draw.x - mount().draw.width / 2,
+        top: mount().draw.y - mount().draw.height / 2,
+        right: mount().draw.x + mount().draw.width / 2,
+        bottom: mount().draw.y + mount().draw.height / 2,
+      },
+    });
+    assert.equal(rect.visible, true, '真实主牌几何下 badge 被判不可见（round 85 的真凶）');
+    assert.deepEqual([blit[2], blit[3], blit[4], blit[5]], [rect.left, rect.top, rect.width, rect.height], 'badge blit 的位置/尺寸不是几何函数的答案');
+    // LV0 must NOT blit any badge even though the plate is visible.
+    overlayCtx.calls.length = 0;
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 0);
+    const zeroBlits = overlayCtx.calls.filter((c) => c[0] === 'drawImage' && mount().badgeBakes.includes(c[1]));
+    assert.equal(zeroBlits.length, 0, 'LV0 还在画 badge');
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('round 91 lock: badge off means the visible plate blits no badge canvas at all (spy)', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateLevelBadge: false, angerPlateHoldSec: 5 });
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 3);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 3);
+    assert.ok(mount().visible, '前提：字牌没可见');
+    const overlayCtx = mount().overlay.getContext('2d');
+    const badgeCanvases = mount().badgeBakes.filter(Boolean);
+    const blits = overlayCtx.calls.filter((c) => c[0] === 'drawImage' && badgeCanvases.includes(c[1]));
+    assert.equal(blits.length, 0, '关掉 badge 后可见帧还在画 badge');
+    // The off-switch is an early return in drawLevelBadge; pin it in source too (with bakes absent
+    // the spy alone cannot see a removed guard — round 91 R2).
+    const src = read('src/local/angerPlate.ts').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    const body = src.slice(src.indexOf('function drawLevelBadge'));
+    assert.ok(/if \(!settings\.levelBadge\) return;/.test(body), 'drawLevelBadge 丢了 off 早退守卫');
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('round 91 lock: the 3D engine passes every level entry point with the exact arguments', () => {
+  const code = read('src/catEngine3d.ts').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const want = {
+    angerLevelOnRealKey: ['this.plateLevel', 'this.elapsed'],
+    angerLevelTyping: ['this.plateLevel', 't'],
+    angerLevelTick: ['this.plateLevel', 't', 'dt', 'this.plateRun'],
+    angerLevelTailPoke: ['this.plateLevel', 'this.tailLevel', 'this.elapsed'],
+    angerLevelTailSync: ['this.plateLevel', 'this.tailLevel', 't'],
+  };
+  for (const [fn, args] of Object.entries(want)) {
+    assert.ok(code.includes(`${fn}(`), `3D 没有 ${fn} 调用点`);
+    const got = callArgs(code, fn);
+    assert.deepEqual(got, args, `3D 的 ${fn} 实参是 ${got.join(', ')}（应为 ${args.join(', ')}）`);
+  }
+  // The trigger reads the LIVE level and the previous frame's level, with the privacy/sleep guard.
+  // callArgs finds the first `name(` — skip the import line so we read the real call site.
+  const rise = callArgs(code, 'angerLevelWantsOutburst').filter((a, i, arr) => !(a === '' && i === arr.length - 1));
+  assert.equal(rise.length, 4, `3D 的 angerLevelWantsOutburst 只有 ${rise.length} 个实参：${rise.join(' | ')}`);
+  assert.equal(rise[0], 'levelNow', '3D 的上升沿判定没读 levelNow');
+  assert.equal(rise[1], 'this.plateLevelPrev', '3D 的上升沿判定没读上一帧等级');
+  assert.equal(rise[2], 'this.isCross', '3D 的上升沿判定没读 isCross');
+  assert.match(rise[3], /!isNaiwa && !this\.privacyMode && !this\.asleep && !scruffWanted/, '3D 的上升沿判定丢了隐私/睡觉/拎起守卫');
+  // The level model is constructed once, with no inline threshold copy.
+  assert.ok(code.includes('private plateLevel = createAngerLevel()'), '3D 的等级状态不是 createAngerLevel() 建的');
+  assert.ok(code.includes('private tailLevel = createAngerLevelTail()'), '3D 的尾巴计数不是 createAngerLevelTail() 建的');
+});
+
+test('round 91 lock: the 2D engine passes every level entry point with ms→s converted arguments', () => {
+  const code = read('src/catEngine.ts').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const want = {
+    angerLevelOnRealKey: ['this.levelState', 'now / 1000'],
+    angerLevelTick: ['this.levelState', 'now / 1000', 'dt'],
+    angerLevelTailPoke: ['this.levelState', 'this.levelTail', 'now / 1000'],
+    angerLevelTailSync: ['this.levelState', 'this.levelTail', 'now / 1000'],
+  };
+  for (const [fn, args] of Object.entries(want)) {
+    assert.ok(code.includes(`${fn}(`), `2D 没有 ${fn} 调用点`);
+    const got = callArgs(code, fn);
+    assert.deepEqual(got, args, `2D 的 ${fn} 实参是 ${got.join(', ')}（应为 ${args.join(', ')}；2D 的 now 是 ms，必须 /1000）`);
+  }
+  const rise = callArgs(code, 'angerLevelWantsOutburst').filter((a, i, arr) => !(a === '' && i === arr.length - 1));
+  assert.equal(rise.length, 4, `2D 的 angerLevelWantsOutburst 只有 ${rise.length} 个实参：${rise.join(' | ')}`);
+  assert.equal(rise[0], 'levelNow', '2D 的上升沿判定没读 levelNow');
+  assert.equal(rise[1], 'this.levelPrev', '2D 的上升沿判定没读上一帧等级');
+  assert.equal(rise[2], 'this.isCross', '2D 的上升沿判定没读 isCross');
+  assert.match(rise[3], /isCatMode && !this\.privacyMode && !this\.asleep && !scruffWanted/, '2D 的上升沿判定丢了猫模式/隐私/睡觉/拎起守卫');
+  assert.ok(code.includes('private levelState = createAngerLevel()'), '2D 的等级状态不是 createAngerLevel() 建的');
+  assert.ok(code.includes('private levelTail = createAngerLevelTail()'), '2D 的尾巴计数不是 createAngerLevelTail() 建的');
+  // 2D owns no plate: the import list itself must not carry any plate/badge/arc symbol.
+  const importLine = code.split('\n').find((l) => l.includes("from './local'"));
+  assert.ok(importLine, '2D 没有从 ./local 导入');
+  for (const banned of ['stepAngerPlate', 'angerPlateText', 'drawPlateArcs', 'createPlateFx', 'ANGER_PLATE', 'levelBadge', 'angerLevelTyping']) {
+    assert.ok(!importLine.includes(banned), `2D 的 ./local 导入里带了字牌符号 ${banned}`);
+  }
+});
+
+test('round 91 lock: tick follows step in 3D, and the 2D tick runs outside the grumpy gate', () => {
+  const three = read('src/catEngine3d.ts').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const stepAt = three.indexOf('stepAngerPlate(');
+  const tickAt = three.indexOf('angerLevelTick(this.plateLevel, t, dt, this.plateRun)');
+  assert.ok(stepAt >= 0 && tickAt >= 0, '3D 缺 step 或 tick 调用');
+  assert.ok(stepAt < tickAt, '3D 的 tick 跑在 step 之前（清零会晚一帧）');
+  // The facts the tick reads are written BEFORE the step, and the step's plateSec is what
+  // outburstOver consumes — the same scalar, not a second computation.
+  const factsAt = three.indexOf('this.plateRun.typing =');
+  assert.ok(factsAt >= 0 && factsAt < stepAt, '3D 的 plateRun 事实没有在 step 之前写');
+  assert.ok(three.includes('const plateSec = this.plateRun.plateSec;'), '3D 没有从 plateRun 读 plateSec');
+  assert.ok(/outburstOver\(crossAge, this\.annoy, grumpy, plateSec\)/.test(three), '3D 的 outburstOver 没吃同一个 plateSec');
+  // 2D: the tick/sync pair must sit OUTSIDE the `isCatMode && !privacy…` gate, or the 2 s reset
+  // stalls in privacy/sleep/scruff (the 3D engine had the same bug before round 90).
+  const two = read('src/catEngine.ts').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const tick2 = two.indexOf('angerLevelTick(this.levelState, now / 1000, dt)');
+  const gate2 = two.indexOf('if (isCatMode && !this.privacyMode && !this.asleep && !scruffWanted)');
+  assert.ok(tick2 >= 0 && gate2 >= 0, '2D 缺 tick 或 grumpy 门');
+  assert.ok(tick2 < gate2, '2D 的等级 tick 被关进了 grumpy 门（隐私/睡觉时 2 秒清零会停摆）');
+  const sync2 = two.indexOf('angerLevelTailSync(this.levelState, this.levelTail, now / 1000)');
+  assert.ok(sync2 > tick2 && sync2 < gate2, '2D 的尾巴同步没有紧跟 tick 且在门外');
+});
+
+test('round 91 lock: 2D stop-typing ends the outburst on the cap frame, same as its own clock', async () => {
+  // 2D has no plate: outburstOver runs with plateSec=0, so the cap/early rule decides. Reproduce the
+  // engine's own order (tick outside the gate, then the angry branch) and require the anger to end on
+  // exactly the frame the cap says — not one frame later, not never.
+  const { grumpyParams, outburstOver } = await import('../src/local/grumpy.ts');
+  const params = grumpyParams();
+  const state = createAngerLevel(0);
+  const dt = 1 / 60;
+  let nextKey = 0;
+  let isCross = false;
+  let crossSince = -100;
+  let prev = 0;
+  let angerEndedAt = null;
+  let capFrame = null;
+  for (let frame = 0; frame <= Math.round(8 / dt); frame += 1) {
+    const t = frame * dt;
+    const now = t * 1000;
+    while (nextKey <= t + 1e-9 && t <= 1.2) { angerLevelOnRealKey(state, nextKey); nextKey += 0.2; }
+    angerLevelTick(state, now / 1000, dt);
+    angerLevelTailSync(state, createAngerLevelTail(), now / 1000);
+    const levelNow = state.level;
+    if (angerLevelWantsOutburst(levelNow, prev, isCross, true)) { isCross = true; crossSince = now; }
+    prev = levelNow;
+    if (isCross) {
+      const crossAge = now - crossSince;
+      if (capFrame === null && crossAge / 1000 >= params.outburstCapSec) capFrame = t;
+      if (outburstOver(crossAge / 1000, 0.9, params)) { isCross = false; angerEndedAt = t; }
+    }
+  }
+  assert.ok(angerEndedAt !== null, '2D 的生气没有结束');
+  assert.ok(capFrame !== null, '2D 的 cap 帧没到');
+  assert.ok(Math.abs(angerEndedAt - capFrame) <= dt + 1e-9, `2D 生气在 ${angerEndedAt.toFixed(3)}s 结束、cap 帧在 ${capFrame.toFixed(3)}s（差超过 1 帧）`);
+});
+
+test('round 91 lock: no second level judgement in either engine, and the retired modules stay gone', () => {
+  for (const rel of ['src/catEngine.ts', 'src/catEngine3d.ts']) {
+    const code = read(rel).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    // The shared model's own numbers must not be re-inlined as a trigger threshold.
+    for (const banned of ['points >= 20', 'points >= 50', 'points >= 100', '>= 20)', 'angerThreshold', 'ANGER_LEVEL.thresholds', 'ANGER_LEVEL.rates']) {
+      assert.ok(!code.includes(banned), `${rel} 内联了等级判定：${banned}`);
+    }
+    // The retired annoy→bonus module and the arc-count helper must not exist / be called.
+    assert.ok(!code.includes('angerPlateBoost'), `${rel} 还引用 angerPlateBoost`);
+    assert.ok(!code.includes('angerPlateTier'), `${rel} 还引用 angerPlateTier`);
+    assert.ok(!code.includes('arcCount('), `${rel} 还调用 arcCount(`);
+  }
+  assert.ok(!existsSync(path.join(ROOT, 'src/local/angerPlateBoost.ts')), 'angerPlateBoost.ts 又回来了');
+  // The level model lives in exactly one module; neither engine may declare its own thresholds.
+  const level = read('src/local/angerLevel.ts');
+  assert.match(level, /thresholds:\s*\[0, 20, 50, 100\]/, '共享等级模型的阈值表变了');
+  assert.match(level, /rates:\s*\[20, 15, 50 \/ 3\]/, '共享等级模型的速率表变了');
+});
+
+test('round 91 lock: main.ts and catEngine.ts keep CRLF (both were LF-flipped once)', () => {
+  // The merge-base CRLF test only covers files that DIFFER from upstream; a local-only rewrite of an
+  // unchanged file would slip through. These two hot files were each flipped to LF once (rounds 89/90),
+  // so pin them unconditionally: every line ends CRLF, no bare LF.
+  for (const rel of ['src/main.ts', 'src/catEngine.ts']) {
+    const raw = readFileSync(path.join(ROOT, rel), 'utf8');
+    const lf = (raw.match(/\n/g) ?? []).length;
+    const crlf = (raw.match(/\r\n/g) ?? []).length;
+    assert.ok(crlf > 0, `${rel} 一个 CRLF 都没有（被整文件转成 LF 了）`);
+    assert.equal(lf, crlf, `${rel} 有 ${lf - crlf} 行是裸 LF（CRLF 被部分破坏，合上游会整文件冲突）`);
+  }
+});
