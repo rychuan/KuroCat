@@ -1,10 +1,11 @@
 /**
  * Round 78 (batch 1): the plate's anger **level**, charged by real typing.
  *
- * **One burst, one charge.** A "burst" here is three real keys inside a 0.2 s run: the model keeps
- * `runKeys` / `runStartAt`, charges **0.45 once** when the third key lands, then starts a new run
- * (`runKeys = 0`, `runStartAt = now`) so the 4th and 5th keys of the same mash do **not** charge
- * again. The rhythm is therefore exactly 3 / 6 / 9 keys → LV1 / LV2 / LV3.
+ * **One burst, one charge.** A "burst" is three real keys whose **adjacent gaps** each stay ≤ 0.2 s;
+ * a pause longer than 0.2 s starts a new run. The model keeps `runKeys`, charges **0.45 once** when
+ * the third key lands, then sets `runKeys = 0` so the 4th and 5th keys of the same mash do **not**
+ * charge again. The rhythm is exactly 3 / 6 / 9 keys → LV1 / LV2 / LV3, whatever the person's typing
+ * interval (50 / 100 / 150 / 190 ms all behave the same).
  *
  * There is no continuous CPS channel for the level: sustained typing is not a burst, and `annoy`'s own
  * CPS energy (`(cps − 5) × 0.09`/s) is untouched and unrelated. Each full 0.45 raises the level by
@@ -39,14 +40,12 @@ export interface AngerLevelState {
   charge: number;
   /** Engine time of the last real (non-repeat, non-synthetic) key, or -Infinity at startup. */
   lastRealKeyAt: number;
-  /** Keys in the current burst run since `runStartAt`; reset to 0 on every burst. */
+  /** Keys in the current burst run; reset to 0 on every burst. */
   runKeys: number;
-  /** The first key of the current run, or -Infinity. */
-  runStartAt: number;
 }
 
 export function createAngerLevel(lastRealKeyAt = Number.NEGATIVE_INFINITY): AngerLevelState {
-  return { level: 0, charge: 0, lastRealKeyAt, runKeys: 0, runStartAt: Number.NEGATIVE_INFINITY };
+  return { level: 0, charge: 0, lastRealKeyAt, runKeys: 0 };
 }
 
 const EPS = 1e-9;
@@ -66,17 +65,14 @@ function levelUp(state: AngerLevelState): void {
  * `isCross` — that is the whole point of the level model.
  */
 export function angerLevelOnRealKey(state: AngerLevelState, now: number): void {
+  // Judge the run by the gap between *adjacent* keys, not by how long the whole run has lasted.
+  const gap = now - state.lastRealKeyAt;
   state.lastRealKeyAt = now;
-  if (now - state.runStartAt > ANGER_LEVEL.burstWindowSec) {
-    state.runKeys = 1;
-    state.runStartAt = now;
-    return;
-  }
-  state.runKeys += 1;
+  if (gap > ANGER_LEVEL.burstWindowSec) state.runKeys = 1;
+  else state.runKeys += 1;
   if (state.runKeys < 3) return;
-  // Third key of this run: one burst, then start a fresh run so the 4th/5th cannot re-charge.
+  // Third key of this run: one burst, then zero the counter so the 4th/5th cannot re-charge.
   state.runKeys = 0;
-  state.runStartAt = now;
   if (state.level >= ANGER_LEVEL.max) return;
   state.charge += ANGER_LEVEL.burstReward;
   levelUp(state);

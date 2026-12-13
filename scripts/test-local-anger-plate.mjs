@@ -587,24 +587,28 @@ function keyRun(times) {
   return { state, steps };
 }
 
-test('anger level: keys 3 / 6 / 9 are LV1 / LV2 / LV3 — 4/5/7/8 change nothing', () => {
-  const fifty = Array.from({ length: 9 }, (_, i) => i * 0.05);
-  const { steps } = keyRun(fifty);
-  const levels = steps.map((s) => s.level);
-  assert.deepEqual(levels, [0, 0, 1, 1, 1, 2, 2, 2, 3], `50ms 序列等级 ${levels}`);
-  assert.deepEqual(steps.map((s) => s.runKeys), [1, 2, 0, 1, 2, 0, 1, 2, 0], 'runKeys 的重置点不对');
-  for (const [i, step] of steps.entries()) {
-    if (i === 2 || i === 5 || i === 8) assert.equal(step.charge, 0, `第 ${i + 1} 下 burst 后 charge ${step.charge}`);
-    else assert.equal(step.charge, 0, `第 ${i + 1} 下不该有残留 charge`);
+test('anger level: keys 3 / 6 / 9 are LV1 / LV2 / LV3 at 50 / 100 / 150 / 190 ms', () => {
+  // The run is judged by the gap between adjacent keys (≤ 0.2 s), so normal human mashing at any of
+  // these intervals must produce the same 3/6/9 rhythm.
+  for (const interval of [0.05, 0.1, 0.15, 0.19]) {
+    const times = Array.from({ length: 9 }, (_, i) => i * interval);
+    const { steps } = keyRun(times);
+    const levels = steps.map((s) => s.level);
+    assert.deepEqual(levels, [0, 0, 1, 1, 1, 2, 2, 2, 3], `${interval * 1000}ms 序列等级 ${levels}`);
+    assert.deepEqual(steps.map((s) => s.runKeys), [1, 2, 0, 1, 2, 0, 1, 2, 0], `${interval * 1000}ms 的 runKeys 不对`);
+    for (const step of steps) assert.equal(step.charge, 0, `${interval * 1000}ms 出现残留 charge ${step.charge}`);
   }
-  // A slower 100 ms mash must not reach LV2 on its 6th key: the run restarts after the 0.2 s gap,
-  // which is exactly what a 0.3 s window would get wrong.
-  const hundred = Array.from({ length: 9 }, (_, i) => i * 0.1);
-  const slow = keyRun(hundred).steps;
-  assert.equal(slow[2].level, 1, '100ms 第 3 下不是 LV1');
-  assert.equal(slow[5].level, 1, '100ms 第 6 下提前到了 LV2（窗口被放宽了）');
-  assert.equal(slow[2].runKeys, 0);
-  assert.equal(slow[5].runKeys, 1, '100ms 第 6 下没有按新窗口重开一段');
+});
+
+test('anger level: a >0.2 s pause starts a new run', () => {
+  // Two keys, a 300 ms pause, then one key: the run restarts at 1, so nothing levels yet.
+  const { steps } = keyRun([0, 0.1, 0.4]);
+  assert.deepEqual(steps.map((s) => s.level), [0, 0, 0]);
+  assert.deepEqual(steps.map((s) => s.runKeys), [1, 2, 1]);
+  // Two more keys in that same second run complete it → LV1.
+  const rest = keyRun([0, 0.1, 0.4, 0.5, 0.6]);
+  assert.deepEqual(rest.steps.map((s) => s.level), [0, 0, 0, 0, 1]);
+  assert.equal(rest.steps[4].runKeys, 0);
 });
 
 test('anger level: the 4th and 5th keys of one burst never charge again', () => {
@@ -618,16 +622,20 @@ test('anger level: the 4th and 5th keys of one burst never charge again', () => 
   }
 });
 
-test('anger level: 8 keys/s for 5 s never leaves LV0 (no CPS channel)', () => {
+test('anger level: no CPS rate channel — only the 3/6/9 bursts move the level', () => {
+  // 8 keys/s (125 ms) is inside the 0.2 s adjacent-gap rule, so it bursts every third key; what is
+  // gone is the old per-second `(cps−5)×0.09` charge: `charge` stays exactly 0 between bursts.
+  // NOTE: this replaces the previous 「8 keys/s stays LV0」 expectation, which cannot coexist with
+  // the owner's 150 ms → 3/6/9 requirement (125 ms ≤ 200 ms is necessarily a run too).
   const state = createAngerLevel(0);
-  // 125 ms spacing: at most two keys fit the 0.2 s run, so no burst ever completes.
   for (let i = 0; i < 40; i += 1) {
     const t = i * 0.125;
     angerLevelOnRealKey(state, t);
     angerLevelTick(state, t);
-    assert.equal(state.level, 0, `第 ${i + 1} 键就升级了`);
-    assert.equal(state.charge, 0);
+    assert.equal(state.charge, 0, `第 ${i + 1} 键出现了 CPS 残留 charge ${state.charge}`);
+    assert.equal(state.level, Math.min(3, Math.floor((i + 1) / 3)), `第 ${i + 1} 键等级 ${state.level}`);
   }
+  assert.equal(state.level, 3);
 });
 
 test('anger level: 2.0 s without a real key still resets straight to LV0', () => {
