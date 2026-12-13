@@ -94,7 +94,7 @@ export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
     flameCount: 4,
     flameHeight: 0.8,
     flameWidth: 0.58,
-    flameOpacity: 0.4,
+    flameOpacity: 0.34,
     catGlowScale: 2.2,
     catGlowOpacity: 0.14,
     boardGlowOpacity: 0.16,
@@ -113,10 +113,10 @@ export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
   },
   2: {
     label: 'LV:2',
-    flameCount: 7,
+    flameCount: 6,
     flameHeight: 1.15,
     flameWidth: 0.6,
-    flameOpacity: 0.52,
+    flameOpacity: 0.4,
     catGlowScale: 3.0,
     catGlowOpacity: 0.24,
     boardGlowOpacity: 0.3,
@@ -135,10 +135,10 @@ export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
   },
   3: {
     label: 'LV:3 MAX',
-    flameCount: 10,
+    flameCount: 8,
     flameHeight: 1.55,
     flameWidth: 0.62,
-    flameOpacity: 0.6,
+    flameOpacity: 0.45,
     catGlowScale: 4.2,
     catGlowOpacity: 0.36,
     boardGlowOpacity: 0.44,
@@ -158,7 +158,7 @@ export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
 };
 
 /** Number of flame sprites the rig allocates once (one shared pool across levels). */
-export const RAGE_FX_FLAME_SLOTS = 10;
+export const RAGE_FX_FLAME_SLOTS = 8;
 /** Number of lightning bolts the line buffer holds. */
 export const RAGE_FX_BOLT_SLOTS = 10;
 /** Number of rising embers the rig allocates once. */
@@ -1225,10 +1225,10 @@ class RageRig {
       }
       sprite.visible = true;
       slot.inner.visible = true;
-      const baseCount = Math.min(cfg.flameCount, 8);
-      const tall = i >= 8;
-      const side = (i - 8) % 2 === 0 ? -1 : 1;
-      const row = Math.floor((i - 8) / 2);
+      const baseCount = Math.min(cfg.flameCount, 6);
+      const tall = i >= 6;
+      const side = (i - 6) % 2 === 0 ? -1 : 1;
+      const row = Math.floor((i - 6) / 2);
       let x: number;
       let z: number;
       let baseY: number;
