@@ -161,19 +161,98 @@ interface TextBake {
 }
 
 interface RageTextures {
-  flame: THREE.CanvasTexture;
-  flameInner: THREE.CanvasTexture;
   glow: THREE.CanvasTexture;
   texts: Record<'chant' | 'spark' | 'ring' | 'limit', TextBake>;
   badges: Record<RageLevel, TextBake>;
 }
 
 interface FlameSlot {
-  sprite: THREE.Sprite;
-  inner: THREE.Sprite;
-  phase: number;
-  tint: THREE.Color;
+  mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  seed: number;
 }
+
+const FLAME_VERTEX = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+/**
+ * Code-drawn fire, not a baked sprite: domain-warped FBM scrolls upward inside a teardrop envelope,
+ * and the heat ramp paints white-hot core → yellow → orange → red → magenta, with the clip's cool
+ * green-violet foot. Each flame gets its own seed, so the tongues flicker independently.
+ */
+const FLAME_FRAGMENT = /* glsl */ `
+varying vec2 vUv;
+uniform float uTime;
+uniform float uSeed;
+uniform float uOpacity;
+
+float hash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float noise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash(i);
+  float b = hash(i + vec2(1.0, 0.0));
+  float c = hash(i + vec2(0.0, 1.0));
+  float d = hash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  for (int i = 0; i < 4; i++) {
+    v += a * noise(p);
+    p = p * 2.03 + vec2(1.7, 9.2);
+    a *= 0.5;
+  }
+  return v;
+}
+
+void main() {
+  float y = vUv.y;
+  float x = (vUv.x - 0.5) * 2.0;
+  float t = uTime * 0.95 + uSeed * 17.0;
+
+  // Teardrop envelope: wide at the base, narrow at the tip, with a slow lean.
+  float width = 0.62 * pow(max(1.0 - y, 0.0), 0.55) + 0.035;
+  float lean = sin(y * 2.7 + uSeed * 6.283 + uTime * 1.35) * 0.17 * y;
+  float edge = 1.0 - smoothstep(width * 0.42, width, abs(x - lean));
+  float cap = 1.0 - smoothstep(0.9, 1.0, y);
+  float foot = smoothstep(0.0, 0.035, y);
+
+  // Upward-scrolling, domain-warped turbulence.
+  vec2 p = vec2(x * 2.5, y * 2.9 - t * 1.75);
+  float warp = fbm(p * 0.72 + vec2(0.0, -t * 0.55));
+  float body = fbm(p + vec2(warp * 1.35, 0.0));
+  float detail = fbm(vec2(x * 5.2, y * 5.8 - t * 2.7) + warp * 0.9);
+  float d = body * 0.64 + detail * 0.36;
+  d = smoothstep(0.24, 0.62, d);
+  // Thin vertical filaments, so the flame breaks into tongues instead of a solid blob.
+  float lanes = 0.86 + 0.14 * sin(x * 8.5 + warp * 7.0 + t * 0.7);
+  d *= lanes * edge * cap * foot;
+
+  float heat = clamp((1.0 - y) * 1.15 + d * 0.55, 0.0, 1.0);
+  vec3 col = mix(vec3(0.86, 0.08, 0.26), vec3(1.0, 0.28, 0.03), smoothstep(0.12, 0.38, heat));
+  col = mix(col, vec3(1.0, 0.60, 0.05), smoothstep(0.36, 0.62, heat));
+  col = mix(col, vec3(1.0, 0.86, 0.30), smoothstep(0.60, 0.82, heat));
+  col = mix(col, vec3(1.0, 0.98, 0.90), smoothstep(0.82, 0.97, heat));
+  float coolFoot = (1.0 - smoothstep(0.0, 0.16, y)) * (1.0 - d * 0.6);
+  col = mix(col, vec3(0.30, 0.82, 0.48), coolFoot * 0.18);
+
+  float alpha = d * (0.5 + 0.5 * heat) * uOpacity * 1.7;
+  gl_FragColor = vec4(col * (1.0 + 0.4 * heat), alpha);
+}
+`;
 
 interface TextSlot {
   sprite: THREE.Sprite;
@@ -274,83 +353,6 @@ function bakeWordTexture(
 }
 
 function buildTextures(THREE_: ThreeNamespace): RageTextures {
-  const flame = makeTexture(THREE_, 256, 320, (ctx, w, h) => {
-    ctx.globalCompositeOperation = 'lighter';
-    // Three ribbon tongues, each a different height/lean, so the silhouette is asymmetric and the
-    // fire reads as flowing code rather than a symmetric teardrop. The ramp is the first clip's:
-    // white-hot base → yellow → orange → red → magenta tip, with a cool violet-green foot.
-    const tongues = [
-      { cx: 0.5, half: 0.36, lean: 0.03, top: 0.02, alpha: 1 },
-      { cx: 0.39, half: 0.2, lean: -0.16, top: 0.2, alpha: 0.72 },
-      { cx: 0.62, half: 0.17, lean: 0.15, top: 0.3, alpha: 0.58 },
-    ];
-    for (const t of tongues) {
-      const cx = w * t.cx;
-      const tipX = w * (t.cx + t.lean);
-      const top = h * t.top;
-      const grad = ctx.createLinearGradient(0, h, 0, top);
-      grad.addColorStop(0, `rgba(255,255,255,${0.9 * t.alpha})`);
-      grad.addColorStop(0.08, `rgba(212,255,168,${0.82 * t.alpha})`);
-      grad.addColorStop(0.24, `rgba(255,230,102,${0.92 * t.alpha})`);
-      grad.addColorStop(0.52, `rgba(255,159,28,${0.9 * t.alpha})`);
-      grad.addColorStop(0.76, `rgba(255,77,46,${0.72 * t.alpha})`);
-      grad.addColorStop(1, 'rgba(255,45,150,0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.moveTo(cx - w * t.half, h * 0.99);
-      ctx.bezierCurveTo(
-        cx - w * t.half * 1.12, h * 0.62,
-        tipX - w * t.half * 0.42, h * (t.top + 0.24),
-        tipX, top,
-      );
-      ctx.bezierCurveTo(
-        tipX + w * t.half * 0.5, h * (t.top + 0.3),
-        cx + w * t.half * 1.18, h * 0.66,
-        cx + w * t.half, h * 0.99,
-      );
-      ctx.closePath();
-      ctx.fill();
-    }
-    // White-hot core, plus a cool violet foot so the base still belongs to KuroCat.
-    const core = ctx.createLinearGradient(0, h * 0.96, 0, h * 0.24);
-    core.addColorStop(0, 'rgba(255,255,255,1)');
-    core.addColorStop(0.38, 'rgba(255,247,214,0.92)');
-    core.addColorStop(0.72, 'rgba(255,196,110,0.5)');
-    core.addColorStop(1, 'rgba(255,159,28,0)');
-    ctx.fillStyle = core;
-    ctx.beginPath();
-    ctx.moveTo(w * 0.5, h * 0.95);
-    ctx.bezierCurveTo(w * 0.32, h * 0.78, w * 0.38, h * 0.44, w * 0.52, h * 0.2);
-    ctx.bezierCurveTo(w * 0.62, h * 0.44, w * 0.68, h * 0.78, w * 0.5, h * 0.95);
-    ctx.closePath();
-    ctx.fill();
-    ctx.globalCompositeOperation = 'source-over';
-    const foot = ctx.createLinearGradient(0, h, 0, h * 0.7);
-    foot.addColorStop(0, 'rgba(150,110,255,0.5)');
-    foot.addColorStop(0.55, 'rgba(90,220,200,0.28)');
-    foot.addColorStop(1, 'rgba(90,220,200,0)');
-    ctx.fillStyle = foot;
-    ctx.beginPath();
-    ctx.ellipse(w * 0.5, h * 0.97, w * 0.3, h * 0.11, 0, 0, Math.PI * 2);
-    ctx.fill();
-  });
-
-  const flameInner = makeTexture(THREE_, 128, 256, (ctx, w, h) => {
-    ctx.globalCompositeOperation = 'lighter';
-    const grad = ctx.createLinearGradient(0, h, 0, h * 0.08);
-    grad.addColorStop(0, 'rgba(255,255,255,0.98)');
-    grad.addColorStop(0.34, 'rgba(255,244,196,0.9)');
-    grad.addColorStop(0.68, 'rgba(255,196,92,0.62)');
-    grad.addColorStop(1, 'rgba(255,122,26,0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.moveTo(w * 0.5, h * 0.98);
-    ctx.bezierCurveTo(w * 0.14, h * 0.78, w * 0.3, h * 0.34, w * 0.54, h * 0.03);
-    ctx.bezierCurveTo(w * 0.72, h * 0.38, w * 0.86, h * 0.76, w * 0.5, h * 0.98);
-    ctx.closePath();
-    ctx.fill();
-  });
-
   const glow = makeTexture(THREE_, 256, 256, (ctx, w, h) => {
     const g = ctx.createRadialGradient(w / 2, h / 2, 2, w / 2, h / 2, w / 2);
     g.addColorStop(0, 'rgba(245,208,254,0.95)');
@@ -406,7 +408,7 @@ function buildTextures(THREE_: ThreeNamespace): RageTextures {
     }),
   } as Record<RageLevel, TextBake>;
 
-  return { flame, flameInner, glow, texts, badges };
+  return { glow, texts, badges };
 }
 
 /** Quiet synthesised rumble + a crackle on every level-up. Best effort: failures are silent. */
@@ -584,17 +586,26 @@ class RageRig {
 
     this.textures = buildTextures(THREE_);
 
-    const flameColors = ['#ffffff', '#fff1c9', '#ffe0a3', '#ffc49a', '#e9d5ff'];
+    const flameGeometry = new THREE_.PlaneGeometry(1, 1);
     for (let i = 0; i < RAGE_FX_FLAME_SLOTS; i += 1) {
-      const sprite = this.makeSprite(this.textures.flame, 1);
-      const inner = this.makeSprite(this.textures.flameInner, 0, '#fff3cf');
-      this.group.add(sprite, inner);
-      this.flames.push({
-        sprite,
-        inner,
-        phase: hash01(i + 1) * Math.PI * 2,
-        tint: new THREE_.Color(flameColors[i % flameColors.length]),
+      const material = new THREE_.ShaderMaterial({
+        uniforms: {
+          uTime: { value: 0 },
+          uSeed: { value: hash01(i * 3.1 + 0.7) },
+          uOpacity: { value: 0 },
+        },
+        vertexShader: FLAME_VERTEX,
+        fragmentShader: FLAME_FRAGMENT,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE_.AdditiveBlending,
+        side: THREE_.DoubleSide,
       });
+      const mesh = new THREE_.Mesh(flameGeometry, material);
+      mesh.renderOrder = 60;
+      mesh.frustumCulled = false;
+      this.group.add(mesh);
+      this.flames.push({ mesh, seed: hash01(i * 3.1 + 0.7) });
     }
 
     this.ambient = this.makeSprite(this.textures.glow, 0.22, '#8b5cf6');
@@ -680,6 +691,7 @@ class RageRig {
   private age = 0;
 
   step(
+    camera: THREE.PerspectiveCamera,
     boardGroup: THREE.Object3D,
     headMount: THREE.Object3D,
     frame: RageFxFrame,
@@ -706,14 +718,12 @@ class RageRig {
     // --- flames --------------------------------------------------------------------------------
     for (let i = 0; i < this.flames.length; i += 1) {
       const slot = this.flames[i];
-      const sprite = slot.sprite;
+      const mesh = slot.mesh;
       if (i >= cfg.flameCount) {
-        sprite.visible = false;
-        slot.inner.visible = false;
+        mesh.visible = false;
         continue;
       }
-      sprite.visible = true;
-      slot.inner.visible = true;
+      mesh.visible = true;
       const baseCount = Math.min(cfg.flameCount, 6);
       const tall = i >= 6;
       const side = (i - 6) % 2 === 0 ? -1 : 1;
@@ -735,26 +745,20 @@ class RageRig {
         // towering over the cat.
         hMul = 0.48 + 0.12 * hash01(i + 9);
       }
+      const phase = slot.seed * Math.PI * 2;
       const flicker =
         0.82 +
-        0.14 * Math.sin(t * (8.5 + (i % 4)) + slot.phase) +
-        0.08 * Math.sin(t * 21.7 + slot.phase * 2.3);
+        0.14 * Math.sin(t * (8.5 + (i % 4)) + phase) +
+        0.08 * Math.sin(t * 21.7 + phase * 2.3);
       const height = cfg.flameHeight * hMul * flicker * (0.92 + 0.08 * intensity);
-      // The first clip's fire is not a static tongue: it shears and leans as it climbs.
-      const sway = Math.sin(t * (2.1 + (i % 3) * 0.4) + slot.phase) * 0.055 * height;
-      const width = height * cfg.flameWidth * (0.92 + 0.08 * Math.sin(t * 6.3 + slot.phase));
-      sprite.position.set(x + sway, baseY + height * 0.48, z);
-      sprite.scale.set(width, height, 1);
-      sprite.material.color.copy(slot.tint);
-      sprite.material.opacity = cfg.flameOpacity * intensity * (0.78 + 0.22 * flicker);
-      sprite.material.rotation = Math.sin(t * 2.4 + slot.phase) * 0.16;
-
-      // A thinner, hotter tongue inside the same silhouette — the "rolling" read of the reference.
-      const innerH = height * (0.62 + 0.08 * Math.sin(t * 7.1 + slot.phase));
-      slot.inner.position.set(x + sway * 1.25, baseY + innerH * 0.46, z + 0.015);
-      slot.inner.scale.set(innerH * cfg.flameWidth * 0.44, innerH, 1);
-      slot.inner.material.opacity = sprite.material.opacity * 0.3;
-      slot.inner.material.rotation = -Math.sin(t * 3.3 + slot.phase) * 0.2;
+      const sway = Math.sin(t * (2.1 + (i % 3) * 0.4) + phase) * 0.04 * height;
+      const width = height * cfg.flameWidth * (0.94 + 0.06 * Math.sin(t * 6.3 + phase));
+      mesh.position.set(x + sway, baseY + height * 0.5, z);
+      mesh.scale.set(width, height, 1);
+      mesh.quaternion.copy(camera.quaternion);
+      const mat = mesh.material;
+      mat.uniforms.uTime.value = t;
+      mat.uniforms.uOpacity.value = cfg.flameOpacity * intensity * (0.82 + 0.18 * flicker);
     }
 
     // --- background halo -----------------------------------------------------------------------
@@ -826,7 +830,7 @@ class RageRig {
       const geo = (obj as THREE.Mesh).geometry;
       if (geo) geo.dispose();
     });
-    const texKeys = ['flame', 'flameInner', 'glow'] as const;
+    const texKeys = ['glow'] as const;
     for (const key of texKeys) {
       (this.textures[key] as THREE.CanvasTexture).dispose();
     }
@@ -847,7 +851,7 @@ let RIG: RageRig | null = null;
 export function stepRageFx(
   THREE_: ThreeNamespace,
   scene: THREE.Scene,
-  _camera: THREE.PerspectiveCamera,
+  camera: THREE.PerspectiveCamera,
   boardGroup: THREE.Object3D,
   headMount: THREE.Object3D,
   frame: RageFxFrame,
@@ -861,5 +865,5 @@ export function stepRageFx(
     if (RIG) RIG.dispose();
     RIG = new RageRig(THREE_, scene);
   }
-  RIG.step(boardGroup, headMount, frame);
+  RIG.step(camera, boardGroup, headMount, frame);
 }
