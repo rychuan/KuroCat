@@ -892,12 +892,26 @@ test('anger plate: bad offset values fall back per field and leave the rest alon
 
 test('anger plate: the position row resets both offsets and is not the content restore', () => {
   // Round 66 C: one click writes 0 / 0 through the normal settings patch; it must not go anywhere
-  // near the content editor's two-step restore.
+  // near the content editor's two-step restore. Round 71 rebuilt the row into
+  // `位置 …… x: [ ] | y: [ ] ↺` — same controls, same ids, new cluster + separator — so the smoke
+  // checks here follow the new shape instead of the old flat one.
   const html = read('menu.html');
   assert.match(html, /id="anger-plate-offset-row"/);
   assert.match(html, /id="anger-plate-offset-x"[\s\S]{0,240}min="-50"[\s\S]{0,80}max="50"/);
   assert.match(html, /id="anger-plate-offset-y"/);
   assert.match(html, /id="anger-plate-offset-reset"/);
+  // Round 71: the whole cluster (axis labels, both fields, the `|` and the ↺) rides in one container,
+  // and the separator between the two fields is a real, dimmed element between them.
+  assert.match(html, /class="anger-plate-offset-controls"/, '控件没有包进 .anger-plate-offset-controls（不会整簇靠右）');
+  assert.match(
+    html,
+    /id="anger-plate-offset-x"[\s\S]{0,400}class="anger-plate-offset-sep" aria-hidden="true">\|<\/span>[\s\S]{0,200}id="anger-plate-offset-y"/,
+    'x 与 y 之间没有 `|` 分隔符',
+  );
+  assert.ok(
+    html.indexOf('data-anger-plate-text="position"') < html.indexOf('class="anger-plate-offset-controls"'),
+    '「位置」标签被包进了控件容器（会跟着控件一起靠右）',
+  );
   const menu = read('src/menuMain.ts');
   assert.match(
     menu,
