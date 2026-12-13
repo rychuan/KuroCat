@@ -18,6 +18,7 @@ import {
   ANGER_PLATE_HOLD_RANGE,
   ANGER_PLATE_SCALE_RANGE,
   clampAngerPlateHoldSec,
+  clampAngerPlateOffset,
   clampAngerPlateScale,
   clampAngerPlateShake,
   headphoneAutoLabel,
@@ -127,6 +128,8 @@ interface AppSettings {
   /** The anger plate's settings (`LOCAL_FORK.md` #23); absent = on / 1.0× / 中档 / 持续 3 秒. */
   angerPlateEnabled?: boolean;
   angerPlateArcsEnabled?: boolean;
+  angerPlateOffsetX?: number;
+  angerPlateOffsetY?: number;
   angerPlateScale?: number;
   angerPlateShake?: number;
   angerPlateHoldSec?: number;
@@ -461,6 +464,10 @@ const lockKbdEl = document.getElementById('lock-kbd') as HTMLElement | null;
 const emotionHotkeysKbdEl = document.getElementById('emotion-hotkeys-kbd') as HTMLElement | null;
 // The anger plate's controls (`menu.html`, the emotions card; LOCAL_FORK.md #23).
 const angerPlateScaleEl = document.getElementById('anger-plate-scale') as HTMLInputElement | null;
+const angerPlateOffsetXEl = document.getElementById('anger-plate-offset-x') as HTMLInputElement | null;
+const angerPlateOffsetYEl = document.getElementById('anger-plate-offset-y') as HTMLInputElement | null;
+const angerPlateOffsetResetEl = document.getElementById('anger-plate-offset-reset');
+const angerPlateOffsetClampedEl = document.getElementById('anger-plate-offset-clamped');
 const angerPlateScaleValueEl = document.getElementById('anger-plate-scale-value') as HTMLSpanElement | null;
 const btnPauseHotkeyEl = document.getElementById('btn-pause-hotkey') as HTMLButtonElement | null;
 const btnPauseHotkeyClearEl = document.getElementById('btn-pause-hotkey-clear') as HTMLButtonElement | null;
@@ -845,6 +852,35 @@ function updateAngerPlateScaleVisual(value: number): void {
   }
 }
 
+/**
+ * Round 66: the position row. The two inputs carry **percent of a keyboard width** (−50…50) while
+ * the settings store −0.50…0.50; the effective/clamped answer comes from the pet (`angerPlateFit`),
+ * because only the pet knows how much room the window really has.
+ */
+function updateAngerPlateOffsetVisual(): void {
+  const x = clampAngerPlateOffset(settings.angerPlateOffsetX ?? 0);
+  const y = clampAngerPlateOffset(settings.angerPlateOffsetY ?? 0);
+  if (angerPlateOffsetXEl && document.activeElement !== angerPlateOffsetXEl) {
+    angerPlateOffsetXEl.value = String(Math.round(x * 100));
+  }
+  if (angerPlateOffsetYEl && document.activeElement !== angerPlateOffsetYEl) {
+    angerPlateOffsetYEl.value = String(Math.round(y * 100));
+  }
+  const clamped = Boolean(angerPlateFit?.offsetClamped);
+  if (angerPlateOffsetClampedEl) {
+    angerPlateOffsetClampedEl.classList.toggle('hidden', !clamped);
+    if (clamped && angerPlateFit) {
+      const effX = Math.round(angerPlateFit.effectiveOffsetX * 100);
+      const effY = Math.round(angerPlateFit.effectiveOffsetY * 100);
+      angerPlateOffsetClampedEl.title = `实际位置 ${effX}% / ${effY}% KW`;
+    } else {
+      if (typeof angerPlateOffsetClampedEl.removeAttribute === 'function') {
+        angerPlateOffsetClampedEl.removeAttribute('title');
+      }
+    }
+  }
+}
+
 /** Reads the four settings out of `settings` and draws them. Called from `syncUI`. */
 function syncAngerPlateControls(): void {
   fillAngerPlateLabels();
@@ -856,6 +892,7 @@ function syncAngerPlateControls(): void {
     angerPlateScaleEl.value = String(scale);
   }
   updateAngerPlateScaleVisual(scale);
+  updateAngerPlateOffsetVisual();
   const shake = clampAngerPlateShake(settings.angerPlateShake ?? 1);
   document.querySelectorAll<HTMLElement>('[data-angershake]').forEach((btn) => {
     btn.classList.toggle('active', Number(btn.dataset.angershake) === shake);
@@ -3458,12 +3495,38 @@ async function bootstrap(): Promise<void> {
     };
     slider.addEventListener('change', commitPlateScale);
   }
+  // Round 66: the two position numbers. `input` keeps the local preview on the ±50 grid; `change`
+  // saves once. 「归零」 writes both offsets to 0 in one patch — it is not the content restore.
+  if (angerPlateOffsetXEl) {
+    const el = angerPlateOffsetXEl;
+    el.addEventListener('input', () => {
+      const n = Number(el.value);
+      if (Number.isFinite(n)) el.value = String(Math.max(-50, Math.min(50, Math.round(n))));
+    });
+    el.addEventListener('change', () => {
+      void applySettingsPatch({ angerPlateOffsetX: clampAngerPlateOffset(Number(el.value) / 100) });
+    });
+  }
+  if (angerPlateOffsetYEl) {
+    const el = angerPlateOffsetYEl;
+    el.addEventListener('input', () => {
+      const n = Number(el.value);
+      if (Number.isFinite(n)) el.value = String(Math.max(-50, Math.min(50, Math.round(n))));
+    });
+    el.addEventListener('change', () => {
+      void applySettingsPatch({ angerPlateOffsetY: clampAngerPlateOffset(Number(el.value) / 100) });
+    });
+  }
+  angerPlateOffsetResetEl?.addEventListener('click', () => {
+    void applySettingsPatch({ angerPlateOffsetX: 0, angerPlateOffsetY: 0 });
+  });
   // …and what the pet then did with it (round 33): re-draw the readout against the new measurement.
   void listen<AngerPlateFitPayload | null>(ANGER_PLATE_FIT_EVENT, (ev) => {
     angerPlateFit = ev.payload ?? null;
     updateAngerPlateScaleVisual(
       clampAngerPlateScale(angerPlateScaleEl?.value ?? settings.angerPlateScale ?? 1),
     );
+    updateAngerPlateOffsetVisual();
   });
 
   await listen<AppSettings>('kuro-settings', (ev) => {

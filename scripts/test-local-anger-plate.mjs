@@ -25,7 +25,6 @@ const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
 
 const module_ = await import('../src/local/angerPlate.ts');
 const {
-  ANGER_PLATE_ARC: ARC,
   ANGER_PLATE_BAKE: BAKE,
   ANGER_PLATE_BAKE_SIZE,
   ANGER_PLATE_DEFAULT_SETTINGS,
@@ -48,6 +47,7 @@ const {
   ANGER_PLATE_WARM: WARM,
   advancePlate,
   angerPlateContentRevision,
+  applyAngerPlateOffset,
   angerPlateCurrentText,
   angerPlateHoldSecs,
   angerPlateLine,
@@ -56,12 +56,12 @@ const {
   angerPlateTiming,
   boardNdcRect,
   clampAngerPlateHoldSec,
+  clampAngerPlateOffset,
   clampAngerPlateScale,
   clampAngerPlateShake,
   createPlateClock,
   createPlateScratch,
   drawPlate,
-  drawPlateArcs,
   inkRectPx,
   layoutPlate,
   mixHex,
@@ -70,7 +70,6 @@ const {
   onAngerPlateFit,
   plateBakePlan,
   platePalette,
-  plateArcSchedule,
   plateBakeSize,
   plateBakeWidth,
   plateExtrudeSteps,
@@ -93,6 +92,17 @@ const {
   setAngerPlateTextSource,
   stepAngerPlate,
 } = module_;
+
+// Round 66: the arcs are their own module; the plate no longer exports them.
+const {
+  ANGER_PLATE_ARC: ARC,
+  plateArcSchedule,
+  drawPlateArcs,
+  arcEffectiveLength,
+  arcStrokeWidth,
+  arcSteps,
+  createArcFx,
+} = await import('../src/local/angerPlateFxArc.ts');
 const angerContent = await import('../src/local/angerPlateContent.ts');
 
 const TEXT = '極・限界突破!!';
@@ -373,7 +383,7 @@ function arcFixtures(hCss = 73.4) {
 
 /** How many slots are alive at `t` ms, as the real draw function counts them. */
 function aliveAt(fx, t, enabled = true) {
-  return drawPlateArcs(fx.ctx, fx.bursts, t / 1000, 50, 37, 73.4, 1, '#D946EF', '#7C3AED', enabled, fx.points, fx.branch);
+  return drawPlateArcs(fx.ctx, fx.bursts, t / 1000, 50, 37, 73.4, 1, '#D946EF', '#7C3AED', enabled, null, fx.points, fx.branch);
 }
 
 test('anger plate: the eight slots all end inside the 2 s window, and 2 s is a hard silence', () => {
@@ -392,7 +402,7 @@ test('anger plate: the eight slots all end inside the 2 s window, and 2 s is a h
   late[0].lifeMs = 2000;
   late[0].respawnLifeMs = 0;
   fx.calls.stroke = 0;
-  const drew = drawPlateArcs(fx.ctx, late, 2.05, 50, 37, 73.4, 1, '#D946EF', '#7C3AED', true, fx.points, fx.branch);
+  const drew = drawPlateArcs(fx.ctx, late, 2.05, 50, 37, 73.4, 1, '#D946EF', '#7C3AED', true, null, fx.points, fx.branch);
   assert.equal(drew, 0, `2 秒之后还画了 ${drew} 条`);
   assert.equal(fx.calls.stroke, 0, `2 秒之后 stroke 了 ${fx.calls.stroke} 次`);
   // …and inside the window it does paint, so the silence above is not vacuous.
@@ -434,17 +444,32 @@ test('anger plate: at least six arcs are on screen for 80 % of the 2 s window, a
   assert.equal(peak, 8, `峰值只有 ${peak} 条`);
 });
 
-test('anger plate: every arc is 0.40–0.55 of the plate height, the lower bound when degraded', () => {
-  // Round 65 「稍短」: 0.40–0.55 × H at the shipped size, and the minimum when H < 60.
+test('anger plate: every arc is 0.30–0.38 of the plate height, and never too short to read', () => {
+  // Round 66 「更短」: 0.30–0.38 × H at the shipped size, and the effective floor
+  // `max(6 × mainW, 1.4 × steps × mainW)` keeps it from reading as a plain dash.
   const fx = arcFixtures();
   for (const b of fx.bursts) {
     assert.ok(
-      b.lenFactor >= 0.4 - 1e-9 && b.lenFactor <= 0.55 + 1e-9,
-      `槽位 ${b.octant} 的长度 ${b.lenFactor.toFixed(3)}H 超出 0.40–0.55H`,
+      b.lenFactor >= 0.3 - 1e-9 && b.lenFactor <= 0.38 + 1e-9,
+      `槽位 ${b.octant} 的长度 ${b.lenFactor.toFixed(3)}H 超出 0.30–0.38H`,
     );
+    const mainW = arcStrokeWidth(b.widthFactor, 1, false);
+    const len = arcEffectiveLength(b.lenFactor, 73.4, mainW, false);
+    const ratio = len / 73.4;
+    assert.ok(ratio >= 0.3 - 1e-9 && ratio <= 0.38 + 1e-9, `有效长度 ${ratio.toFixed(3)}H 超出 0.30–0.38H`);
+    assert.ok(len >= 6 * mainW - 1e-9, '长宽比掉到 6:1 以下');
+    assert.ok(len >= 1.4 * arcSteps(false) * mainW - 1e-9, '每段短于 1.4 倍笔画宽');
   }
+  // Degraded: 0.30H wants 9.8 px, the floor lifts it to ~0.33H (10.8 px) but it stays ≤ 0.38H.
   const small = arcFixtures(32.7);
-  for (const b of small.bursts) assert.equal(b.lenFactor, 0.4, '降级时长度不是下限 0.40H');
+  for (const b of small.bursts) {
+    assert.equal(b.lenFactor, 0.3, '降级时长度不是下限 0.30H');
+    const mainW = arcStrokeWidth(b.widthFactor, 1, true);
+    const len = arcEffectiveLength(b.lenFactor, 32.7, mainW, true);
+    assert.equal(arcSteps(true), 4);
+    assert.ok(len >= 1.4 * 4 * mainW - 1e-9, '小尺寸每段短于 1.4 倍笔画宽');
+    assert.ok(Math.abs(len / 32.7 - 0.33) < 0.01, `小尺寸有效长度 ${(len / 32.7).toFixed(3)}H 不是约 0.33H`);
+  }
 });
 
 test('anger plate: the arcs take their colours from the row (glow / hardEdge), core stays white', () => {
@@ -460,7 +485,7 @@ test('anger plate: the arcs take their colours from the row (glow / hardEdge), c
   };
   const drew = drawPlateArcs(
     ctx, fx.bursts, 0.5, 50, 37, 73.4, 1,
-    ANGER_PLATE_TINTS[1].glow, ANGER_PLATE_TINTS[1].hardEdge, true,
+    ANGER_PLATE_TINTS[1].glow, ANGER_PLATE_TINTS[1].hardEdge, true, null,
     fx.points, fx.branch,
   );
   assert.ok(drew >= 6, `0.5s 时只有 ${drew} 条`);
@@ -471,7 +496,35 @@ test('anger plate: the arcs take their colours from the row (glow / hardEdge), c
   assert.ok(strokes.includes('#BE123C'), '分叉没有用该行的 hardEdge');
   // And the frame path reads those two fields off the row, not a constant.
   const source = read('src/local/angerPlate.ts');
-  assert.match(source, /line\.glow,\s*\n\s*line\.hardEdge,/);
+  assert.match(source, /frame\.glow = line\.glow;/);
+  assert.match(source, /frame\.branch = line\.hardEdge;/);
+});
+
+test('anger plate: the arcs live in their own fx module, and the plate only runs the list', () => {
+  // Round 66: the plate module must not carry arc constants, a schedule or a drawing loop.
+  const plate = read('src/local/angerPlate.ts');
+  for (const symbol of ['ANGER_PLATE_ARC', 'plateArcSchedule', 'drawPlateArcs', 'arcHash']) {
+    assert.ok(!plate.includes(symbol), `angerPlate.ts 还留着 ${symbol}`);
+  }
+  assert.match(plate, /createPlateFx\(\)/);
+  assert.match(plate, /unit\.isEnabled\(settings\)/);
+  assert.match(plate, /unit\.draw\(frame\)/);
+  // back → plate → front, in source order: the back loop ends before drawImage, the front loop starts
+  // after it.
+  const backAt = plate.indexOf("frame.pass = 'back'");
+  const drawAt = plate.indexOf('ctx.drawImage(source, -w / 2, -h / 2, w, h)');
+  const frontAt = plate.indexOf("frame.pass = 'front'");
+  assert.ok(backAt > 0 && backAt < drawAt && drawAt < frontAt, 'fx pass 顺序不是 back → plate → front');
+  // The effect owns those symbols now, plus its factory.
+  const arc = read('src/local/angerPlateFxArc.ts');
+  for (const symbol of ['ANGER_PLATE_ARC', 'plateArcSchedule', 'drawPlateArcs', 'createArcFx']) {
+    assert.ok(arc.includes(symbol), `angerPlateFxArc.ts 缺少 ${symbol}`);
+  }
+  // The switch gates the unit itself, so the host never calls draw for a disabled effect.
+  const unit = createArcFx();
+  assert.equal(unit.isEnabled({ arcs: false }), false);
+  assert.equal(unit.isEnabled({ arcs: true }), true);
+  assert.equal(unit.id, 'arc');
 });
 
 test('anger plate: the arcs switch defaults on, and off paints nothing', () => {
@@ -485,6 +538,121 @@ test('anger plate: the arcs switch defaults on, and off paints nothing', () => {
   assert.equal(aliveAt(fx, 500, false), 0, '关闭后仍在画');
   assert.equal(fx.calls.stroke, 0, `关闭后 stroke 了 ${fx.calls.stroke} 次`);
   assert.ok(aliveAt(fx, 500, true) > 0, '重新开启后没有恢复');
+});
+
+/** A fresh `PlateScaleFit` for the offset tests. */
+function offsetFit() {
+  return {
+    scale: 1, requested: 1, clamped: false, shiftX: 0, shiftY: 0,
+    offsetX: 0, offsetY: 0, effectiveOffsetX: 0, effectiveOffsetY: 0, offsetClamped: false,
+  };
+}
+
+/** The production order: fit → scale/shift → offset clamp. */
+function placeWithOffset(board, viewport, dx, dy) {
+  const layout = layoutPlate(TEXT, stubMeasure);
+  const base = plateNdcRect(board, viewport.width / viewport.height);
+  const fit = plateScaleFit(base, layout, board, viewport, 1, TIMING, POLICY, offsetFit());
+  const fitted = plateShiftRect(plateScaleRect(base, fit.scale), fit.shiftX, fit.shiftY);
+  const out = { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
+  const rect = applyAngerPlateOffset(fitted, dx, dy, board, layout, viewport, TIMING, POLICY, out, fit);
+  return { base, fit, rect, px: ndcRectToPx(rect, viewport.width, viewport.height) };
+}
+
+test('anger plate: +0.2 KW moves the final rect right by 0.2 × the keyboard width', () => {
+  // Round 66 C: dx is in keyboard-projected-width units, so 0.2 must be 0.2 × KWpx to the pixel.
+  const board = { left: -0.5, right: 0.0, top: 0.2, bottom: -0.3 };
+  const viewport = { width: 420, height: 440 };
+  const moved = placeWithOffset(board, viewport, 0.2, 0);
+  const rest = placeWithOffset(board, viewport, 0, 0);
+  const kwPx = (board.right - board.left) * (viewport.width / 2);
+  assert.equal(moved.fit.effectiveOffsetX, 0.2);
+  assert.equal(moved.fit.offsetClamped, false);
+  assert.ok(
+    Math.abs(moved.px.right - rest.px.right - 0.2 * kwPx) <= 1,
+    `右移 ${(moved.px.right - rest.px.right).toFixed(1)}px ≠ 0.2×${kwPx.toFixed(1)}`,
+  );
+  assert.ok(Math.abs(moved.px.right - moved.px.left - (rest.px.right - rest.px.left)) < 1e-9, '偏移改变了宽度');
+  // …and the frame path really calls it with the settings' two fields (not just the unit function).
+  const source = read('src/local/angerPlate.ts');
+  assert.match(source, /applyAngerPlateOffset\(/);
+  assert.match(source, /settings\.offsetX,\s*\n\s*settings\.offsetY,/);
+});
+
+test('anger plate: a request the window cannot hold gives back offset, never size', () => {
+  // dx = 0.5 KW at the right edge of a 420-px window: the effective value is pulled back, the
+  // multiplier stays exactly what the size fit chose, and the ink stays inside the frame.
+  const board = { left: 0.2, right: 0.9, top: 0.2, bottom: -0.4 };
+  const viewport = { width: 420, height: 440 };
+  const placed = placeWithOffset(board, viewport, 0.5, 0);
+  const scaleBefore = plateScaleFit(
+    plateNdcRect(board, viewport.width / viewport.height),
+    layoutPlate(TEXT, stubMeasure),
+    board,
+    viewport,
+    1,
+    TIMING,
+    POLICY,
+  ).scale;
+  assert.ok(placed.fit.effectiveOffsetX < 0.5 - 1e-9, `有效偏移没有收回（${placed.fit.effectiveOffsetX}）`);
+  assert.equal(placed.fit.offsetClamped, true);
+  assert.equal(placed.fit.scale, scaleBefore, '缩字了');
+  assert.ok(placed.px.right <= viewport.width, `墨迹出框：${placed.px.right.toFixed(1)}`);
+});
+
+test('anger plate: the effective offset returns to the request once the window grows', () => {
+  // Same request and placement; a 220-px-tall window has no room below, a 600-px one does. The
+  // settings are untouched — this is exactly why the effective value is not written back.
+  const board = { left: -0.3, right: 0.3, top: -0.55, bottom: -0.9 };
+  const short = placeWithOffset(board, { width: 420, height: 220 }, 0, 0.5);
+  assert.equal(short.fit.offsetClamped, true);
+  assert.ok(short.fit.effectiveOffsetY < 0.5 - 1e-9);
+  const tall = placeWithOffset(board, { width: 420, height: 600 }, 0, 0.5);
+  assert.equal(tall.fit.offsetClamped, false);
+  assert.equal(tall.fit.effectiveOffsetY, 0.5);
+});
+
+test('anger plate: bad offset values fall back per field and leave the rest alone', () => {
+  // null / 字符串 / NaN 只让该字段回 0；比例与其它设置不受影响。
+  const base = {
+    angerPlateScale: 1.2,
+    angerPlateShake: 2,
+    angerPlateHoldSec: 5,
+    angerPlateArcsEnabled: false,
+    angerPlateOffsetX: null,
+    angerPlateOffsetY: 'abc',
+  };
+  const parsed = normalizeAngerPlateSettings(base);
+  assert.equal(parsed.offsetX, 0);
+  assert.equal(parsed.offsetY, 0);
+  assert.equal(parsed.scale, 1.2);
+  assert.equal(parsed.shake, 2);
+  assert.equal(parsed.hold, 5);
+  assert.equal(parsed.arcs, false);
+  assert.equal(normalizeAngerPlateSettings({ angerPlateOffsetX: Number.NaN }).offsetX, 0);
+  assert.equal(normalizeAngerPlateSettings({ angerPlateOffsetX: 9 }).offsetX, 0.5);
+  assert.equal(normalizeAngerPlateSettings({ angerPlateOffsetY: -9 }).offsetY, -0.5);
+  assert.equal(clampAngerPlateOffset(0.126), 0.13);
+  assert.equal(clampAngerPlateOffset('Infinity'), 0);
+});
+
+test('anger plate: the position row resets both offsets and is not the content restore', () => {
+  // Round 66 C: one click writes 0 / 0 through the normal settings patch; it must not go anywhere
+  // near the content editor's two-step restore.
+  const html = read('menu.html');
+  assert.match(html, /id="anger-plate-offset-row"/);
+  assert.match(html, /id="anger-plate-offset-x"[\s\S]{0,240}min="-50"[\s\S]{0,80}max="50"/);
+  assert.match(html, /id="anger-plate-offset-y"/);
+  assert.match(html, /id="anger-plate-offset-reset"/);
+  const menu = read('src/menuMain.ts');
+  assert.match(
+    menu,
+    /angerPlateOffsetResetEl\?\.addEventListener\('click', \(\) => \{\s*void applySettingsPatch\(\{ angerPlateOffsetX: 0, angerPlateOffsetY: 0 \}\);/,
+  );
+  assert.ok(!/angerPlateOffsetResetEl[\s\S]{0,300}restoreAngerPlateContent/.test(menu), '归零接上了内容还原');
+  assert.match(menu, /angerPlateOffsetX: clampAngerPlateOffset\(Number\(el\.value\) \/ 100\)/);
+  const strings = read('src/local/strings.ts');
+  for (const key of ['position', 'reset', 'clamped']) assert.ok(strings.includes(key + ':'), `strings 缺少 ${key}`);
 });
 
 // ------------------------------------------------------------------------------------------------
@@ -2958,7 +3126,7 @@ test('anger plate: an old settings.json (no angerPlate keys) means on / 1.0× / 
   assert.deepEqual(normalizeAngerPlateSettings(null), ANGER_PLATE_DEFAULT_SETTINGS);
   assert.deepEqual(normalizeAngerPlateSettings({}), ANGER_PLATE_DEFAULT_SETTINGS);
   assert.deepEqual(normalizeAngerPlateSettings({ other: 1 }), ANGER_PLATE_DEFAULT_SETTINGS);
-  assert.deepEqual(ANGER_PLATE_DEFAULT_SETTINGS, { enabled: true, scale: 1, shake: 1, hold: 3, arcs: true });
+  assert.deepEqual(ANGER_PLATE_DEFAULT_SETTINGS, { enabled: true, scale: 1, shake: 1, hold: 3, arcs: true, offsetX: 0, offsetY: 0 });
 
   // A hand-edited / stale value cannot put the plate somewhere the slider cannot express.
   assert.equal(clampAngerPlateScale(9), SCALE_RANGE.max);
@@ -4239,7 +4407,16 @@ test('anger plate: the measured clamp reaches the menu readout — relay, withdr
     assert.equal(settled.clamped, true, '1.4× 在 420×220 的窗口里应该被钳制');
     assert.ok(Math.abs(settled.scale - 1.2) < 0.005, `钳制后的倍率是 ${settled.scale}，不是 ~1.20×`);
     // The three numbers are copied out of the module's scratch object, not the object itself.
-    assert.deepEqual(Object.keys(settled).sort(), ['clamped', 'requested', 'scale']);
+    assert.deepEqual(Object.keys(settled).sort(), [
+      'clamped',
+      'effectiveOffsetX',
+      'effectiveOffsetY',
+      'offsetClamped',
+      'offsetX',
+      'offsetY',
+      'requested',
+      'scale',
+    ]);
 
     // Resizing the pet window withdraws the answer: a 「最多 1.20×」 measured at another window size
     // is a wrong sentence, so the wiring sends null.

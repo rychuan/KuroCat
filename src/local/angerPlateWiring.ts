@@ -34,6 +34,12 @@ export interface AngerPlateFitPayload {
   scale: number
   requested: number
   clamped: boolean
+  /** Round 66: the position offsets, in keyboard-width units (requested vs what the window allowed). */
+  offsetX: number
+  offsetY: number
+  effectiveOffsetX: number
+  effectiveOffsetY: number
+  offsetClamped: boolean
 }
 
 /** The event the measured size travels on; `null` means 「the last answer is no longer valid」. */
@@ -43,6 +49,8 @@ export const ANGER_PLATE_FIT_EVENT = 'kuro-anger-plate-fit'
 export interface AngerPlateSettingsPayload {
   angerPlateEnabled?: unknown
   angerPlateArcsEnabled?: unknown
+  angerPlateOffsetX?: unknown
+  angerPlateOffsetY?: unknown
   angerPlateScale?: unknown
   angerPlateShake?: unknown
   angerPlateHoldSec?: unknown
@@ -100,7 +108,18 @@ export async function attachAngerPlateSettings(): Promise<AngerPlateSettingsHand
         // No Tauri bridge (the OBS browser source, a Node test): the menu is not listening anyway.
       })
   }
-  onAngerPlateFit((fit) => report({ scale: fit.scale, requested: fit.requested, clamped: fit.clamped }))
+  onAngerPlateFit((fit) =>
+    report({
+      scale: fit.scale,
+      requested: fit.requested,
+      clamped: fit.clamped,
+      offsetX: fit.offsetX,
+      offsetY: fit.offsetY,
+      effectiveOffsetX: fit.effectiveOffsetX,
+      effectiveOffsetY: fit.effectiveOffsetY,
+      offsetClamped: fit.offsetClamped,
+    }),
+  )
   // A measurement belongs to the window size it was taken at. Resizing makes it stale until the
   // next outburst, and a stale 「最多 1.25×」 is a wrong sentence, so it is withdrawn.
   const onResize = (): void => {

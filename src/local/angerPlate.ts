@@ -271,6 +271,9 @@ import {
 export { ANGER_PLATE_TINTS };
 export type { AngerPlateTint };
 
+// Round 66: the effects are their own modules; the plate owns only the mount and the pass loop.
+import { createPlateFx, type FxFrameContext, type FxUnit } from './angerPlateFx.ts';
+
 type ThreeNamespace = typeof import('three');
 
 /** Colours, straight out of the prototype. */
@@ -1072,6 +1075,22 @@ export function clampAngerPlateScale(raw: unknown): number {
   return Math.round(clamped * 100) / 100;
 }
 
+/**
+ * Round 66: the position offsets' domain, in **keyboard-projected-width** units: 1.0 = one keyboard
+ * width, x positive right, y positive down. ±0.50 is what the menu can express; the window may still
+ * pull the effective offset back (see `applyAngerPlateOffset`), and that effective value is never
+ * written back.
+ */
+export const ANGER_PLATE_OFFSET_RANGE = { min: -0.5, max: 0.5, step: 0.01 } as const;
+
+/** Anything non-numeric is the shipped 0; otherwise ±0.50 snapped to the 0.01 grid. */
+export function clampAngerPlateOffset(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n)) return 0;
+  const clamped = Math.min(ANGER_PLATE_OFFSET_RANGE.max, Math.max(ANGER_PLATE_OFFSET_RANGE.min, n));
+  return Math.round(clamped * 100) / 100;
+}
+
 /** The settings the plate reads, in the frontend's own units. */
 export interface AngerPlateSettings {
   /**
@@ -1092,9 +1111,12 @@ export interface AngerPlateSettings {
   hold: number;
   /**
    * Round 65: the edge-leak arcs. Default **on**; off means the overlay paints the plate alone — no
-   * bake, revision or visibility change follows from it (only `drawOverlay`'s arc block is skipped).
+   * bake, revision or visibility change follows from it (only the fx list skips it).
    */
   arcs: boolean;
+  /** Round 66: placement offset in keyboard-width units, x right / y down, ±0.50 (±50 % KW). */
+  offsetX: number;
+  offsetY: number;
 }
 
 /** What an older `settings.json` (no `angerPlate*` keys) has to behave like. */
@@ -1104,6 +1126,8 @@ export const ANGER_PLATE_DEFAULT_SETTINGS: AngerPlateSettings = {
   shake: 1,
   hold: ANGER_PLATE_HOLD_RANGE.default,
   arcs: true,
+  offsetX: 0,
+  offsetY: 0,
 };
 
 /**
@@ -1121,6 +1145,8 @@ export function normalizeAngerPlateSettings(
     angerPlateShake?: unknown;
     angerPlateHoldSec?: unknown;
     angerPlateArcsEnabled?: unknown;
+    angerPlateOffsetX?: unknown;
+    angerPlateOffsetY?: unknown;
   } | null,
 ): AngerPlateSettings {
   return {
@@ -1129,6 +1155,8 @@ export function normalizeAngerPlateSettings(
     shake: clampAngerPlateShake(raw?.angerPlateShake ?? 1),
     hold: clampAngerPlateHoldSec(raw?.angerPlateHoldSec ?? ANGER_PLATE_HOLD_RANGE.default),
     arcs: raw?.angerPlateArcsEnabled !== false,
+    offsetX: clampAngerPlateOffset(raw?.angerPlateOffsetX ?? 0),
+    offsetY: clampAngerPlateOffset(raw?.angerPlateOffsetY ?? 0),
   };
 }
 
@@ -1213,6 +1241,8 @@ export function setAngerPlateSettings(
     angerPlateShake?: unknown;
     angerPlateHoldSec?: unknown;
     angerPlateArcsEnabled?: unknown;
+    angerPlateOffsetX?: unknown;
+    angerPlateOffsetY?: unknown;
     angerPlateContent?: unknown;
   } | null,
 ): AngerPlateSettings {
@@ -1249,7 +1279,18 @@ export function angerPlateSettings(): AngerPlateSettings {
  * object. With no listener registered the check is one null test per visible frame.
  */
 let fitListener: ((fit: PlateScaleFit) => void) | null = null;
-const REPORTED_FIT: PlateScaleFit = { scale: 1, requested: 1, clamped: false, shiftX: 0, shiftY: 0 };
+const REPORTED_FIT: PlateScaleFit = {
+  scale: 1,
+  requested: 1,
+  clamped: false,
+  shiftX: 0,
+  shiftY: 0,
+  offsetX: 0,
+  offsetY: 0,
+  effectiveOffsetX: 0,
+  effectiveOffsetY: 0,
+  offsetClamped: false,
+};
 
 /** Registers (or, with `null`, drops) the fit listener. The next visible frame reports unconditionally. */
 export function onAngerPlateFit(listener: ((fit: PlateScaleFit) => void) | null): void {
@@ -2213,6 +2254,17 @@ export interface PlateScaleFit {
   shiftX: number;
   /** Vertical half of `shiftX`, same units. Measured 0 in every shipped placement. */
   shiftY: number;
+  /**
+   * Round 66: the owner's requested position offset, in keyboard-width units (x right, y down), and
+   * the **effective** value after the window/lid clamp. `effective` is what the frame used; it is
+   * never written back, so a resize that makes room restores the request automatically.
+   */
+  offsetX: number;
+  offsetY: number;
+  effectiveOffsetX: number;
+  effectiveOffsetY: number;
+  /** True when the window/lid forced `effective` away from the request. */
+  offsetClamped: boolean;
 }
 
 /**
@@ -2346,6 +2398,11 @@ export function plateScaleFit(
   result.clamped = false;
   result.shiftX = 0;
   result.shiftY = 0;
+  result.offsetX = 0;
+  result.offsetY = 0;
+  result.effectiveOffsetX = 0;
+  result.effectiveOffsetY = 0;
+  result.offsetClamped = false;
   // Nothing to measure: nothing to clamp against. (The first visible frame bakes its own texture and
   // is placed with the requested multiplier once; the very next frame has a layout and is measured,
   // and the pop is still at 0.62 of its final size on frame 1, so the one unclamped frame shows the
@@ -2496,6 +2553,69 @@ function slideIntoFrame(
   // no-nudge frame at exactly `0` rather than `-0`, so callers (and the tests) can compare directly.
   const shiftNdcY = (shiftDownPx / viewport.height) * 2;
   result.shiftY = shiftNdcY === 0 ? 0 : -shiftNdcY;
+}
+
+/**
+ * Round 66: the owner's position offset, applied **after** the size fit and the automatic nudge.
+ *
+ * `rect` is the fitted/shifted placement. The request is in keyboard-projected-width units (1.0 =
+ * one keyboard width, x right, y down), converted to NDC with the current keyboard:
+ *
+ *   dxNdc = dx × kbNdcW
+ *   dyNdc = −dy × kbNdcW × viewportW / viewportH   (NDC y is up)
+ *
+ * The offset is then clamped against the **worst frame of the entrance** — the same scan the size
+ * clamp uses, plus the cat's lower eyelid — and only the excess is given back, into `fit`'s
+ * `effectiveOffset*`. The plate is never shrunk for an offset, and the effective value is display
+ * state only: it is not written to settings, so a bigger window restores the request by itself.
+ */
+export function applyAngerPlateOffset(
+  rect: NdcRect,
+  requestedX: number,
+  requestedY: number,
+  board: PlateBox,
+  layout: PlateLayout | null,
+  viewport: { width: number; height: number },
+  timing: AngerPlateTiming,
+  policy: typeof ANGER_PLATE_POLICY,
+  out: NdcRect,
+  fit: PlateScaleFit,
+): NdcRect {
+  const reqX = clampAngerPlateOffset(requestedX);
+  const reqY = clampAngerPlateOffset(requestedY);
+  fit.offsetX = reqX;
+  fit.offsetY = reqY;
+  fit.effectiveOffsetX = reqX;
+  fit.effectiveOffsetY = reqY;
+  fit.offsetClamped = false;
+  const kbW = Math.max(1e-6, board.right - board.left);
+  const vw = viewport.width;
+  const vh = viewport.height;
+  const dyScale = vw / Math.max(1e-6, vh);
+  const shifted = plateShiftRect(rect, reqX * kbW, -reqY * kbW * dyScale, out);
+  // Nothing to clamp against, or nothing requested: the request is the answer.
+  if ((reqX === 0 && reqY === 0) || !layout || !(vw > 0) || !(vh > 0)) return shifted;
+
+  measurePeakExtent(shifted.left, shifted.right, shifted.top, shifted.bottom, layout, board, viewport, timing);
+  const kwPx = kbW * (vw / 2);
+  const lidNdc = board.top + policy.eyelidClearanceVsKeyboardWidth * kbW;
+  const lidPx = (0.5 - lidNdc * 0.5) * vh;
+  const overLeft = FIT_EXTENT.left < 0 ? -FIT_EXTENT.left + PEAK_SCAN_PAD_PX : 0;
+  const overRight = FIT_EXTENT.right > vw ? FIT_EXTENT.right - vw + PEAK_SCAN_PAD_PX : 0;
+  const overTop = FIT_EXTENT.top < lidPx ? lidPx - FIT_EXTENT.top + PEAK_SCAN_PAD_PX : 0;
+  const overBottom = FIT_EXTENT.bottom > vh ? FIT_EXTENT.bottom - vh + PEAK_SCAN_PAD_PX : 0;
+  // Recover in px, then back into keyboard-width units; only ever toward the anchor.
+  let effX = clampAngerPlateOffset(reqX - (overRight - overLeft) / Math.max(1e-6, kwPx));
+  let effY = clampAngerPlateOffset(reqY - (overBottom - overTop) / Math.max(1e-6, kwPx));
+  if (reqX >= 0) effX = Math.max(0, effX);
+  else effX = Math.min(0, effX);
+  if (reqY >= 0) effY = Math.max(0, effY);
+  else effY = Math.min(0, effY);
+  fit.effectiveOffsetX = effX;
+  fit.effectiveOffsetY = effY;
+  fit.offsetClamped = Math.abs(effX - reqX) > 1e-9 || Math.abs(effY - reqY) > 1e-9;
+  if (!fit.offsetClamped) return shifted;
+  return plateShiftRect(rect, effX * kbW, -effY * kbW * dyScale, out);
 }
 
 /** NDC (y up) → window px (y down), for the report and the projection tests. */
@@ -2833,17 +2953,14 @@ export interface PlateMount {
   dpr: number;
   draw: PlateDraw;
   /**
-   * Round 63: the six edge-leak bursts of the run on screen, filled once by `plateArcSchedule` when
-   * the run starts (never per frame). `arcRunActive` is false between shouts, so a mount that appears
-   * mid-shout still schedules at its first painted frame.
+   * Round 66: the effect units this mount owns (one instance each, created with the mount) and
+   * whether each was enabled on the previous frame — the host releases a unit once when it turns off
+   * and schedules it when a shout starts or it turns back on. `fxFrame` is the single reusable frame
+   * context; nothing here is allocated per frame.
    */
-  arcBursts: PlateArcBurst[];
-  arcRunActive: boolean;
-  /** Rotates the six-of-eight sector pick by one each shout, so the leaks wander around the plate. */
-  arcRotation: number;
-  /** Write buffers for `drawPlateArcs`: the main polyline and one branch, reused every frame. */
-  arcPoints: Float32Array;
-  arcBranch: Float32Array;
+  fx: FxUnit[];
+  fxEnabled: boolean[];
+  fxFrame: FxFrameContext;
   /** The one-shot staleness timer (`armStale`), while a plate is on screen. */
   staleTimer: ReturnType<typeof setTimeout> | null;
   /** The engine viewport in CSS px, refreshed in place every visible frame (no allocation). */
@@ -2858,6 +2975,8 @@ export interface PlateMount {
   boardNdc: PlateBox;
   baseNdc: NdcRect;
   scaledNdc: NdcRect;
+  /** Round 66: the offset placement's own rect, so the fit and the offset never alias. */
+  offsetNdc: NdcRect;
   fit: PlateScaleFit;
 }
 
@@ -2981,8 +3100,11 @@ function hideMount(mount: PlateMount): void {
   // (the stale timer firing while calm) must not skip a line nobody has seen.
   if (mount.visible) plateLine += 1;
   mount.visible = false;
-  // Round 63: the next shout schedules its own six leaks (the rotation advances then).
-  mount.arcRunActive = false;
+  // Round 66: every effect forgets its run (the arc's next shout schedules a fresh rotation).
+  for (let i = 0; i < mount.fx.length; i += 1) {
+    mount.fx[i].release();
+    mount.fxEnabled[i] = false;
+  }
   // Round 41: the run is over, so the next shout selects from the current content again.
   mount.lockedRow = null;
   const overlay = mount.overlay;
@@ -3379,12 +3501,25 @@ function projectPlate(
     ANGER_PLATE_POLICY,
     mount.fit,
   );
-  // The multiplier, then the (rare, small) nudge that keeps the peak frame inside the window.
-  return plateShiftRect(
+  // The multiplier, then the (rare, small) nudge that keeps the peak frame inside the window, then
+  // the owner's own offset (round 66) — clamped last, and only by giving back offset, never size.
+  const shifted = plateShiftRect(
     plateScaleRect(fitted, fit.scale, mount.scaledNdc),
     fit.shiftX,
     fit.shiftY,
     mount.scaledNdc,
+  );
+  return applyAngerPlateOffset(
+    shifted,
+    settings.offsetX,
+    settings.offsetY,
+    board,
+    mount.layout,
+    mount.viewport,
+    timing,
+    ANGER_PLATE_POLICY,
+    mount.offsetNdc,
+    fit,
   );
 }
 
@@ -3471,261 +3606,6 @@ function syncOverlay(mount: PlateMount, host: HTMLCanvasElement): CanvasRenderin
   return ctx;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Round 63 — 边缘漏电 v3·A: six short arcs crawling the plate's edge for the first 2 s
-// ---------------------------------------------------------------------------------------------
-
-/**
- * Edge-leak tuning, all lengths in units of the plate's drawn height `H` (the quad's, not the ink's:
- * `H` is 73.4 CSS px at `settings.scale` 1.0 and 32.7 at the owner's 0.47, which is what the small-
- * size degrade keys on).
- */
-export const ANGER_PLATE_ARC = {
-  /** Concurrent slots — one per octant (`octant = i + rotation mod 8`) — and the 2 s hard window. */
-  count: 8,
-  windowMs: 2000,
-  /** First life, 840–900 ms; the respawn's life is clipped to the window (`plateArcSchedule`). */
-  durMinMs: 840,
-  durMaxMs: 900,
-  /** Silence between a slot's two lives, 40–120 ms. */
-  gapMinMs: 40,
-  gapMaxMs: 120,
-  /** Round 65 「稍短」: 0.40–0.55 × H (was 0.60–0.85). */
-  lenMin: 0.4,
-  lenMax: 0.55,
-  steps: 5,
-  /** How far the arc leans along the edge (the reference's `skim`): its whole character. */
-  skim: 0.72,
-  /** `H` under this is the 0.47-size plate: one branch, shortest arc, thickest-minimum stroke. */
-  smallH: 60,
-  /** Main stroke width in CSS px at the shipped (middle) tier; the context is DPR-scaled. */
-  mainMinW: 2.6,
-  mainMaxW: 3.2,
-  /** Degraded main stroke floor (scale 0.47). */
-  smallMainW: 1.8,
-  coreFactor: 0.6,
-  branchFactor: 0.55,
-  branchMin: 2,
-  /** Main/branch colours follow the row (glow / hardEdge); the core is always white. */
-  coreColor: '#FFFFFF',
-} as const;
-
-/** One concurrent slot. Written in place by `plateArcSchedule`; never allocated per frame. */
-export interface PlateArcBurst {
-  /** 0–420 ms, staggered so the eight do not appear on the same frame. */
-  birthMs: number;
-  /** First life, 840–900 ms. */
-  lifeMs: number;
-  /** Absolute start of the single respawn, `birthMs + lifeMs + gap`. */
-  respawnMs: number;
-  /** Second life, clipped at 900 ms and at the 2 s window end. */
-  respawnLifeMs: number;
-  /** Length in `H`, 0.40–0.55 (the shipped minimum when degraded). */
-  lenFactor: number;
-  /** 0…7, `−90° + 45° × octant` in the plate's local space (canvas y down). */
-  octant: number;
-  /** Branches drawn from this slot's arc: 2–3, 1 when degraded. */
-  branches: number;
-  /** 0…1 pick inside the 2.6–3.2 CSS px main-stroke band (before the strength tier). */
-  widthFactor: number;
-  /** The arc's fold points are re-hashed every 45–60 ms (the electric 「滋滋」). */
-  jitterMs: number;
-  /** The slot starts under the plate: painted before `drawImage`, so the plate hides its root. */
-  behind: boolean;
-  seed: number;
-}
-
-/**
- /** Deterministic 0…1 hash — the reference's, so the schedule can be reasoned about offline. */
-function arcHash(k: number): number {
-  const x = Math.sin(k * 127.1 + 311.7) * 43758.5453;
-  return x - Math.floor(x);
-}
-
-/**
- * Fill `out` (exactly `ANGER_PLATE_ARC.count` slots) for one shout. Deterministic: same inputs, same
- * table. Round 65: **one slot per octant**, so the eight arcs ring the plate; the hash only decides
- * the stagger, length, branch count and width. Each slot lives 840–900 ms and respawns once in the
- * same sector, the second life clipped to the 2 s window.
- *
- * `rotation` (0…7) shifts which slot takes which octant; the mount advances it once per shout.
- */
-export function plateArcSchedule(
-  hCss: number,
-  strength: number,
-  out: PlateArcBurst[],
-  rotation = 0,
-): readonly PlateArcBurst[] {
-  const { count, windowMs, durMinMs, durMaxMs, gapMinMs, gapMaxMs, lenMin, lenMax } = ANGER_PLATE_ARC;
-  const small = hCss < ANGER_PLATE_ARC.smallH;
-  const strengthTier = Math.max(0.7, Math.min(1.4, strength));
-  for (let i = 0; i < count; i += 1) {
-    const burst = out[i];
-    // Evenly spaced 0–420 ms, then a small hashed nudge: the hash decides the birth order, the ticks
-    // stay far enough apart that the eight never appear together on one frame.
-    const span = Math.max(1, count - 1);
-    const nudge = (arcHash(i * 5.3 + 7) - 0.5) * 40;
-    burst.birthMs = Math.max(0, Math.min(420, Math.round((i * 420) / span + nudge)));
-    burst.lifeMs = durMinMs + Math.floor(arcHash(i * 3.7 + 1) * (durMaxMs - durMinMs + 1));
-    const gap = gapMinMs + Math.floor(arcHash(i * 11.1 + 5) * (gapMaxMs - gapMinMs + 1));
-    burst.respawnMs = burst.birthMs + burst.lifeMs + gap;
-    const room = windowMs - burst.respawnMs;
-    // One respawn only; its length fills the rest of the 2 s window (clipped at 900, and at the
-    // window's end when there is less room than a full life).
-    burst.respawnLifeMs = room > 0 ? Math.min(durMaxMs, room) : 0;
-    burst.lenFactor = small ? lenMin : lenMin + arcHash(i * 4.4 + 6) * (lenMax - lenMin);
-    burst.octant = (i + rotation) % 8;
-    burst.branches = small ? 1 : ANGER_PLATE_ARC.branchMin + (arcHash(i * 2.7 + 3) < 0.5 ? 0 : 1);
-    burst.widthFactor = arcHash(i * 6.1 + 2);
-    burst.jitterMs = 45 + arcHash(i * 8.8 + 4) * 15;
-    // 2 of 8 (25 %, 「约 30%」) start under the plate.
-    burst.behind = arcHash(i * 9.3 + 17) < 0.3;
-    burst.seed = i * 13 + 5;
-  }
-  // `strength` only widens/brightens the stroke (`drawPlateArcs`); structure never changes.
-  void strengthTier;
-  return out;
-}
-
-/** The slice of `CanvasRenderingContext2D` the arcs need — the tests pass a counting stub. */
-export interface PlateArcContext {
-  globalAlpha: number;
-  strokeStyle: string | CanvasGradient | CanvasPattern;
-  lineWidth: number;
-  lineCap: CanvasLineCap;
-  lineJoin: CanvasLineJoin;
-  beginPath(): void;
-  moveTo(x: number, y: number): void;
-  lineTo(x: number, y: number): void;
-  stroke(): void;
-}
-
-/**
- * Paint the arcs of one frame in the plate's local space (origin = the plate's centre, canvas y down),
- * **before** the plate itself so a `behind` run's first third is covered by it. Returns how many
- * bursts were painted — `0` once the 2 s window has passed (the hard stop the tests count) and `0`
- * whenever `enabled` is false (the menu's 「电弧」 switch; nothing else changes).
- *
- * `glow` and `branchColor` are read from the row in play every frame — main arc and branches — so a
- * line/preset change moves the colour without touching the schedule. The core stays white.
- *
- * Nothing allocates: points go into `points` / `branch`, and the same polyline is replayed for the
- * white core instead of building a path object.
- */
-export function drawPlateArcs(
-  ctx: PlateArcContext,
-  bursts: readonly PlateArcBurst[],
-  ageSec: number,
-  halfW: number,
-  halfH: number,
-  hCss: number,
-  strength: number,
-  glow: string,
-  branchColor: string,
-  enabled: boolean,
-  points: Float32Array,
-  branch: Float32Array,
-): number {
-  const ms = ageSec * 1000;
-  if (!enabled || !(ms >= 0) || ms >= ANGER_PLATE_ARC.windowMs || !(halfW > 0) || !(halfH > 0)) return 0;
-  const small = hCss < ANGER_PLATE_ARC.smallH;
-  const s = Math.max(0.7, Math.min(1.2, strength));
-  const alphaScale = Math.min(1, 0.8 + 0.2 * s);
-  const { steps, skim, coreColor } = ANGER_PLATE_ARC;
-  const tan = Math.PI / 2;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  let drawn = 0;
-  for (let b = 0; b < bursts.length; b += 1) {
-    const burst = bursts[b];
-    // One slot can be in either of its two lives; outside both it is simply not on screen.
-    let local = -1;
-    let span = 0;
-    if (ms >= burst.birthMs && ms < burst.birthMs + burst.lifeMs) {
-      local = ms - burst.birthMs;
-      span = burst.lifeMs;
-    } else if (burst.respawnLifeMs > 0 && ms >= burst.respawnMs && ms < burst.respawnMs + burst.respawnLifeMs) {
-      local = ms - burst.respawnMs;
-      span = burst.respawnLifeMs;
-    }
-    if (local < 0) continue;
-    const fin = local / span;
-    const op = fin < 0.15 ? fin / 0.15 : fin > 0.8 ? (1 - fin) / 0.2 : 1;
-    const tick = Math.floor(local / burst.jitterMs);
-    const base = ((burst.octant * 45 - 90) * Math.PI) / 180;
-    const mainW = small
-      ? Math.max(ANGER_PLATE_ARC.smallMainW, ANGER_PLATE_ARC.mainMinW * 0.6 * s)
-      : (ANGER_PLATE_ARC.mainMinW + burst.widthFactor * (ANGER_PLATE_ARC.mainMaxW - ANGER_PLATE_ARC.mainMinW)) * s;
-    const coreW = mainW * ANGER_PLATE_ARC.coreFactor;
-    const branchW = Math.max(1, mainW * ANGER_PLATE_ARC.branchFactor);
-    // Front slots sit on the ink's edge; behind slots start inside it, so the plate painted
-    // afterwards covers their root.
-    const rf = burst.behind ? 0.72 : 1;
-    const ax = Math.cos(base) * halfW * rf;
-    const ay = Math.sin(base) * halfH * rf;
-    const rx = Math.cos(base);
-    const ry = Math.sin(base);
-    const tx = Math.cos(base + tan);
-    const ty = Math.sin(base + tan);
-    const len = (small ? ANGER_PLATE_ARC.lenMin : burst.lenFactor) * hCss;
-    points[0] = ax;
-    points[1] = ay;
-    for (let i = 1; i <= steps; i += 1) {
-      const u = i / steps;
-      const jit = (arcHash(burst.seed * 1.7 + tick * 2.3 + i) - 0.5) * 2;
-      const off = skim * u * len * 0.42 + jit * len * (0.1 + skim * 0.16) * u;
-      const rad = u * len;
-      points[i * 2] = ax + rx * rad + tx * off;
-      points[i * 2 + 1] = ay + ry * rad + ty * off;
-    }
-    // Main (magenta) then the white core over the identical polyline.
-    ctx.globalAlpha = op * alphaScale;
-    ctx.strokeStyle = glow;
-    ctx.lineWidth = mainW;
-    ctx.beginPath();
-    ctx.moveTo(points[0], points[1]);
-    for (let i = 1; i <= steps; i += 1) ctx.lineTo(points[i * 2], points[i * 2 + 1]);
-    ctx.stroke();
-    ctx.globalAlpha = op * 0.95 * alphaScale;
-    ctx.strokeStyle = coreColor;
-    ctx.lineWidth = coreW;
-    ctx.beginPath();
-    ctx.moveTo(points[0], points[1]);
-    for (let i = 1; i <= steps; i += 1) ctx.lineTo(points[i * 2], points[i * 2 + 1]);
-    ctx.stroke();
-    // Branches — magenta only, never white; one when small so the detail does not turn into a smear.
-    const branchCount = small ? 1 : burst.branches;
-    for (let k = 0; k < branchCount; k += 1) {
-      const at = 1 + Math.floor(arcHash(burst.seed + k * 3.1) * (steps - 1));
-      let bx = points[at * 2];
-      let by = points[at * 2 + 1];
-      const sign = arcHash(burst.seed + k * 5.7) < 0.5 ? -1 : 1;
-      const bang = base + sign * (0.55 + arcHash(burst.seed + k) * 0.35);
-      const bLen = len * (0.3 + arcHash(burst.seed + k * 2.2) * 0.2);
-      branch[0] = bx;
-      branch[1] = by;
-      for (let seg = 1; seg <= 2; seg += 1) {
-        const a2 = bang + (arcHash(burst.seed + k * 9 + seg + tick) - 0.5) * 0.8;
-        bx += Math.cos(a2) * (bLen / 2);
-        by += Math.sin(a2) * (bLen / 2);
-        branch[seg * 2] = bx;
-        branch[seg * 2 + 1] = by;
-      }
-      ctx.globalAlpha = op * alphaScale;
-      ctx.strokeStyle = branchColor;
-      ctx.lineWidth = branchW;
-      ctx.beginPath();
-      ctx.moveTo(branch[0], branch[1]);
-      ctx.lineTo(branch[2], branch[3]);
-      ctx.lineTo(branch[4], branch[5]);
-      ctx.stroke();
-    }
-    drawn += 1;
-  }
-  ctx.globalAlpha = 1;
-  return drawn;
-}
-
 /** Line width / brightness multiplier from the run's shake tier; structure never moves. */
 function arcStrength(timing: AngerPlateTiming): number {
   return timing.shakeFactor / ANGER_PLATE_TIMING.shakeFactor;
@@ -3748,7 +3628,7 @@ function drawOverlay(
   keyboardWidthNdc: number,
   timing: AngerPlateTiming,
   line: AngerPlateLine,
-  arcsOn: boolean,
+  settings: AngerPlateSettings,
 ): void {
   const phase = advance.phase;
   const boxW = mount.box.width;
@@ -3781,27 +3661,9 @@ function drawOverlay(
   ctx.setTransform(mount.dpr, 0, 0, mount.dpr, 0, 0);
   ctx.translate(draw.x, draw.y);
   if (phase.shake > 0) ctx.rotate((-draw.rotDeg * Math.PI) / 180);
-  // Round 63: the leaks belong to this shout, not this frame — schedule all eight once, when the run
-  // starts (or at the first painted frame of a mount that appeared mid-shout), then only advance.
-  // Round 65: the 「电弧」 switch only skips this block; no bake, revision or visibility is touched.
-  if (arcsOn) {
-    if (advance.started || !mount.arcRunActive) {
-      plateArcSchedule(
-        (rect.height / 2) * boxH,
-        arcStrength(timing),
-        mount.arcBursts,
-        mount.arcRotation,
-      );
-      mount.arcRotation = (mount.arcRotation + 1) % 8;
-      mount.arcRunActive = true;
-    }
-  } else {
-    // Re-arm: flipping the switch on mid-shout schedules at that frame's age.
-    mount.arcRunActive = false;
-  }
-  // Before the plate: a `behind` burst's inner third is covered by `drawImage` below; the rest sit
-  // outside the ink and read as crawling along the edge. Anchors use the **ink** extents (the quad
-  // carries a transparent glow margin), so the arcs touch the visible stroke instead of floating.
+  // Round 66: one reusable frame context for every effect, two fixed pass loops around `drawImage`
+  // (`back` → plate → `front`). A disabled effect is released once and skipped; nothing here touches
+  // the bake, the revision or the plate's visibility.
   const layout = mount.layout;
   const inkW = layout
     ? Math.max(1e-6, (layout.ink.right - layout.ink.left) / Math.max(1, layout.canvasW))
@@ -3809,24 +3671,40 @@ function drawOverlay(
   const inkH = layout
     ? Math.max(1e-6, (layout.ink.bottom - layout.ink.top) / Math.max(1, layout.canvasH))
     : 0.73;
-  drawPlateArcs(
-    ctx,
-    mount.arcBursts,
-    advance.age,
-    (((rect.width / 2) * boxW) / 2) * inkW,
-    (((rect.height / 2) * boxH) / 2) * inkH,
-    (rect.height / 2) * boxH,
-    arcStrength(timing),
-    line.glow,
-    line.hardEdge,
-    arcsOn,
-    mount.arcPoints,
-    mount.arcBranch,
-  );
+  const frame = mount.fxFrame;
+  frame.ctx = ctx;
+  frame.ageSec = advance.age;
+  frame.started = advance.started;
+  frame.hCss = (rect.height / 2) * boxH;
+  frame.halfInkW = (((rect.width / 2) * boxW) / 2) * inkW;
+  frame.halfInkH = (((rect.height / 2) * boxH) / 2) * inkH;
+  frame.strength = arcStrength(timing);
+  frame.glow = line.glow;
+  frame.branch = line.hardEdge;
+  frame.pass = 'back';
+  for (let i = 0; i < mount.fx.length; i += 1) {
+    const unit = mount.fx[i];
+    if (!unit.isEnabled(settings)) {
+      if (mount.fxEnabled[i]) {
+        unit.release();
+        mount.fxEnabled[i] = false;
+      }
+      continue;
+    }
+    if (!mount.fxEnabled[i] || advance.started) {
+      unit.schedule(frame);
+      mount.fxEnabled[i] = true;
+    }
+    unit.draw(frame);
+  }
   ctx.globalAlpha = phase.opacity;
   const source = mount.copy ?? mount.canvas;
   if (source) ctx.drawImage(source, -w / 2, -h / 2, w, h);
   ctx.globalAlpha = 1;
+  frame.pass = 'front';
+  for (let i = 0; i < mount.fx.length; i += 1) {
+    if (mount.fxEnabled[i]) mount.fx[i].draw(frame);
+  }
 }
 
 /**
@@ -3994,6 +3872,8 @@ export function stepAngerPlate(
 
   let mount = existing;
   if (!mount) {
+    // Round 66: each mount owns one instance of every effect (their state lives in those files).
+    const fx = createPlateFx();
     mount = {
       clock: createPlateClock(),
       advance: { phase: createPlatePhase(), started: false, age: -1, timing: ANGER_PLATE_TIMING },
@@ -4017,30 +3897,39 @@ export function stepAngerPlate(
       box: { left: 0, top: 0, width: 0, height: 0 },
       dpr: 1,
       draw: { x: 0, y: 0, rotDeg: 0, width: 0, height: 0, scale: 0, opacity: 0 },
-      arcBursts: Array.from({ length: ANGER_PLATE_ARC.count }, () => ({
-        birthMs: 0,
-        lifeMs: 0,
-        respawnMs: 0,
-        respawnLifeMs: 0,
-        lenFactor: 0,
-        octant: 0,
-        branches: 0,
-        widthFactor: 0,
-        jitterMs: 50,
-        behind: false,
-        seed: 0,
-      })),
-      arcRunActive: false,
-      arcRotation: 0,
-      arcPoints: new Float32Array((ANGER_PLATE_ARC.steps + 1) * 2),
-      arcBranch: new Float32Array(6),
+      fx,
+      fxEnabled: fx.map(() => false),
+      fxFrame: {
+        ctx: null,
+        pass: 'back',
+        ageSec: -1,
+        started: false,
+        hCss: 0,
+        halfInkW: 0,
+        halfInkH: 0,
+        strength: 1,
+        glow: '',
+        branch: '',
+      },
       staleTimer: null,
       viewport: { width: 0, height: 0 },
       scratch: createPlateScratch(THREE_),
       boardNdc: { left: 0, right: 0, top: 0, bottom: 0 },
       baseNdc: { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
       scaledNdc: { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
-      fit: { scale: 1, requested: 1, clamped: false, shiftX: 0, shiftY: 0 },
+      offsetNdc: { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
+      fit: {
+        scale: 1,
+        requested: 1,
+        clamped: false,
+        shiftX: 0,
+        shiftY: 0,
+        offsetX: 0,
+        offsetY: 0,
+        effectiveOffsetX: 0,
+        effectiveOffsetY: 0,
+        offsetClamped: false,
+      },
     };
     MOUNTS.set(camera, mount);
     // Round 34: have the bake ready before the first outburst needs it — see `ANGER_PLATE_WARM`. One
@@ -4089,11 +3978,23 @@ export function stepAngerPlate(
   // call only on the frames where one of them flipped.
   if (
     fitListener &&
-    (REPORTED_FIT.scale !== fit.scale || REPORTED_FIT.requested !== fit.requested || REPORTED_FIT.clamped !== fit.clamped)
+    (REPORTED_FIT.scale !== fit.scale ||
+      REPORTED_FIT.requested !== fit.requested ||
+      REPORTED_FIT.clamped !== fit.clamped ||
+      REPORTED_FIT.offsetX !== fit.offsetX ||
+      REPORTED_FIT.offsetY !== fit.offsetY ||
+      REPORTED_FIT.effectiveOffsetX !== fit.effectiveOffsetX ||
+      REPORTED_FIT.effectiveOffsetY !== fit.effectiveOffsetY ||
+      REPORTED_FIT.offsetClamped !== fit.offsetClamped)
   ) {
     REPORTED_FIT.scale = fit.scale;
     REPORTED_FIT.requested = fit.requested;
     REPORTED_FIT.clamped = fit.clamped;
+    REPORTED_FIT.offsetX = fit.offsetX;
+    REPORTED_FIT.offsetY = fit.offsetY;
+    REPORTED_FIT.effectiveOffsetX = fit.effectiveOffsetX;
+    REPORTED_FIT.effectiveOffsetY = fit.effectiveOffsetY;
+    REPORTED_FIT.offsetClamped = fit.offsetClamped;
     fitListener(REPORTED_FIT);
   }
 
@@ -4130,7 +4031,7 @@ export function stepAngerPlate(
   // No 2d context on the overlay: same answer as no bake.
   if (!ctx) return 0;
   mount.lastStepMs = nowMs();
-  drawOverlay(ctx, mount, advance, rect, keyboardWidthNdc, runTiming, row.line, settings.arcs);
+  drawOverlay(ctx, mount, advance, rect, keyboardWidthNdc, runTiming, row.line, settings);
   mount.overlay!.style.visibility = 'visible';
   // Round 41: lock this run to this row until `hideMount`.
   mount.lockedRow = row;

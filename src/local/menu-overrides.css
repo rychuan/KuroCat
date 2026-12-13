@@ -258,3 +258,41 @@
   font-size: 0.6875rem;
   color: #fbbf24;
 }
+
+/* Round 66: the plate's position row — two % KW numbers and a one-click reset. */
+#anger-plate-block .anger-plate-offset-row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#anger-plate-block .anger-plate-offset-row .setting-label {
+  flex: 0 0 auto;
+}
+
+#anger-plate-block .anger-plate-offset-input {
+  flex: 0 0 54px;
+  width: 54px;
+  min-width: 0;
+  text-align: center;
+  padding: 2px 4px;
+}
+
+#anger-plate-block .anger-plate-offset-unit {
+  flex: 0 0 auto;
+  font-size: 0.6875rem;
+  opacity: 0.75;
+}
+
+#anger-plate-block .anger-plate-offset-reset {
+  flex: 0 0 auto;
+  width: auto;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 0.6875rem;
+}
+
+#anger-plate-block .anger-plate-offset-clamped {
+  flex: 0 0 auto;
+  font-size: 0.6875rem;
+  color: #fbbf24;
+}

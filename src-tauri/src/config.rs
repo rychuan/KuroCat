@@ -42,6 +42,41 @@ fn default_anger_plate_arcs_enabled() -> bool {
     true
 }
 
+/// Round 66: the plate's position offset, in **keyboard-projected-width** units (1.0 = one keyboard
+/// width; x positive right, y positive down). 0 is the shipped anchor.
+fn default_anger_plate_offset() -> f32 {
+    0.0
+}
+
+/// Input range of both offsets (`ANGER_PLATE_OFFSET_RANGE` in `src/local/angerPlate.ts`). The window
+/// may still clamp the *effective* offset on screen; this is only what the menu can express.
+const ANGER_PLATE_OFFSET_MIN: f32 = -0.5;
+const ANGER_PLATE_OFFSET_MAX: f32 = 0.5;
+
+/// Snap a stored offset onto the menu's 0.01 grid and its ±0.50 range. Anything non-finite (a
+/// hand-edited `NaN`) is 0, not a reason to reject the whole settings file.
+fn normalize_anger_plate_offset(raw: f32) -> f32 {
+    if !raw.is_finite() {
+        return default_anger_plate_offset();
+    }
+    let clamped = raw.clamp(ANGER_PLATE_OFFSET_MIN, ANGER_PLATE_OFFSET_MAX);
+    (clamped * 100.0).round() / 100.0
+}
+
+/// `anger_plate_offset_x/y`'s own deserializer: `null`, a string or a boolean costs this one field
+/// (it becomes 0), never the rest of `settings.json` — same protection as the hold's above.
+fn deserialize_anger_plate_offset<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    let value = match raw {
+        serde_json::Value::Number(n) => n.as_f64().unwrap_or(f64::NAN) as f32,
+        _ => f32::NAN,
+    };
+    Ok(normalize_anger_plate_offset(value))
+}
+
 /// **Relative** multiplier on the plate's final size, 1.0 = follow the pet's own scaling.
 /// Clamped to 0.8…1.4 by `normalize_anger_plate_scale` on load and by the frontend whenever it is
 /// read (`normalizeAngerPlateSettings` in `src/local/angerPlate.ts`), because a hand-edited
@@ -960,6 +995,16 @@ pub struct AppSettings {
     #[serde(default = "default_anger_plate_arcs_enabled")]
     pub anger_plate_arcs_enabled: bool,
     #[serde(
+        default = "default_anger_plate_offset",
+        deserialize_with = "deserialize_anger_plate_offset"
+    )]
+    pub anger_plate_offset_x: f32,
+    #[serde(
+        default = "default_anger_plate_offset",
+        deserialize_with = "deserialize_anger_plate_offset"
+    )]
+    pub anger_plate_offset_y: f32,
+    #[serde(
         default = "default_anger_plate_scale",
         deserialize_with = "deserialize_anger_plate_scale"
     )]
@@ -1061,6 +1106,8 @@ impl Default for AppSettings {
             white_keyboard: false,
             anger_plate_enabled: default_anger_plate_enabled(),
             anger_plate_arcs_enabled: default_anger_plate_arcs_enabled(),
+            anger_plate_offset_x: default_anger_plate_offset(),
+            anger_plate_offset_y: default_anger_plate_offset(),
             anger_plate_scale: default_anger_plate_scale(),
             anger_plate_shake: default_anger_plate_shake(),
             anger_plate_hold_sec: default_anger_plate_hold_sec(),
@@ -1164,6 +1211,8 @@ pub fn load_settings() -> AppSettings {
             parsed.anger_plate_scale = normalize_anger_plate_scale(parsed.anger_plate_scale);
             parsed.anger_plate_shake = normalize_anger_plate_shake(parsed.anger_plate_shake as f64);
             parsed.anger_plate_hold_sec = normalize_anger_plate_hold_sec(parsed.anger_plate_hold_sec);
+            parsed.anger_plate_offset_x = normalize_anger_plate_offset(parsed.anger_plate_offset_x);
+            parsed.anger_plate_offset_y = normalize_anger_plate_offset(parsed.anger_plate_offset_y);
             parsed.anger_plate_content =
                 normalize_anger_plate_content(parsed.anger_plate_content);
             parsed.treat_flavor = normalize_treat_flavor(&parsed.treat_flavor);
@@ -1481,6 +1530,8 @@ mod tests {
         let parsed: AppSettings = serde_json::from_str(legacy).expect("legacy json should parse");
         assert!(parsed.anger_plate_enabled, "字牌默认必须是开着的");
         assert!(parsed.anger_plate_arcs_enabled, "电弧默认必须是开着的");
+        assert_eq!(parsed.anger_plate_offset_x, 0.0, "X 偏移默认必须是 0");
+        assert_eq!(parsed.anger_plate_offset_y, 0.0, "Y 偏移默认必须是 0");
         assert_eq!(parsed.anger_plate_scale, 1.0, "尺寸默认必须是 1.0（跟随宠物缩放）");
         assert_eq!(parsed.anger_plate_shake, 1, "强度默认必须是中档");
         assert_eq!(parsed.anger_plate_hold_sec, 3.0, "持续默认必须是 3 秒（总 3.48 秒）");
@@ -1489,6 +1540,8 @@ mod tests {
         let fresh = AppSettings::default();
         assert!(fresh.anger_plate_enabled);
         assert!(fresh.anger_plate_arcs_enabled);
+        assert_eq!(fresh.anger_plate_offset_x, 0.0);
+        assert_eq!(fresh.anger_plate_offset_y, 0.0);
         assert_eq!(fresh.anger_plate_scale, 1.0);
         assert_eq!(fresh.anger_plate_shake, 1);
         assert_eq!(fresh.anger_plate_hold_sec, 3.0);
@@ -1497,6 +1550,8 @@ mod tests {
         let mut s = AppSettings::default();
         s.anger_plate_enabled = false;
         s.anger_plate_arcs_enabled = false;
+        s.anger_plate_offset_x = 0.25;
+        s.anger_plate_offset_y = -0.1;
         s.anger_plate_scale = 1.35;
         s.anger_plate_shake = 2;
         s.anger_plate_hold_sec = 5.0;
@@ -1508,6 +1563,14 @@ mod tests {
         assert_eq!(
             serialized.get("angerPlateArcsEnabled").and_then(|v| v.as_bool()),
             Some(false)
+        );
+        assert_eq!(
+            serialized.get("angerPlateOffsetX").and_then(|v| v.as_f64()),
+            Some(0.25f32 as f64)
+        );
+        assert_eq!(
+            serialized.get("angerPlateOffsetY").and_then(|v| v.as_f64()),
+            Some(-0.1f32 as f64)
         );
         assert_eq!(
             serialized.get("angerPlateScale").and_then(|v| v.as_f64()),
@@ -1526,9 +1589,44 @@ mod tests {
             serde_json::from_value(serialized).expect("round-trip should parse");
         assert!(!round_tripped.anger_plate_enabled);
         assert!(!round_tripped.anger_plate_arcs_enabled);
+        assert_eq!(round_tripped.anger_plate_offset_x, 0.25);
+        assert_eq!(round_tripped.anger_plate_offset_y, -0.1);
         assert_eq!(round_tripped.anger_plate_scale, 1.35);
         assert_eq!(round_tripped.anger_plate_shake, 2);
         assert_eq!(round_tripped.anger_plate_hold_sec, 5.0);
+    }
+
+    /// Round 66: one bad offset field must not cost the rest of the settings; the range is ±0.50,
+    /// the grid 0.01, and a non-number is 0.
+    #[test]
+    fn anger_plate_offsets_fall_back_per_field_and_snap_to_the_grid() {
+        // Start from a complete, valid settings object, then hand-edit only the two offsets — which
+        // is exactly what a `settings.json` round-trip does.
+        let mut value = serde_json::to_value(AppSettings::default()).expect("default should serialize");
+        value["angerPlateOffsetX"] = serde_json::Value::Null;
+        value["angerPlateOffsetY"] = serde_json::Value::String("abc".into());
+        value["angerPlateScale"] = serde_json::json!(1.2);
+        value["angerPlateEnabled"] = serde_json::json!(false);
+        let parsed: AppSettings =
+            serde_json::from_value(value).expect("one bad offset must not fail the file");
+        assert_eq!(parsed.anger_plate_offset_x, 0.0);
+        assert_eq!(parsed.anger_plate_offset_y, 0.0);
+        assert_eq!(parsed.anger_plate_scale, 1.2);
+        assert!(!parsed.anger_plate_enabled);
+
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value["angerPlateOffsetX"] = serde_json::json!(9.0);
+        value["angerPlateOffsetY"] = serde_json::json!(-9.0);
+        let out_of_range: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(out_of_range.anger_plate_offset_x, 0.5);
+        assert_eq!(out_of_range.anger_plate_offset_y, -0.5);
+
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value["angerPlateOffsetX"] = serde_json::json!(0.126);
+        value["angerPlateOffsetY"] = serde_json::json!(-0.004);
+        let grid: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(grid.anger_plate_offset_x, 0.13);
+        assert_eq!(grid.anger_plate_offset_y, 0.0);
     }
 
     /// The hold's whole contract: three tiers, 3.0 by default, and a value that is not one of them
