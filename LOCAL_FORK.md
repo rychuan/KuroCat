@@ -477,7 +477,6 @@ for f in scripts/test-*.mjs; do node "$f" || break; done
 orca plugin test ./orca-plugin/kurocat-bridge
 orca plugin validate ./orca-plugin/kurocat-bridge
 #    Bridge 的安装副本由脚本锁定：装机后 `node scripts/verify-installed-bridge.mjs --strict` 必须 0（比对三个文件的字节 + `.install-stamp`）
-
 # 5. 版本号：上游版本 + 1 个补丁号（三个文件一起改，三段 semver）
 #    package.json / src-tauri/tauri.conf.json / src-tauri/Cargo.toml
 
@@ -494,8 +493,28 @@ codesign -d -r- --verbose=2 /Applications/KuroCat.app   # 应看到 Authority=Ap
 git tag local/<版本>-<n> && git tag -n1 local/<版本>-<n>
 ```
 
-启动时若被系统语言环境影响，用：
-`env -u LANG -u LC_ALL -u LC_MESSAGES open -a /Applications/KuroCat.app`
+### 启动硬规矩：只能 `env -u … open -a`，**不许直接 spawn 二进制**
+
+```sh
+env -u LANG -u LC_ALL -u LC_MESSAGES open -a /Applications/KuroCat.app
+# 装完必须复核（`scripts/release-local.mjs` 已内建这两条，手工装时自己跑）：
+ps -o ppid= -p <pid>              # 必须是 1
+ps eww -p <pid> -o command= | grep -Eo 'LANG=|LC_[A-Z_]*='   # 必须是空
+```
+
+原因（2026-12-13 花了一整晚才查出来）：`spawn('/usr/bin/env', [...unset, <app 二进制>])` 会把 app 挂成
+**agent 终端（Orca Agents 宿主）的子进程**，responsible process 就是那个终端会话。worker 会话一结束，
+runningboard 按 `termination reported by proc_exit` 把整棵进程树**干净**回收 —— 没有 crash report、没有
+异常日志，看起来就像「猫根本没启动」，装完当场 `/health` 却是通的。走 `open -a` 之后由
+LaunchServices/launchd 拉起，父进程是 launchd（`ppid=1`），与会话生命周期解耦；`env -u` 套在 `open`
+外面，「去掉 locale」的语义照旧继承给新进程。
+
+所以 `scripts/release-local.mjs` 的 `launchCleanEnv()` 只允许用 `open -a`，并在 `waitForHealth` 之后
+**硬校验 `ps -o ppid= -p <pid>` == 1**，不是 1 直接 `die`。这条校验不是为了好看：没有它，启动方式
+退回 `spawn(detached)` 也不会有人发现（装完当场全绿，几小时后宠物才静默消失）。
+
+这条校验必须**在启动脚本还活着的时候**跑（`release-local.mjs` 里就放在 `waitForHealth` 之后）：
+脚本一退出，被 spawn 出来的孤儿也会被 launchd 收养、`ppid` 变成 1，那时再查就查不出来了。
 
 ### rerere
 

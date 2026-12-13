@@ -18,12 +18,15 @@
  *     动态 env -u 掉（写死三件套会漏掉本机的 LC_CTYPE，真跑才炸）；
  *   - 装完必须核对 sha256、codesign 按证书判（不是 cdhash）、/health 报当前版本、ps eww 无
  *     LANG/LC_*；
+ *   - 启动必须走 `env -u … open -a`（交给 launchd），并且装完硬校验 ppid == 1：2026-12-13 前是
+ *     `spawn(detached)` 把二进制挂成 agent 终端的子进程，worker 会话一结束 runningboard 就把整
+ *     棵进程树 clean exit 掉 —— 宠物静默消失、无 crash report；
  *   - 版本不变式：本地 = 官方 + 1 补丁，三处（package.json / tauri.conf.json / Cargo.toml）一致。
  *
  * 纯逻辑函数都导出，`scripts/test-local-release-script.mjs` 直接单测它们，不真的构建/安装。
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -186,7 +189,7 @@ export function buildExecutionPlan({ tag, oldVersion, push, bundlePath }) {
     cmd: `ditto '${bundle}' '${APP_DEST}'`,
   });
   steps.push({
-    title: '校验：sha256 / codesign / 干净环境启动 / /health / ps eww / 标记数',
+    title: '校验：sha256 / codesign / 干净环境启动（open -a）/ /health / ps eww / ppid=1 / 标记数',
     cmd: '(内建，逐项见清单)',
   });
   steps.push({
@@ -553,17 +556,34 @@ export function localeUnsetArgs(env = process.env) {
     .flatMap((k) => ['-u', k]);
 }
 
+/**
+ * 干净环境启动：`env -u … /usr/bin/open -a <APP_DEST>`。
+ *
+ * **为什么必须是 `open -a`**（2026-12-13 装了 5.2.4 好几次、宠物都自己消失了才查出来）：
+ * 这里原来是 `spawn('/usr/bin/env', [...unset, <app 里的二进制>], { detached: true })` —— app 变成
+ * 了 agent 终端（Orca Agents 宿主）的子进程，responsible process 就是那个终端。worker 会话一结束，
+ * runningboard 按 `termination reported by proc_exit` 把整棵进程树**干净**回收：没有 crash report，
+ * 日志里只有一行 clean exit，看起来像「猫根本没启动」。
+ *
+ * 交给 `open` 之后由 LaunchServices/launchd 拉起，父进程是 launchd（ppid=1），与会话生命周期解耦；
+ * 同时 `env -u` 仍然套在 `open` 外面，`open` 继承的干净环境会原样传给新进程（`ps eww` 验证过没有
+ * LANG/LC_*）。`open` 立即返回，所以不要再 detached/unref。
+ */
 function launchCleanEnv() {
-  step('干净环境启动');
+  step('干净环境启动（open -a，交给 launchd）');
   const unset = localeUnsetArgs();
-  console.log(`ℹ env ${unset.join(' ') || '（当前环境无 locale 变量）'}`);
-  const child = spawn(
-    '/usr/bin/env',
-    [...unset, path.join(APP_DEST, APP_BINARY_REL)],
-    { detached: true, stdio: 'ignore' },
+  const argv = [...unset, '/usr/bin/open', '-a', APP_DEST];
+  console.log(`ℹ /usr/bin/env ${argv.join(' ')}`);
+  const res = spawnSync('/usr/bin/env', argv, { stdio: 'ignore' });
+  if (res.error) {
+    die(`拉起 open 失败：${res.error.message}`, `手动执行：/usr/bin/env ${argv.join(' ')}`);
+  }
+  if (res.status !== 0) {
+    die(`open -a ${APP_DEST} 退出码 ${res.status}`, `手动执行：/usr/bin/env ${argv.join(' ')}`);
+  }
+  console.log(
+    `✓ 已用 open -a 交给 launchd（去掉 ${unset.length / 2} 个 locale 变量，不随 agent 会话退出）`,
   );
-  child.unref();
-  console.log(`✓ 已用 env（去掉 ${unset.length / 2} 个 locale 变量）启动`);
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -597,6 +617,36 @@ function checkPsEnv(pid) {
 
 function findAppPid() {
   return sh('pgrep', ['-f', `${APP_DEST}/${APP_BINARY_REL}`]).split('\n')[0];
+}
+
+/** `ps -o ppid= -p <pid>` 的原始输出（带前导空格）；进程已不在时返回空串。 */
+function parentPidOf(pid) {
+  try {
+    return sh('ps', ['-o', 'ppid=', '-p', pid]);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 硬校验（防回归，纯函数）：app 必须被 launchd 直接收养，ppid == 1。
+ *
+ * 没有这一条，启动方式退回 `spawn(detached)` 也不会有人发现 —— 装完当场 /health 是通的、ps eww 也
+ * 干净，只有等 agent 会话结束才静默消失（昨晚就是这个形状）。ppid 是「谁生了它」的直接证据：
+ * ppid=1 说明它是 launchd 的孤儿/被收养进程，生命周期归 launchd 和它自己管，跟任何终端会话无关；
+ * ppid=别的数字说明它仍然是那个进程的子进程，会话收尾时会被一起回收。
+ *
+ * 这条校验**必须在启动脚本还活着的时候跑**（就是 waitForHealth 之后这一处）：脚本一退出，被 spawn
+ * 出来的孤儿也会被 launchd 收养、ppid 变成 1（反向验证时实测到了），那时再查就查不出来了。
+ */
+export function assertLaunchdParent(ppidRaw) {
+  const ppid = String(ppidRaw ?? '').trim();
+  if (ppid !== '1') {
+    throw new Error(
+      `启动后的进程 ppid=${ppid || '(空)'}，不是 1（launchd）：启动方式退回了直接 spawn，宠物会随 agent 会话消失`,
+    );
+  }
+  return ppid;
 }
 
 function countMarkers() {
@@ -646,6 +696,18 @@ async function verifyInstall({ version, tag, head, bundlePath }) {
   if (!pid) die('启动后找不到 KuroCat 进程', '手动启动看报错');
 
   checkPsEnv(pid);
+
+  let ppid;
+  try {
+    ppid = assertLaunchdParent(parentPidOf(pid));
+  } catch (err) {
+    die(
+      err.message,
+      '启动必须走 launchCleanEnv() 里的 `env -u … open -a <APP_DEST>`，不许再把二进制 spawn 成子进程',
+    );
+  }
+  console.log(`✓ ppid=${ppid}（launchd 直接收养，不随 agent 会话回收）`);
+  checks.push(['ppid', ppid]);
 
   const markers = countMarkers();
   if (markers !== MARKER_EXPECTED) {

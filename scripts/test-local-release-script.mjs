@@ -23,6 +23,7 @@ const SCRIPT = 'scripts/release-local.mjs';
 const SCRIPT_SOURCE = readFileSync(path.join(ROOT, SCRIPT), 'utf8');
 
 import {
+  assertLaunchdParent,
   assertVersionInvariant,
   assertVersionsConsistent,
   buildExecutionPlan,
@@ -154,6 +155,31 @@ test('启动要 unset 的 locale 变量：按当前环境动态列全 LANG/LANGU
     ['-u', 'LANGUAGE', '-u', 'LC_ALL', '-u', 'LC_MESSAGES'],
   );
   assert.deepEqual(localeUnsetArgs({ PATH: '/usr/bin' }), []);
+});
+
+test('启动方式：launchCleanEnv 必须走 open -a，不许把 app 二进制当子进程', () => {
+  const block = SCRIPT_SOURCE.match(/function launchCleanEnv\(\)[\s\S]*?\n\}/)?.[0];
+  assert.ok(block, '脚本里必须有 launchCleanEnv()');
+  assert.ok(block.includes("'/usr/bin/open'"), '必须用 /usr/bin/open 拉起（交给 launchd）');
+  assert.ok(block.includes("'-a'"), 'open 必须带 -a <app 路径>');
+  assert.ok(!block.includes('APP_BINARY_REL'), '不许再把 Contents/MacOS/KuroCat 当子进程直接跑');
+  assert.ok(!block.includes('detached'), 'open 会立刻返回，不需要 detached/unref');
+  assert.ok(block.includes('localeUnsetArgs()'), '干净环境语义要保留（-u 由 localeUnsetArgs 拼）');
+});
+
+test('ppid 硬校验：ppid 不是 1 时必须报红，说清「随 agent 会话消失」', () => {
+  // 2026-12-13 的坑：spawn(detached) 把 app 挂成 agent 终端子进程 → 会话结束被 runningboard 回收
+  assert.equal(assertLaunchdParent('1'), '1');
+  assert.equal(assertLaunchdParent('      1\n'), '1');
+  assert.throws(() => assertLaunchdParent('76664'), /ppid=76664.*不是 1（launchd）.*随 agent 会话消失/);
+  assert.throws(() => assertLaunchdParent(''), /ppid=\(空\)/);
+  assert.throws(() => assertLaunchdParent(undefined), /ppid=\(空\)/);
+  // 校验必须真的接在安装后的校验流程里，且进可复核清单
+  assert.ok(
+    /assertLaunchdParent\(parentPidOf\(pid\)\)/.test(SCRIPT_SOURCE),
+    'verifyInstall 里要用 ps 的 ppid 结果去断言',
+  );
+  assert.ok(SCRIPT_SOURCE.includes("checks.push(['ppid', ppid])"), 'ppid 要进可复核清单');
 });
 
 test('probeAppBundle：临时目录造一个假 bundle，探测命中且路径正确', () => {
