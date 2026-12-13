@@ -350,7 +350,8 @@ test('anger plate: a bake is reproducible — same text and seed, same drawing',
 /** Six zeroed bursts + the two write buffers the real mount owns, for the arc tests below. */
 function arcFixtures(hCss = 73.4) {
   const bursts = Array.from({ length: ARC.count }, () => ({
-    startMs: 0, durMs: 0, lenFactor: 0, octant: 0, behind: false, seed: 0,
+    birthMs: 0, lifeMs: 0, respawnMs: 0, respawnLifeMs: 0,
+    lenFactor: 0, octant: 0, branches: 0, widthFactor: 0, jitterMs: 50, behind: false, seed: 0,
   }));
   plateArcSchedule(hCss, 1, bursts, 0);
   const calls = { stroke: 0, beginPath: 0 };
@@ -370,40 +371,69 @@ function arcFixtures(hCss = 73.4) {
   };
 }
 
-test('anger plate: six edge leaks all end inside the 2 s window, and 2 s is a hard silence', () => {
-  // Round 63: the owner's 「2 秒之后一笔都不画」. Six bursts at 230–320 ms with 120–240 ms gaps cannot
-  // fit 2 s end-to-start, so the schedule compresses the start timeline (durations preserved).
+/** How many slots are alive at `t` ms, as the real draw function counts them. */
+function aliveAt(fx, t) {
+  return drawPlateArcs(fx.ctx, fx.bursts, t / 1000, 50, 37, 73.4, 1, fx.points, fx.branch);
+}
+
+test('anger plate: the six slots all end inside the 2 s window, and 2 s is a hard silence', () => {
+  // Round 64: the owner's 「2 秒之后一笔都不画」. Two lives per slot plus a 40–120 ms gap may not run
+  // past 2000 ms; the respawn's life is clipped to the window.
   assert.equal(ARC.count, 6);
-  const { bursts, calls, ctx, points, branch } = arcFixtures();
-  const maxEnd = Math.max(...bursts.map((b) => b.startMs + b.durMs));
-  assert.ok(maxEnd <= ARC.windowMs, `末阵结束 ${maxEnd}ms 超过 2 秒窗口`);
-  // The draw function itself enforces the window: a table rigged to still be active at 2.05 s paints
+  const fx = arcFixtures();
+  const maxEnd = Math.max(
+    ...fx.bursts.map((b) => Math.max(b.birthMs + b.lifeMs, b.respawnLifeMs > 0 ? b.respawnMs + b.respawnLifeMs : 0)),
+  );
+  assert.ok(maxEnd <= ARC.windowMs, `末段结束 ${maxEnd}ms 超过 2 秒窗口`);
+  // The draw function itself enforces the window: a slot rigged to still be alive at 2.05 s paints
   // nothing (this is what fails if the `windowMs` guard is removed).
-  const late = bursts.map((b) => ({ ...b }));
-  late[0].startMs = 1500;
-  late[0].durMs = 2000;
-  const drew = drawPlateArcs(ctx, late, 2.05, 50, 37, 73.4, 1, points, branch);
-  assert.equal(drew, 0, `2 秒之后还画了 ${drew} 阵`);
-  assert.equal(calls.stroke, 0, `2 秒之后 stroke 了 ${calls.stroke} 次`);
+  const late = fx.bursts.map((b) => ({ ...b }));
+  late[0].birthMs = 1500;
+  late[0].lifeMs = 2000;
+  late[0].respawnLifeMs = 0;
+  fx.calls.stroke = 0;
+  const drew = drawPlateArcs(fx.ctx, late, 2.05, 50, 37, 73.4, 1, fx.points, fx.branch);
+  assert.equal(drew, 0, `2 秒之后还画了 ${drew} 条`);
+  assert.equal(fx.calls.stroke, 0, `2 秒之后 stroke 了 ${fx.calls.stroke} 次`);
   // …and inside the window it does paint, so the silence above is not vacuous.
-  assert.ok(drawPlateArcs(ctx, bursts, 0.05, 50, 37, 73.4, 1, points, branch) > 0);
-  assert.ok(calls.stroke > 0);
+  assert.ok(aliveAt(fx, 500) > 0);
+  assert.ok(fx.calls.stroke > 0);
 });
 
-test('anger plate: the six edge leaks cover at least five of the eight sectors', () => {
+test('anger plate: the six slots take six distinct sectors', () => {
   // 「围绕字牌周边，不要集中在左右两侧」: six distinct octants out of eight, and the rotation moves them.
   const { bursts } = arcFixtures();
   const sectors = new Set(bursts.map((b) => b.octant));
-  assert.ok(sectors.size >= 5, `方位只覆盖 ${sectors.size} 个八分位`);
+  assert.equal(sectors.size, 6, `方位只覆盖 ${sectors.size} 个八分位`);
   // A rotation shifts every sector by the same amount; the spread (and the count) is unchanged.
   const rotated = bursts.map((b) => ({ ...b }));
   plateArcSchedule(73.4, 1, rotated, 3);
-  const rotatedSectors = new Set(rotated.map((b) => b.octant));
-  assert.equal(rotatedSectors.size, sectors.size);
+  assert.equal(new Set(rotated.map((b) => b.octant)).size, 6);
   assert.deepEqual(
     bursts.map((b) => (b.octant + 3) % 8),
     rotated.map((b) => b.octant),
   );
+});
+
+test('anger plate: at least four arcs are on screen for 80 % of the 2 s window, and six at the peak', () => {
+  // Round 64's whole point: six slots **concurrently** around the plate, not six turns. Scan the whole
+  // window and count what the real draw function would paint.
+  const fx = arcFixtures();
+  let total = 0;
+  let fourPlus = 0;
+  let peak = 0;
+  let minAfter400 = Number.POSITIVE_INFINITY;
+  for (let t = 0; t <= ARC.windowMs; t += 10) {
+    const alive = aliveAt(fx, t);
+    total += 1;
+    if (alive >= 4) fourPlus += 1;
+    if (alive > peak) peak = alive;
+    if (t >= 400 && t < ARC.windowMs && alive < minAfter400) minAfter400 = alive;
+  }
+  const ratio = fourPlus / total;
+  assert.ok(ratio >= 0.8, `≥4 条的采样只占 ${(ratio * 100).toFixed(1)}%`);
+  assert.equal(peak, 6, `峰值只有 ${peak} 条`);
+  assert.ok(minAfter400 >= 4, `400ms 后有采样只剩 ${minAfter400} 条`);
 });
 
 // ------------------------------------------------------------------------------------------------

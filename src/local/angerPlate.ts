@@ -3480,44 +3480,66 @@ const ANGER_PLATE_ARC_SECTORS = [0, 1, 3, 4, 6, 7] as const;
  * size degrade keys on).
  */
 export const ANGER_PLATE_ARC = {
-  /** Bursts per shout, and the hard silence after `windowMs` (the owner's 「2 秒之后一笔都不画」). */
+  /** Concurrent slots, and the hard silence after `windowMs` (「2 秒之后一笔都不画」). */
   count: 6,
   windowMs: 2000,
-  /** Where the schedule must have finished by; the compressor leaves `windowMs` 20 ms of slack. */
-  hardEndMs: 1980,
-  durMinMs: 230,
-  durMaxMs: 320,
-  gapMinMs: 120,
-  gapMaxMs: 240,
-  lenMin: 0.55,
-  lenMax: 0.75,
+  /** First life, 500–900 ms; the respawn's life is clipped to the window (`plateArcSchedule`). */
+  durMinMs: 500,
+  durMaxMs: 900,
+  /** Silence between a slot's two lives, 40–120 ms. */
+  gapMinMs: 40,
+  gapMaxMs: 120,
+  lenMin: 0.6,
+  lenMax: 0.85,
   steps: 5,
   /** How far the arc leans along the edge (the reference's `skim`): its whole character. */
   skim: 0.72,
-  /** `H` under this is the 0.47-size plate: one branch, shortest arc, thinnest main stroke. */
+  /** `H` under this is the 0.47-size plate: one branch, shortest arc, thickest-minimum stroke. */
   smallH: 60,
-  /** Main stroke width in CSS px (the context is DPR-scaled, so this is real CSS px). */
-  mainMinW: 1.5,
-  mainMaxW: 2.2,
+  /** Main stroke width in CSS px at the shipped (middle) tier; the context is DPR-scaled. */
+  mainMinW: 2.6,
+  mainMaxW: 3.2,
+  /** Degraded main stroke floor (scale 0.47). */
+  smallMainW: 1.8,
   coreFactor: 0.6,
   branchFactor: 0.55,
-  branchMax: 3,
   branchMin: 2,
   colors: { main: '#D946EF', core: '#FFFFFF' },
 } as const;
 
-/** One scheduled burst. Written in place by `plateArcSchedule`; never allocated per frame. */
+/** One concurrent slot. Written in place by `plateArcSchedule`; never allocated per frame. */
 export interface PlateArcBurst {
-  startMs: number;
-  durMs: number;
-  /** Length in `H`, 0.55–0.75 (the shipped minimum when degraded). */
+  /** 0–420 ms, staggered so the six do not appear on the same frame. */
+  birthMs: number;
+  /** First life, 500–900 ms (see `ANGER_PLATE_ARC_LIFE1`). */
+  lifeMs: number;
+  /** Absolute start of the single respawn, `birthMs + lifeMs + gap`. */
+  respawnMs: number;
+  /** Second life, 500–900 ms, clipped so it never runs past the 2 s window. */
+  respawnLifeMs: number;
+  /** Length in `H`, 0.6–0.85 (the shipped minimum when degraded). */
   lenFactor: number;
   /** 0…7, `−90° + 45° × octant` in the plate's local space (canvas y down). */
   octant: number;
-  /** The run starts under the plate: painted before `drawImage`, so the plate hides its first third. */
+  /** Branches drawn from this slot's arc: 2–3, 1 when degraded. */
+  branches: number;
+  /** 0…1 pick inside the 2.6–3.2 CSS px main-stroke band (before the strength tier). */
+  widthFactor: number;
+  /** The arc's fold points are re-hashed every 45–60 ms (the electric 「滋滋」). */
+  jitterMs: number;
+  /** The slot starts under the plate: painted before `drawImage`, so the plate hides its root. */
   behind: boolean;
   seed: number;
 }
+
+/**
+ * First-life table, by slot. Chosen so the six deaths are spread over 900–1320 ms (births are 0, 84,
+ * 168, 252, 336, 420 and these add 880–900): the six respawns then land spread out, and at most two
+ * slots are ever between lives at once — which is what keeps ≥4 arcs on screen from 400 ms on. A
+ * hashed life would cluster the deaths and drop the count to 2 (measured), so this one number is a
+ * table rather than a draw.
+ */
+const ANGER_PLATE_ARC_LIFE1 = [880, 900, 860, 880, 900, 840] as const;
 
 /** Deterministic 0…1 hash — the reference's, so the schedule can be reasoned about offline. */
 function arcHash(k: number): number {
@@ -3526,10 +3548,11 @@ function arcHash(k: number): number {
 }
 
 /**
- * Fill `out` (exactly `ANGER_PLATE_ARC.count` bursts) for one shout. Deterministic: same inputs, same
- * table. Bursts are laid end-to-start with hashed durations/gaps, then their **starts** are linearly
- * compressed — durations are kept — until the last one ends by `hardEndMs`; six bursts at the
- * maximum duration plus maximum gaps cannot otherwise fit 2 s.
+ * Fill `out` (exactly `ANGER_PLATE_ARC.count` slots) for one shout. Deterministic: same inputs, same
+ * table. Six slots live at the same time: births are staggered 0–420 ms, each lives 500–900 ms and
+ * respawns once in the same sector; the second life is clipped to the 2 s window, so every slot is
+ * present until the end unless its two lives plus the gap cannot reach it (the first two, whose root
+ * sectors are re-covered by later slots).
  *
  * `rotation` (0…7) shifts the sector pick, and the mount advances it once per shout.
  */
@@ -3539,36 +3562,31 @@ export function plateArcSchedule(
   out: PlateArcBurst[],
   rotation = 0,
 ): readonly PlateArcBurst[] {
-  const { count, durMinMs, durMaxMs, gapMinMs, gapMaxMs, lenMin, lenMax, hardEndMs } = ANGER_PLATE_ARC;
+  const { count, windowMs, durMinMs, durMaxMs, gapMinMs, gapMaxMs, lenMin, lenMax } = ANGER_PLATE_ARC;
   const small = hCss < ANGER_PLATE_ARC.smallH;
-  let t = 0;
+  const strengthTier = Math.max(0.7, Math.min(1.4, strength));
   for (let i = 0; i < count; i += 1) {
-    const dur = durMinMs + Math.floor(arcHash(i * 5.1 + 2) * (durMaxMs - durMinMs + 1));
-    const gap = gapMinMs + Math.floor(arcHash(i * 6.6 + 1) * (gapMaxMs - gapMinMs + 1));
     const burst = out[i];
-    burst.startMs = t;
-    burst.durMs = Math.min(durMaxMs, dur);
+    burst.birthMs = Math.round((i * 420) / Math.max(1, count - 1));
+    burst.lifeMs = Math.max(durMinMs, Math.min(durMaxMs, ANGER_PLATE_ARC_LIFE1[i % ANGER_PLATE_ARC_LIFE1.length]));
+    const gap = gapMinMs + Math.floor(arcHash(i * 11.1 + 5) * (gapMaxMs - gapMinMs + 1));
+    burst.respawnMs = burst.birthMs + burst.lifeMs + gap;
+    const room = windowMs - burst.respawnMs;
+    // One respawn only; its length fills the rest of the 2 s window, kept inside the 500–900 range
+    // whenever there is room for it (there always is with this life table).
+    burst.respawnLifeMs = room >= durMinMs ? Math.min(durMaxMs, room) : room > 0 ? room : 0;
     burst.lenFactor = small ? lenMin : lenMin + arcHash(i * 4.4 + 6) * (lenMax - lenMin);
     burst.octant = (ANGER_PLATE_ARC_SECTORS[i % ANGER_PLATE_ARC_SECTORS.length] + rotation) % 8;
+    burst.branches = small ? 1 : ANGER_PLATE_ARC.branchMin + (arcHash(i * 2.7 + 3) < 0.5 ? 0 : 1);
+    burst.widthFactor = arcHash(i * 6.1 + 2);
+    burst.jitterMs = 45 + arcHash(i * 8.8 + 4) * 15;
     // 2 of 6 (~30 %) start under the plate: the table is fixed, so the count is a property of the
     // shipped hash, not a random draw at runtime.
     burst.behind = arcHash(i * 9.3 + 17) < 0.3;
     burst.seed = i * 13 + 5;
-    t += burst.durMs + gap;
   }
-  // A plain multiplier would also shrink the gaps between bursts; only the last end has to fit, so
-  // compress the whole start timeline by the same factor the reference does. Durations stay in range.
-  const last = out[count - 1];
-  if (last.startMs + last.durMs > hardEndMs) {
-    let maxDur = 0;
-    for (let i = 0; i < count; i += 1) maxDur = Math.max(maxDur, out[i].durMs);
-    const avail = hardEndMs - maxDur;
-    const k = last.startMs > 0 ? Math.min(1, avail / last.startMs) : 1;
-    for (let i = 0; i < count; i += 1) out[i].startMs = Math.round(out[i].startMs * k);
-  }
-  // `strength` (0.7…1.4, derived from the shake tier) only widens/brightens the stroke; it is read by
-  // `drawPlateArcs`, not baked into the table, so the six-burst structure never changes.
-  void strength;
+  // `strength` only widens/brightens the stroke (`drawPlateArcs`); structure never changes.
+  void strengthTier;
   return out;
 }
 
@@ -3607,10 +3625,7 @@ export function drawPlateArcs(
   const ms = ageSec * 1000;
   if (!(ms >= 0) || ms >= ANGER_PLATE_ARC.windowMs || !(halfW > 0) || !(halfH > 0)) return 0;
   const small = hCss < ANGER_PLATE_ARC.smallH;
-  const s = Math.max(0.7, Math.min(1.4, strength));
-  const mainW = small ? ANGER_PLATE_ARC.mainMinW : Math.max(ANGER_PLATE_ARC.mainMinW, ANGER_PLATE_ARC.mainMaxW * s);
-  const coreW = mainW * ANGER_PLATE_ARC.coreFactor;
-  const branchW = Math.max(1, mainW * ANGER_PLATE_ARC.branchFactor);
+  const s = Math.max(0.7, Math.min(1.2, strength));
   const alphaScale = Math.min(1, 0.8 + 0.2 * s);
   const { steps, skim, colors } = ANGER_PLATE_ARC;
   const tan = Math.PI / 2;
@@ -3619,14 +3634,28 @@ export function drawPlateArcs(
   let drawn = 0;
   for (let b = 0; b < bursts.length; b += 1) {
     const burst = bursts[b];
-    const local = ms - burst.startMs;
-    if (local < 0 || local >= burst.durMs) continue;
-    const fin = local / burst.durMs;
+    // One slot can be in either of its two lives; outside both it is simply not on screen.
+    let local = -1;
+    let span = 0;
+    if (ms >= burst.birthMs && ms < burst.birthMs + burst.lifeMs) {
+      local = ms - burst.birthMs;
+      span = burst.lifeMs;
+    } else if (burst.respawnLifeMs > 0 && ms >= burst.respawnMs && ms < burst.respawnMs + burst.respawnLifeMs) {
+      local = ms - burst.respawnMs;
+      span = burst.respawnLifeMs;
+    }
+    if (local < 0) continue;
+    const fin = local / span;
     const op = fin < 0.15 ? fin / 0.15 : fin > 0.8 ? (1 - fin) / 0.2 : 1;
-    const tick = Math.floor(local / 50);
+    const tick = Math.floor(local / burst.jitterMs);
     const base = ((burst.octant * 45 - 90) * Math.PI) / 180;
-    // Front runs sit on the quad's edge (already outside the ink); behind runs start inside it, so
-    // the plate painted afterwards covers their first stretch.
+    const mainW = small
+      ? Math.max(ANGER_PLATE_ARC.smallMainW, ANGER_PLATE_ARC.mainMinW * 0.6 * s)
+      : (ANGER_PLATE_ARC.mainMinW + burst.widthFactor * (ANGER_PLATE_ARC.mainMaxW - ANGER_PLATE_ARC.mainMinW)) * s;
+    const coreW = mainW * ANGER_PLATE_ARC.coreFactor;
+    const branchW = Math.max(1, mainW * ANGER_PLATE_ARC.branchFactor);
+    // Front slots sit on the ink's edge; behind slots start inside it, so the plate painted
+    // afterwards covers their root.
     const rf = burst.behind ? 0.72 : 1;
     const ax = Math.cos(base) * halfW * rf;
     const ay = Math.sin(base) * halfH * rf;
@@ -3661,10 +3690,8 @@ export function drawPlateArcs(
     for (let i = 1; i <= steps; i += 1) ctx.lineTo(points[i * 2], points[i * 2 + 1]);
     ctx.stroke();
     // Branches — magenta only, never white; one when small so the detail does not turn into a smear.
-    const count = small
-      ? 1
-      : ANGER_PLATE_ARC.branchMin + (arcHash(burst.seed * 2.7 + 3) < 0.5 ? 0 : 1);
-    for (let k = 0; k < count; k += 1) {
+    const branchCount = small ? 1 : burst.branches;
+    for (let k = 0; k < branchCount; k += 1) {
       const at = 1 + Math.floor(arcHash(burst.seed + k * 3.1) * (steps - 1));
       let bx = points[at * 2];
       let by = points[at * 2 + 1];
@@ -3976,10 +4003,15 @@ export function stepAngerPlate(
       dpr: 1,
       draw: { x: 0, y: 0, rotDeg: 0, width: 0, height: 0, scale: 0, opacity: 0 },
       arcBursts: Array.from({ length: ANGER_PLATE_ARC.count }, () => ({
-        startMs: 0,
-        durMs: 0,
+        birthMs: 0,
+        lifeMs: 0,
+        respawnMs: 0,
+        respawnLifeMs: 0,
         lenFactor: 0,
         octant: 0,
+        branches: 0,
+        widthFactor: 0,
+        jitterMs: 50,
         behind: false,
         seed: 0,
       })),
