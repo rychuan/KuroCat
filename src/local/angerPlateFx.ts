@@ -36,9 +36,6 @@ export interface FxFrameContext {
   halfInkH: number;
   /** The run's strength tier as a multiplier around 1 (0.7…1.2 after the arc's own clamp). */
   strength: number;
-  /** The locked row's `glow` and `hardEdge` — effects that follow the plate's palette read these. */
-  glow: string;
-  branch: string;
 }
 
 /** The settings slice an effect may gate itself on. */

@@ -47,7 +47,7 @@
 | 20 | `LOCAL-FORK:` 标记预算（合并时的重放清单）：总数 **22**（曾经 32），`agentCompanion.ts` ≤ 4、`main.ts` ≤ 6、`lib.rs` ≤ 5、`catEngine.ts` ≤ 2、`catEngine3d.ts` ≤ 2、`menuMain.ts` ≤ 1、`mcp.rs` ≤ 1、`obs.rs` ≤ 1、`obsMain.ts` ≤ 2（当前 0） | 上游热文件里的注释；我们自己的目录里一个都没有 | **手合**（超预算说明新逻辑该搬进我们自己的文件，不是继续往上堆；掉到 0 说明调用点被上游吃掉了）。**22 只数 `src/` 与 `src-tauri/src/` 里那 9 个上游热文件**：`menu.html` 里第 27 轮新增的那 1 个块不在预算内，`grep -rn 'LOCAL-FORK:' src src-tauri/src \| wc -l` 仍然是 22 | `test-local-customizations.mjs` #7 | — |
 | 21 | 只用我们自己的样式：气泡的悬停/点击回执不新增上游选择器，全在 `src/local/overrides.css`（菜单窗口那一份是独立的 `src/local/menu-overrides.css`，只由 `src/menuMain.ts` 导入，里面**不复制**气泡规则） | `src/local/overrides.css`、`src/local/menu-overrides.css` | **ours** | #1、#17、`test-local-bubble-features.mjs` #1 | — |
 | 22 | **locale 语义分歧**（MERGE_PLAYBOOK 指出的账本缺口）：`locale_base` / `is_locale_unset` / `LocaleProbe` 三个判定 + 重构后的 `resolve_locale_tag`——显式 env 优先、剥掉 `.UTF-8`/`@euro` 后缀、macOS 上回落 `AppleLocale`，只为修「`C.UTF-8` 被当成英文」（9ce1bf0） | `src-tauri/src/i18n.rs`（**上游也会改的共享文件**，不是我们的目录） | **手合**（保留 `locale_base` / `is_locale_unset` / `LocaleProbe` 语义；上游若重构 `resolve_locale_tag`，用 shim 把新接口映射到这三个判定，别丢它们） | `scripts/test-compat-surface.mjs`「i18n semantics」 | 上游每版整片重写 `locales/*.json`；`i18n.rs` 偶发改动（本轮 #275 未碰） |
-| 23 | **生气字牌**：猫翻脸时在键盘右上角掸出字牌——逐字抖动 + 单遍硬描边 + 4× 超采样。**现状（第 36–38 轮）**：**五句文案轮换**（`ANGER_PLATE_TEXTS` 只有 `zh-CN` / `zh-TW` / `ja-JP` / `en-US` 四个语言键，每键 5 句；其余语言由 `pickValue` 回落到 `zh-CN` 或 `en-US`），`ANGER_PLATE_TINTS` 给每句一套配色，同一次生气期间文案与配色都不变；字牌画在**盖住引擎画布的 2D 覆盖层**上，按屏幕原生 DPR 分配，**每句文案各烘焙一次**（池最多 8 句，空闲时逐句预热），之后只改变换与不透明度；空闲时段按「一条文案一个切片」预热，**显示期间不预热**，宿主（引擎画布）被替换后旧覆盖层在**下一次 3D 帧**才被回收，停在 2D 模式时元素留在 DOM，但覆盖层表对挂载点只持弱引用（第 38 轮），旧文案池可立即被 GC 回收（5 句约 3.8 MB，池上限 8 句约 6.1 MB）。外观参数全在 `ANGER_PLATE_*` 常量表里，**字体是 Hiragino Sans**（`ANGER_PLATE_FONT_FAMILY` 一处改完；Toppan 第 25 轮试过、WKWebView 看不见 `AssetsV2` 里的下载字体，已评估并搁置）。**第 27 轮起可在菜单里配**：开关 / 尺寸倍率（0.8–1.4，1.0 = 跟随宠物缩放）/ 强度三档；**第 29 轮起还有「持续」三档**（2 / 3 / 5 秒，默认 3），四项都是 `AppSettings` 字段（见下）。**第 40–42 轮起文案与六色可配**：默认值只住在 `src/local/angerPlateContent.ts`（`ANGER_PLATE_TEXTS` 4 键×5 句、`ANGER_PLATE_TINTS` 五套、共享 `ANGER_PLATE_EDGE`；第 6–8 行按 `index % 5` 循环五色，不发明新颜色）；Rust `AppSettings.anger_plate_content` 只存用户显式保存的 `{version, linesByLocale}`，缺省 = v1 + 空 map，Rust 没有第二份默认文案/颜色；菜单的 `#anger-plate-content-editor`（`menu.html` 现有那**一个** `LOCAL-FORK:` 块内）是**显式保存的草稿**：每语言 3–8 行、每行 1–16 个 Unicode 码位 + 六个颜色字段（UI 只给五套预设：chip 打开一个挂在 `document.body` 上的 `position: fixed` listbox 下拉，`pointerdown` 捕获关外部、滚动只重定位不关闭，预设名是四字「素白紫焰/赤红烈炎/流金炽光/翠绿疾风/冰蓝雷击」，数据模型仍存六色；行号 ①…⑧，删除/添加/保存/还原都是图标按钮，删除键无背景但点击区 ≥24px，标题与语言提示收进 tooltip），只编辑当前语言，未保存草稿按语言保留、`syncUI` 不覆盖 dirty 或聚焦中的草稿且内容没变时不重建行（颜色面板的 `<details>` 展开态保留），保存等待期间 `kuro-settings` 推送不覆盖内容视图、成功后在服务端返回值上重画，保存以最新 `linesByLocale` 为底只替换当前语言（不浅合并丢语言），整组还原清空覆盖；运行时 `contentRevision` 只在内容块变化时前进，`step`/`warm`/`bake` 三条池读取前先比 revision（可见的字牌锁行不重烘），旧 idle 回调作废。已知限制：单行普通文本（非 grapheme）、只编辑当前语言、只整组还原、保存时只校验码位/HEX/行数，不做真实排版溢出测量。外观调参、mip 实验、烘焙时机与文案池的历史细节见下方第 22–36 轮小节 | `src/local/angerPlate.ts`（新文件，整份归我们）+ `src/local/angerPlateContent.ts`（第 40 轮：唯一默认值源）+ `src/local/angerPlateEditor.ts`（第 42 轮：草稿模型 + 菜单控制器）+ `src/local/angerPlateWiring.ts`（新文件：`kuro-settings` 订阅 + 启动拉一次）+ `src-tauri/src/config.rs` 的 `anger_plate_content` 覆盖结构（第 40 轮）+ `menu.html` 的 `#anger-plate-content-editor` / `#anger-plate-line-template`（第 42 轮，仍在原来那一个标记块内）+ `src/local/strings.ts` 的 `angerPlateText`（`ANGER_PLATE_TEXTS` 只有 `zh-CN` / `zh-TW` / `ja-JP` / `en-US` 四个语言键，每键 5 句，其余语言回落到 `zh-CN` 或 `en-US`）与 `angerPlateLabel`（「生气字牌/尺寸/强度/低中高」，9 语言）+ `src/local/index.ts` 的 re-export 块；调用点：`src/catEngine3d.ts` 里**复用第 15 项那个** `LOCAL-FORK: every number below comes from src/local/grumpy.ts.` 块内的 `stepAngerPlate(...)`（**仍然是同一行，不加参数**：设置走模块状态，不扩这个调用点）+ `src/main.ts` 启动那个已标记的 `Promise.all` 里一行 `attachAngerPlateSettings(),` + `src/obsMain.ts` 一行同名调用（**无标记**，因为标记总数必须保持 22；合并后 `grep -rn attachAngerPlateSettings src` 应为 2 处，`test-local-customizations.mjs` 第 12 条盯着它） | **ours**（字牌整份保留；合并后只要那**一行调用**还在生气块里，功能就完整——所以 `catEngine3d.ts` **不新增标记**，总数仍是 22） | `scripts/test-local-anger-plate.mjs`（71 项：排版/图层顺序/生命周期/三档持续的总时长与钳制/显示中改设置/提示文案/投影表/不重烘焙/开关/倍率映射/钳制/五句文案与配色/预热撞显示/覆盖层回收/内容编辑竞态/旧预热作废/同文案异色/整组还原）、`scripts/test-local-anger-plate-content.mjs`（6 项：默认等价/6–8 行循环五色/locale 回落/校验）、`scripts/test-local-anger-plate-editor.mjs`（5 项：不浅合并/trim/默认与覆盖草稿/还原/校验契约）、`test-local-customizations.mjs` #11（调用点还在标记块里、只出现一次、落在隐私守卫内）与 #12（菜单插入点 + 四个设置字段 + 持续三档按钮 + `menuMain.ts` 标记数仍为 1 + 两个挂接点 + 文案不在语言包里） | 无对应（新功能）。上游每版重写 `catEngine3d.ts` 的生气块，`grumpyParams()` 那一行和这一行要一起补回 |
+| 23 | **生气字牌**：猫翻脸时在键盘右上角掸出字牌——逐字抖动 + 单遍硬描边 + 4× 超采样。**现状（第 36–38 轮）**：**五句文案轮换**（`ANGER_PLATE_TEXTS` 只有 `zh-CN` / `zh-TW` / `ja-JP` / `en-US` 四个语言键，每键 5 句；其余语言由 `pickValue` 回落到 `zh-CN` 或 `en-US`），`ANGER_PLATE_TINTS` 给每句一套配色，同一次生气期间文案与配色都不变；字牌画在**盖住引擎画布的 2D 覆盖层**上，按屏幕原生 DPR 分配，**每句文案各烘焙一次**（池最多 8 句，空闲时逐句预热），之后只改变换与不透明度；空闲时段按「一条文案一个切片」预热，**显示期间不预热**，宿主（引擎画布）被替换后旧覆盖层在**下一次 3D 帧**才被回收，停在 2D 模式时元素留在 DOM，但覆盖层表对挂载点只持弱引用（第 38 轮），旧文案池可立即被 GC 回收（5 句约 3.8 MB，池上限 8 句约 6.1 MB）。外观参数全在 `ANGER_PLATE_*` 常量表里，**字体是 Hiragino Sans**（`ANGER_PLATE_FONT_FAMILY` 一处改完；Toppan 第 25 轮试过、WKWebView 看不见 `AssetsV2` 里的下载字体，已评估并搁置）。**第 27 轮起可在菜单里配**：开关 / 尺寸倍率（0.8–1.4，1.0 = 跟随宠物缩放）/ 强度三档；**第 29 轮起还有「持续」三档**（2 / 3 / 5 秒，默认 3），四项都是 `AppSettings` 字段（见下）。**第 40–42 轮起文案与六色可配**：默认值只住在 `src/local/angerPlateContent.ts`（`ANGER_PLATE_TEXTS` 4 键×5 句、`ANGER_PLATE_TINTS` 五套、共享 `ANGER_PLATE_EDGE`；第 6–8 行按 `index % 5` 循环五色，不发明新颜色）；Rust `AppSettings.anger_plate_content` 只存用户显式保存的 `{version, linesByLocale}`，缺省 = v1 + 空 map，Rust 没有第二份默认文案/颜色；菜单的 `#anger-plate-content-editor`（`menu.html` 现有那**一个** `LOCAL-FORK:` 块内）是**显式保存的草稿**：每语言 3–8 行、每行 1–16 个 Unicode 码位 + 六个颜色字段（UI 只给五套预设：chip 打开一个挂在 `document.body` 上的 `position: fixed` listbox 下拉，`pointerdown` 捕获关外部、滚动只重定位不关闭，预设名是四字「素白紫焰/赤红烈炎/流金炽光/翠绿疾风/冰蓝雷击」，数据模型仍存六色；行号 ①…⑧，删除/添加/保存/还原都是图标按钮，删除键无背景但点击区 ≥24px，标题与语言提示收进 tooltip），只编辑当前语言，未保存草稿按语言保留、`syncUI` 不覆盖 dirty 或聚焦中的草稿且内容没变时不重建行（颜色面板的 `<details>` 展开态保留），保存等待期间 `kuro-settings` 推送不覆盖内容视图、成功后在服务端返回值上重画，保存以最新 `linesByLocale` 为底只替换当前语言（不浅合并丢语言），整组还原清空覆盖；运行时 `contentRevision` 只在内容块变化时前进，`step`/`warm`/`bake` 三条池读取前先比 revision（可见的字牌锁行不重烘），旧 idle 回调作废。已知限制：单行普通文本（非 grapheme）、只编辑当前语言、只整组还原、保存时只校验码位/HEX/行数，不做真实排版溢出测量。外观调参、mip 实验、烘焙时机与文案池的历史细节见下方第 22–36 轮小节。**第 68 轮起字牌的边缘还有电弧**：`src/local/angerPlateFxArc.ts`（整份归我们），第 70 轮按 owner 决定改用原型原配色 `Ra` 六色，详见下方「第 68 / 70 轮」小节 | `src/local/angerPlate.ts`（新文件，整份归我们）+ `src/local/angerPlateContent.ts`（第 40 轮：唯一默认值源）+ `src/local/angerPlateEditor.ts`（第 42 轮：草稿模型 + 菜单控制器）+ `src/local/angerPlateWiring.ts`（新文件：`kuro-settings` 订阅 + 启动拉一次）+ `src-tauri/src/config.rs` 的 `anger_plate_content` 覆盖结构（第 40 轮）+ `menu.html` 的 `#anger-plate-content-editor` / `#anger-plate-line-template`（第 42 轮，仍在原来那一个标记块内）+ `src/local/strings.ts` 的 `angerPlateText`（`ANGER_PLATE_TEXTS` 只有 `zh-CN` / `zh-TW` / `ja-JP` / `en-US` 四个语言键，每键 5 句，其余语言回落到 `zh-CN` 或 `en-US`）与 `angerPlateLabel`（「生气字牌/尺寸/强度/低中高」，9 语言）+ `src/local/index.ts` 的 re-export 块；调用点：`src/catEngine3d.ts` 里**复用第 15 项那个** `LOCAL-FORK: every number below comes from src/local/grumpy.ts.` 块内的 `stepAngerPlate(...)`（**仍然是同一行，不加参数**：设置走模块状态，不扩这个调用点）+ `src/main.ts` 启动那个已标记的 `Promise.all` 里一行 `attachAngerPlateSettings(),` + `src/obsMain.ts` 一行同名调用（**无标记**，因为标记总数必须保持 22；合并后 `grep -rn attachAngerPlateSettings src` 应为 2 处，`test-local-customizations.mjs` 第 12 条盯着它） | **ours**（字牌整份保留；合并后只要那**一行调用**还在生气块里，功能就完整——所以 `catEngine3d.ts` **不新增标记**，总数仍是 22） | `scripts/test-local-anger-plate.mjs`（89 项：排版/图层顺序/生命周期/三档持续的总时长与钳制/显示中改设置/提示文案/投影表/不重烘焙/开关/倍率映射/钳制/五句文案与配色/预热撞显示/覆盖层回收/内容编辑竞态/旧预热作废/同文案异色/整组还原/边缘电弧的参数与六色（第 68 / 70 轮，见下方小节））、`scripts/test-local-anger-plate-content.mjs`（6 项：默认等价/6–8 行循环五色/locale 回落/校验）、`scripts/test-local-anger-plate-editor.mjs`（5 项：不浅合并/trim/默认与覆盖草稿/还原/校验契约）、`test-local-customizations.mjs` #11（调用点还在标记块里、只出现一次、落在隐私守卫内）与 #12（菜单插入点 + 四个设置字段 + 持续三档按钮 + `menuMain.ts` 标记数仍为 1 + 两个挂接点 + 文案不在语言包里） | 无对应（新功能）。上游每版重写 `catEngine3d.ts` 的生气块，`grumpyParams()` 那一行和这一行要一起补回 |
 
 ### 第 23 项的菜单插入点与合并规则（第 27 轮补）
 
@@ -337,6 +337,68 @@ WebView2 和无头 Chrome 是同一族引擎，所以这是一个需要 owner �
 
 原来「换文字后旧画布被释放」的那条断言改成了相反的含义：旧文案的烘焙留在池里，再次用到时不重新烘焙。
 
+### 第 68 / 70 轮：电弧（字牌边缘的放电）
+
+字牌亮起时，它自己的边缘往外炸短促的「电弧」。整份住在我们自己的文件里：
+
+| 文件 | 归谁 | 说明 |
+| --- | --- | --- |
+| `src/local/angerPlateFxArc.ts` | **ours**（新文件，整份归我们） | 常量表 `ANGER_PLATE_ARC` + 调度 `plateArcSchedule` + 绘制 `drawPlateArcs` + 单元 `createArcFx` |
+| `src/local/angerPlateFx.ts` | **ours** | 只放 `FxUnit` / `FxFrameContext` 契约与 `createPlateFx()` 的清单 |
+| `src/local/angerPlate.ts` | **ours** | 唯一的调用点：`drawOverlay` 里 `frame.pass = 'back'` 那段循环与 `'front'` 那段循环各跑一遍（约第 3682–3705 行） |
+| `scripts/test-local-anger-plate.mjs` | **ours** | 89 条，其中 9 条题目里就带电弧，另有几条把电弧锁在别的断言里 |
+
+**第 68 轮：按 `电弧效果.html` 重做。** 原型是 owner 自己的 three.js 页面，**永久未跟踪、不提交**（
+它与 `src/` 无关，提交了反而多一份会和上游撞的产物）。它是 2D canvas 重写的，参数逐条从原型搬过来，
+每条都在模块头注释里带原型行号：
+
+| 参数 | 值 | 原型出处 |
+| --- | --- | --- |
+| `segments` | 14 | `Bi = 14`，一条弧是两条边线的梯形带（15 个站点） |
+| `pool` / `counts` | 16 / 8·12·16 | `wm = 16`；`data-count` 三个按钮，12 是原型默认 |
+| `lenMin` / `lenSpan` | 1.4 / 3.2 | `n = 1.4 + rand * 3.2`（世界单位） |
+| `angleSpread` | 1.2 | `s = (rand - 0.5) * 1.2` |
+| `jitterDecay` / `jitterKick` | 0.35 / 0.26 | `u = u * 0.35 + (rand - 0.5) * n * 0.26`（AR(1) 抖，这是「毛」的来源） |
+| `taperFloor` / `taperAmp` | 0.35 / 0.65 | `M = 0.03 * (0.35 + 0.65 * sin(PI * v))`，两头细中间粗 |
+| `opacityMin` / `opacitySpan` | 0.55 / 0.45 | `opacity = 0.55 + rand * 0.45` |
+| `hiddenChance` | 0.1 | `visible = rand > 0.1`，约一成是暗的 |
+| `respawnMinMs` / `respawnSpanMs` | 45 / 120 | `nextAt = now + 0.045 + rand * 0.12`：弧不飞，每 45–165 ms 原地重生一次 |
+| `composite` | `lighter` | `blending: AdditiveBlending` 的 2D 写法 |
+
+**2 秒窗口已取消。** 旧实现（第 63–66 轮）有 `windowMs = 2000` 的硬停；原型没有「前两秒」这个概念，
+它的弧只要场景在就一直跑，所以现在电弧跟着字牌活到底（`pop 220 + hold 5000 + fade 260`，按「持续」
+2 / 3 / 5 秒实际是 2.48 / 3.48 / 5.48 秒）。`plateArcSchedule` 按 `maxLifeMs = 6000` 预生成每条弧的重生
+时间表（`maxGens = 144`），每个随机数都是 `(slot, generation, stream)` 的纯哈希，所以同一组 age 永远
+画同一帧——测试靠的就是这一点。
+
+**「长出键盘边框」的那些值是为字牌重新算的**（原型没有字牌）：`protoVisibleH = 7.6`（原型相机在电弧
+深度实际框到的高度，世界单位换 CSS px 的唯一换算），`ribbonHalfH = 0.016`，光晕层 `haloScale 2.8` /
+`haloAlpha 0.22`（代替 `UnrealBloomPass` 的加法二次填充），`behindChance 0.3` / `behindInset 0.72`（三成
+弧从字牌底下钻出来，根部被字牌自己盖住），`birthSpreadMs 120`。
+
+**第 70 轮（owner 在[电弧观感两决定]里定的两件事）：**
+
+1. **配色：用原型原配色。** `arcPalette()` 现在就是 `Ra` 这一行，一字不改、连顺序都不动：
+   `["#8be9ff","#4cc9ff","#a78bfa","#ffffff","#ff5cf0","#7dffea"]`。**不再读字牌行的 `glow` / `hardEdge`**
+   （第 65–69 轮是拿这两个字段混出六色，换配色的行会连带换电弧颜色）。`paletteSize: 6` 与「一条弧
+   整条用一个色、每次重生重新取」的语义不变：一次重生做一次 `floor(rand * 6)`。字牌文字 / 边框本身
+   的颜色**没有动**（`ANGER_PLATE_TINTS` 照旧管字牌的墨）。为了让「读不到」成为结构事实而不只是约定，
+   `FxFrameContext` 连 `glow` / `branch` 两个字段一起删了，`drawOverlay` 也不再从行往帧里塞颜色。
+2. **0.47× 线宽：保持现在的下限。** `ribbonHalfMinPx: 0.75` 就是已经装着的值，本轮没改（上面第 68 轮
+   小节里的 `ribbonHalfH` 换算在 0.47 倍尺寸下会算出不到 0.6 px，靠这个下限兜住，否则电弧在小字牌上
+   会细到看不见）。
+
+锁定测试（`scripts/test-local-anger-plate.mjs`，**89 条**）：第 65 轮那条「电弧颜色跟随字牌行」已按 owner
+的决定改写为两条——一条锁六个色值（大小写归一后逐字相等，并锁「同一条弧的两个填充同色」），
+一条锁「电弧模块里再也找不到 `glow` / `hardEdge` / `branch`，`arcPalette` 不带参数，字牌也不再往特效帧
+塞颜色」。反向验证（都跑过）：把 `#8be9ff` 改成 `#8be9fe` → 前一条红；把 `arcPalette(glow, hardEdge)` 与
+`frame.glow = line.glow` 改回去 → 两条同时红。下次合上游或回看时别把取色改回行配色，这是
+**2026-12-13 owner 的决定**。
+
+全量门禁：`node --test scripts/test-*.mjs` = **26 个脚本 / 314 条**（本轮 313 → 314：那条锁色测试拆成了
+两条，一条锁值、一条锁「读不到行配色」），`cargo test --lib` = 269 passed / 0 failed / 2 ignored，
+`npm run build` 通过。
+
 ### 第 23 项的四个设置字段（`src-tauri/src/config.rs`）
 
 四个字段都在 `AppSettings` 里，**各自带 `#[serde(default = "…")]`**，所以没有这些键的旧 `settings.json`
@@ -486,7 +548,7 @@ node scripts/test-local-customizations.mjs
     `LOCAL-FORK:` 标记之后 6 行以内**、并且仍落在
     `if (!isNaiwa && !this.privacyMode && !this.asleep && !scruffWanted)` 那段里面（隐私/睡觉/被拎起来
     时不能喊），`catEngine3d.ts` 的标记数仍 ≤ 2。这一条存在的原因：上游重写生气块时把那一行调用
-    删掉，猫就再也不喊了，而字牌自己的 65 项测试测的是模块、不是挂接点，全绿也发现不了。
+    删掉，猫就再也不喊了，而字牌自己的 89 项测试测的是模块、不是挂接点，全绿也发现不了。
     反向验证：把那一行上面的 `LOCAL-FORK:` 注释删掉，「标记预算」那条和这一条同时变红。
 11. 生气字牌（第 23 项）的**四项菜单设置**：`menu.html` 里 `data-action="toggle-anger-plate"` /
     `#anger-plate-scale`（0.8–1.4，step 0.05）/ `data-angershake="1"` / `data-angerhold="2|3|5"` 都在

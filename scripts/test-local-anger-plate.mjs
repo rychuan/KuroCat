@@ -406,8 +406,11 @@ function arcFixtures(hCss = 73.4, strength = 1, rotation = 0) {
   return { slots, rec, scratch: createArcScratch() };
 }
 
-/** The six-entry palette the row in play would produce. */
-const ARC_PALETTE = arcPalette('#F43F5E', '#BE123C');
+/** The six colours the shipped unit draws with — the prototype's `Ra`, via `arcPalette()`.
+ *
+ * 2026-12-13 owner decision: fixed prototype palette, not the row's `glow` / `hardEdge`.
+ */
+const ARC_PALETTE = arcPalette();
 
 /** How many ribbons the real draw function paints at `t` ms. */
 function drawAt(fx, t, opts = {}) {
@@ -599,33 +602,73 @@ test('anger plate: an arc\'s length is the prototype\'s 1.4–4.6 mapped onto th
   assert.ok(hi >= ARC.lenMaxH - 0.08, `最长电弧 ${hi.toFixed(3)}H 离上限太远，4.6 世界单位没被用到`);
 });
 
-test('anger plate: the arcs take their palette from the row, six entries with one white', () => {
-  // Round 65's rule, still enforced: switching the row to 「赤红烈炎」 must move the fills to that
-  // tint. The prototype's `Ra` is six entries with exactly one white (line 17); this keeps the shape.
-  assert.equal(ANGER_PLATE_TINTS[1].glow, '#F43F5E');
-  assert.equal(ANGER_PLATE_TINTS[1].hardEdge, '#BE123C');
-  const palette = arcPalette('#F43F5E', '#BE123C');
-  assert.equal(palette.length, 6, '调色板不是 6 色');
-  assert.equal(palette.filter((c) => c.toUpperCase() === '#FFFFFF').length, 1, '白色不是正好一个');
-  assert.ok(palette.includes('#F43F5E'), '调色板没有该行的 glow');
-  assert.ok(palette.includes('#BE123C'), '调色板没有该行的 hardEdge');
+test('anger plate: the arcs use the prototype\'s own six colours, not the row palette', () => {
+  // **2026-12-13 owner decision.** The arcs wear `电弧效果.html`'s `Ra` verbatim instead of following
+  // the plate's row palette — that row lookup was round 65's rule and is retired. Do not turn this back
+  // into a row lookup when merging upstream: the six values below are the whole rule.
+  // The row's own text / border colours are a separate thing and were left untouched (last assert).
+  const RA = PROTO_RA;
+  const palette = arcPalette();
+  // Exact values, case folded / nothing else: no mixing, no rounding, no substitutions. `String(…)`
+  // keeps the diff readable if someone hands `arcPalette` row colours again and the entries go odd.
+  const norm = palette.map((c) => String(c ?? '').toUpperCase());
+  assert.deepEqual(norm, RA, '电弧调色板不是原型原配色');
+  assert.equal(ARC.paletteSize, 6, 'paletteSize 不是 6');
+  assert.equal(palette.length, ARC.paletteSize, '调色板长度和 paletteSize 不一致');
+  assert.equal(RA.filter((c) => c === '#FFFFFF').length, 1, '白色不是正好一个');
+  for (const c of norm) assert.match(c, /^#[0-9A-F]{6}$/, `${c} 不是纯 hex`);
+
+  // A frame fills only those six, and one arc keeps one colour for its whole life: the two fills per
+  // ribbon are the additive halo plus the bolt, so they must pair up on the same colour.
   const fx = arcFixtures();
   fx.rec.fills.length = 0;
-  drawAt(fx, 500, { palette });
-  const used = new Set(fx.rec.fills.map((f) => f.style));
+  drawAt(fx, 500);
+  const used = new Set(fx.rec.fills.map((f) => f.style.toUpperCase()));
   assert.ok(used.size > 1, '只有一种颜色，rand 没有起作用');
-  for (const c of used) {
-    assert.ok(palette.includes(c), `填了调色板以外的颜色 ${c}`);
-    assert.notEqual(c.toUpperCase(), '#D946EF', '电弧还在用写死的品红');
+  for (const c of used) assert.ok(RA.includes(c), `填了六色以外的颜色 ${c}`);
+  assert.equal(fx.rec.fills.length % 2, 0, '每一条弧应该是光晕 + 主线两个填充');
+  for (let i = 0; i < fx.rec.fills.length; i += 2) {
+    assert.equal(
+      fx.rec.fills[i].style.toUpperCase(),
+      fx.rec.fills[i + 1].style.toUpperCase(),
+      '同一条弧的两个填充用了不同颜色',
+    );
   }
-  // And the frame path reads those two fields off the row, not a constant.
+});
+
+/** `RA` — the prototype's `Ra`, upper-cased so every comparison is case-insensitive. */
+const PROTO_RA = ['#8BE9FF', '#4CC9FF', '#A78BFA', '#FFFFFF', '#FF5CF0', '#7DFFEA'];
+
+test('anger plate: the arc module cannot read the row palette any more', () => {
+  // The other half of the 2026-12-13 owner decision: not only are the six values fixed (previous
+  // test), the arcs have no route back to the row. `glow` / `hardEdge` / `branch` used to be handed to
+  // the fx frame and mixed into the palette by rounds 65–69; if either comes back, this fails.
+  const arcCode = read('src/local/angerPlateFxArc.ts')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/gm, '');
+  for (const symbol of ['glow', 'hardEdge', 'branch']) {
+    assert.ok(
+      !new RegExp(`\\b${symbol}\\b`).test(arcCode),
+      `angerPlateFxArc.ts 还在从行配色取电弧色（出现了 ${symbol}）`,
+    );
+  }
+  // `arcPalette` takes no arguments: with arguments it is necessarily a row lookup.
+  assert.ok(!/arcPalette\s*\(\s*[^)]/.test(arcCode), 'arcPalette 又带上参数了，说明又开始从行配色取色');
+  for (const c of PROTO_RA) {
+    assert.ok(arcCode.toUpperCase().includes(c), `angerPlateFxArc.ts 源码里没有写死的 ${c}`);
+  }
+  // The plate must not feed the row's two colours into the effects frame either, and the frame context
+  // must not carry them for a future effect to pick up by accident.
   const plate = read('src/local/angerPlate.ts');
-  assert.match(plate, /frame\.glow = line\.glow;/);
-  assert.match(plate, /frame\.branch = line\.hardEdge;/);
-  // A non-hex colour degrades rather than throwing.
-  const fallback = arcPalette('rgba(1,2,3,.5)', 'currentColor');
-  assert.equal(fallback.length, 6);
-  assert.equal(fallback[3].toUpperCase(), '#FFFFFF');
+  assert.ok(!/frame\.(glow|branch)\s*=/.test(plate), '字牌还把行配色塞给特效帧');
+  assert.ok(
+    !/^\s*(glow|branch):/m.test(read('src/local/angerPlateFx.ts')),
+    'FxFrameContext 还带着行配色的字段',
+  );
+  // The row palette itself stays in charge of the plate's own ink — only the arcs moved off it.
+  assert.equal(ANGER_PLATE_TINTS[1].glow, '#F43F5E');
+  assert.equal(ANGER_PLATE_TINTS[1].hardEdge, '#BE123C');
+  assert.match(plate, /ctx\.strokeStyle = palette\.glow;/, '字牌边框不再用该行的 glow');
 });
 
 test('anger plate: the same seeds give the same frames, with no state carried between passes', () => {
@@ -730,23 +773,23 @@ test('anger plate: the arcs switch defaults on, and off paints nothing', () => {
   const rec = arcCtx();
   unit.draw({
     ctx: rec.ctx, pass: 'front', ageSec: 1, started: true, hCss: 73.4,
-    halfInkW: 50, halfInkH: 37, strength: 1, glow: '#F43F5E', branch: '#BE123C',
+    halfInkW: 50, halfInkH: 37, strength: 1,
   });
   assert.equal(rec.calls.fill, 0, '没有 schedule 就画了');
   unit.schedule({
     ctx: rec.ctx, pass: 'front', ageSec: 0, started: true, hCss: 73.4,
-    halfInkW: 50, halfInkH: 37, strength: 1, glow: '#F43F5E', branch: '#BE123C',
+    halfInkW: 50, halfInkH: 37, strength: 1,
   });
   unit.draw({
     ctx: rec.ctx, pass: 'front', ageSec: 1, started: false, hCss: 73.4,
-    halfInkW: 50, halfInkH: 37, strength: 1, glow: '#F43F5E', branch: '#BE123C',
+    halfInkW: 50, halfInkH: 37, strength: 1,
   });
   assert.ok(rec.calls.fill > 0, 'schedule 之后仍然不画');
   rec.calls.fill = 0;
   unit.release();
   unit.draw({
     ctx: rec.ctx, pass: 'front', ageSec: 1, started: false, hCss: 73.4,
-    halfInkW: 50, halfInkH: 37, strength: 1, glow: '#F43F5E', branch: '#BE123C',
+    halfInkW: 50, halfInkH: 37, strength: 1,
   });
   assert.equal(rec.calls.fill, 0, 'release 之后还在画');
 });

@@ -3627,7 +3627,6 @@ function drawOverlay(
   rect: NdcRect,
   keyboardWidthNdc: number,
   timing: AngerPlateTiming,
-  line: AngerPlateLine,
   settings: AngerPlateSettings,
 ): void {
   const phase = advance.phase;
@@ -3679,8 +3678,6 @@ function drawOverlay(
   frame.halfInkW = (((rect.width / 2) * boxW) / 2) * inkW;
   frame.halfInkH = (((rect.height / 2) * boxH) / 2) * inkH;
   frame.strength = arcStrength(timing);
-  frame.glow = line.glow;
-  frame.branch = line.hardEdge;
   frame.pass = 'back';
   for (let i = 0; i < mount.fx.length; i += 1) {
     const unit = mount.fx[i];
@@ -3908,8 +3905,6 @@ export function stepAngerPlate(
         halfInkW: 0,
         halfInkH: 0,
         strength: 1,
-        glow: '',
-        branch: '',
       },
       staleTimer: null,
       viewport: { width: 0, height: 0 },
@@ -4031,7 +4026,7 @@ export function stepAngerPlate(
   // No 2d context on the overlay: same answer as no bake.
   if (!ctx) return 0;
   mount.lastStepMs = nowMs();
-  drawOverlay(ctx, mount, advance, rect, keyboardWidthNdc, runTiming, row.line, settings);
+  drawOverlay(ctx, mount, advance, rect, keyboardWidthNdc, runTiming, settings);
   mount.overlay!.style.visibility = 'visible';
   // Round 41: lock this run to this row until `hideMount`.
   mount.lockedRow = row;

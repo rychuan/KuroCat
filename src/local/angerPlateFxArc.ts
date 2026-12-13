@@ -43,10 +43,11 @@
  *     context is not worth it). The prototype's bloom is approximated with `globalCompositeOperation
  *     = 'lighter'` plus a second, wider, dimmer fill of the same ribbon — an additive halo pass. That
  *     keeps the "middle of the bolt is hottest" read the sin taper gives it.
- *   - **Colour.** The prototype hard-codes `Ra`; the product has a row palette the plate already
- *     follows, and `scripts/test-local-anger-plate.mjs` has locked "the arcs take their colours from
- *     the row" since round 65. `arcPalette()` therefore keeps the prototype's *shape* (six entries, one
- *     of them white, picked at random per respawn) but fills it from the row's `glow` / `hardEdge`.
+ *   - **Colour.** `Ra` (line 17) is taken **verbatim**, in its own order. Rounds 65–69 instead built a
+ *     six-slot table out of the row's `glow` / `hardEdge`, so switching the plate's row moved the
+ *     arcs; the owner's 2026-12-13 decision replaced that with the prototype's own colours. The arcs
+ *     now read nothing from the row — the row's text and border colours are a separate thing and were
+ *     not touched. `arcPalette()` is the whole story: six entries, one chosen per respawn.
  *
  * The behavioural change the owner asked for: the prototype has no "first two seconds" — its arcs run
  * for as long as the scene is up. The old `windowMs = 2000` hard stop is **gone**; arcs now breathe for
@@ -95,7 +96,7 @@ export const ANGER_PLATE_ARC = {
   /** `nextAt = now + 0.045 + rand * 0.12` (line 77), in ms. */
   respawnMinMs: 45,
   respawnSpanMs: 120,
-  /** `Ra` (line 17) has six entries and one of them is white; `arcPalette` keeps that shape. */
+  /** `Ra` (line 17) has six entries and one of them is white; `arcPalette()` is exactly that table. */
   paletteSize: 6,
   /** `blending: AdditiveBlending` (line 37) — `lighter` is the 2D spelling of it. */
   composite: 'lighter' as const,
@@ -167,51 +168,32 @@ export function arcCount(strength: number): number {
 }
 
 /**
- * The six-entry palette, built from the row's `glow` / `hardEdge` so a tint change still moves the
- * arcs (round 65's rule, still locked by the tests). The prototype's `Ra` is six entries with one
- * white; this keeps that mix — three glow-family, two hardEdge-family, one white — so the field has
- * the same spread of brightness and one shared white spark. Non-hex input degrades to the two colours
- * plus white rather than throwing.
+ * `Ra = ["#8be9ff","#4cc9ff","#a78bfa","#ffffff","#ff5cf0","#7dffea"]` — the prototype's own six,
+ * in the prototype's own order and case. Not derived from anything in the product.
  */
-export function arcPalette(glow: string, hardEdge: string): string[] {
-  const g = parseHex(glow);
-  const b = parseHex(hardEdge);
-  const white = '#FFFFFF';
-  if (!g || !b) return [glow, glow, hardEdge, white, hardEdge, glow];
-  const mix = (c: readonly number[], toward: readonly number[], t: number): string => {
-    const r = Math.round(c[0] + (toward[0] - c[0]) * t);
-    const gr = Math.round(c[1] + (toward[1] - c[1]) * t);
-    const bl = Math.round(c[2] + (toward[2] - c[2]) * t);
-    return `#${((1 << 24) | (r << 16) | (gr << 8) | bl).toString(16).slice(1)}`;
-  };
-  const whiteRgb = [255, 255, 255] as const;
-  return [
-    glow,
-    mix(g, whiteRgb, 0.3),
-    hardEdge,
-    white,
-    mix(g, whiteRgb, 0.12),
-    mix(b, whiteRgb, 0.45),
-  ];
-}
+const PROTO_PALETTE: readonly string[] = [
+  '#8be9ff',
+  '#4cc9ff',
+  '#a78bfa',
+  '#ffffff',
+  '#ff5cf0',
+  '#7dffea',
+];
 
-/** `#RGB` / `#RRGGBB` → `[r, g, b]`, or `null` when the string is not a plain hex colour. */
-function parseHex(hex: string): [number, number, number] | null {
-  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex.trim());
-  if (!m) return null;
-  const s = m[1];
-  if (s.length === 3) {
-    return [
-      Number.parseInt(s[0] + s[0], 16),
-      Number.parseInt(s[1] + s[1], 16),
-      Number.parseInt(s[2] + s[2], 16),
-    ];
-  }
-  return [
-    Number.parseInt(s.slice(0, 2), 16),
-    Number.parseInt(s.slice(2, 4), 16),
-    Number.parseInt(s.slice(4, 6), 16),
-  ];
+/**
+ * The arcs' palette: the prototype's `Ra` (line 17), verbatim. Six entries, exactly one of them white.
+ *
+ * One entry is drawn per respawn, so a single arc keeps one colour for its whole life and the field as
+ * a whole spreads over all six — the prototype's `material.color.set(Ra[...])` behaviour.
+ *
+ * **2026-12-13 owner decision.** The arcs use these six fixed colours and no longer follow the plate's
+ * row palette. Rounds 65–69 built the same six-slot *shape* out of the row's `glow` / `hardEdge`, so a
+ * tint change moved the arcs; that rule is retired, and `scripts/test-local-anger-plate.mjs` now pins
+ * these six values instead (see its palette test for the same note). Nothing here reads the row, and
+ * the row's own text / border colours are untouched by this change.
+ */
+export function arcPalette(): readonly string[] {
+  return PROTO_PALETTE;
 }
 
 /** A fresh, fully preallocated slot table — the pool the prototype builds once (`wm = 16`). */
@@ -330,8 +312,8 @@ export function createArcScratch(): ArcScratch {
  * No window, no "first two seconds": an arc is on screen whenever its slot has a generation alive at
  * `ageSec`, which is the whole plate life. That is the round-68 behaviour change.
  *
- * `palette` is the six-entry table `arcPalette()` builds from the row; `strength` is the tier from the
- * plate's 「强度」 row and only decides how many slots are live.
+ * `palette` is the six-entry table `arcPalette()` returns (the prototype's `Ra`); `strength` is the tier
+ * from the plate's 「强度」 row and only decides how many slots are live.
  */
 export function drawPlateArcs(
   ctx: PlateArcContext,
@@ -467,9 +449,8 @@ function fillRibbon(
 export function createArcFx(): FxUnit {
   const slots = createArcSlots();
   const scratch = createArcScratch();
-  const palette: string[] = [];
-  let paletteGlow = '';
-  let paletteEdge = '';
+  // Fixed for the whole life of the mount: the prototype's six colours, nothing from the row.
+  const palette = arcPalette();
   let rotation = 0;
   let armed = false;
   return {
@@ -482,13 +463,6 @@ export function createArcFx(): FxUnit {
     },
     draw(ctx: FxFrameContext): void {
       if (!armed || !ctx.ctx) return;
-      // The palette is rebuilt only when the row's colours move — never per frame.
-      if (ctx.glow !== paletteGlow || ctx.branch !== paletteEdge) {
-        paletteGlow = ctx.glow;
-        paletteEdge = ctx.branch;
-        palette.length = 0;
-        palette.push(...arcPalette(ctx.glow, ctx.branch));
-      }
       drawPlateArcs(
         ctx.ctx,
         slots,
