@@ -588,9 +588,10 @@ function keyRun(times) {
 }
 
 test('anger level: keys 3 / 6 / 9 are LV1 / LV2 / LV3 at 50 / 100 / 150 / 190 ms', () => {
-  // The run is judged by the gap between adjacent keys (≤ 0.2 s), so normal human mashing at any of
-  // these intervals must produce the same 3/6/9 rhythm.
+  // The run is judged by the gap between adjacent keys (≤ ANGER_LEVEL.runGapSec), so normal human
+  // mashing at any of these intervals must produce the same 3/6/9 rhythm.
   for (const interval of [0.05, 0.1, 0.15, 0.19]) {
+    assert.ok(interval <= ANGER_LEVEL.runGapSec, `${interval} 超过门槛，测试前提失效`);
     const times = Array.from({ length: 9 }, (_, i) => i * interval);
     const { steps } = keyRun(times);
     const levels = steps.map((s) => s.level);
@@ -600,15 +601,48 @@ test('anger level: keys 3 / 6 / 9 are LV1 / LV2 / LV3 at 50 / 100 / 150 / 190 ms
   }
 });
 
-test('anger level: a >0.2 s pause starts a new run', () => {
-  // Two keys, a 300 ms pause, then one key: the run restarts at 1, so nothing levels yet.
-  const { steps } = keyRun([0, 0.1, 0.4]);
-  assert.deepEqual(steps.map((s) => s.level), [0, 0, 0]);
-  assert.deepEqual(steps.map((s) => s.runKeys), [1, 2, 1]);
-  // Two more keys in that same second run complete it → LV1.
-  const rest = keyRun([0, 0.1, 0.4, 0.5, 0.6]);
-  assert.deepEqual(rest.steps.map((s) => s.level), [0, 0, 0, 0, 1]);
-  assert.equal(rest.steps[4].runKeys, 0);
+test('anger level: a slow key freezes the run — it never clears it', () => {
+  // 3 fast (LV1) → 2 keys at 500 ms (gap > runGapSec, freeze) → 3 fast (LV2). Only the 2-second
+  // silence may clear the run; slowing down just stops progress.
+  const gapSec = ANGER_LEVEL.runGapSec;
+  const times = [0, 0.1, 0.2, 0.7, 1.2, 1.3, 1.4, 1.5];
+  assert.ok(0.7 - 0.2 > gapSec && 1.2 - 0.7 > gapSec, '慢键间隔必须超过门槛');
+  const steps = keyRun(times).steps;
+  assert.deepEqual(steps.map((s) => s.level), [0, 0, 1, 1, 1, 1, 1, 2], '混合序列等级不对');
+  assert.deepEqual(steps.map((s) => s.runKeys), [1, 2, 0, 0, 0, 1, 2, 0], '冻结时 runKeys 变了（应保持 0）');
+  assert.equal(steps[5].level, 1, '慢键把等级推上去了');
+});
+
+test('anger level: slow keys keep the 2 s clock alive without leveling or clearing', () => {
+  const state = createAngerLevel(0);
+  for (const t of [0, 0.1, 0.2]) angerLevelOnRealKey(state, t);
+  assert.equal(state.level, 1, '前置 3 下没有到 LV1');
+  assert.equal(state.runKeys, 0);
+  for (let t = 0.7; t <= 5.2; t += 0.5) {
+    angerLevelOnRealKey(state, t);
+    angerLevelTick(state, t);
+    assert.equal(state.level, 1, `t=${t.toFixed(1)} 慢打把等级变成了 ${state.level}`);
+    assert.equal(state.runKeys, 0, `t=${t.toFixed(1)} 慢打改了 runKeys`);
+  }
+});
+
+test('anger level: the run gap is one constant — 0.12 stops 125 ms, 0.2 lets it through', () => {
+  const original = ANGER_LEVEL.runGapSec;
+  assert.equal(original, 0.2, 'runGapSec 的出厂值变了');
+  try {
+    ANGER_LEVEL.runGapSec = 0.12;
+    const blocked = createAngerLevel(0);
+    for (let i = 0; i < 9; i += 1) angerLevelOnRealKey(blocked, i * 0.125);
+    assert.equal(blocked.level, 0, `0.12 门槛下 125ms 升到了 LV${blocked.level}`);
+    assert.equal(blocked.runKeys, 1, `0.12 门槛下 runKeys 不是冻结在 1：${blocked.runKeys}`);
+    ANGER_LEVEL.runGapSec = 0.2;
+    const allowed = createAngerLevel(0);
+    for (let i = 0; i < 9; i += 1) angerLevelOnRealKey(allowed, i * 0.125);
+    assert.equal(allowed.level, 3, `0.2 门槛下 125ms 只到了 LV${allowed.level}`);
+    assert.equal(allowed.runKeys, 0);
+  } finally {
+    ANGER_LEVEL.runGapSec = original;
+  }
 });
 
 test('anger level: the 4th and 5th keys of one burst never charge again', () => {

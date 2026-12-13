@@ -1,11 +1,12 @@
 /**
  * Round 78 (batch 1): the plate's anger **level**, charged by real typing.
  *
- * **One burst, one charge.** A "burst" is three real keys whose **adjacent gaps** each stay ≤ 0.2 s;
- * a pause longer than 0.2 s starts a new run. The model keeps `runKeys`, charges **0.45 once** when
- * the third key lands, then sets `runKeys = 0` so the 4th and 5th keys of the same mash do **not**
- * charge again. The rhythm is exactly 3 / 6 / 9 keys → LV1 / LV2 / LV3, whatever the person's typing
- * interval (50 / 100 / 150 / 190 ms all behave the same).
+ * **One burst, one charge.** A "burst" is three real keys whose **adjacent gaps** each stay ≤
+ * `runGapSec` (0.2 s). A gap **above** the threshold but below the 2-second reset **freezes** the
+ * run: the counter neither grows nor clears, so slowing down only stops progress. Only two seconds
+ * without any key clears it. When the third key lands the model charges **0.45 once**, then sets
+ * `runKeys = 0` so the 4th and 5th keys of the same mash do **not** charge again. The rhythm is
+ * exactly 3 / 6 / 9 keys → LV1 / LV2 / LV3 for every qualifying interval (50–190 ms).
  *
  * There is no continuous CPS channel for the level: sustained typing is not a burst, and `annoy`'s own
  * CPS energy (`(cps − 5) × 0.09`/s) is untouched and unrelated. Each full 0.45 raises the level by
@@ -26,8 +27,8 @@ export const ANGER_LEVEL = {
   /** Energy one level costs, and one burst's reward. */
   step: 0.45,
   burstReward: 0.45,
-  /** Three real keys inside this window are one burst (and charge exactly once). */
-  burstWindowSec: 0.2,
+  /** Adjacent keys at most this far apart count toward the run; slower keys freeze it. */
+  runGapSec: 0.2,
   /** No real key for this long → LV0 immediately. */
   resetSec: 2,
   /** Arc count per level (LV0 draws none; the small-plate cap of 12 lives in the draw). */
@@ -65,11 +66,15 @@ function levelUp(state: AngerLevelState): void {
  * `isCross` — that is the whole point of the level model.
  */
 export function angerLevelOnRealKey(state: AngerLevelState, now: number): void {
-  // Judge the run by the gap between *adjacent* keys, not by how long the whole run has lasted.
+  // Judge the run by the gap between *adjacent* keys. A gap above `runGapSec` but below the 2 s
+  // reset **freezes** the counter (no increment, no clear); only the 2 s reset clears it.
   const gap = now - state.lastRealKeyAt;
   state.lastRealKeyAt = now;
-  if (gap > ANGER_LEVEL.burstWindowSec) state.runKeys = 1;
-  else state.runKeys += 1;
+  if (!Number.isFinite(gap) || gap >= ANGER_LEVEL.resetSec) {
+    state.runKeys = 1; // first key ever, or the first key after the 2 s reset
+  } else if (gap <= ANGER_LEVEL.runGapSec) {
+    state.runKeys += 1;
+  }
   if (state.runKeys < 3) return;
   // Third key of this run: one burst, then zero the counter so the 4th/5th cannot re-charge.
   state.runKeys = 0;
