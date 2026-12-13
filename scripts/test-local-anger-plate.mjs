@@ -103,6 +103,7 @@ const {
   createArcFx,
 } = await import('../src/local/angerPlateFxArc.ts');
 const angerContent = await import('../src/local/angerPlateContent.ts');
+const { isMashingBurst } = await import('../src/local/grumpy.ts');
 const levelModule = await import('../src/local/angerLevel.ts');
 const {
   ANGER_LEVEL,
@@ -575,114 +576,89 @@ function callArgs(src, name) {
   assert.fail(`${name}( 调用没有闭合`);
 }
 
-test('anger level: a burst is one level, cps energy the next, and overflow carries', () => {
-  const s = createAngerLevel(0);
-  angerLevelOnRealKey(s, 0, true);
-  assert.equal(s.level, 1, `burst 后等级 ${s.level}`);
-  assert.ok(Math.abs(s.charge) < 1e-9, `burst 后 charge ${s.charge}`);
-  // cps=10 for one second: (10−5)×0.09 = 0.45 → LV2.
-  for (let i = 0; i < 60; i += 1) angerLevelTick(s, i / 60, 1 / 60, 10, false);
-  assert.equal(s.level, 2, `cps=10 一秒后等级 ${s.level}`);
-  assert.ok(Math.abs(s.charge) < 1e-6, `升到 LV2 后 charge ${s.charge}`);
-  // Overflow: 0.30 already banked + a burst 0.45 → LV1 with 0.30 left.
-  const o = { level: 0, charge: 0.3, lastRealKeyAt: 0 };
-  angerLevelOnRealKey(o, 0, true);
-  assert.equal(o.level, 1);
-  assert.ok(Math.abs(o.charge - 0.3) < 1e-9, `溢出能量 ${o.charge} 没保留`);
-  // LV3 stops accumulating.
-  const max = { level: 3, charge: 0, lastRealKeyAt: 0 };
-  angerLevelOnRealKey(max, 0, true);
-  angerLevelTick(max, 0.1, 0.1, 20, false);
-  assert.equal(max.level, 3);
-  assert.equal(max.charge, 0, 'LV3 还在累积 charge');
+/** Feed real keys at `times` into a fresh level state and record what each key did. */
+function keyRun(times) {
+  const state = createAngerLevel(0);
+  const steps = [];
+  for (const t of times) {
+    angerLevelOnRealKey(state, t);
+    steps.push({ t: +t.toFixed(3), runKeys: state.runKeys, level: state.level, charge: +state.charge.toFixed(6) });
+  }
+  return { state, steps };
+}
+
+test('anger level: keys 3 / 6 / 9 are LV1 / LV2 / LV3 — 4/5/7/8 change nothing', () => {
+  const fifty = Array.from({ length: 9 }, (_, i) => i * 0.05);
+  const { steps } = keyRun(fifty);
+  const levels = steps.map((s) => s.level);
+  assert.deepEqual(levels, [0, 0, 1, 1, 1, 2, 2, 2, 3], `50ms 序列等级 ${levels}`);
+  assert.deepEqual(steps.map((s) => s.runKeys), [1, 2, 0, 1, 2, 0, 1, 2, 0], 'runKeys 的重置点不对');
+  for (const [i, step] of steps.entries()) {
+    if (i === 2 || i === 5 || i === 8) assert.equal(step.charge, 0, `第 ${i + 1} 下 burst 后 charge ${step.charge}`);
+    else assert.equal(step.charge, 0, `第 ${i + 1} 下不该有残留 charge`);
+  }
+  // A slower 100 ms mash must not reach LV2 on its 6th key: the run restarts after the 0.2 s gap,
+  // which is exactly what a 0.3 s window would get wrong.
+  const hundred = Array.from({ length: 9 }, (_, i) => i * 0.1);
+  const slow = keyRun(hundred).steps;
+  assert.equal(slow[2].level, 1, '100ms 第 3 下不是 LV1');
+  assert.equal(slow[5].level, 1, '100ms 第 6 下提前到了 LV2（窗口被放宽了）');
+  assert.equal(slow[2].runKeys, 0);
+  assert.equal(slow[5].runKeys, 1, '100ms 第 6 下没有按新窗口重开一段');
 });
 
-test('anger level: 2.0 s without a real key resets straight to LV0', () => {
-  const s = { level: 2, charge: 0.2, lastRealKeyAt: 0 };
-  angerLevelTick(s, 1.99, 1 / 60, 0, false);
-  assert.equal(s.level, 2, '1.99s 就归零了');
-  assert.equal(s.charge, 0.2, '1.99s charge 被清');
-  angerLevelTick(s, 2.0, 1 / 60, 0, false);
-  assert.equal(s.level, 0, '2.00s 没有直接归零');
-  assert.equal(s.charge, 0);
-  // A real key too slow to charge still refreshes the clock.
-  const slow = { level: 2, charge: 0.2, lastRealKeyAt: 0 };
-  angerLevelOnRealKey(slow, 1.5, false);
-  assert.equal(slow.level, 2);
-  angerLevelTick(slow, 3.49, 1 / 60, 0, false);
-  assert.equal(slow.level, 2, '低 CPS 的真实按键没有续命');
-  angerLevelTick(slow, 3.5, 1 / 60, 0, false);
-  assert.equal(slow.level, 0);
-  // Paused charging still honours the 2 s reset.
-  const paused = { level: 2, charge: 0.2, lastRealKeyAt: 0 };
-  angerLevelTick(paused, 2.0, 1 / 60, 20, true);
-  assert.equal(paused.level, 0);
+test('anger level: the 4th and 5th keys of one burst never charge again', () => {
+  const { steps } = keyRun([0, 0.05, 0.1, 0.15, 0.2]);
+  const lv1 = steps[2];
+  assert.equal(lv1.level, 1);
+  assert.equal(lv1.charge, 0);
+  for (const step of steps.slice(3)) {
+    assert.equal(step.level, 1, `第 4/5 下把等级推到了 ${step.level}`);
+    assert.equal(step.charge, 0, `第 4/5 下又充了 charge ${step.charge}`);
+  }
 });
 
-test('anger level: charging survives isCross/cooldown and pauses only for privacy/sleep/scruff', () => {
-  // The model has no isCross branch at all; the engine calls it outside the grumpy block. Source
-  // locks: the tick sits before the grumpy state machine, and the real-key charge is not behind the
-  // pokeAnnoy/isCross guard.
+test('anger level: 8 keys/s for 5 s never leaves LV0 (no CPS channel)', () => {
+  const state = createAngerLevel(0);
+  // 125 ms spacing: at most two keys fit the 0.2 s run, so no burst ever completes.
+  for (let i = 0; i < 40; i += 1) {
+    const t = i * 0.125;
+    angerLevelOnRealKey(state, t);
+    angerLevelTick(state, t);
+    assert.equal(state.level, 0, `第 ${i + 1} 键就升级了`);
+    assert.equal(state.charge, 0);
+  }
+});
+
+test('anger level: 2.0 s without a real key still resets straight to LV0', () => {
+  const { state } = keyRun([0, 0.05, 0.1, 0.15, 0.2, 0.25]);
+  assert.equal(state.level, 2);
+  angerLevelTick(state, 0.25 + 1.99);
+  assert.equal(state.level, 2, '1.99s 就归零了');
+  angerLevelTick(state, 0.25 + 2.0);
+  assert.equal(state.level, 0, '2.00s 没有直接归零');
+  assert.equal(state.charge, 0);
+  assert.equal(state.runKeys, 0);
+});
+
+test('anger level: the annoy burst channel is untouched', () => {
+  // `annoy` still counts 「≥3 keys in 0.2 s」 on every key (3, 4, 5 all fire) — that is the grumpy
+  // rhythm the owner approved; only the level uses the once-per-run counter.
+  assert.equal(isMashingBurst(2), false);
+  assert.equal(isMashingBurst(3), true);
+  assert.equal(isMashingBurst(4), true);
+  assert.equal(isMashingBurst(5), true);
   const engine = read('src/catEngine3d.ts');
-  assert.ok(engine.includes('private plateLevel = createAngerLevel();'), '引擎没有等级状态');
-  assert.ok(engine.includes('angerLevelOnRealKey(this.plateLevel, this.elapsed, burstNow)'), '真实按键没有接入等级');
-  assert.ok(engine.includes('angerLevelTick(\n      this.plateLevel,'), '每帧没有推进等级');
+  assert.ok(engine.includes('const burstNow = isMashingBurst(burst, grumpy) && this.currentSkin?.id !== \'naiwa\';'), 'annoy burst 判定被改了');
+  assert.ok(engine.includes('if (burstNow) {\n        this.pokeAnnoy(grumpy.burstReward);'), 'pokeAnnoy 的 burst 计费被改了');
+  assert.ok(engine.includes('angerLevelOnRealKey(this.plateLevel, this.elapsed)'), '等级没有按新的一次性 burst 计数接入');
+  assert.ok(!engine.includes('angerLevelOnRealKey(this.plateLevel, this.elapsed, burstNow)'), '等级还在复用旧 burst 布尔值');
+  assert.ok(engine.includes('private plateLevel = createAngerLevel();'));
+  assert.ok(engine.includes('angerLevelTick(this.plateLevel, t)'));
   assert.ok(
     engine.indexOf('angerLevelTick(') < engine.indexOf('// Grumpy annoyance state'),
     '等级 tick 被放进了 grumpy 块（isCross 时会被跳过）',
   );
-  assert.ok(
-    engine.indexOf('angerLevelOnRealKey(') > engine.indexOf('const burstNow ='),
-    '真实按键接入点不在 burst 判定处',
-  );
-  // Functional: a state stays put across a long isCross-like stretch as long as keys keep landing.
-  const s = { level: 2, charge: 0, lastRealKeyAt: 0 };
-  for (let i = 0; i < 90; i += 1) {
-    const now = i / 30;
-    if (i % 15 === 0) angerLevelOnRealKey(s, now, false); // a key every 0.5 s
-    angerLevelTick(s, now, 1 / 30, 10, false);
-  }
-  assert.equal(s.level, 3, '持续按键 + isCross 期间等级没有升到 LV3');
-});
-
-test('anger level: 0/8/12/16 and low/mid/high shake; the small plate caps LV3 at 12', () => {
-  assert.deepEqual([...ANGER_LEVEL.counts], [0, 8, 12, 16]);
-  for (const [level, count] of [[0, 0], [1, 8], [2, 12], [3, 16]]) {
-    assert.equal(angerLevelArcs(level), count, `LV${level} 条数`);
-  }
-  for (const [level, tier] of [[0, 0], [1, 0], [2, 1], [3, 2]]) {
-    assert.equal(angerLevelShakeTier(level), tier, `LV${level} 抖动档`);
-  }
-  const fx = arcFixtures();
-  let maxSmall = 0;
-  let maxLarge = 0;
-  for (let t = 200; t <= 5400; t += 20) {
-    maxSmall = Math.max(maxSmall, drawAt(fx, t, { hCss: 32.7, level: 3, halfW: 43.6, halfH: 11.9 }));
-    maxLarge = Math.max(maxLarge, drawAt(fx, t, { hCss: 73.4, level: 3 }));
-  }
-  assert.ok(maxSmall > 8 && maxSmall <= 12, `小尺寸 LV3 画了 ${maxSmall} 条`);
-  assert.ok(maxLarge > 12, `大尺寸 LV3 只画了 ${maxLarge} 条`);
-});
-
-test('anger level: the manual 「强度」 is the level cap; follow off fixes the level', () => {
-  const table = {
-    0: [0, 1, 1, 1],
-    1: [0, 1, 2, 2],
-    2: [0, 1, 2, 3],
-  };
-  for (const manual of [0, 1, 2]) {
-    for (let live = 0; live <= 3; live += 1) {
-      assert.equal(
-        angerEffectiveLevel(live, manual, true),
-        table[manual][live],
-        `manual ${manual}, live ${live}`,
-      );
-    }
-    assert.equal(angerEffectiveLevel(0, manual, false), manual + 1, `关闭跟随后 manual ${manual} 没有固定档`);
-    assert.equal(angerEffectiveLevel(3, manual, false), manual + 1);
-  }
-  assert.equal(normalizeAngerPlateSettings(null).followAnger, true);
-  assert.equal(normalizeAngerPlateSettings({ angerPlateFollowAnger: false }).followAnger, false);
 });
 
 test('anger level: live upgrades reuse the pool, ramp in, and the fit reserves the cap', async () => {

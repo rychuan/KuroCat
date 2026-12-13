@@ -1,14 +1,14 @@
 /**
  * Round 78 (batch 1): the plate's anger **level**, charged by real typing.
  *
- * Two channels fill one 0.45-energy step per level (the same energy the grumpy state machine already
- * uses, so the two stories agree):
+ * **One burst, one charge.** A "burst" here is three real keys inside a 0.2 s run: the model keeps
+ * `runKeys` / `runStartAt`, charges **0.45 once** when the third key lands, then starts a new run
+ * (`runKeys = 0`, `runStartAt = now`) so the 4th and 5th keys of the same mash do **not** charge
+ * again. The rhythm is therefore exactly 3 / 6 / 9 keys → LV1 / LV2 / LV3.
  *
- *   - a mashing burst (the engine's own 3-keys-in-0.2-s test) adds **0.45** at once;
- *   - while `cps > 5`, every frame adds `(cps - 5) × 0.09 × dt`.
- *
- * Each full 0.45 raises the level by one, capped at 3, and any overflow carries into the next step.
- * Once LV3 is reached charge stops accumulating.
+ * There is no continuous CPS channel for the level: sustained typing is not a burst, and `annoy`'s own
+ * CPS energy (`(cps − 5) × 0.09`/s) is untouched and unrelated. Each full 0.45 raises the level by
+ * one, capped at 3; LV3 stops charging.
  *
  * The level is **independent of `annoy`**: it keeps charging while `isCross` (the outburst) and
  * through the cooldown, because it answers 「how hard has the person been hammering the keys」, not
@@ -25,9 +25,8 @@ export const ANGER_LEVEL = {
   /** Energy one level costs, and one burst's reward. */
   step: 0.45,
   burstReward: 0.45,
-  /** Typing-rate channel: above `cpsThreshold`, `(cps − threshold) × cpsRate` energy per second. */
-  cpsThreshold: 5,
-  cpsRate: 0.09,
+  /** Three real keys inside this window are one burst (and charge exactly once). */
+  burstWindowSec: 0.2,
   /** No real key for this long → LV0 immediately. */
   resetSec: 2,
   /** Arc count per level (LV0 draws none; the small-plate cap of 12 lives in the draw). */
@@ -40,10 +39,14 @@ export interface AngerLevelState {
   charge: number;
   /** Engine time of the last real (non-repeat, non-synthetic) key, or -Infinity at startup. */
   lastRealKeyAt: number;
+  /** Keys in the current burst run since `runStartAt`; reset to 0 on every burst. */
+  runKeys: number;
+  /** The first key of the current run, or -Infinity. */
+  runStartAt: number;
 }
 
 export function createAngerLevel(lastRealKeyAt = Number.NEGATIVE_INFINITY): AngerLevelState {
-  return { level: 0, charge: 0, lastRealKeyAt };
+  return { level: 0, charge: 0, lastRealKeyAt, runKeys: 0, runStartAt: Number.NEGATIVE_INFINITY };
 }
 
 const EPS = 1e-9;
@@ -58,36 +61,36 @@ function levelUp(state: AngerLevelState): void {
 }
 
 /**
- * A real key at `now`. Always refreshes the 2-second clock; a mashing burst adds its reward.
- * Deliberately **not** gated on `isCross` — that is the whole point of the level model.
+ * A real key at `now`. Always refreshes the 2-second clock. The run counter charges exactly once per
+ * three keys: keys 3, 6, 9 … raise the level; 4, 5, 7, 8 do nothing. Deliberately **not** gated on
+ * `isCross` — that is the whole point of the level model.
  */
-export function angerLevelOnRealKey(state: AngerLevelState, now: number, burst: boolean): void {
+export function angerLevelOnRealKey(state: AngerLevelState, now: number): void {
   state.lastRealKeyAt = now;
-  if (!burst || state.level >= ANGER_LEVEL.max) return;
+  if (now - state.runStartAt > ANGER_LEVEL.burstWindowSec) {
+    state.runKeys = 1;
+    state.runStartAt = now;
+    return;
+  }
+  state.runKeys += 1;
+  if (state.runKeys < 3) return;
+  // Third key of this run: one burst, then start a fresh run so the 4th/5th cannot re-charge.
+  state.runKeys = 0;
+  state.runStartAt = now;
+  if (state.level >= ANGER_LEVEL.max) return;
   state.charge += ANGER_LEVEL.burstReward;
   levelUp(state);
 }
 
 /**
- * One frame: apply the 2-second reset, then the typing-rate charge (unless paused or already LV3).
- * `dt` is seconds; `cps` is the engine's keys-in-the-last-second count, the same one `annoy` uses.
+ * One frame: only the 2-second reset lives here now. Charging is exclusively key-driven (and the
+ * engine ignores real keys during privacy/sleep/scruff, so those pause charging by construction).
  */
-export function angerLevelTick(
-  state: AngerLevelState,
-  now: number,
-  dt: number,
-  cps: number,
-  paused: boolean,
-): void {
+export function angerLevelTick(state: AngerLevelState, now: number): void {
   if (now - state.lastRealKeyAt >= ANGER_LEVEL.resetSec) {
     state.level = 0;
     state.charge = 0;
-    return;
-  }
-  if (paused || state.level >= ANGER_LEVEL.max) return;
-  if (cps > ANGER_LEVEL.cpsThreshold) {
-    state.charge += (cps - ANGER_LEVEL.cpsThreshold) * ANGER_LEVEL.cpsRate * Math.max(0, dt);
-    levelUp(state);
+    state.runKeys = 0;
   }
 }
 

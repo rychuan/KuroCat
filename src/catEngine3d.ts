@@ -6424,7 +6424,7 @@ export class KuroCatEngine3D {
       }
       // Round 78: every real key refreshes the 2-second clock, and a burst charges the level even
       // while `isCross` (pokeAnnoy above refuses in that state on purpose — the level must not).
-      if (this.plateLevel) angerLevelOnRealKey(this.plateLevel, this.elapsed, burstNow);
+      if (this.plateLevel) angerLevelOnRealKey(this.plateLevel, this.elapsed);
     }
 
     const impulseScale = (synthetic ? 0.42 : 1.0) * this.getSmallStageAtten();
@@ -8225,13 +8225,7 @@ export class KuroCatEngine3D {
 
     // Round 78: the level charges even during isCross/cooldown (it is not gated by the grumpy
     // block); privacy/sleep/scruff only pause charging, the 2-second reset still runs on real time.
-    if (this.plateLevel) angerLevelTick(
-      this.plateLevel,
-      t,
-      dt,
-      cps,
-      isNaiwa || this.privacyMode || this.asleep || scruffWanted,
-    );
+    if (this.plateLevel) angerLevelTick(this.plateLevel, t);
 
     // Grumpy annoyance state
     if (!isNaiwa && !this.privacyMode && !this.asleep && !scruffWanted) {
