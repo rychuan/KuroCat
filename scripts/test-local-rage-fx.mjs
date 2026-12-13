@@ -21,6 +21,7 @@ import {
   RAGE_FX_SOUND,
   RAGE_FX_TEXT,
   RAGE_FX_TIMING,
+  RAGE_FX_WARP_SLOTS,
   rageIntensity,
   rageLevelAt,
   rageLevelLabel,
@@ -73,6 +74,9 @@ test('every tier escalates the spectacle', () => {
       'catGlowScale',
       'catGlowOpacity',
       'wordScale',
+      'warpCount',
+      'warpOpacity',
+      'warpSpeed',
       'badgeScale',
       'textOpacity',
     ]) {
@@ -81,6 +85,11 @@ test('every tier escalates the spectacle', () => {
   }
   assert.equal(RAGE_FX_LEVELS[1].flameCount, 4, 'LV:1 只需要四簇火');
   assert.equal(RAGE_FX_LEVELS[3].flameCount, RAGE_FX_FLAME_SLOTS, 'MAX 用满所有火苗槽位');
+  assert.ok(
+    RAGE_FX_LEVELS[3].warpCount <= RAGE_FX_WARP_SLOTS,
+    '背景光片数量不能超过预分配槽位',
+  );
+  assert.ok(RAGE_FX_LEVELS[3].warpCount > RAGE_FX_LEVELS[1].warpCount, 'MAX 的背景光片要更多');
   for (const tier of Object.values(RAGE_FX_LEVELS)) {
     assert.ok(!('shakeAmp' in tier), '画面不再抖动');
     assert.ok(!('boltCount' in tier), '闪电层已移除');

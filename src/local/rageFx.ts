@@ -59,6 +59,10 @@ export interface RageLevelLook {
   catGlowOpacity: number;
   /** Multiplier on every shout word, so MAX reads from across the room. */
   wordScale: number;
+  /** Neon shards streaming past behind the cat (max `RAGE_FX_WARP_SLOTS`). */
+  warpCount: number;
+  warpOpacity: number;
+  warpSpeed: number;
   badgeScale: number;
   textOpacity: number;
 }
@@ -77,6 +81,9 @@ export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
     catGlowScale: 2.2,
     catGlowOpacity: 0.14,
     wordScale: 1.1,
+    warpCount: 6,
+    warpOpacity: 0.35,
+    warpSpeed: 0.55,
     badgeScale: 0.34,
     textOpacity: 0.9,
   },
@@ -89,6 +96,9 @@ export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
     catGlowScale: 3.0,
     catGlowOpacity: 0.24,
     wordScale: 1.28,
+    warpCount: 12,
+    warpOpacity: 0.5,
+    warpSpeed: 0.8,
     badgeScale: 0.38,
     textOpacity: 1,
   },
@@ -101,6 +111,9 @@ export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
     catGlowScale: 4.2,
     catGlowOpacity: 0.36,
     wordScale: 1.5,
+    warpCount: 18,
+    warpOpacity: 0.65,
+    warpSpeed: 1.1,
     badgeScale: 0.44,
     textOpacity: 1,
   },
@@ -108,6 +121,8 @@ export const RAGE_FX_LEVELS: Record<RageLevel, RageLevelLook> = {
 
 /** Number of flame sprites the rig allocates once (one shared pool across levels). */
 export const RAGE_FX_FLAME_SLOTS = 8;
+/** Number of background warp shards the rig allocates once. */
+export const RAGE_FX_WARP_SLOTS = 20;
 
 /** Synthesised rumble/crackle. Quiet on purpose; set `enabled: false` to silence the gag. */
 export const RAGE_FX_SOUND = {
@@ -162,6 +177,7 @@ interface TextBake {
 
 interface RageTextures {
   glow: THREE.CanvasTexture;
+  shard: THREE.CanvasTexture;
   texts: Record<'chant' | 'spark' | 'ring' | 'limit', TextBake>;
   badges: Record<RageLevel, TextBake>;
 }
@@ -169,6 +185,16 @@ interface RageTextures {
 interface FlameSlot {
   mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
   seed: number;
+}
+
+interface WarpSlot {
+  sprite: THREE.Sprite;
+  x: number;
+  y: number;
+  speed: number;
+  size: number;
+  phase: number;
+  spin: number;
 }
 
 const FLAME_VERTEX = /* glsl */ `
@@ -363,6 +389,43 @@ function buildTextures(THREE_: ThreeNamespace): RageTextures {
     ctx.fillRect(0, 0, w, h);
   });
 
+  const shard = makeTexture(THREE_, 64, 64, (ctx, w, h) => {
+    // A soft, slightly rounded square: tinted per shard and stretched by the sprite scale, it reads
+    // as the reference's neon rectangle without needing a bloom pass.
+    const halo = ctx.createRadialGradient(w / 2, h / 2, 2, w / 2, h / 2, w / 2);
+    halo.addColorStop(0, 'rgba(255,255,255,0.55)');
+    halo.addColorStop(0.55, 'rgba(255,255,255,0.16)');
+    halo.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.shadowColor = 'rgba(255,110,60,0.95)';
+    ctx.shadowBlur = 12;
+    const body = ctx.createLinearGradient(0, h * 0.24, 0, h * 0.76);
+    body.addColorStop(0, 'rgba(255,255,255,0)');
+    body.addColorStop(0.22, 'rgba(255,255,255,0.95)');
+    body.addColorStop(0.78, 'rgba(255,255,255,0.95)');
+    body.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = body;
+    const x = w * 0.34;
+    const y = h * 0.28;
+    const rw = w * 0.32;
+    const rh = h * 0.44;
+    const r = Math.min(rw, rh) * 0.3;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + rw - r, y);
+    ctx.quadraticCurveTo(x + rw, y, x + rw, y + r);
+    ctx.lineTo(x + rw, y + rh - r);
+    ctx.quadraticCurveTo(x + rw, y + rh, x + rw - r, y + rh);
+    ctx.lineTo(x + r, y + rh);
+    ctx.quadraticCurveTo(x, y + rh, x, y + rh - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+    ctx.fill();
+  });
+
   const texts: RageTextures['texts'] = {
     chant: bakeWordTexture(THREE_, RAGE_FX_TEXT.chant, {
       fill: '#e9d5ff',
@@ -408,7 +471,7 @@ function buildTextures(THREE_: ThreeNamespace): RageTextures {
     }),
   } as Record<RageLevel, TextBake>;
 
-  return { glow, texts, badges };
+  return { glow, shard, texts, badges };
 }
 
 /** Quiet synthesised rumble + a crackle on every level-up. Best effort: failures are silent. */
@@ -556,6 +619,7 @@ class RageRig {
   private readonly textures: RageTextures;
 
   private readonly flames: FlameSlot[] = [];
+  private readonly warp: WarpSlot[] = [];
   private readonly texts: Record<'chant' | 'spark' | 'ring' | 'limit', TextSlot>;
   private readonly badge: TextSlot;
   private readonly ambient: THREE.Sprite;
@@ -606,6 +670,26 @@ class RageRig {
       mesh.frustumCulled = false;
       this.group.add(mesh);
       this.flames.push({ mesh, seed: hash01(i * 3.1 + 0.7) });
+    }
+
+    const warpColors = ['#fe3508', '#ff4a1c', '#ff2d55', '#c81e2b', '#ffd166'];
+    for (let i = 0; i < RAGE_FX_WARP_SLOTS; i += 1) {
+      const sprite = this.makeSprite(
+        this.textures.shard,
+        0,
+        warpColors[i % warpColors.length],
+      );
+      sprite.renderOrder = 55;
+      this.group.add(sprite);
+      this.warp.push({
+        sprite,
+        x: (hash01(i * 2.7 + 1) - 0.5) * 4.4,
+        y: 0.2 + hash01(i * 5.3 + 2) * 2.4,
+        speed: 0.6 + 1.1 * hash01(i * 7.1 + 3),
+        size: 0.05 + 0.07 * hash01(i * 3.7 + 4),
+        phase: hash01(i * 9.3 + 5),
+        spin: (hash01(i * 4.9 + 6) - 0.5) * 0.7,
+      });
     }
 
     this.ambient = this.makeSprite(this.textures.glow, 0.22, '#8b5cf6');
@@ -714,6 +798,28 @@ class RageRig {
     const sizeX = Math.max(0.4, this.box.max.x - this.box.min.x);
     const sizeZ = Math.max(0.3, this.box.max.z - this.box.min.z);
     const cx = (this.box.min.x + this.box.max.x) / 2;
+
+    // --- background warp shards ----------------------------------------------------------------
+    const warpSpan = 4.5;
+    for (let i = 0; i < this.warp.length; i += 1) {
+      const slot = this.warp[i];
+      const sprite = slot.sprite;
+      if (i >= cfg.warpCount) {
+        sprite.visible = false;
+        continue;
+      }
+      sprite.visible = true;
+      const travel = (slot.phase * warpSpan + t * slot.speed * cfg.warpSpeed) % warpSpan;
+      sprite.position.set(
+        slot.x + Math.sin(t * 0.4 + slot.phase * 7) * 0.12,
+        slot.y + Math.sin(t * 0.6 + slot.phase * 5) * 0.05,
+        -5.2 + travel,
+      );
+      sprite.scale.set(slot.size, slot.size * 4.2, 1);
+      sprite.material.opacity =
+        cfg.warpOpacity * intensity * (0.68 + 0.32 * Math.sin(t * 2.4 + slot.phase * 6.1));
+      sprite.material.rotation = slot.spin + Math.sin(t * 0.7 + slot.phase * 5) * 0.16;
+    }
 
     // --- flames --------------------------------------------------------------------------------
     for (let i = 0; i < this.flames.length; i += 1) {
@@ -830,7 +936,7 @@ class RageRig {
       const geo = (obj as THREE.Mesh).geometry;
       if (geo) geo.dispose();
     });
-    const texKeys = ['glow'] as const;
+    const texKeys = ['glow', 'shard'] as const;
     for (const key of texKeys) {
       (this.textures[key] as THREE.CanvasTexture).dispose();
     }
