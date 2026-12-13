@@ -664,7 +664,10 @@ class RageRig {
       this.flames.push({ mesh, seed: hash01(i * 3.1 + 0.7) });
     }
 
-    const warpColors = ['#fe3508', '#ff4a1c', '#ff2d55', '#c81e2b', '#ffd166'];
+    const warpColors = [
+      '#fe3508', '#ff2d55', '#ff7a18', '#ffd166',
+      '#b5179e', '#7b2cff', '#00e5ff', '#ff8fab',
+    ];
     for (let i = 0; i < RAGE_FX_WARP_SLOTS; i += 1) {
       const sprite = this.makeSprite(
         this.textures.shard,
@@ -678,7 +681,7 @@ class RageRig {
         sprite,
         x: (hash01(i * 2.7 + 1) - 0.5) * 5.2,
         y: 0.1 + hash01(i * 5.3 + 2) * 2.9,
-        speed: 1.8 + 2.4 * hash01(i * 7.1 + 3),
+        speed: 2.8 + 3.4 * hash01(i * 7.1 + 3),
         size: 0.12 + 0.22 * hash01(i * 3.7 + 4),
         phase: hash01(i * 9.3 + 5),
         spin: (hash01(i * 4.9 + 6) - 0.5) * 0.24,
