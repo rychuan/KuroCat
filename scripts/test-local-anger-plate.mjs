@@ -1042,6 +1042,22 @@ test('anger plate: the fill is flat #FFFFFF — no gradient is built at all', ()
   // The old gradient stops are gone from the palette entirely (2026-12-13 owner decision).
   assert.equal(PALETTE.fillTop, undefined);
   assert.equal(PALETTE.fillBottom, undefined);
+  // Round 74 (deletion guard): the middle stop and the second dark band may not creep back either.
+  assert.equal(PALETTE.fillMid, undefined, '渐变中停色又回到调色板里');
+  assert.equal(PALETTE.fillLower, undefined, '渐变下停色又回到调色板里');
+  assert.equal(PALETTE.glowOuter, undefined, '第二道暗紫的颜色又回到调色板里');
+  // The bake table carries no gradient/highlight/blur switch any more — a re-added field would be
+  // the first step of the branch coming back, and the painter guard below reads the same names.
+  assert.equal(BAKE.fillMode, undefined, 'fillMode 开关又回到烘焙参数表');
+  assert.equal(BAKE.highlightAlpha, undefined, 'highlightAlpha 又回到烘焙参数表');
+  assert.equal(BAKE.highlightDxFactor, undefined, 'highlightDxFactor 又回到烘焙参数表');
+  assert.equal(BAKE.highlightDyFactor, undefined, 'highlightDyFactor 又回到烘焙参数表');
+  assert.equal(BAKE.glowBlurFactor, undefined, 'glowBlurFactor 又回到烘焙参数表');
+  assert.equal(BAKE.outerHazeBandFactor, undefined, 'outerHazeBandFactor 又回到烘焙参数表');
+  // No half-transparent white copy anywhere: the deleted highlight painted one 0.28-alpha #FFFFFF
+  // fillText per glyph, nudged up-left. Any fillText that is white at alpha < 1 is that highlight.
+  const highlights = ctx.calls.filter((c) => c[0] === 'fillText' && c[4] === '#FFFFFF' && c[5] < 1);
+  assert.equal(highlights.length, 0, '半透明白高光又在画了（渐变填充的配套高光已删）');
 });
 
 /**
@@ -4968,4 +4984,60 @@ test('anger plate: restoring the whole content block clears the pool and the nex
     setAngerPlateTextSource(null);
     dom.restoreDom();
   }
+});
+
+// ------------------------------------------------------------------------------------------------
+// 12. round 74: deletion guards for the 2026-12-13 unreachable-fallback removal (owner decision).
+//     The painter must not grow the gradient/highlight/blur branches back, and the size-floor
+//     growth machinery must not reappear as production code. Source-level checks strip comments
+//     first (the shared stripper) so a mention in prose is not mistaken for a call, and require
+//     call/definition shapes rather than bare names.
+// ------------------------------------------------------------------------------------------------
+
+test('anger plate: the painter has no gradient fill, no white highlight, no blur branch (deletion guard)', async () => {
+  const { stripJsComments } = await import('./strip-js-comments.mjs');
+  const src = stripJsComments(read('src/local/angerPlate.ts'));
+  // drawPlate's own body, from its export to the next top-level section comment.
+  const start = src.indexOf('export function drawPlate(');
+  assert.ok(start >= 0, 'drawPlate 不在了');
+  const end = src.indexOf('// ---------------------------------------------------------------------------------------------', start);
+  const painter = src.slice(start, end > start ? end : undefined);
+  assert.ok(painter.length > 500, 'drawPlate 的函数体提取失败');
+  // No gradient construction or stop, no highlight/blur/haze switch read, no fillMode branch.
+  assert.ok(!/createLinearGradient\s*\(/.test(painter), 'painter 里又在建渐变（createLinearGradient 调用回来了）');
+  assert.ok(!/addColorStop\s*\(/.test(painter), 'painter 里又在给渐变加色标');
+  assert.ok(!/highlightAlpha|highlightDx|highlightDy/.test(painter), 'painter 里又读白高亮参数');
+  assert.ok(!/fillMode/.test(painter), 'painter 里又出现 fillMode 分支');
+  assert.ok(!/glowBlurFactor|outerHazeBandFactor/.test(painter), 'painter 里又读模糊/暗带参数');
+  assert.ok(!/shadowBlur\s*=\s*[^0]/.test(painter), 'painter 里又把 shadowBlur 设成非零');
+  assert.ok(!/palette\.fillTop|palette\.fillMid|palette\.fillLower|palette\.fillBottom|palette\.glowOuter/.test(painter), 'painter 里又用渐变停色/暗紫色');
+  // The whole module: the deleted parameter/palette fields must not be re-declared anywhere
+  // (a re-added interface field is the first step of the branch coming back).
+  for (const name of ['highlightAlpha', 'highlightDxFactor', 'highlightDyFactor', 'fillMode', 'glowBlurFactor', 'outerHazeBandFactor']) {
+    assert.ok(!new RegExp(`\\b${name}\\b`).test(src), `${name} 又出现在 angerPlate.ts 的生产代码里（剥注释后）`);
+  }
+  for (const name of ['fillTop', 'fillMid', 'fillLower', 'fillBottom', 'glowOuter']) {
+    assert.ok(!new RegExp(`\\b${name}\\b`).test(src), `调色板字段 ${name} 又出现在生产代码里（剥注释后）`);
+  }
+});
+
+test('anger plate: the size-floor growth machinery is gone from production code (deletion guard)', async () => {
+  const { stripJsComments } = await import('./strip-js-comments.mjs');
+  const src = stripJsComments(read('src/local/angerPlate.ts'));
+  // The deleted symbols may survive in comments (the header records the decision), but after
+  // stripping there must be ZERO references — no definition, no call, no policy key, no export.
+  for (const name of ['plateFitScale', 'plateFitRect', 'plateInkHeightCss', 'plateInkFraction', 'minInkHeightCssPx', 'maxInkWidthVsKeyboard']) {
+    assert.ok(!new RegExp(`\\b${name}\\b`).test(src), `${name} 又出现在 angerPlate.ts 的生产代码里（剥注释后零引用才对）`);
+  }
+  // The barrel must not re-export them either (a re-export without a definition would be a build
+  // error, but a re-added definition + export would silently restore the growth path).
+  const barrel = stripJsComments(read('src/local/index.ts'));
+  for (const name of ['plateFitScale', 'plateFitRect', 'plateInkHeightCss', 'plateInkFraction']) {
+    assert.ok(!new RegExp(`\\b${name}\\b`).test(barrel), `${name} 又被 src/local/index.ts 导出`);
+  }
+  // The live policy object carries no floor/cap key, and the module exports no growth function.
+  assert.equal(POLICY.minInkHeightCssPx, undefined, 'POLICY 又带上了尺寸地板键');
+  assert.equal(POLICY.maxInkWidthVsKeyboard, undefined, 'POLICY 又带上了宽度上限键');
+  assert.equal(module_.plateFitScale, undefined, 'plateFitScale 又被导出');
+  assert.equal(module_.plateFitRect, undefined, 'plateFitRect 又被导出');
 });
