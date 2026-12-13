@@ -1703,6 +1703,12 @@ export function advancePlate(
   out: PlateAdvance = { phase: createPlatePhase(), started: false, age: -1, timing: ANGER_PLATE_TIMING },
   /** Round 83: while true, keep the run's remaining hold topped up to its `holdMs`. */
   extendHold = false,
+  /**
+   * Round 89: a virtual-age offset for the early 2 s cut. The clock's age stays **real** (that is what
+   * the fade-end frame reports); the phase is evaluated at `age + phaseAgeShift`, so the plate looks
+   * like the hold already elapsed without the reported time skipping it.
+   */
+  phaseAgeShift = 0,
 ): PlateAdvance {
   if (!clock.primed) {
     clock.primed = true;
@@ -1744,7 +1750,7 @@ export function advancePlate(
     const held = clock.age * 1000 - clock.timing.popMs;
     if (held > clock.holdBonus) clock.holdBonus = held;
   }
-  const phase = platePhase(clock.age, clock.timing, out.phase, clock.holdBonus);
+  const phase = platePhase(clock.age + phaseAgeShift, clock.timing, out.phase, clock.holdBonus);
   if (!phase.visible) clock.age = -1;
   out.started = started;
   out.age = clock.age;
@@ -2746,8 +2752,8 @@ interface PlateMount {
   badgeBakes: (HTMLCanvasElement | null)[];
   /** Round 85: age at which the last level-up pop started, or `-1`. */
   badgePopAt: number;
-  /** Round 87: age at which a 2 s-silence cut forced the fade, or `-1` (normal runs). */
-  cutAt: number;
+  /** Round 89: virtual-age offset while the 2 s rule runs the fade early (0 for normal runs). */
+  fadeShift: number;
   /**
    * Round 66: the effect units this mount owns (one instance each, created with the mount) and
    * whether each was enabled on the previous frame — the host releases a unit once when it turns off
@@ -2914,7 +2920,7 @@ function hideMount(mount: PlateMount): void {
   mount.rawLevel = 0;
   mount.rawLevelPrev = 0;
   mount.badgePopAt = -1;
-  mount.cutAt = -1;
+  mount.fadeShift = 0;
   const overlay = mount.overlay;
   if (overlay) {
     // Empty, then 0 × 0 — the one portable way to hand the backing store back. A full-window
@@ -3122,6 +3128,12 @@ function releaseBake(bake: PlateBake): void {
 
 /** Empty the pool, and with it the line in play. */
 function releaseBakes(mount: PlateMount): void {
+  // Round 89: this is the single entry point for "release the whole pool". A row cross-fade may still
+  // reference one of these canvases as `outgoingSource`; end the transition **before** any canvas is
+  // zeroed, so no later frame ever calls `drawImage` on a 0 × 0 source. The new bake replaces the
+  // source on the next frame; the visual cost is only the cancelled remainder of a 120 ms fade.
+  mount.outgoingSource = null;
+  mount.transitionAt = -1;
   for (const bake of mount.pool.values()) releaseBake(bake);
   mount.pool.clear();
   mount.key = null;
@@ -3821,6 +3833,7 @@ export function stepAngerPlate(
     run.available = false;
     run.active = false;
     run.ended = false;
+    run.plateSec = 0;
   }
   // Round 37: take out overlays whose engine canvas was replaced (a 2D ↔ 3D switch). The mount that
   // owned one belongs to the disposed camera and is never stepped again, so this is the only place
@@ -3880,7 +3893,7 @@ export function stepAngerPlate(
       transitionAt: -1,
       badgeBakes: [null, null, null],
       badgePopAt: -1,
-      cutAt: -1,
+      fadeShift: 0,
       fx,
       fxEnabled: fx.map(() => false),
       fxFrame: {
@@ -3942,7 +3955,7 @@ export function stepAngerPlate(
     mount.runFollow = settings.followAnger !== false;
     mount.runLevel = angerEffectiveLevel(level, manualTier, mount.runFollow);
     mount.shakeTier = angerLevelShakeTier(mount.runLevel);
-    mount.cutAt = -1;
+    mount.fadeShift = 0;
   }
   // 「强度」 picks the timing table (the run's cap, and its max-clearance tier) and 「持续」 its hold.
   // The live level only ramps the shake **amplitude/roll** inside `drawOverlay`; pop, hold and fade
@@ -3959,12 +3972,17 @@ export function stepAngerPlate(
   ) {
     const runTable = mount.clock.timing;
     const fadeStart = (runTable.popMs + runTable.holdMs + mount.clock.holdBonus) / 1000;
-    if (mount.clock.age < fadeStart) {
-      mount.clock.age = fadeStart;
-      mount.cutAt = fadeStart;
+    if (mount.fadeShift === 0 && mount.clock.age < fadeStart) {
+      // Keep the real age untouched; only the phase jumps forward, so the fade-end frame can report
+      // the true elapsed time (the review's `cutAt` was a skipped age, not real time).
+      mount.fadeShift = fadeStart - mount.clock.age;
     }
   }
-  const advance = advancePlate(mount.clock, dt, crossSince, timing, mount.advance, run?.typing === true);
+  // Round 89: the one number this frame reports. Visible frames plan to `pop + hold + holdBonus +
+  // fade` (the hold bonus included, so a topped-up run is never reported short); the fade-end frame
+  // reports the real elapsed age below. The same scalar goes to `run.plateSec` and the return value.
+  const ageBefore = mount.clock.age;
+  const advance = advancePlate(mount.clock, dt, crossSince, timing, mount.advance, run?.typing === true, mount.fadeShift);
   // The run's own table, not the one just read: a hold changed while this plate is on screen must
   // not stretch or cut this appearance, and the entrance and the placement are part of that
   // appearance (`PlateClock.timing`). It is also what this frame answers with, so the anger and the
@@ -3993,21 +4011,26 @@ export function stepAngerPlate(
     mount.rawLevelPrev = rawLevel;
   }
   mount.rawLevel = rawLevel;
-  const runSec = (runTiming.popMs + runTiming.holdMs + runTiming.fadeMs) / 1000;
+  // The run's current planned end: its locked table's pop/hold/fade plus the hold the typist has
+  // earned. This is what a visible frame reports.
+  const plannedSec =
+    (runTiming.popMs + runTiming.holdMs + mount.clock.holdBonus + runTiming.fadeMs) / 1000;
   if (!advance.phase.visible) {
+    // The real time that passed from the shout's start to the fade ending. `advance.age` is already
+    // -1 on this frame, so take the age the clock reached (previous age + this dt); the 2 s early
+    // cut jumps the age, and this reports the shortened run instead of the theoretical hold.
+    const endedSec = firstCall ? 0 : Math.max(0, ageBefore >= 0 ? ageBefore : 0) + Math.max(0, dt);
     if (run) {
       run.available = true;
       // `mount.visible` is still the previous frame's: the fade ended on this frame exactly then.
       run.ended = mount.visible;
+      run.plateSec = endedSec;
     }
     if (mount.visible) hideMount(mount);
-    // Two ways in. The frame the fade ends: the plate is gone, but the caller still needs this run's
-    // length to close the outburst on this very frame (`runSec`, not 0 — 0 would hand the ending back
-    // to the cap and leave the cat angry with nothing on screen). Round 87: a run cut short by the
-    // 2 s rule reports the cut length instead, so the outburst closes with the early fade. Or the
-    // priming call, which has no run at all and therefore has no say (`0`).
-    return firstCall ? 0 : mount.cutAt >= 0 ? mount.cutAt : runSec;
+    // The same scalar the facts carry: the engine closes the outburst on this very frame.
+    return endedSec;
   }
+  if (run) run.plateSec = plannedSec;
 
   // Project once: the bake size, the min-size floor, the owner's multiplier and the shake amplitude
   // all come off it. Every buffer is the mount's, so a visible frame allocates nothing (see
@@ -4099,5 +4122,5 @@ export function stepAngerPlate(
     run.active = true;
   }
   armStale(mount);
-  return runSec;
+  return plannedSec;
 }

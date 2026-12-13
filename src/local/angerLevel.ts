@@ -86,6 +86,13 @@ export interface AngerPlateRunFacts {
   typing: boolean;
   /** Round 87: seconds since the last real key; the plate cuts its hold early at `resetSec`. */
   silentSec: number;
+  /**
+   * Round 89: the run's own end, in seconds, as this frame plans it — `pop + hold + holdBonus + fade`
+   * while visible, the **real elapsed age** on the fade-end frame, 0 when no plate is in play. The
+   * engine hands this single scalar to `outburstOver`, so the cat stops being angry on the frame the
+   * plate actually disappears instead of on the theoretical (or skipped) hold.
+   */
+  plateSec: number;
   available: boolean;
   active: boolean;
   ended: boolean;

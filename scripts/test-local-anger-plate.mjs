@@ -1158,7 +1158,9 @@ test('anger level: two seconds after the stop the level clears and the plate fad
     let pops = 0;
     let at199 = null;
     let at200 = null;
+    let ended = null;
     let hiddenAt = -1;
+    let mismatch = 0;
     for (let frame = 0; frame <= Math.round(6 / dt); frame += 1) {
       const t = frame * dt;
       if (t <= 2) {
@@ -1173,8 +1175,10 @@ test('anger level: two seconds after the stop the level clears and the plate fad
       run.active = false;
       run.ended = false;
       if (t >= 0.2 && cross === -100) cross = t;
-      stepAngerPlate(THREE, scene, camera, board, cross, dt, TEXT, state.level, run);
+      const stepSec = stepAngerPlate(THREE, scene, camera, board, cross, dt, TEXT, state.level, run);
+      if (stepSec !== run.plateSec) mismatch += 1;
       if (mount().advance.started) pops += 1;
+      if (run.ended) ended = { t, plateSec: run.plateSec, crossAge: t - cross };
       angerLevelTick(state, t, dt, run);
       // Last key is at 2.0 s; 1.99 s later is 3.99 s, 2.00 s later is 4.00 s.
       if (Math.abs(t - 3.99) < dt / 2) at199 = { level: state.level, points: state.points, onScreen: mount().visible };
@@ -1183,22 +1187,28 @@ test('anger level: two seconds after the stop the level clears and the plate fad
           level: state.level,
           points: state.points,
           onScreen: mount().visible,
-          cutAt: mount().cutAt,
+          plateSec: run.plateSec,
           age: mount().clock.age,
         };
       }
       if (at200 && hiddenAt < 0 && !mount().visible) hiddenAt = t;
     }
+    assert.equal(mismatch, 0, `${mismatch} 帧的返回值与 run.plateSec 不一致`);
     assert.ok(at199 && at199.level === 1, `1.99s 后 level=${at199 && at199.level}（应为 1）`);
     assert.ok(at200 && at200.level === 0, `2.00s 后 level=${at200 && at200.level}（应为 0）`);
     assert.equal(at200.points, 0, '2.00s 后 points 没有清零');
     assert.ok(at200.onScreen, '2.00s 清零那一帧字牌已经没了（应先开始淡出）');
-    assert.ok(at200.cutAt >= 0, '2.00s 没有标记提前收尾');
-    assert.ok(at200.age >= at200.cutAt - 1e-9, '2.00s 的字牌年龄没有跳到淡出起点');
+    assert.ok(at200.plateSec > at200.age, `2.00s 的 plateSec ${at200.plateSec} 没有覆盖到淡出结束`);
+    // The fade-end frame reports the real age, and the anger can close on the very same frame.
+    assert.ok(ended, '字牌一直没有走完淡出');
+    assert.ok(
+      ended.crossAge >= ended.plateSec - 1 / 60 - 1e-9,
+      `淡出结束帧 crossAge=${ended.crossAge} 比 plateSec=${ended.plateSec} 晚超过 1 帧`,
+    );
     assert.equal(pops, 1, `pop 播了 ${pops} 次`);
     // The ordinary 260 ms fade takes it off screen; the full 3 s hold is never walked.
     assert.ok(hiddenAt > 4.0 && hiddenAt < 4.5, `提前淡出在 ${hiddenAt.toFixed(2)}s 结束，不在 4.0–4.5s`);
-    console.log('[round87 stop]', JSON.stringify({ at199, at200, hiddenAt: +hiddenAt.toFixed(2), pops }));
+    console.log('[round89 stop]', JSON.stringify({ at199, at200, ended, hiddenAt: +hiddenAt.toFixed(2), pops }));
   } finally {
     setAngerPlateSettings(null);
     dom.restoreDom();
@@ -4969,7 +4979,10 @@ test('anger plate: the plate decides when the outburst ends — at all three hol
       const run = await outburstRun(THREE, scene, camera, board, { cross });
       const want = plateSecFor(holdSec);
       assert.equal(run.plateSecWhileUp, want, `${holdSec}s 档：驱动回答的字牌时长不是 ${want}s`);
-      assert.equal(run.plateSecAtEnd, want, `${holdSec}s 档：收尾那一帧字牌时长已经变了`);
+      assert.ok(
+        Math.abs(run.plateSecAtEnd - want) <= 1 / 60 + 1e-9,
+        `${holdSec}s 档：收尾帧报告 ${run.plateSecAtEnd}s（真实年龄，应 ≈ ${want}s ±1 帧）`,
+      );
       assert.ok(run.plateEndedAt !== null && run.angerEndedAt !== null, `${holdSec}s 档：字牌或生气没有结束`);
       assert.ok(
         Math.abs(run.angerEndedAt - run.plateEndedAt) <= 1,
@@ -5162,7 +5175,10 @@ test('anger plate: switching the plate on mid-shout does not graft a plate onto 
     // …and the shout after that one is a normal, plate-length shout again.
     const next = await outburstRun(THREE, scene, camera, board, { cross: 1300 });
     assert.ok(next.plateFrames > 100, `开关打开后的下一次生气只有 ${next.plateFrames} 帧字牌`);
-    assert.equal(next.anyPlateSec, plateSecFor(ANGER_PLATE_DEFAULT_SETTINGS.hold));
+    assert.ok(
+      Math.abs(next.anyPlateSec - plateSecFor(ANGER_PLATE_DEFAULT_SETTINGS.hold)) <= 1 / 60 + 1e-9,
+      `开关打开后下一次的最大 plateSec 是 ${next.anyPlateSec}s（应 ≈ 3.48s ±1 帧）`,
+    );
     assert.ok(Math.abs(next.angerEndedAt - next.plateEndedAt) <= 1, '开关打开后两者又对不上了');
   } finally {
     setAngerPlateSettings(null);
@@ -5930,6 +5946,173 @@ test('anger plate: the fx unit schedules only its level and reuses its pool (laz
   extRec.fills.length = 0;
   drawPlateArcs(extRec.ctx, ext, 0.5, 50, 37, 73.4, 3, ARC_PALETTE, true, 'front', scratch);
   assert.equal(repeatFills, extRec.fills.length, '重复喊话后 fx 与外部同 rotation 池不一致');
+});
+
+test('anger plate: a 5 s hold cut by the 2 s rule ends the plate and the anger together', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateHoldSec: 5, angerPlateShake: 1, angerPlateFollowAnger: true });
+  try {
+    const { scene, camera, board, mount } = plateStage(THREE);
+    const state = createAngerLevel(0);
+    const run = makePlateRun();
+    const dt = 1 / 60;
+    let nextKey = 0;
+    let cross = -100;
+    let endedAt = null;
+    let angerAt = null;
+    let lastPlateSec = 0;
+    let base = 0;
+    for (let frame = 0; frame <= Math.round(7 / dt); frame += 1) {
+      const t = frame * dt;
+      if (t <= 2) {
+        while (nextKey <= t + 1e-9) {
+          angerLevelOnRealKey(state, nextKey);
+          nextKey += 0.2;
+        }
+      }
+      run.typing = angerLevelTyping(state, t);
+      run.silentSec = Math.max(0, t - state.lastRealKeyAt);
+      run.available = false;
+      run.active = false;
+      run.ended = false;
+      if (t >= 0.2 && cross === -100) cross = t;
+      const sec = stepAngerPlate(THREE, scene, camera, board, cross, dt, TEXT, state.level, run);
+      if (sec !== run.plateSec) assert.fail('返回值与 run.plateSec 不一致');
+      if (run.ended && endedAt === null) {
+        endedAt = t;
+        lastPlateSec = run.plateSec;
+      }
+      if (run.ended && angerAt === null) {
+        assert.ok(t - cross >= run.plateSec - 1 / 60 - 1e-9, '淡出结束帧生气没有同帧结束');
+        angerAt = t;
+      }
+      angerLevelTick(state, t, dt, run);
+    }
+    base = (TIMING.popMs + 5000 + TIMING.fadeMs) / 1000;
+    assert.ok(endedAt !== null, '5 秒档的字牌没有结束');
+    assert.ok(endedAt < base - 0.5, `5 秒档拖到 ${endedAt.toFixed(2)}s 才结束（base ${base}s）`);
+    assert.equal(angerAt, endedAt, `字牌 ${endedAt} 帧结束、生气 ${angerAt} 帧结束（应同帧）`);
+    assert.ok(lastPlateSec > 0);
+    console.log('[round89 5s]', JSON.stringify({ endedAt: +endedAt.toFixed(3), angerAt: +angerAt.toFixed(3), plateSec: +lastPlateSec.toFixed(3), base }));
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: an external shout with no real keys still ends the plate and the anger together', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateHoldSec: 5, angerPlateShake: 1, angerPlateFollowAnger: true });
+  try {
+    const { scene, camera, board, mount } = plateStage(THREE);
+    const state = createAngerLevel(); // no key ever: lastRealKeyAt = -Infinity
+    const run = makePlateRun();
+    const dt = 1 / 60;
+    let cross = -100;
+    let endedAt = null;
+    let angerAt = null;
+    for (let frame = 0; frame <= Math.round(2 / dt); frame += 1) {
+      const t = frame * dt;
+      run.typing = false;
+      run.silentSec = Math.max(0, t - state.lastRealKeyAt);
+      run.available = false;
+      run.active = false;
+      run.ended = false;
+      if (t >= 0.2 && cross === -100) cross = t;
+      stepAngerPlate(THREE, scene, camera, board, cross, dt, TEXT, 0, run);
+      if (run.ended && endedAt === null) {
+        endedAt = t;
+        assert.ok(t - cross >= run.plateSec - 1 / 60 - 1e-9, '外部生气的字牌结束时生气没同帧结束');
+        angerAt = t;
+      }
+      angerLevelTick(state, t, dt, run);
+    }
+    assert.ok(endedAt !== null, '外部生气的字牌没有结束');
+    assert.equal(angerAt, endedAt);
+    assert.ok(endedAt < 1, `外部生气的字牌拖到 ${endedAt.toFixed(2)}s`);
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: a topped-up visible frame reports the holdBonus in plateSec', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateHoldSec: 3, angerPlateShake: 1, angerPlateFollowAnger: true, angerPlateLevelBadge: false });
+  try {
+    const { scene, camera, board, mount } = plateStage(THREE);
+    const state = createAngerLevel(0);
+    const run = makePlateRun();
+    const dt = 1 / 60;
+    let nextKey = 0;
+    let cross = -100;
+    let sample = null;
+    for (let frame = 0; frame <= Math.round(4 / dt); frame += 1) {
+      const t = frame * dt;
+      while (nextKey <= t + 1e-9) {
+        angerLevelOnRealKey(state, nextKey);
+        nextKey += 0.2;
+      }
+      run.typing = angerLevelTyping(state, t);
+      run.silentSec = 0;
+      run.available = false;
+      run.active = false;
+      run.ended = false;
+      if (t >= 0.2 && cross === -100) cross = t;
+      stepAngerPlate(THREE, scene, camera, board, cross, dt, TEXT, 1, run);
+      angerLevelTick(state, t, dt, run);
+      if (Math.abs(t - 3) < dt / 2) sample = { plateSec: run.plateSec, visible: mount().visible, bonus: mount().clock.holdBonus };
+    }
+    const base = (TIMING.popMs + 3000 + TIMING.fadeMs) / 1000;
+    assert.ok(sample && sample.visible, '3s 时字牌不在屏');
+    assert.ok(sample.bonus > 0, '3s 时没有续命 bonus');
+    assert.ok(sample.plateSec > base, `3s 时 plateSec=${sample.plateSec} 没含 holdBonus（base ${base}）`);
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: re-baking during a row cross-fade drops the outgoing source before it is zeroed', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateTextSource(() => ['AAAA!!', 'BBBBBBBB!!']);
+  setAngerPlateSettings({ angerPlateHoldSec: 5, angerPlateLevelBadge: false, angerPlateFollowAnger: true });
+  const prevWindow = globalThis.window;
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    globalThis.window = { innerWidth: 420, innerHeight: 440, devicePixelRatio: 1 };
+    idleQueue.length = 0;
+    for (let i = 0; i < 2; i += 1) {
+      calm(THREE, stage);
+      runIdle();
+    }
+    assert.equal(mount().pool.size, 2, '两行没有预热齐');
+    const lineText = ['AAAA!!', 'BBBBBBBB!!'][angerPlateLine() % 2];
+    const cross = 3.5;
+    for (let i = 0; i < 30; i += 1) stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, cross, 1 / 60, lineText, 0);
+    // Level up → cross-fade to the next row.
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, cross, 1 / 60, lineText, 1);
+    assert.ok(mount().transitionAt >= 0, '升级没有开始交叉淡化');
+    assert.ok(mount().outgoingSource, '淡化没有外发画布');
+    // Mid-fade: the window grows enough to trigger a re-bake.
+    globalThis.window = { innerWidth: 1680, innerHeight: 1760, devicePixelRatio: 1 };
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, cross, 1 / 60, lineText, 1);
+    assert.equal(mount().outgoingSource, null, '重烘后还持有外发画布');
+    assert.equal(mount().transitionAt, -1, '重烘后淡化状态没有结束');
+    for (let i = 0; i < 3; i += 1) stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, cross, 1 / 60, lineText, 1);
+    const source = mount().copy ?? mount().canvas;
+    assert.ok(source && source.width > 0 && source.height > 0, '重烘后绘制源是 0×0');
+  } finally {
+    globalThis.window = prevWindow;
+    setAngerPlateSettings(null);
+    setAngerPlateTextSource(null);
+    dom.restoreDom();
+  }
 });
 
 // ------------------------------------------------------------------------------------------------

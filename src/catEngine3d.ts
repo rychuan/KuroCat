@@ -1770,7 +1770,7 @@ export class KuroCatEngine3D {
   /** Round 78: the plate's anger level, charged by real keys and independent of `annoy`/isCross. */
   private plateLevel = createAngerLevel();
   /** Round 83: the plate facts for this frame — mutated in place, never re-created. */
-  private plateRun: AngerPlateRunFacts = { typing: false, silentSec: 0, available: false, active: false, ended: false };
+  private plateRun: AngerPlateRunFacts = { typing: false, silentSec: 0, plateSec: 0, available: false, active: false, ended: false };
   /** Round 87: last frame's raw level, so only a **rise** to LV1 starts an outburst. */
   private plateLevelPrev = 0;
   /** Round 88: every third tail click raises one level; the counter follows the level's lifetime. */
@@ -8245,7 +8245,10 @@ export class KuroCatEngine3D {
     if (!isNaiwa && !this.privacyMode && !this.asleep && !scruffWanted) {
       // LOCAL-FORK: every number below comes from src/local/grumpy.ts.
       const grumpy = grumpyParams();
-      const plateSec = stepAngerPlate(THREE, this.scene, this.camera, this.desk.boardGroup, this.crossSince, dt, angerPlateText(), this.plateLevel.level, this.plateRun);
+      // Round 89: the run's real end comes back in the facts, the same scalar `stepAngerPlate`
+      // returns — including the hold a typist earned and the real age on the fade-end frame.
+      stepAngerPlate(THREE, this.scene, this.camera, this.desk.boardGroup, this.crossSince, dt, angerPlateText(), this.plateLevel.level, this.plateRun);
+      const plateSec = this.plateRun.plateSec;
       if (this.isCross) {
         // Always cool down even while the user keeps typing so the cat never stays stuck angry (#188).
         this.annoy = Math.max(0, this.annoy - 0.18 * dt);
