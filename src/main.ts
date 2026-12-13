@@ -154,6 +154,7 @@ interface AppSettings {
   angerPlateEnabled?: boolean;
   angerPlateArcsEnabled?: boolean;
   angerPlateFollowAnger?: boolean;
+  angerPlateLevelBadge?: boolean;
   angerPlateOffsetX?: number;
   angerPlateOffsetY?: number;
   angerPlateScale?: number;

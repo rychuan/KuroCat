@@ -180,6 +180,11 @@ export function plateFont(size: number): string {
   return `italic 900 ${size}px ${ANGER_PLATE_FONT_STACK}`;
 }
 
+/** Round 92: the badge's own upright cut of the same face — `900`, no italic. */
+export function plateBadgeFont(size: number): string {
+  return `900 ${size}px ${ANGER_PLATE_FONT_STACK}`;
+}
+
 /**
  * Does `ANGER_PLATE_FONT_STACK` actually reach the family we asked for, or is the bake silently
  * running on the fallback?
@@ -999,6 +1004,7 @@ export function setAngerPlateSettings(
     angerPlateOffsetX?: unknown;
     angerPlateOffsetY?: unknown;
     angerPlateFollowAnger?: unknown;
+    angerPlateLevelBadge?: unknown;
     angerPlateContent?: unknown;
   } | null,
 ): AngerPlateSettings {
@@ -1356,6 +1362,8 @@ export function drawPlate(
   params: AngerPlateBakeParams = ANGER_PLATE_BAKE,
   palette: AngerPlatePalette = ANGER_PLATE_PALETTE,
   seed: number = layout.seed ^ 0x9e3779b9,
+  /** Round 92: the font string per size; the badge passes its upright `plateBadgeFont`. */
+  fontFor: (size: number) => string = plateFont,
 ): void {
   const rnd = mulberry32(seed);
   const skewTan = Math.tan((layout.skewDeg * Math.PI) / 180);
@@ -1373,7 +1381,7 @@ export function drawPlate(
     ctx.translate(layout.startX + g.x, layout.centerY + g.dy);
     ctx.rotate((g.rot * Math.PI) / 180);
     ctx.transform(1, 0, skewTan, 1, 0, 0);
-    ctx.font = plateFont(size);
+    ctx.font = fontFor(size);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
@@ -2404,24 +2412,27 @@ export const ANGER_PLATE_POOL = {
 } as const;
 
 // ---------------------------------------------------------------------------------------------
-// Round 85: the left-middle `LV.n` badge. Its geometry is a pure function so the tests can assert
-// the 76 × 26 default, the 1.12 pop envelope and every avoidance rule without a real window.
+// Round 85: the left-middle `LV.n` badge. Round 92 rebuilds it in the plate's own type style
+// (88 × 30 shown, 384 × 128 bake, normal 900, skew 0) and adds a level-scaled idle jitter.
 // ---------------------------------------------------------------------------------------------
 
 export const ANGER_LEVEL_BADGE = {
   /** Default box in CSS px at the 420 × 440 reference window. */
-  width: 76,
-  height: 26,
+  width: 88,
+  height: 30,
   /** Left inset of the un-popped box; the vertical centre is `0.5 × window height`. */
   left: 16,
   /** The badge's own small bake (4× supersampled when painted). */
   bakeW: 384,
-  bakeH: 96,
-  /** Level-up pop: 1.00 → 1.12 → 1.00 over 200 ms, once per level. */
+  bakeH: 128,
+  /** Level-up pop: 1.00 → 1.12 → 1.00 over 200 ms, once per level (peak at 100 ms). */
   popScale: 0.12,
   popMs: 200,
-  /** The right edge may not pass `min(92, 0.26 × window width)` (the cat's projection). */
-  rightMax: 92,
+  /**
+   * The right edge may not pass `min(rightMax, 0.26 × window width)`. 88 + 16 = 104, so the old 92
+   * is no longer a usable bound; 104 still sits inside 0.26 × 420 (109.2) and is the new cap.
+   */
+  rightMax: 104,
   rightOfWindow: 0.26,
   /** Bubble clearance: the badge's top must stay at least this far below the bubble's bottom. */
   gap: 8,
@@ -2430,6 +2441,9 @@ export const ANGER_LEVEL_BADGE = {
   /** Space is short: shrink once to this, and hide if it still does not fit. */
   minWidth: 64,
   minHeight: 22,
+  /** Round 92: per-level idle jitter (LV0 hidden, LV1…LV3). Deterministic, applied while visible. */
+  jitterPx: [0, 0.4, 0.7, 1.0] as const,
+  jitterDeg: [0, 0.25, 0.45, 0.65] as const,
 } as const;
 
 /** The badge's lettering, indexed by level (LV0 draws nothing). */
@@ -2461,7 +2475,13 @@ export function angerLevelBadgeRect(
   winH: number,
   level: number,
   popScale = 1,
-  opts: { bubbleBottom?: number; plate?: { left: number; top: number; right: number; bottom: number } | null } = {},
+  opts: {
+    bubbleBottom?: number;
+    plate?: { left: number; top: number; right: number; bottom: number } | null;
+    /** Round 92: the worst-case idle jitter / roll the outer box must reserve room for. */
+    jitterPx?: number;
+    rotDeg?: number;
+  } = {},
 ): AngerLevelBadgeRect {
   const B = ANGER_LEVEL_BADGE;
   const hidden = { visible: false, left: 0, top: 0, width: 0, height: 0 };
@@ -2469,8 +2489,19 @@ export function angerLevelBadgeRect(
   if (lv <= 0 || !(winW > 0) || !(winH > 0)) return hidden;
   const pop = Math.max(0.5, popScale);
   const scale = pop;
-  let width = B.width * scale;
-  let height = B.height * scale;
+  // Round 92: the returned box is the **outer** AABB of the drawn badge: rotated envelope plus the
+  // ±jitter translation. With jitter/rot both 0 this is exactly the drawn box.
+  const rad = ((opts.rotDeg ?? 0) * Math.PI) / 180;
+  const absCos = Math.abs(Math.cos(rad));
+  const absSin = Math.abs(Math.sin(rad));
+  const jitter = Math.max(0, opts.jitterPx ?? 0);
+  const outer = (innerW: number, innerH: number) => ({
+    width: innerW * absCos + innerH * absSin + 2 * jitter,
+    height: innerW * absSin + innerH * absCos + 2 * jitter,
+  });
+  let innerW = B.width * scale;
+  let innerH = B.height * scale;
+  let { width, height } = outer(innerW, innerH);
   const cy = winH / 2;
   const rightBound = Math.min(B.rightMax, B.rightOfWindow * winW, winW - B.gap);
   const topLimit = B.bottomLimit * winH;
@@ -2492,12 +2523,15 @@ export function angerLevelBadgeRect(
       [B.width * scale, B.height * scale],
       [B.minWidth, B.minHeight],
     ]) {
+      const box = outer(candidateW, candidateH);
       const bound = Math.min(rightBound, p.left - B.gap);
-      const candidateLeft = Math.min(B.left, bound - candidateW);
+      const candidateLeft = Math.min(B.left, bound - box.width);
       if (bound >= 0 && candidateLeft >= 0) {
         left = candidateLeft;
-        width = candidateW;
-        height = candidateH;
+        innerW = candidateW;
+        innerH = candidateH;
+        width = box.width;
+        height = box.height;
         top = bubbleTop(cy - height / 2);
         if (!hit(p) && inBounds()) {
           placed = true;
@@ -2508,8 +2542,9 @@ export function angerLevelBadgeRect(
     // 2) Just below the plate, then just above it. 96 px is far enough for the real 247 × 77 plate
     //    centred at 200–240 on a 440-high window, while still keeping the badge near the middle.
     if (!placed) {
-      width = B.width * scale;
-      height = B.height * scale;
+      innerW = B.width * scale;
+      innerH = B.height * scale;
+      ({ width, height } = outer(innerW, innerH));
       left = Math.min(B.left, rightBound - width);
       for (const candidate of [p.bottom + B.gap, p.top - B.gap - height]) {
         top = bubbleTop(candidate);
@@ -2525,8 +2560,9 @@ export function angerLevelBadgeRect(
     top = bubbleTop(centredTop);
     if (left + width > rightBound) left = rightBound - width;
     if (left < 0) {
-      width = B.minWidth;
-      height = B.minHeight;
+      innerW = B.minWidth;
+      innerH = B.minHeight;
+      ({ width, height } = outer(innerW, innerH));
       left = Math.max(0, rightBound - width);
       top = bubbleTop(cy - height / 2);
     }
@@ -2537,16 +2573,44 @@ export function angerLevelBadgeRect(
 }
 
 /** The badge's red tint: the same 「赤红烈炎」 row the plate's second line uses. */
-const ANGER_LEVEL_BADGE_TINT: AngerPlateTint = ANGER_PLATE_TINTS[1];
+export const ANGER_LEVEL_BADGE_TINT: AngerPlateTint = ANGER_PLATE_TINTS[1];
 
-const ANGER_LEVEL_BADGE_PARAMS: AngerPlateBakeParams = {
+/** Round 92: the badge's own bake table — upright, shared with the tests. */
+export const ANGER_LEVEL_BADGE_PARAMS: AngerPlateBakeParams = {
   ...ANGER_PLATE_BAKE,
   canvasW: ANGER_LEVEL_BADGE.bakeW,
   canvasH: ANGER_LEVEL_BADGE.bakeH,
   baseSizeMax: 64,
   baseSizeMin: 18,
   padFactor: 0.45,
+  // Round 92: the plate's family and stroke, but upright: no skew, ≤1° per-glyph roll, gentler
+  // baseline wave. The bake measures and paints with `plateBadgeFont` (normal 900).
+  skewDeg: 0,
+  charRotDeg: 1,
+  sizeJitter: 0.03,
+  waveAmp: 0.02,
+  baselineRiseFactor: 0,
 };
+
+/** Round 92: the pop curve — 1.00 → 1.12 → 1.00 over 200 ms, peak at 100 ms. Pure. */
+export function angerLevelBadgePopScale(elapsedSec: number): number {
+  const popSec = ANGER_LEVEL_BADGE.popMs / 1000;
+  if (!(elapsedSec >= 0) || elapsedSec >= popSec) return 1;
+  return 1 + ANGER_LEVEL_BADGE.popScale * Math.sin((Math.PI * elapsedSec) / popSec);
+}
+
+/** Round 92: the deterministic per-level idle jitter. Zero at LV0; each tier stays inside its bound. */
+export function angerLevelBadgeJitter(level: number, ageSec: number): { x: number; y: number; deg: number } {
+  const l = Math.max(0, Math.min(3, Math.round(level) || 0));
+  const age = Number.isFinite(ageSec) ? Math.max(0, ageSec) : 0;
+  const ampPx = ANGER_LEVEL_BADGE.jitterPx[l];
+  const ampDeg = ANGER_LEVEL_BADGE.jitterDeg[l];
+  const x = ampPx * Math.sin(age * 2 * Math.PI * 1.7 + 0.4);
+  const y = ampPx * Math.sin(age * 2 * Math.PI * 2.3 + 1.7);
+  const deg = ampDeg * Math.sin(age * 2 * Math.PI * 1.1 + 2.1);
+  // `|| 0` normalises the `-0` a zero amplitude would otherwise produce.
+  return { x: x || 0, y: y || 0, deg: deg || 0 };
+}
 
 const ANGER_LEVEL_BADGE_PLAN: PlateBakePlan = {
   canvasW: ANGER_LEVEL_BADGE.bakeW,
@@ -2976,10 +3040,11 @@ export function paintBake(
   params: AngerPlateBakeParams,
   plan: PlateBakePlan,
   palette: AngerPlatePalette = ANGER_PLATE_PALETTE,
+  fontFor: (size: number) => string = plateFont,
 ): void {
   const layout = layoutPlate(text, measure, params);
   if (!(plan.supersample > 1)) {
-    drawPlate(ctx, layout, params, palette);
+    drawPlate(ctx, layout, params, palette, layout.seed ^ 0x9e3779b9, fontFor);
     return;
   }
   const hi = document.createElement('canvas');
@@ -2997,7 +3062,7 @@ export function paintBake(
   // spec applies in device space; the painter no longer sets it at all (the blur path was removed on
   // 2026-12-13), so there is nothing here to compensate for.
   hiCtx.scale(plan.supersample, plan.supersample);
-  drawPlate(hiCtx, layout, params, palette);
+  drawPlate(hiCtx, layout, params, palette, layout.seed ^ 0x9e3779b9, fontFor);
   ctx.clearRect(0, 0, plan.canvasW, plan.canvasH);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
@@ -3577,17 +3642,19 @@ function drawLevelBadge(
   if (!settings.levelBadge) return;
   const level = mount.rawLevel;
   if (level <= 0) return;
-  const bake = mount.badgeBakes[level - 1];
+  // Round 92 P0: an idle callback that never fires must not leave the badge blank. The visible frame
+  // bakes **only the current label** (once; the next frames hit the cache) and draws it.
+  let bake = mount.badgeBakes[level - 1];
+  if (!bake) {
+    badgeBakeOne(mount, level);
+    bake = mount.badgeBakes[level - 1];
+  }
   if (!bake) return;
   let popScale = 1;
   if (mount.badgePopAt >= 0) {
-    const popSec = ANGER_LEVEL_BADGE.popMs / 1000;
     const elapsed = advance.age - mount.badgePopAt;
-    if (elapsed >= 0 && elapsed < popSec) {
-      popScale = 1 + ANGER_LEVEL_BADGE.popScale * Math.sin(Math.PI * (elapsed / popSec));
-    } else if (elapsed >= popSec) {
-      mount.badgePopAt = -1;
-    }
+    popScale = angerLevelBadgePopScale(elapsed);
+    if (elapsed >= ANGER_LEVEL_BADGE.popMs / 1000) mount.badgePopAt = -1;
   }
   const plate =
     mount.visible && mount.draw.width > 0
@@ -3598,12 +3665,30 @@ function drawLevelBadge(
           bottom: mount.draw.y + mount.draw.height / 2,
         }
       : null;
-  const rect = angerLevelBadgeRect(mount.box.width, mount.box.height, level, popScale, { plate });
+  // Round 92: a deterministic, level-scaled idle jitter (LV1 0.4px/0.25° … LV3 1.0px/0.65°). The
+  // outer rect reserves the full envelope, so placement is checked against the worst frame.
+  const ampPx = ANGER_LEVEL_BADGE.jitterPx[level] ?? 0;
+  const ampDeg = ANGER_LEVEL_BADGE.jitterDeg[level] ?? 0;
+  const jitter = angerLevelBadgeJitter(level, advance.age);
+  const jx = jitter.x;
+  const jy = jitter.y;
+  const rotDeg = jitter.deg;
+  const rect = angerLevelBadgeRect(mount.box.width, mount.box.height, level, popScale, {
+    plate,
+    jitterPx: ampPx,
+    rotDeg: ampDeg,
+  });
   if (!rect.visible) return;
   // Back to overlay CSS px: the plate's translate/rotate must not move the badge.
   ctx.setTransform(mount.dpr, 0, 0, mount.dpr, 0, 0);
   ctx.globalAlpha = 1;
-  ctx.drawImage(bake, rect.left, rect.top, rect.width, rect.height);
+  const innerW = ANGER_LEVEL_BADGE.width * popScale;
+  const innerH = ANGER_LEVEL_BADGE.height * popScale;
+  ctx.save();
+  ctx.translate(rect.left + rect.width / 2 + jx, rect.top + rect.height / 2 + jy);
+  ctx.rotate((rotDeg * Math.PI) / 180);
+  ctx.drawImage(bake, -innerW / 2, -innerH / 2, innerW, innerH);
+  ctx.restore();
 }
 
 /**
@@ -3736,34 +3821,65 @@ function badgeBakeAll(mount: PlateMount): void {
  * `384 × 96` canvas size and one red tint; `paintBake` does the 4× supersampling exactly as the plate
  * does. Returns whether this slice baked anything.
  */
+// Round 92: flip on with `setAngerPlateDebug(true)` to see badge supply transitions on a real run.
+let angerPlateDebug = false;
+export function setAngerPlateDebug(on: boolean): void {
+  angerPlateDebug = on;
+}
+function badgeDebug(...parts: unknown[]): void {
+  if (angerPlateDebug) console.debug('[anger-badge]', ...parts);
+}
+
+/** One common base size for the three labels, so LV1/2 are never blown up next to LV.3 MAX. */
+function badgeCommonBase(measure: (ch: string, size: number) => number): number {
+  let min = ANGER_LEVEL_BADGE_PARAMS.baseSizeMax;
+  for (let level = 1; level <= 3; level += 1) {
+    min = Math.min(min, layoutPlate(ANGER_LEVEL_BADGE_TEXTS[level], measure, ANGER_LEVEL_BADGE_PARAMS).baseSize);
+  }
+  return min;
+}
+
+/** Bake exactly one label (used by the visible-frame fallback) — upright font, shared base size. */
+function badgeBakeOne(mount: PlateMount, level: number): boolean {
+  if (level < 1 || level > 3 || mount.badgeBakes[level - 1]) return false;
+  const canvas = document.createElement('canvas');
+  canvas.width = ANGER_LEVEL_BADGE.bakeW;
+  canvas.height = ANGER_LEVEL_BADGE.bakeH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+  const measure = (ch: string, size: number): number => {
+    ctx.font = plateBadgeFont(size);
+    const w = ctx.measureText(ch).width;
+    return Number.isFinite(w) && w > 0 ? w : size * 0.5;
+  };
+  const common = badgeCommonBase(measure);
+  const params: AngerPlateBakeParams = {
+    ...ANGER_LEVEL_BADGE_PARAMS,
+    baseSizeMax: common,
+    baseSizeMin: Math.min(ANGER_LEVEL_BADGE_PARAMS.baseSizeMin, common),
+  };
+  const line: AngerPlateLine = {
+    text: ANGER_LEVEL_BADGE_TEXTS[level],
+    edge: ANGER_PLATE_EDGE,
+    ...ANGER_LEVEL_BADGE_TINT,
+  };
+  paintBake(
+    ctx,
+    line.text,
+    measure,
+    params,
+    ANGER_LEVEL_BADGE_PLAN,
+    platePaletteForLine(line),
+    plateBadgeFont,
+  );
+  mount.badgeBakes[level - 1] = canvas;
+  badgeDebug('bake', { level, common, warm: mount.warm });
+  return true;
+}
+
 function badgeBakeSlice(mount: PlateMount): boolean {
   for (let level = 1; level <= 3; level += 1) {
-    if (mount.badgeBakes[level - 1]) continue;
-    const canvas = document.createElement('canvas');
-    canvas.width = ANGER_LEVEL_BADGE.bakeW;
-    canvas.height = ANGER_LEVEL_BADGE.bakeH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return false;
-    const measure = (ch: string, size: number): number => {
-      ctx.font = plateFont(size);
-      const w = ctx.measureText(ch).width;
-      return Number.isFinite(w) && w > 0 ? w : size * 0.5;
-    };
-    const line: AngerPlateLine = {
-      text: ANGER_LEVEL_BADGE_TEXTS[level],
-      edge: ANGER_PLATE_EDGE,
-      ...ANGER_LEVEL_BADGE_TINT,
-    };
-    paintBake(
-      ctx,
-      line.text,
-      measure,
-      ANGER_LEVEL_BADGE_PARAMS,
-      ANGER_LEVEL_BADGE_PLAN,
-      platePaletteForLine(line),
-    );
-    mount.badgeBakes[level - 1] = canvas;
-    return true;
+    if (badgeBakeOne(mount, level)) return true;
   }
   return false;
 }
@@ -3936,6 +4052,12 @@ export function stepAngerPlate(
   // while the pool is still short of a line (round 36), queueing the next warm-up slice.
   if (mount.clock.primed && mount.clock.age < 0 && crossSince === mount.clock.seen) {
     if (run) run.available = true;
+    // Round 92 P0: an off→on badge flip arrives after the warm-up already finished (`'done'`). Re-arm
+    // it on the next calm frame so the three labels warm again instead of staying null forever.
+    if (mount.warm === 'done' && settings.levelBadge && mount.badgeBakes.some((bake) => !bake)) {
+      mount.warm = 'idle';
+      badgeDebug('rearm', { bakes: mount.badgeBakes.map(Boolean) });
+    }
     if (mount.warm === 'idle') queueWarm(camera, boardGroup, mount, text);
     return 0;
   }

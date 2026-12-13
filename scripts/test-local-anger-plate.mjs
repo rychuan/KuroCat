@@ -54,7 +54,12 @@ const {
   angerPlateMount,
   ANGER_LEVEL_BADGE,
   ANGER_LEVEL_BADGE_TEXTS,
+  ANGER_LEVEL_BADGE_PARAMS,
+  ANGER_LEVEL_BADGE_TINT,
   angerLevelBadgeRect,
+  angerLevelBadgePopScale,
+  angerLevelBadgeJitter,
+  plateBadgeFont,
   angerPlateSettings,
   angerPlateTiming,
   boardNdcRect,
@@ -1094,7 +1099,8 @@ test('anger level: the plate facts decide when the level clears', () => {
 test('anger level: typing tops the plate up, so LV3 fits inside one 3 s-hold run', async () => {
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
-  setAngerPlateSettings({ angerPlateHoldSec: 3, angerPlateShake: 1, angerPlateFollowAnger: true });
+  // Round 92: this test counts canvases exactly; the badge is off (its own suite covers it).
+  setAngerPlateSettings({ angerPlateHoldSec: 3, angerPlateShake: 1, angerPlateFollowAnger: true, angerPlateLevelBadge: false });
   try {
     const { scene, camera, board, mount } = plateStage(THREE);
     const state = createAngerLevel(0);
@@ -2908,15 +2914,16 @@ test('anger plate: an outburst that beats the idle slice bakes on its own frame,
 test('anger plate: switched off before the idle slice, nothing is warmed — and the plate still bakes on its own frame later', async () => {
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateLevelBadge: false });
   try {
     const { scene, camera, board, mount } = plateStage(THREE);
     stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
-    setAngerPlateSettings({ angerPlateEnabled: false });
+    setAngerPlateSettings({ angerPlateEnabled: false, angerPlateLevelBadge: false });
     runIdle();
     assert.equal(dom.created(), 0, '字牌关着的时候预热了');
 
     // One attempt per mount: nothing is queued again…
-    setAngerPlateSettings({ angerPlateEnabled: true });
+    setAngerPlateSettings({ angerPlateEnabled: true, angerPlateLevelBadge: false });
     stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
     assert.equal(idleQueue.length, 0, '重新打开之后又排了一次预热');
     // …so the next outburst bakes on its own first frame, exactly as it did before round 34.
@@ -2935,6 +2942,7 @@ test('anger plate: a line the pool does not have is baked once, on the frame tha
   // lines baked before are no longer thrown away for it — they are what the pool is for.
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateLevelBadge: false });
   try {
     const { scene, camera, board, mount } = plateStage(THREE);
     stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
@@ -2943,7 +2951,7 @@ test('anger plate: a line the pool does not have is baked once, on the frame tha
 
     stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, 'OVERDRIVE!!');
     // A bake is the same three canvases again, and the overlay is the fourth.
-    assert.equal(dom.created(), BAKE_CANVASES * 2 + 1, '换了文字却没有烘焙');
+    assert.equal(dom.created(), BAKE_CANVASES * 2 + 1, `换了文字却没有烘焙（created=${dom.created()}）`);
     assert.equal(mount().bakes, 2, '没有为新的那句烘焙');
     assert.notEqual(mount().canvas, warm, '换文字后还在用旧的烘焙');
     assert.equal(mount().text, 'OVERDRIVE!!');
@@ -2966,7 +2974,7 @@ test('anger plate: a line the pool does not have is baked once, on the frame tha
       assert.equal(mount().text, text);
     }
     assert.equal(mount().bakes, 2, '池里已有的文案又被烘焙了');
-    assert.equal(dom.created(), BAKE_CANVASES * 2 + 1, '池里已有的文案又建了画布');
+    assert.equal(dom.created(), BAKE_CANVASES * 2 + 1, `池里已有的文案又建了画布（created=${dom.created()}）`);
   } finally {
     dom.restoreDom();
   }
@@ -6266,25 +6274,25 @@ test('anger plate: three tail clicks start one run and later levels do not repla
 });
 
 // ------------------------------------------------------------------------------------------------
-// 15. round 85: the level badge (left, 76 × 26) and the level-up row switch (cross-fade, one font
+// 15. round 85/92: the level badge (left, 88 × 30 since round 92) and the level-up row switch
 //     tier, a locked outer frame).
 // ------------------------------------------------------------------------------------------------
 
-test('anger level badge: 76 × 26 on the left, hidden at LV0, pop and every avoidance rule', () => {
+test('anger level badge: 88 × 30 on the left, hidden at LV0, pop and every avoidance rule', () => {
   assert.deepEqual([...ANGER_LEVEL_BADGE_TEXTS], ['', 'LV.1', 'LV.2', 'LV.3 MAX']);
   assert.equal(angerLevelBadgeRect(420, 440, 0).visible, false, 'LV0 还在显示 badge');
   const one = angerLevelBadgeRect(420, 440, 1);
   assert.equal(one.visible, true);
-  assert.deepEqual([one.left, one.top, one.width, one.height], [16, 207, 76, 26], '默认 badge 不是 16/207/76×26');
-  assert.ok(one.left + one.width <= Math.min(92, 0.26 * 420) + 1e-9, '默认 badge 右沿越界');
+  assert.deepEqual([one.left, one.top, one.width, one.height], [16, 205, 88, 30], '默认 badge 不是 16/205/88×30');
+  assert.ok(one.left + one.width <= Math.min(ANGER_LEVEL_BADGE.rightMax, 0.26 * 420) + 1e-9, '默认 badge 右沿越界');
   // The 1.12 level-up pop envelope also has to fit the same bounds.
   const popped = angerLevelBadgeRect(420, 440, 3, 1 + ANGER_LEVEL_BADGE.popScale);
   assert.ok(popped.visible, 'pop 峰值时 badge 被隐藏了');
-  assert.ok(popped.left >= 0 && popped.left + popped.width <= Math.min(92, 0.26 * 420) + 1e-9, 'pop 包络右沿出界');
+  assert.ok(popped.left >= 0 && popped.left + popped.width <= Math.min(ANGER_LEVEL_BADGE.rightMax, 0.26 * 420) + 1e-9, 'pop 包络右沿出界');
   assert.ok(popped.top >= 0 && popped.top + popped.height <= 0.72 * 440 + 1e-9, 'pop 包络上下出界');
-  // Narrow window: the right bound is the smaller of 92 and 26 % of the width.
+  // Narrow window: the right bound is the smaller of rightMax and 26 % of the width.
   const narrow = angerLevelBadgeRect(300, 440, 1);
-  assert.ok(narrow.left + narrow.width <= Math.min(92, 0.26 * 300) + 1e-9, '窄窗 badge 右沿越界');
+  assert.ok(narrow.left + narrow.width <= Math.min(ANGER_LEVEL_BADGE.rightMax, 0.26 * 300) + 1e-9, '窄窗 badge 右沿越界');
   // Bubble: top must stay below the bubble's bottom + 8 px, and hide if that breaks the 0.72 limit.
   const bubbled = angerLevelBadgeRect(420, 440, 1, 1, { bubbleBottom: 150 });
   assert.ok(bubbled.top >= 158 - 1e-9, `气泡下方 badge top=${bubbled.top}`);
@@ -6314,7 +6322,7 @@ test('anger level badge: the real 247 × 77 plate never hides it (round 86)', ()
         const rect = angerLevelBadgeRect(420, 440, level, 1, { plate });
         assert.equal(rect.visible, true, `cx=${cx} cy=${cy} LV${level}: badge 被隐藏`);
         assert.ok(!intersects(rect, plate), `cx=${cx} cy=${cy} LV${level}: badge 与主牌相交`);
-        assert.ok(rect.left >= 0 && rect.left + rect.width <= Math.min(92, 0.26 * 420) + 1e-9, `cx=${cx} cy=${cy}: 右沿越界`);
+        assert.ok(rect.left >= 0 && rect.left + rect.width <= Math.min(ANGER_LEVEL_BADGE.rightMax, 0.26 * 420) + 1e-9, `cx=${cx} cy=${cy}: 右沿越界`);
         assert.ok(rect.top >= 0 && rect.top + rect.height <= 0.72 * 440 + 1e-9, `cx=${cx} cy=${cy}: 上下越界`);
         table.push({ cx, cy, level, rect });
       }
@@ -6331,29 +6339,33 @@ test('anger level badge: the real 247 × 77 plate never hides it (round 86)', ()
   const narrow = angerLevelBadgeRect(260, 440, 3, 1.12, { plate: narrowPlate });
   if (narrow.visible) {
     assert.ok(!intersects(narrow, narrowPlate), '窄窗里 badge 可见却压着主牌');
-    assert.ok(narrow.left >= 0 && narrow.left + narrow.width <= Math.min(92, 0.26 * 260) + 1e-9, '窄窗 badge 右沿越界');
+    assert.ok(narrow.left >= 0 && narrow.left + narrow.width <= Math.min(ANGER_LEVEL_BADGE.rightMax, 0.26 * 260) + 1e-9, '窄窗 badge 右沿越界');
   }
   console.log('[round86 narrow]', JSON.stringify(narrow));
 });
 
-test('anger level badge: a shout that starts before the warm-up still bakes its labels mid-run', async () => {
+test('anger level badge: with idle callbacks never firing, the visible LV1 frame still bakes and draws it', async () => {
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
+  const prevIdle = globalThis.requestIdleCallback;
+  // The WKWebView failure mode: the API exists, the callback never runs.
+  globalThis.requestIdleCallback = () => 1;
   setAngerPlateSettings({ angerPlateLevelBadge: true, angerPlateHoldSec: 5 });
   try {
     const stage = plateStage(THREE);
     const mount = () => angerPlateMount(stage.camera);
     idleQueue.length = 0;
-    // The first call only primes the clock; the second one is the shout. Its queued idle slice is the
-    // one that warms the badge while the plate is already on screen.
     stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 1);
     stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 1);
     assert.equal(mount().visible, true);
-    assert.equal(mount().badgeBakes[0], null, '可见帧同步烘了 badge（应等 idle）');
-    assert.equal(runIdle(), 1, '没有排队中的空闲回调');
-    assert.ok(mount().badgeBakes[0], '运行中的 idle slice 没有烘 LV1 badge');
-    assert.ok(mount().badgeBakes.every(Boolean), `运行期间 badge 没预热齐：${mount().badgeBakes.map(Boolean)}`);
+    assert.ok(mount().badgeBakes[0], 'idle 不回调时可见帧没有同步烘 LV1 badge');
+    assert.equal(mount().badgeBakes[1], null, '同步补烘多烘了 LV2');
+    assert.equal(mount().badgeBakes[2], null, '同步补烘多烘了 LV3');
+    const overlayCtx = mount().overlay.getContext('2d');
+    const blits = overlayCtx.calls.filter((c) => c[0] === 'drawImage' && c[1] === mount().badgeBakes[0]);
+    assert.ok(blits.length >= 1, 'idle 不回调时 badge 没有被画出来');
   } finally {
+    globalThis.requestIdleCallback = prevIdle;
     setAngerPlateSettings(null);
     dom.restoreDom();
   }
@@ -6488,6 +6500,96 @@ test('anger plate: a level-up cross-fades to the next row — one font tier, fra
   }
 });
 
+test('anger level badge: off → warm done → on re-arms on the same mount and shows at LV1', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateLevelBadge: false, angerPlateHoldSec: 5 });
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    idleQueue.length = 0;
+    for (let i = 0; i < 4; i += 1) {
+      calm(THREE, stage);
+      runIdle();
+    }
+    assert.deepEqual(mount().badgeBakes, [null, null, null], '前提：关闭态本就不该烘 badge');
+    assert.equal(mount().warm, 'done', '前提：关闭态的预热应该已经完成');
+    // Turn it on: the next calm frame must re-arm the finished warm-up.
+    setAngerPlateSettings({ angerPlateLevelBadge: true, angerPlateHoldSec: 5 });
+    calm(THREE, stage);
+    assert.equal(idleQueue.length, 1, 'off→on 之后 calm 没有重新排队');
+    for (let i = 0; i < 3; i += 1) {
+      runIdle();
+      calm(THREE, stage);
+    }
+    assert.ok(mount().badgeBakes.every(Boolean), `off→on 之后 badge 没预热齐：${mount().badgeBakes.map(Boolean)}`);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 1);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 1);
+    assert.equal(mount().visible, true);
+    const overlayCtx = mount().overlay.getContext('2d');
+    const blits = overlayCtx.calls.filter((c) => c[0] === 'drawImage' && c[1] === mount().badgeBakes[0]);
+    assert.ok(blits.length >= 1, 'off→on 之后 LV1 仍然没有画 badge');
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger level badge: round-92 type, colour, pop curve, levelled jitter and worst frame', () => {
+  const B = ANGER_LEVEL_BADGE;
+  assert.deepEqual([B.width, B.height, B.bakeW, B.bakeH], [88, 30, 384, 128], 'badge 尺寸不是 88×30 / 384×128');
+  assert.equal(B.popMs, 200);
+  // Upright 900 of the plate's own family — no italic.
+  const font = plateBadgeFont(20);
+  assert.equal(font, `900 20px ${ANGER_PLATE_FONT_STACK}`);
+  assert.ok(!font.includes('italic'), 'badge 字体还是 italic');
+  assert.equal(ANGER_LEVEL_BADGE_PARAMS.skewDeg, 0, 'badge 还有倾斜');
+  assert.ok(ANGER_LEVEL_BADGE_PARAMS.charRotDeg <= 1, 'badge 逐字旋转超过 1°');
+  assert.equal(ANGER_LEVEL_BADGE_PARAMS.strokeWidthFactor, BAKE.strokeWidthFactor, '描边参数没复用主牌');
+  // Full 「赤红烈炎」.
+  assert.deepEqual(
+    [ANGER_LEVEL_BADGE_TINT.glow, ANGER_LEVEL_BADGE_TINT.hardEdge, ANGER_LEVEL_BADGE_TINT.fillSolid],
+    ['#F43F5E', '#BE123C', '#FF7B7B'],
+  );
+  // Pop: 1.00 → 1.12 → 1.00 at 0 / 100 / 200 ms.
+  assert.equal(angerLevelBadgePopScale(0), 1);
+  assert.ok(Math.abs(angerLevelBadgePopScale(0.1) - 1.12) < 1e-9, `pop 峰值 ${angerLevelBadgePopScale(0.1)}`);
+  assert.equal(angerLevelBadgePopScale(0.2), 1);
+  assert.equal(angerLevelBadgePopScale(0.5), 1);
+  // Levelled jitter: each tier stays inside its own bound; LV0 is exactly zero.
+  const tiers = [
+    [1, 0.4, 0.25],
+    [2, 0.7, 0.45],
+    [3, 1.0, 0.65],
+  ];
+  for (const [level, px, deg] of tiers) {
+    let maxX = 0;
+    let maxY = 0;
+    let maxDeg = 0;
+    for (let i = 0; i < 200; i += 1) {
+      const j = angerLevelBadgeJitter(level, i / 60);
+      maxX = Math.max(maxX, Math.abs(j.x));
+      maxY = Math.max(maxY, Math.abs(j.y));
+      maxDeg = Math.max(maxDeg, Math.abs(j.deg));
+      assert.deepEqual(j, angerLevelBadgeJitter(level, i / 60), '抖动不是确定性的');
+    }
+    assert.ok(maxX <= px + 1e-9 && maxY <= px + 1e-9, `LV${level} 抖动 ${maxX}px 超过 ${px}px`);
+    assert.ok(maxDeg <= deg + 1e-9, `LV${level} 旋转 ${maxDeg}° 超过 ${deg}°`);
+    assert.ok(maxX > px * 0.8, `LV${level} 抖动没有真正动起来（${maxX}px）`);
+  }
+  const zero = angerLevelBadgeJitter(0, 3);
+  assert.deepEqual(zero, { x: 0, y: 0, deg: 0 }, 'LV0 还在抖');
+  // Worst frame: 1.12 pop × LV3 jitter × roll, against the real plate and the window.
+  const plate = { left: 200 - 247 / 2, top: 220 - 77 / 2, right: 200 + 247 / 2, bottom: 220 + 77 / 2 };
+  const worst = angerLevelBadgeRect(420, 440, 3, 1.12, { plate, jitterPx: 1.0, rotDeg: 0.65 });
+  assert.equal(worst.visible, true, '最坏帧 badge 被隐藏');
+  const hit = (r, p) =>
+    r.left < p.right + 8 && r.left + r.width > p.left - 8 && r.top < p.bottom + 8 && r.top + r.height > p.top - 8;
+  assert.ok(!hit(worst, plate), '最坏帧 badge 与主牌相交');
+  assert.ok(worst.left >= 0 && worst.left + worst.width <= Math.min(B.rightMax, 0.26 * 420) + 1e-9, '最坏帧右沿越界');
+  assert.ok(worst.top >= 0 && worst.top + worst.height <= 0.72 * 440 + 1e-9, '最坏帧上下越界');
+});
+
 // ------------------------------------------------------------------------------------------------
 // 16. round 90: the 2D engine shares the level model and stays visually inert.
 // ------------------------------------------------------------------------------------------------
@@ -6612,7 +6714,10 @@ test('round 91 lock: a visible LV1+ plate really blits the badge canvas (spy, no
       },
     });
     assert.equal(rect.visible, true, '真实主牌几何下 badge 被判不可见（round 85 的真凶）');
-    assert.deepEqual([blit[2], blit[3], blit[4], blit[5]], [rect.left, rect.top, rect.width, rect.height], 'badge blit 的位置/尺寸不是几何函数的答案');
+    // Round 92: the blit is the unrotated badge centred in the (jitter/rotation-reserving) rect.
+    assert.ok(Math.abs(blit[4] - ANGER_LEVEL_BADGE.width) < 1e-9, `badge blit 宽 ${blit[4]} ≠ ${ANGER_LEVEL_BADGE.width}`);
+    assert.ok(Math.abs(blit[5] - ANGER_LEVEL_BADGE.height) < 1e-9, `badge blit 高 ${blit[5]} ≠ ${ANGER_LEVEL_BADGE.height}`);
+    assert.ok(blit[2] <= 0 && blit[3] <= 0, 'badge blit 不是以中心为原点');
     // LV0 must NOT blit any badge even though the plate is visible.
     overlayCtx.calls.length = 0;
     stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 0);
