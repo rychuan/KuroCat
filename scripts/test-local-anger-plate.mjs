@@ -6898,3 +6898,176 @@ test('round 91 lock: main.ts and catEngine.ts keep CRLF (both were LF-flipped on
     assert.equal(lf, crlf, `${rel} 有 ${lf - crlf} 行是裸 LF（CRLF 被部分破坏，合上游会整文件冲突）`);
   }
 });
+
+// ------------------------------------------------------------------------------------------------
+// 17. round 93: reproduce the owner's real 280 × 220 window before touching the badge rules.
+// ------------------------------------------------------------------------------------------------
+
+function ownerStage(THREE, width, height, renderScale = 0.5) {
+  const scene = new THREE.Scene();
+  const aspect = width / height;
+  const camera = new THREE.PerspectiveCamera(22, aspect, 0.1, 100);
+  const anchor = new THREE.Vector3(0.06, 0.82, 0.36);
+  const el = (24.5 * Math.PI) / 180;
+  const baseDist = 8.1; // 65 % layout
+  const reqHalfW = 1.56;
+  const tanHalfFov = Math.tan((22 * Math.PI) / 360);
+  const dist = Math.max(baseDist, reqHalfW / (tanHalfFov * Math.max(0.55, aspect))) / Math.max(0.25, renderScale);
+  camera.position.set(anchor.x, anchor.y + Math.sin(el) * dist, anchor.z + Math.cos(el) * dist);
+  camera.lookAt(anchor);
+  camera.updateMatrixWorld(true);
+  const board = new THREE.Group();
+  const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
+  [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+    keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
+  });
+  keys.instanceMatrix.needsUpdate = true;
+  board.add(keys);
+  scene.add(board);
+  scene.updateMatrixWorld(true);
+  const mount = () => angerPlateMount(camera);
+  return { scene, camera, board, mount };
+}
+
+test('round 93 repro: the owner 280 × 220 window — where the badge actually disappears', async () => {
+  const THREE = await import('three');
+  const W = 280;
+  const H = 220;
+  const dom = installCountingCanvasDom(makeFakeHost(W, H));
+  const prevWindow = globalThis.window;
+  globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+  setAngerPlateSettings({
+    angerPlateScale: 0.5,
+    angerPlateShake: 1,
+    angerPlateHoldSec: 3,
+    angerPlateOffsetX: -0.1,
+    angerPlateOffsetY: -0.1,
+    angerPlateLevelBadge: true,
+    angerPlateFollowAnger: true,
+  });
+  try {
+    const stage = ownerStage(THREE, W, H, 0.5);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 0);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 1);
+    const m = stage.mount();
+    const plate = {
+      left: m.draw.x - m.draw.width / 2,
+      top: m.draw.y - m.draw.height / 2,
+      right: m.draw.x + m.draw.width / 2,
+      bottom: m.draw.y + m.draw.height / 2,
+    };
+    const frames = [1, 2, 3].map((level) => {
+      const rect = angerLevelBadgeRect(W, H, level, 1, { plate }); // 88 × 30 before the fix
+      return { level, rect };
+    });
+    const ctx = m.overlay.getContext('2d');
+    const badgeBlits = ctx.calls.filter((c) => c[0] === 'drawImage' && m.badgeBakes.includes(c[1]));
+    console.log('[round93 repro]', JSON.stringify({
+      rawLevel: m.rawLevel,
+      bakes: m.badgeBakes.map(Boolean),
+      badgeBlits: badgeBlits.length,
+      blit: badgeBlits[0] || null,
+      window: `${W}x${H}`,
+      plate: {
+        left: +plate.left.toFixed(1), top: +plate.top.toFixed(1),
+        right: +plate.right.toFixed(1), bottom: +plate.bottom.toFixed(1),
+        width: +m.draw.width.toFixed(1), height: +m.draw.height.toFixed(1),
+        cx: +m.draw.x.toFixed(1), cy: +m.draw.y.toFixed(1),
+      },
+      bottomLimit: 0.72 * H,
+      frames,
+    }));
+  } finally {
+    globalThis.window = prevWindow;
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('round 93: the owner 280 × 220 real geometry keeps the badge visible at LV1/2/3', async () => {
+  const THREE = await import('three');
+  const W = 280;
+  const H = 220;
+  const dom = installCountingCanvasDom(makeFakeHost(W, H));
+  const prevWindow = globalThis.window;
+  globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+  setAngerPlateSettings({
+    angerPlateScale: 0.5,
+    angerPlateShake: 1,
+    angerPlateHoldSec: 3,
+    angerPlateOffsetX: -0.1,
+    angerPlateOffsetY: -0.1,
+    angerPlateLevelBadge: true,
+    angerPlateFollowAnger: true,
+  });
+  try {
+    const stage = ownerStage(THREE, W, H, 0.5);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 0);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 1);
+    const m = stage.mount();
+    const plate = {
+      left: m.draw.x - m.draw.width / 2,
+      top: m.draw.y - m.draw.height / 2,
+      right: m.draw.x + m.draw.width / 2,
+      bottom: m.draw.y + m.draw.height / 2,
+    };
+    const overlapRatio = (r, p) => {
+      const w = Math.max(0, Math.min(r.left + r.width, p.right) - Math.max(r.left, p.left));
+      const h = Math.max(0, Math.min(r.top + r.height, p.bottom) - Math.max(r.top, p.top));
+      return (w * h) / (r.width * r.height);
+    };
+    const rows = [];
+    for (const level of [1, 2, 3]) {
+      for (const pop of [1, 1 + ANGER_LEVEL_BADGE.popScale]) {
+        const rect = angerLevelBadgeRect(W, H, level, pop, {
+          plate,
+          jitterPx: ANGER_LEVEL_BADGE.jitterPx[level],
+          rotDeg: ANGER_LEVEL_BADGE.jitterDeg[level],
+        });
+        assert.equal(rect.visible, true, `280×220 LV${level} pop${pop}: badge 被隐藏`);
+        assert.ok(
+          rect.left >= 0 && rect.top >= 0 && rect.left + rect.width <= W + 1e-6 && rect.top + rect.height <= H + 1e-6,
+          `280×220 LV${level} pop${pop}: badge 不在窗口内 (${rect.left},${rect.top},${rect.width}×${rect.height})`,
+        );
+        const ratio = overlapRatio(rect, plate);
+        assert.ok(ratio <= 0.25, `280×220 LV${level} pop${pop}: 与主牌重叠 ${(ratio * 100).toFixed(1)}% > 25%`);
+        rows.push({ level, pop: +pop.toFixed(2), rect, overlap: +(ratio * 100).toFixed(1) });
+      }
+    }
+    console.log('[round93 fixed]', JSON.stringify({ plate, rows }));
+  } finally {
+    globalThis.window = prevWindow;
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('round 93: a 200 × 160 window still shows the 44 × 16 fallback badge', () => {
+  const rect = angerLevelBadgeRect(200, 160, 3, 1.12, { jitterPx: 1, rotDeg: 0.65 });
+  assert.equal(rect.visible, true, '200×160 时 badge 被隐藏');
+  assert.ok(rect.left >= 0 && rect.top >= 0 && rect.left + rect.width <= 200 + 1e-6 && rect.top + rect.height <= 160 + 1e-6, '200×160 badge 不在窗口内');
+  assert.ok(rect.width < 88, '200×160 没有缩到小档');
+});
+
+test('round 93: a fully blocked plate falls back to the least-overlapping corner, overlap ≤ 25%', () => {
+  const plate = { left: 0, top: 0, right: 280, bottom: 200 };
+  const rect = angerLevelBadgeRect(280, 220, 3, 1, { plate });
+  assert.equal(rect.visible, true, '四面都被主牌挡住时 badge 被隐藏');
+  assert.ok(rect.left >= 0 && rect.top >= 0 && rect.left + rect.width <= 280 && rect.top + rect.height <= 220, '兜底 badge 不在窗口内');
+  const w = Math.max(0, Math.min(rect.left + rect.width, plate.right) - Math.max(rect.left, plate.left));
+  const h = Math.max(0, Math.min(rect.top + rect.height, plate.bottom) - Math.max(rect.top, plate.top));
+  const ratio = (w * h) / (rect.width * rect.height);
+  assert.ok(ratio <= 0.25 + 1e-9, `兜底与主牌重叠 ${(ratio * 100).toFixed(1)}% > 25%`);
+  console.log('[round93 fallback]', JSON.stringify({ rect, overlap: +(ratio * 100).toFixed(1) }));
+});
+
+test('round 93: the window-containment priority lets the badge sit below 0.72H instead of hiding', () => {
+  // A plate band at the top: left/below-then-above all fail inside the cat bound, but the window still
+  // has room below. The soft bottomLimit must choose the 64 × 22 tier there, not a tiny corner.
+  const plate = { left: 0, top: 0, right: 280, bottom: 160 };
+  const rect = angerLevelBadgeRect(280, 220, 1, 1, { plate });
+  assert.equal(rect.visible, true);
+  assert.ok(rect.top >= 158.4 - 1e-9, 'badge 没有落到 0.72H 之下');
+  assert.equal(rect.width, 64, `软 bottomLimit 下应选 64 宽档，实得 ${rect.width}`);
+  assert.ok(rect.left + rect.width <= 280 && rect.top + rect.height <= 220);
+});

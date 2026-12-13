@@ -2438,9 +2438,11 @@ export const ANGER_LEVEL_BADGE = {
   gap: 8,
   /** Never below `0.72 × window height`. */
   bottomLimit: 0.72,
-  /** Space is short: shrink once to this, and hide if it still does not fit. */
+  /** Shrink tiers (round 93): 88 × 30 → 64 × 22 → 44 × 16. */
   minWidth: 64,
   minHeight: 22,
+  tinyWidth: 44,
+  tinyHeight: 16,
   /** Round 92: per-level idle jitter (LV0 hidden, LV1…LV3). Deterministic, applied while visible. */
   jitterPx: [0, 0.4, 0.7, 1.0] as const,
   jitterDeg: [0, 0.25, 0.45, 0.65] as const,
@@ -2488,7 +2490,6 @@ export function angerLevelBadgeRect(
   const lv = Math.round(level);
   if (lv <= 0 || !(winW > 0) || !(winH > 0)) return hidden;
   const pop = Math.max(0.5, popScale);
-  const scale = pop;
   // Round 92: the returned box is the **outer** AABB of the drawn badge: rotated envelope plus the
   // ±jitter translation. With jitter/rot both 0 this is exactly the drawn box.
   const rad = ((opts.rotDeg ?? 0) * Math.PI) / 180;
@@ -2499,76 +2500,119 @@ export function angerLevelBadgeRect(
     width: innerW * absCos + innerH * absSin + 2 * jitter,
     height: innerW * absSin + innerH * absCos + 2 * jitter,
   });
-  let innerW = B.width * scale;
-  let innerH = B.height * scale;
-  let { width, height } = outer(innerW, innerH);
   const cy = winH / 2;
   const rightBound = Math.min(B.rightMax, B.rightOfWindow * winW, winW - B.gap);
   const topLimit = B.bottomLimit * winH;
-  const centredTop = cy - height / 2;
-  let left: number = B.left;
-  let top = centredTop;
-  const bubbleTop = (value: number): number =>
-    opts.bubbleBottom != null ? Math.max(value, opts.bubbleBottom + B.gap) : value;
+  // Round 93: the three shrink tiers. The badge is never silently hidden for a collision — the last
+  // resort is a fixed top-left corner (window-contained, plate overlap allowed) at 44 × 16.
+  const tiers = [
+    [B.width * pop, B.height * pop],
+    [B.minWidth, B.minHeight],
+    [B.tinyWidth, B.tinyHeight],
+  ];
+  const windowFits = (): boolean =>
+    left >= 0 && top >= 0 && left + width <= winW - 1e-6 && top + height <= winH - 1e-6;
+  const catFits = (): boolean => top >= 0 && top + height <= topLimit + 1e-6;
   const hit = (p: { left: number; top: number; right: number; bottom: number }): boolean =>
     left < p.right + B.gap && left + width > p.left - B.gap && top < p.bottom + B.gap && top + height > p.top - B.gap;
-  const inBounds = (): boolean =>
-    left >= 0 && left + width <= rightBound + 1e-6 && top >= 0 && top + height <= topLimit + 1e-6;
+  let left: number = B.left;
+  let width = 0;
+  let height = 0;
+  let top = cy - height / 2;
+  // Assign a tier's outer box, anchored at the vertical centre (or the bubble's pushed-down top).
+  const setTier = (innerW: number, innerH: number): void => {
+    width = outer(innerW, innerH).width;
+    height = outer(innerW, innerH).height;
+  };
+  setTier(B.width * pop, B.height * pop);
+  top = cy - height / 2;
+  const bubbleTop = (value: number): number =>
+    opts.bubbleBottom != null ? Math.max(value, opts.bubbleBottom + B.gap) : value;
 
   if (opts.plate && hit(opts.plate)) {
     const p = opts.plate;
     let placed = false;
-    // 1) The space left of the plate, full size first, then the one allowed shrink.
-    for (const [candidateW, candidateH] of [
-      [B.width * scale, B.height * scale],
-      [B.minWidth, B.minHeight],
-    ]) {
-      const box = outer(candidateW, candidateH);
+    for (const [innerW, innerH] of tiers) {
+      setTier(innerW, innerH);
+      // 1) Left of the plate.
       const bound = Math.min(rightBound, p.left - B.gap);
-      const candidateLeft = Math.min(B.left, bound - box.width);
+      const candidateLeft = Math.min(B.left, bound - width);
       if (bound >= 0 && candidateLeft >= 0) {
         left = candidateLeft;
-        innerW = candidateW;
-        innerH = candidateH;
-        width = box.width;
-        height = box.height;
         top = bubbleTop(cy - height / 2);
-        if (!hit(p) && inBounds()) {
+        if (!hit(p) && windowFits()) {
           placed = true;
           break;
         }
       }
+      // 2) Below then above, first inside the cat bound, then window-only.
+      for (const catOnly of [true, false]) {
+        for (const candidate of [p.bottom + B.gap, p.top - B.gap - height]) {
+          left = Math.min(B.left, rightBound - width);
+          top = bubbleTop(candidate);
+          if (
+            left >= 0 &&
+            left + width <= rightBound + 1e-6 &&
+            (!catOnly || catFits()) &&
+            !hit(p) &&
+            windowFits()
+          ) {
+            placed = true;
+            break;
+          }
+        }
+        if (placed) break;
+      }
+      if (placed) break;
     }
-    // 2) Just below the plate, then just above it. 96 px is far enough for the real 247 × 77 plate
-    //    centred at 200–240 on a 440-high window, while still keeping the badge near the middle.
     if (!placed) {
-      innerW = B.width * scale;
-      innerH = B.height * scale;
-      ({ width, height } = outer(innerW, innerH));
-      left = Math.min(B.left, rightBound - width);
-      for (const candidate of [p.bottom + B.gap, p.top - B.gap - height]) {
-        top = bubbleTop(candidate);
-        if (Math.abs(candidate - centredTop) <= 96 && !hit(p) && inBounds()) {
-          placed = true;
-          break;
+      // 3) The four window corners: the least-overlapping one wins. Slight plate overlap is
+      //    acceptable; it is the difference between "badge slightly crowded" and "badge never seen".
+      setTier(B.tinyWidth, B.tinyHeight);
+      const corners = [
+        [B.left, B.left],
+        [winW - B.gap - width, B.left],
+        [B.left, winH - B.gap - height],
+        [winW - B.gap - width, winH - B.gap - height],
+      ];
+      let best = null;
+      let bestOverlap = Number.POSITIVE_INFINITY;
+      for (const [cx, cyTop] of corners) {
+        left = Math.max(0, cx);
+        top = Math.max(0, cyTop);
+        if (!windowFits()) continue;
+        const w = Math.max(0, Math.min(left + width, p.right) - Math.max(left, p.left));
+        const h = Math.max(0, Math.min(top + height, p.bottom) - Math.max(top, p.top));
+        const area = w * h;
+        if (area < bestOverlap) {
+          bestOverlap = area;
+          best = { left, top, width, height };
         }
       }
+      if (!best) return hidden;
+      left = best.left;
+      top = best.top;
     }
-    if (!placed) return hidden;
-  } else {
-    // No plate: the centred spot, clamped to the horizontal bound (one shrink if it does not fit).
-    top = bubbleTop(centredTop);
-    if (left + width > rightBound) left = rightBound - width;
-    if (left < 0) {
-      innerW = B.minWidth;
-      innerH = B.minHeight;
-      ({ width, height } = outer(innerW, innerH));
-      left = Math.max(0, rightBound - width);
-      top = bubbleTop(cy - height / 2);
-    }
-    if (!inBounds()) return hidden;
+    return { visible: true, left, top, width, height };
   }
-  if (!inBounds()) return hidden;
+
+  // No plate: the centred spot, clamped to the horizontal bound (shrink tiers if needed).
+  for (const [innerW, innerH] of tiers) {
+    setTier(innerW, innerH);
+    top = bubbleTop(cy - height / 2);
+    left = Math.min(B.left, rightBound - width);
+    if (left < 0) continue;
+    if (opts.bubbleBottom != null && top + height > topLimit) continue;
+    if (windowFits()) return { visible: true, left, top, width, height };
+  }
+  // An open bubble that forces the badge past the cat bound keeps the old "hide" answer: the top-left
+  // fallback would sit on the bubble itself, which is worse than not showing it.
+  if (opts.bubbleBottom != null) return hidden;
+  // Last resort without a plate: the same fixed top-left corner.
+  setTier(B.tinyWidth, B.tinyHeight);
+  left = Math.min(B.left, Math.max(0, winW - B.gap - width));
+  top = Math.min(B.left, Math.max(0, winH - B.gap - height));
+  if (!windowFits()) return hidden;
   return { visible: true, left, top, width, height };
 }
 
@@ -2592,6 +2636,14 @@ export const ANGER_LEVEL_BADGE_PARAMS: AngerPlateBakeParams = {
   baselineRiseFactor: 0,
 };
 
+const ANGER_LEVEL_BADGE_PLAN: PlateBakePlan = {
+  canvasW: ANGER_LEVEL_BADGE.bakeW,
+  canvasH: ANGER_LEVEL_BADGE.bakeH,
+  drawW: ANGER_LEVEL_BADGE.bakeW * 4,
+  drawH: ANGER_LEVEL_BADGE.bakeH * 4,
+  supersample: 4,
+};
+
 /** Round 92: the pop curve — 1.00 → 1.12 → 1.00 over 200 ms, peak at 100 ms. Pure. */
 export function angerLevelBadgePopScale(elapsedSec: number): number {
   const popSec = ANGER_LEVEL_BADGE.popMs / 1000;
@@ -2611,14 +2663,6 @@ export function angerLevelBadgeJitter(level: number, ageSec: number): { x: numbe
   // `|| 0` normalises the `-0` a zero amplitude would otherwise produce.
   return { x: x || 0, y: y || 0, deg: deg || 0 };
 }
-
-const ANGER_LEVEL_BADGE_PLAN: PlateBakePlan = {
-  canvasW: ANGER_LEVEL_BADGE.bakeW,
-  canvasH: ANGER_LEVEL_BADGE.bakeH,
-  drawW: ANGER_LEVEL_BADGE.bakeW * 4,
-  drawH: ANGER_LEVEL_BADGE.bakeH * 4,
-  supersample: 4,
-};
 
 /** One baked line: the bake, the layout it was fitted with, and its display copy (round 35). */
 interface PlateBake {
