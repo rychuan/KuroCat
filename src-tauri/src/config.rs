@@ -42,10 +42,11 @@ fn default_anger_plate_arcs_enabled() -> bool {
     true
 }
 
-/// Round 78/82/84: let the live anger level set the intensity, capped by the manual tier + 1. The
+/// Round 78/82/84/87: let the live anger level set the intensity, capped by the manual tier + 1. The
 /// level is charged by time spent typing (20 / 50 / 100 points at 20 / 15 / 50÷3 per second, i.e.
-/// LV1/2/3 at 1 / 3 / 6 s; a gap over 0.2 s freezes it, a plate fade ends it). On by default; a
-/// wrong type falls back to on rather than rejecting the whole settings file.
+/// LV1/2/3 at 1 / 3 / 6 s; a gap over 0.2 s freezes it, 2 s without a real key clears it). The rise
+/// into LV1 is also what starts the outburst. On by default; a wrong type falls back to on rather
+/// than rejecting the whole settings file.
 fn default_anger_plate_follow_anger() -> bool {
     true
 }

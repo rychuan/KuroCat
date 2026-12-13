@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, type AngerPlateRunFacts } from './local'
+import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -1770,7 +1770,9 @@ export class KuroCatEngine3D {
   /** Round 78: the plate's anger level, charged by real keys and independent of `annoy`/isCross. */
   private plateLevel = createAngerLevel();
   /** Round 83: the plate facts for this frame — mutated in place, never re-created. */
-  private plateRun: AngerPlateRunFacts = { typing: false, available: false, active: false, ended: false };
+  private plateRun: AngerPlateRunFacts = { typing: false, silentSec: 0, available: false, active: false, ended: false };
+  /** Round 87: last frame's raw level, so only a **rise** to LV1 starts an outburst. */
+  private plateLevelPrev = 0;
   private lastPoke = -100;
   private isCross = false;
   private crossSince = -100;
@@ -8230,6 +8232,7 @@ export class KuroCatEngine3D {
     // and the outputs are reset here so a frame that skips the plate (privacy/sleep/scruff) falls
     // back to the 2 s clock instead of reusing stale facts.
     this.plateRun.typing = this.plateLevel ? angerLevelTyping(this.plateLevel, t) : false;
+    this.plateRun.silentSec = this.plateLevel ? Math.max(0, t - this.plateLevel.lastRealKeyAt) : 0;
     this.plateRun.available = false;
     this.plateRun.active = false;
     this.plateRun.ended = false;
@@ -8260,14 +8263,8 @@ export class KuroCatEngine3D {
         if (t - this.lastPoke > grumpy.decayAfterSec) {
           this.annoy = Math.max(0, this.annoy - grumpy.decayPerSec * dt);
         }
-        if (this.annoy >= grumpy.angerThreshold) {
-          this.isCross = true;
-          this.crossSince = t;
-          this.crossHuffDir = this.cursorNdc.x >= 0 ? -1 : 1;
-          this.thumpPhase = 0;
-          this.curiousUntil = -100;
-          this.idleAct = null;
-        }
+        // Round 87: `annoy` no longer starts an outburst — the anger level does (see below). Its
+        // value still feeds `outburstOver` when there is no plate.
       }
     } else {
       this.isCross = false;
@@ -8276,6 +8273,26 @@ export class KuroCatEngine3D {
     // Round 83: the plate facts are final for this frame, so the level clears on the very frame the
     // plate's fade ends (and falls back to the 2 s clock when the plate could not run).
     if (this.plateLevel) angerLevelTick(this.plateLevel, t, dt, this.plateRun);
+    // Round 87: the outburst is driven by the **rise** into LV1 (one second of continuous typing),
+    // not by `annoy` and not by mashing. The level's own 2 s-silence reset is the throttle, so the
+    // old 5 s cooldown deliberately does not apply here (`pokeAnnoy` keeps it for `annoy` itself).
+    const levelNow = this.plateLevel ? this.plateLevel.level : 0;
+    if (
+      angerLevelWantsOutburst(
+        levelNow,
+        this.plateLevelPrev,
+        this.isCross,
+        !isNaiwa && !this.privacyMode && !this.asleep && !scruffWanted,
+      )
+    ) {
+      this.isCross = true;
+      this.crossSince = t;
+      this.crossHuffDir = this.cursorNdc.x >= 0 ? -1 : 1;
+      this.thumpPhase = 0;
+      this.curiousUntil = -100;
+      this.idleAct = null;
+    }
+    this.plateLevelPrev = levelNow;
     const cross = clamp(this.sCross.step(this.isCross ? 1 : 0, dt), 0, 1);
 
     // Calm idle fidgets & feline life vignettes (doze, yawn, stretch, groom, knead!)

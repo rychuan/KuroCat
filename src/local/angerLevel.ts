@@ -18,10 +18,12 @@
  * (0.2 s). A slower gap (> 0.2 s) **freezes** the points — no gain, no loss. Round 83: stopping does
  * not clear the level by itself — the plate keeps its remaining hold, and the frame its fade ends is
  * the frame `points`/`level` clear (the owner's 「字牌消失后怒气不再生效」). While typing, the engine
- * tops the run's hold back up, so the plate stays on screen as long as the person keeps typing. The
- * fixed `resetSec` survives only as the fallback for when no plate can be followed (switch off,
- * privacy/sleep/scruff, no host, or no run on screen). Key frequency above the threshold does not
- * matter: 5 keys/s and 15 keys/s reach the same levels after the same seconds.
+ * tops the run's hold back up, so the plate stays on screen as long as the person keeps typing.
+ * Round 87 (owner's new rule): **two seconds without a real key clears the level** and tells the
+ * plate to cut its remaining hold and fade out early; the fade-end clear survives as the fallback
+ * for a run that ends for another reason. The same rise into LV1 (1 s of typing) is what starts the
+ * outburst — see `angerLevelWantsOutburst`. Key frequency above the threshold does not matter:
+ * 5 keys/s and 15 keys/s reach the same levels after the same seconds.
  *
  * The level is **independent of `annoy`**: it keeps charging while `isCross` and through the
  * cooldown. Privacy / sleep / scruff stop real keys from reaching this module, so the points simply
@@ -37,7 +39,7 @@ export const ANGER_LEVEL = {
   rates: [20, 15, 50 / 3] as const,
   /** Adjacent keys at most this far apart count as typing; slower keys freeze the points. */
   runGapSec: 0.2,
-  /** Fallback only (round 83): silence clears the level when no plate run can be followed. */
+  /** No real key for this long → points and level clear; the plate also cuts its hold early. */
   resetSec: 2,
   /** Arc count per level (LV0 draws none; the small-plate cap of 12 lives in the draw). */
   counts: [0, 8, 12, 16] as const,
@@ -61,6 +63,12 @@ export function createAngerLevel(lastRealKeyAt = Number.NEGATIVE_INFINITY): Ange
  * are gained per frame inside `angerLevelTick`, never per key.
  */
 export function angerLevelOnRealKey(state: AngerLevelState, now: number): void {
+  // Round 87: a key arriving after the 2 s pause starts from zero even if no frame happened to tick
+  // inside the pause — the pause is over, and stale points must not carry across it.
+  if (now - state.lastRealKeyAt >= ANGER_LEVEL.resetSec) {
+    state.level = 0;
+    state.points = 0;
+  }
   state.lastRealKeyAt = now;
 }
 
@@ -76,6 +84,8 @@ export function angerLevelOnRealKey(state: AngerLevelState, now: number): void {
  */
 export interface AngerPlateRunFacts {
   typing: boolean;
+  /** Round 87: seconds since the last real key; the plate cuts its hold early at `resetSec`. */
+  silentSec: number;
   available: boolean;
   active: boolean;
   ended: boolean;
@@ -87,13 +97,28 @@ export function angerLevelTyping(state: AngerLevelState, now: number): boolean {
 }
 
 /**
+ * Round 87: should this frame start an outburst? Only a **rise** into LV1 does — one second of
+ * continuous typing — never mashing (three keys in 0.2 s leave the level at 0) and never while one is
+ * already running. `eligible` is the engine's privacy/sleep/scruff gate. Cooldown is deliberately
+ * **not** an input: the level's own 2 s-silence reset is the throttle, so the old 5 s cooldown cannot
+ * block the first bang after a stop.
+ */
+export function angerLevelWantsOutburst(
+  levelNow: number,
+  levelPrev: number,
+  isCross: boolean,
+  eligible: boolean,
+): boolean {
+  return eligible && !isCross && Math.round(levelNow) >= 1 && Math.round(levelPrev) < 1;
+}
+
+/**
  * One frame: charge while typing, freeze on a slow key (> `runGapSec`), and clear the level.
  *
- * Round 83 replaced the fixed 2 s reset with **the plate's own disappearance**: while a run is on
- * screen, stopping does not clear anything — the plate walks its remaining hold and fade, and the
- * frame that ends the fade clears `points` and `level`. The 2 s clock survives only as the fallback
- * for when there is no plate to follow (switch off, privacy/asleep/scruff, no host, or no run on
- * screen at all), so the level cannot hang around as a zombie.
+ * Round 87 (owner): **two seconds without a real key clears the level unconditionally**, even with a
+ * plate run on screen, and the plate cuts its hold on the same frame. The round-83 fade-end clear
+ * remains as the fallback for a run that ends on its own. The 2 s silence is also the throttle for
+ * the level-driven outburst (`angerLevelWantsOutburst`), which is why no cooldown is needed there.
  *
  * Crossing a threshold snaps `points` to that threshold so the next stage starts from exactly
  * 20 / 50 / 100 (the owner's arithmetic does not carry a fraction).
@@ -104,16 +129,19 @@ export function angerLevelTick(
   dt: number,
   plate: AngerPlateRunFacts | null = null,
 ): void {
+  // Round 87: two seconds without a real key clears the level **regardless of the plate** — this is
+  // now the main rule, and it also tells the plate to cut its hold and fade out early.
+  if (now - state.lastRealKeyAt >= ANGER_LEVEL.resetSec) {
+    state.level = 0;
+    state.points = 0;
+    return;
+  }
   if (plate && plate.available) {
-    if (plate.ended || (!plate.active && now - state.lastRealKeyAt >= ANGER_LEVEL.resetSec)) {
+    if (plate.ended) {
       state.level = 0;
       state.points = 0;
       return;
     }
-  } else if (now - state.lastRealKeyAt >= ANGER_LEVEL.resetSec) {
-    state.level = 0;
-    state.points = 0;
-    return;
   }
   if (state.level >= ANGER_LEVEL.max) return;
   if (now - state.lastRealKeyAt > ANGER_LEVEL.runGapSec) return; // freeze: no gain, no reset

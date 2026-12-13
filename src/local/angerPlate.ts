@@ -87,6 +87,7 @@ export type { AngerPlateTint };
 // Round 66: the effects are their own modules; the plate owns only the mount and the pass loop.
 import { createPlateFx, type FxFrameContext, type FxUnit } from './angerPlateFx.ts';
 import { angerEffectiveLevel, angerLevelShakeRamp, angerLevelShakeTier } from './angerLevel.ts';
+import { ANGER_LEVEL } from './angerLevel.ts';
 import type { AngerPlateRunFacts } from './angerLevel.ts';
 
 type ThreeNamespace = typeof import('three');
@@ -2745,6 +2746,8 @@ interface PlateMount {
   badgeBakes: (HTMLCanvasElement | null)[];
   /** Round 85: age at which the last level-up pop started, or `-1`. */
   badgePopAt: number;
+  /** Round 87: age at which a 2 s-silence cut forced the fade, or `-1` (normal runs). */
+  cutAt: number;
   /**
    * Round 66: the effect units this mount owns (one instance each, created with the mount) and
    * whether each was enabled on the previous frame — the host releases a unit once when it turns off
@@ -2911,6 +2914,7 @@ function hideMount(mount: PlateMount): void {
   mount.rawLevel = 0;
   mount.rawLevelPrev = 0;
   mount.badgePopAt = -1;
+  mount.cutAt = -1;
   const overlay = mount.overlay;
   if (overlay) {
     // Empty, then 0 × 0 — the one portable way to hand the backing store back. A full-window
@@ -3876,6 +3880,7 @@ export function stepAngerPlate(
       transitionAt: -1,
       badgeBakes: [null, null, null],
       badgePopAt: -1,
+      cutAt: -1,
       fx,
       fxEnabled: fx.map(() => false),
       fxFrame: {
@@ -3937,11 +3942,28 @@ export function stepAngerPlate(
     mount.runFollow = settings.followAnger !== false;
     mount.runLevel = angerEffectiveLevel(level, manualTier, mount.runFollow);
     mount.shakeTier = angerLevelShakeTier(mount.runLevel);
+    mount.cutAt = -1;
   }
   // 「强度」 picks the timing table (the run's cap, and its max-clearance tier) and 「持续」 its hold.
   // The live level only ramps the shake **amplitude/roll** inside `drawOverlay`; pop, hold and fade
   // stay on this table and are never replayed by a level change.
   const timing = angerPlateTiming(mount.runManualTier, settings.hold);
+  // Round 87: two seconds without a real key (or a level already at 0) ends the run **early** — the
+  // remaining hold is skipped and the ordinary 260 ms fade starts on this frame. Only the hold is
+  // cut: pop, bake, position, arcs and the clock's other fields are untouched, and the shot's own
+  // length is reported on the fade-end frame so `outburstOver` closes with the plate.
+  if (
+    mount.visible &&
+    mount.clock.age >= 0 &&
+    (run?.silentSec ?? 0) >= ANGER_LEVEL.resetSec
+  ) {
+    const runTable = mount.clock.timing;
+    const fadeStart = (runTable.popMs + runTable.holdMs + mount.clock.holdBonus) / 1000;
+    if (mount.clock.age < fadeStart) {
+      mount.clock.age = fadeStart;
+      mount.cutAt = fadeStart;
+    }
+  }
   const advance = advancePlate(mount.clock, dt, crossSince, timing, mount.advance, run?.typing === true);
   // The run's own table, not the one just read: a hold changed while this plate is on screen must
   // not stretch or cut this appearance, and the entrance and the placement are part of that
@@ -3981,9 +4003,10 @@ export function stepAngerPlate(
     if (mount.visible) hideMount(mount);
     // Two ways in. The frame the fade ends: the plate is gone, but the caller still needs this run's
     // length to close the outburst on this very frame (`runSec`, not 0 — 0 would hand the ending back
-    // to the cap and leave the cat angry with nothing on screen). Or the priming call, which has no
-    // run at all and therefore has no say (`0`).
-    return firstCall ? 0 : runSec;
+    // to the cap and leave the cat angry with nothing on screen). Round 87: a run cut short by the
+    // 2 s rule reports the cut length instead, so the outburst closes with the early fade. Or the
+    // priming call, which has no run at all and therefore has no say (`0`).
+    return firstCall ? 0 : mount.cutAt >= 0 ? mount.cutAt : runSec;
   }
 
   // Project once: the bake size, the min-size floor, the owner's multiplier and the shake amplitude

@@ -120,6 +120,7 @@ const {
   angerLevelFadeStep,
   angerLevelShakeRamp,
   angerLevelTyping,
+  angerLevelWantsOutburst,
 } = levelModule;
 
 const TEXT = '極・限界突破!!';
@@ -838,8 +839,100 @@ test('anger level: the engine really passes the live level into stepAngerPlate',
 
 /** Round 83: the engine's per-frame plate facts (one object, mutated in place). */
 function makePlateRun(typing = false) {
-  return { typing, available: false, active: false, ended: false };
+  return { typing, silentSec: 0, available: false, active: false, ended: false };
 }
+
+test('anger level: one second of continuous typing starts the outburst — mashing does not', () => {
+  // The engine's whole trigger, reproduced: level ticks every 10 ms, the policy sees the rise.
+  const state = createAngerLevel(0);
+  let prev = 0;
+  let isCross = false;
+  let crossAt = -1;
+  let nextKey = 0;
+  let at099 = null;
+  let at100 = null;
+  for (let i = 0; i <= 200; i += 1) {
+    const t = i / 100;
+    while (nextKey <= t + 1e-9) {
+      angerLevelOnRealKey(state, nextKey);
+      nextKey += 0.2;
+    }
+    if (i > 0) angerLevelTick(state, t, 0.01);
+    if (angerLevelWantsOutburst(state.level, prev, isCross, true)) {
+      isCross = true;
+      crossAt = t;
+    }
+    prev = state.level;
+    if (Math.abs(t - 0.99) < 1e-9) at099 = { level: state.level, isCross };
+    if (Math.abs(t - 1.0) < 1e-9) at100 = { level: state.level, isCross, crossAt };
+  }
+  assert.equal(at099.level, 0, '0.99s 已经 LV1');
+  assert.equal(at099.isCross, false, '0.99s 就生气了');
+  assert.equal(at100.level, 1, '1.00s 不是 LV1');
+  assert.equal(at100.isCross, true, '1.00s 还没有生气');
+  assert.equal(at100.crossAt, 1.0, `crossSince 记在 ${at100.crossAt}s，不是 1.00s`);
+  // Mashing: three keys in 0.2 s is still a grumpy burst, but the level barely moves — no outburst.
+  const mash = createAngerLevel(0);
+  for (const key of [0, 0.06, 0.12]) angerLevelOnRealKey(mash, key);
+  for (let t = 0; t <= 0.2 + 1e-9; t += 1 / 60) angerLevelTick(mash, t, 1 / 60);
+  assert.equal(isMashingBurst(3), true, '三次连打在 grumpy 眼里不是 burst（测试前提变了）');
+  assert.ok(mash.level < 1, `0.2s 连打 3 下就到了 LV${mash.level}`);
+  assert.equal(angerLevelWantsOutburst(mash.level, 0, false, true), false, '连打 3 下触发了生气');
+  // A steady level does not re-trigger; an already-running shout does not either.
+  assert.equal(angerLevelWantsOutburst(1, 1, false, true), false);
+  assert.equal(angerLevelWantsOutburst(1, 0, true, true), false);
+  assert.equal(angerLevelWantsOutburst(1, 0, false, false), false);
+});
+
+test('anger level: the engine trigger replaces annoy and ignores the cooldown', () => {
+  const engine = read('src/catEngine3d.ts');
+  const code = engine.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  assert.ok(!code.includes('this.annoy >= grumpy.angerThreshold'), 'annoy 阈值仍在触发 isCross');
+  assert.ok(code.includes('angerLevelWantsOutburst('), '引擎没有用等级触发');
+  const start = code.indexOf('angerLevelWantsOutburst(');
+  const trigger = code.slice(start, code.indexOf('this.plateLevelPrev = levelNow', start));
+  assert.ok(trigger.includes('this.crossSince = t'), '触发没有写 crossSince');
+  assert.ok(!trigger.includes('crossCooldownUntil'), '等级触发被 cooldown 挡住了');
+  // The abrupt wake-up ("起床气") still sets isCross directly, without consulting the level.
+  const wakeStart = code.indexOf("mode === 'abrupt' && recentlyWoken");
+  const wake = code.slice(wakeStart, wakeStart + 500);
+  assert.ok(wake.includes('this.isCross = true'), '起床气不再直接生气');
+  assert.ok(wake.includes('this.crossSince = t'));
+  assert.ok(!wake.includes('plateLevel'), '起床气被等级条件带走了');
+});
+
+test('anger level: after a 2 s stop the next 1 s of typing bangs again — the old cooldown is not consulted', () => {
+  // Two cycles in one timeline: type 0–2 s, stop 2–4 s (the 2 s reset clears at 4.0), type again 4–6 s.
+  const state = createAngerLevel(0);
+  const bangs = [];
+  let prev = 0;
+  let isCross = false;
+  let crossUntil = -1;
+  let nextKey = 0;
+  for (let i = 0; i <= 600; i += 1) {
+    const t = i / 100;
+    if (t <= 2 || t >= 4) {
+      if (t >= 4 && nextKey < 4) nextKey = 4;
+      while (nextKey <= t + 1e-9) {
+        angerLevelOnRealKey(state, nextKey);
+        nextKey += 0.2;
+      }
+    }
+    if (i > 0) angerLevelTick(state, t, 0.01);
+    if (isCross && crossUntil >= 0 && t >= crossUntil) isCross = false;
+    if (angerLevelWantsOutburst(state.level, prev, isCross, true)) {
+      isCross = true;
+      bangs.push(+t.toFixed(2));
+      // The plate's early fade: 2 s silence + 260 ms fade after the last key of the run.
+      crossUntil = t + 2.26;
+    }
+    prev = state.level;
+  }
+  assert.equal(bangs.length, 2, `出了 ${bangs.length} 次牌：${bangs}`);
+  assert.equal(bangs[0], 1, `第一次出牌在 ${bangs[0]}s，不是 1.00s`);
+  assert.ok(Math.abs(bangs[1] - 5) <= 0.02, `第二次出牌在 ${bangs[1]}s，不是重新打字后约 1.00s`);
+  assert.ok(Math.abs(bangs[1] - 4.0 - 1.0) <= 0.02, '第二次没有在重新打字满 1 秒时出牌');
+});
 
 test('anger level: the plate facts decide when the level clears', () => {
   // `ended` clears on the very call — this is the fade-end frame.
@@ -856,18 +949,20 @@ test('anger level: the plate facts decide when the level clears', () => {
   assert.equal(a.level, 0, 'fade 结束那一帧没有清零');
   assert.equal(a.points, 0);
 
-  // A running plate suppresses the 2 s fallback for as long as it is on screen.
-  const b = createAngerLevel();
+  // Round 87: 2 s of silence clears even while a plate run is on screen (the old round-83 rule let
+  // a running plate suppress it; the owner's new rule replaces that).
+  const b = createAngerLevel(0);
+  angerLevelOnRealKey(b, 0);
   b.level = 1;
   b.points = 20;
-  for (let t = 0; t <= 6; t += 1 / 60) {
-    const run = makePlateRun(false);
-    run.available = true;
-    run.active = true;
-    angerLevelTick(b, t, 1 / 60, run);
-  }
-  assert.equal(b.level, 1, '字牌还在时被 2 秒兜底清掉了');
-  assert.equal(b.points, 20);
+  const running = makePlateRun(false);
+  running.available = true;
+  running.active = true;
+  angerLevelTick(b, 1.99, 1 / 60, running);
+  assert.equal(b.level, 1, '1.99s 就清了');
+  angerLevelTick(b, 2.0, 1 / 60, running);
+  assert.equal(b.level, 0, '字牌在屏也没有执行 2 秒清零');
+  assert.equal(b.points, 0);
 
   // No plate facts (`null`) → fallback exactly as before.
   const c = createAngerLevel(0);
@@ -943,7 +1038,7 @@ test('anger level: typing tops the plate up, so LV3 fits inside one 3 s-hold run
   }
 });
 
-test('anger level: stopping keeps the level until the plate fade ends, then clears it', async () => {
+test('anger level: two seconds after the stop the level clears and the plate fades early', async () => {
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
   setAngerPlateSettings({ angerPlateHoldSec: 3, angerPlateShake: 1, angerPlateFollowAnger: true });
@@ -954,52 +1049,50 @@ test('anger level: stopping keeps the level until the plate fade ends, then clea
     const dt = 1 / 60;
     let nextKey = 0;
     let cross = -100;
-    let lastKey = 0;
-    let endedAt = -1;
-    let levelAtStop = -1;
-    let pointsFrozen = -1;
-    const held = [];
-    for (let frame = 0; frame <= Math.round(12 / dt); frame += 1) {
+    let pops = 0;
+    let at199 = null;
+    let at200 = null;
+    let hiddenAt = -1;
+    for (let frame = 0; frame <= Math.round(6 / dt); frame += 1) {
       const t = frame * dt;
-      const typingNow = t <= 2;
-      if (typingNow) {
+      if (t <= 2) {
         while (nextKey <= t + 1e-9) {
           angerLevelOnRealKey(state, nextKey);
           nextKey += 0.2;
-          lastKey = nextKey - 0.2;
         }
       }
       run.typing = angerLevelTyping(state, t);
+      run.silentSec = Math.max(0, t - state.lastRealKeyAt);
       run.available = false;
       run.active = false;
       run.ended = false;
       if (t >= 0.2 && cross === -100) cross = t;
       stepAngerPlate(THREE, scene, camera, board, cross, dt, TEXT, state.level, run);
+      if (mount().advance.started) pops += 1;
       angerLevelTick(state, t, dt, run);
-      if (Math.abs(t - 2) < dt / 2 + 1e-9) levelAtStop = state.level;
-      if (endedAt < 0 && run.ended) {
-        endedAt = t;
-        // The fade-end frame is the frame the level clears — not a frame later.
-        assert.equal(state.level, 0, `fade 结束那一帧 level=${state.level}（应为 0）`);
-        assert.equal(state.points, 0, `fade 结束那一帧 points=${state.points}`);
-      } else if (endedAt < 0 && t > 2.01) {
-        // The level never moves after the stop; points may still creep for the last ≤ 0.2 s of the
-        // typing window (the paper says "typing" is the gap test), then freeze with it.
-        assert.equal(state.level, levelAtStop, `t=${t.toFixed(2)} 停手后等级掉了`);
-        if (t > lastKey + 0.2 + dt) {
-          if (pointsFrozen < 0) pointsFrozen = state.points;
-          assert.equal(state.points, pointsFrozen, `t=${t.toFixed(2)} 停手后 points 变了`);
-          held.push(+t.toFixed(2));
-        }
+      // Last key is at 2.0 s; 1.99 s later is 3.99 s, 2.00 s later is 4.00 s.
+      if (Math.abs(t - 3.99) < dt / 2) at199 = { level: state.level, points: state.points, onScreen: mount().visible };
+      if (Math.abs(t - 4.0) < dt / 2) {
+        at200 = {
+          level: state.level,
+          points: state.points,
+          onScreen: mount().visible,
+          cutAt: mount().cutAt,
+          age: mount().clock.age,
+        };
       }
-      if (endedAt >= 0) break;
+      if (at200 && hiddenAt < 0 && !mount().visible) hiddenAt = t;
     }
-    assert.ok(endedAt > 0, '字牌一直没有走完淡出');
-    // Last key 2.0, typing window closes at 2.2, then the full 3 s hold + 260 ms fade.
-    assert.ok(endedAt > 5.3 && endedAt < 5.7, `fade 结束在 ${endedAt.toFixed(2)}s，不在 5.3–5.7s 区间`);
-    assert.ok(held.length > 170, `停手后只检查了 ${held.length} 帧`);
-    assert.equal(mount().visible, false, 'fade 结束后字牌还在屏上');
-    console.log('[round83 stop timeline]', JSON.stringify({ levelAtStop, pointsFrozen, endedAt: +endedAt.toFixed(2), heldFrames: held.length }));
+    assert.ok(at199 && at199.level === 1, `1.99s 后 level=${at199 && at199.level}（应为 1）`);
+    assert.ok(at200 && at200.level === 0, `2.00s 后 level=${at200 && at200.level}（应为 0）`);
+    assert.equal(at200.points, 0, '2.00s 后 points 没有清零');
+    assert.ok(at200.onScreen, '2.00s 清零那一帧字牌已经没了（应先开始淡出）');
+    assert.ok(at200.cutAt >= 0, '2.00s 没有标记提前收尾');
+    assert.ok(at200.age >= at200.cutAt - 1e-9, '2.00s 的字牌年龄没有跳到淡出起点');
+    assert.equal(pops, 1, `pop 播了 ${pops} 次`);
+    // The ordinary 260 ms fade takes it off screen; the full 3 s hold is never walked.
+    assert.ok(hiddenAt > 4.0 && hiddenAt < 4.5, `提前淡出在 ${hiddenAt.toFixed(2)}s 结束，不在 4.0–4.5s`);
+    console.log('[round87 stop]', JSON.stringify({ at199, at200, hiddenAt: +hiddenAt.toFixed(2), pops }));
   } finally {
     setAngerPlateSettings(null);
     dom.restoreDom();

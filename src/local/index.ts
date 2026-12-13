@@ -128,6 +128,7 @@ export {
   angerLevelShakeTier,
   angerLevelTick,
   angerLevelTyping,
+  angerLevelWantsOutburst,
   createAngerLevel,
 } from './angerLevel';
 export type { AngerLevelState } from './angerLevel';
