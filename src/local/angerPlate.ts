@@ -2442,11 +2442,12 @@ export interface AngerLevelBadgeRect {
  *
  *   - level 0 → hidden; the box is `width × height` at `left`, vertically centred, scaled by
  *     `popScale` **around its own centre** so the pop's 1.12 envelope is what the bounds below check;
- *   - the right edge is clamped to `min(rightMax, rightOfWindow × winW)`; if that would push the box
- *     off the left edge it shrinks once to `minWidth × minHeight`, then hides;
+ *   - the right edge is clamped to `min(rightMax, rightOfWindow × winW)`;
  *   - an open bubble pushes it down (`top ≥ bubbleBottom + gap`), but never below `bottomLimit`;
- *   - the main plate's ink (expanded by `gap`) pushes it up or down by at most 32 px; if it still
- *     collides, the badge hides and **never moves the plate**.
+ *   - when the main plate (expanded by `gap`) collides, **round 86** tries, in order: the space to the
+ *     **left of the plate** (`right ≤ plate.left − gap`, shrinking once to `minWidth × minHeight`),
+ *     then just **below** the plate, then just **above** it (both within a 96 px move of the centred
+ *     spot and inside `bottomLimit`). Only if none fits does it hide — it **never moves the plate**.
  */
 export function angerLevelBadgeRect(
   winW: number,
@@ -2459,46 +2460,72 @@ export function angerLevelBadgeRect(
   const hidden = { visible: false, left: 0, top: 0, width: 0, height: 0 };
   const lv = Math.round(level);
   if (lv <= 0 || !(winW > 0) || !(winH > 0)) return hidden;
-  const scale = Math.max(0.5, popScale);
+  const pop = Math.max(0.5, popScale);
+  const scale = pop;
   let width = B.width * scale;
   let height = B.height * scale;
-  const cx = B.left + B.width / 2;
   const cy = winH / 2;
-  let left = cx - width / 2;
-  let top = cy - height / 2;
   const rightBound = Math.min(B.rightMax, B.rightOfWindow * winW, winW - B.gap);
-  if (left + width > rightBound) left = rightBound - width;
-  if (left < 0) {
-    // One shrink to the minimum, then hide: the plan says never squeeze the plate instead.
-    width = B.minWidth;
-    height = B.minHeight;
-    left = Math.max(0, rightBound - width);
-    top = cy - height / 2;
-  }
-  if (left < 0 || left + width > rightBound + 1e-6) return hidden;
   const topLimit = B.bottomLimit * winH;
-  if (opts.bubbleBottom != null) {
-    const minTop = opts.bubbleBottom + B.gap;
-    if (top < minTop) top = minTop;
-  }
-  if (opts.plate) {
+  const centredTop = cy - height / 2;
+  let left: number = B.left;
+  let top = centredTop;
+  const bubbleTop = (value: number): number =>
+    opts.bubbleBottom != null ? Math.max(value, opts.bubbleBottom + B.gap) : value;
+  const hit = (p: { left: number; top: number; right: number; bottom: number }): boolean =>
+    left < p.right + B.gap && left + width > p.left - B.gap && top < p.bottom + B.gap && top + height > p.top - B.gap;
+  const inBounds = (): boolean =>
+    left >= 0 && left + width <= rightBound + 1e-6 && top >= 0 && top + height <= topLimit + 1e-6;
+
+  if (opts.plate && hit(opts.plate)) {
     const p = opts.plate;
-    const hit = (): boolean =>
-      left < p.right + B.gap && left + width > p.left - B.gap && top < p.bottom + B.gap && top + height > p.top - B.gap;
-    if (hit()) {
-      const candidates = [p.bottom + B.gap, p.top - B.gap - height];
-      let placed = false;
-      for (const candidate of candidates) {
-        if (candidate >= 0 && candidate + height <= topLimit && Math.abs(candidate - top) <= 32) {
-          top = candidate;
-          placed = !hit();
-          if (placed) break;
+    let placed = false;
+    // 1) The space left of the plate, full size first, then the one allowed shrink.
+    for (const [candidateW, candidateH] of [
+      [B.width * scale, B.height * scale],
+      [B.minWidth, B.minHeight],
+    ]) {
+      const bound = Math.min(rightBound, p.left - B.gap);
+      const candidateLeft = Math.min(B.left, bound - candidateW);
+      if (bound >= 0 && candidateLeft >= 0) {
+        left = candidateLeft;
+        width = candidateW;
+        height = candidateH;
+        top = bubbleTop(cy - height / 2);
+        if (!hit(p) && inBounds()) {
+          placed = true;
+          break;
         }
       }
-      if (!placed) return hidden;
     }
+    // 2) Just below the plate, then just above it. 96 px is far enough for the real 247 × 77 plate
+    //    centred at 200–240 on a 440-high window, while still keeping the badge near the middle.
+    if (!placed) {
+      width = B.width * scale;
+      height = B.height * scale;
+      left = Math.min(B.left, rightBound - width);
+      for (const candidate of [p.bottom + B.gap, p.top - B.gap - height]) {
+        top = bubbleTop(candidate);
+        if (Math.abs(candidate - centredTop) <= 96 && !hit(p) && inBounds()) {
+          placed = true;
+          break;
+        }
+      }
+    }
+    if (!placed) return hidden;
+  } else {
+    // No plate: the centred spot, clamped to the horizontal bound (one shrink if it does not fit).
+    top = bubbleTop(centredTop);
+    if (left + width > rightBound) left = rightBound - width;
+    if (left < 0) {
+      width = B.minWidth;
+      height = B.minHeight;
+      left = Math.max(0, rightBound - width);
+      top = bubbleTop(cy - height / 2);
+    }
+    if (!inBounds()) return hidden;
   }
-  if (top < 0 || top + height > topLimit + 1e-6) return hidden;
+  if (!inBounds()) return hidden;
   return { visible: true, left, top, width, height };
 }
 
@@ -3629,7 +3656,17 @@ function warmMount(
   // 9–15 ms on the frame that is painting the plate (32–34 ms with a cold font) and swap the line in
   // play for the one it bakes. Stay owed (`'idle'`), and the next calm frame queues it again.
   if (mount.visible) {
-    mount.warm = 'idle';
+    // Round 86: a badge that missed its calm warm-up still gets baked by the slice that was already
+    // queued when the shout started. While the plate is visible this slice does **only** the badge —
+    // the plate's own pool is locked — and it finishes all missing labels so no further slice is
+    // queued mid-shout. With no host (a stale mount from an earlier engine), or with the badge off,
+    // the slice stays owed, exactly as before.
+    if (settings.levelBadge && readHost(mount)) {
+      badgeBakeAll(mount);
+      mount.warm = 'done';
+    } else {
+      mount.warm = 'idle';
+    }
     return;
   }
   // Round 41: a slice is a pool reader too — a stale generation is cleared before the read.
@@ -3665,6 +3702,17 @@ function warmMount(
   const stillMissing = mountRows(text).some((row) => !mount.pool.has(row.key));
   const badgeOwed = settings.levelBadge && mount.badgeBakes.some((bake) => !bake);
   mount.warm = stillMissing || badgeOwed ? 'idle' : 'done';
+}
+
+/**
+ * Bake every badge label that is still missing. Used by the visible-path slice (round 86): a shout
+ * that beat the calm warm-up still gets its badge, and finishing all of them here means the visible
+ * path never leaves another slice queued.
+ */
+function badgeBakeAll(mount: PlateMount): void {
+  while (badgeBakeSlice(mount)) {
+    // one label per call; stop when the slice reports nothing left
+  }
 }
 
 /**

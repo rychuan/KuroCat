@@ -2674,6 +2674,8 @@ test('anger plate: the warm-up bakes at the size the first angry frame would hav
 test('anger plate: an outburst that beats the idle slice bakes on its own frame, and the late callback does nothing', async () => {
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
+  // Round 86: this test counts canvases exactly; the badge has its own warm-up.
+  setAngerPlateSettings({ angerPlateLevelBadge: false });
   try {
     const { scene, camera, board, mount } = plateStage(THREE);
     stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT);
@@ -2689,6 +2691,7 @@ test('anger plate: an outburst that beats the idle slice bakes on its own frame,
     assert.equal(plate.bakes, 1, '迟到的空闲回调又烘焙了一次');
     assert.equal(plate.visible, true, '迟到的空闲回调把正在显示的字牌藏了');
   } finally {
+    setAngerPlateSettings(null);
     dom.restoreDom();
   }
 });
@@ -2856,6 +2859,8 @@ test('anger plate: an idle slice that lands during a shout bakes nothing and lea
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
   setAngerPlateTextSource(() => POOL);
+  // Round 86: this test counts bakes/canvases exactly; the badge has its own warm-up.
+  setAngerPlateSettings({ angerPlateLevelBadge: false });
   try {
     const stage = plateStage(THREE);
     const mount = () => angerPlateMount(stage.camera);
@@ -5855,11 +5860,74 @@ test('anger level badge: 76 × 26 on the left, hidden at LV0, pop and every avoi
   const bubbled = angerLevelBadgeRect(420, 440, 1, 1, { bubbleBottom: 150 });
   assert.ok(bubbled.top >= 158 - 1e-9, `气泡下方 badge top=${bubbled.top}`);
   assert.equal(angerLevelBadgeRect(420, 440, 1, 1, { bubbleBottom: 300 }).visible, false, '气泡压低后越界还显示');
-  // Main plate: a colliding plate hides the badge (it never moves the plate), a clear one keeps it.
-  const blocked = angerLevelBadgeRect(420, 440, 2, 1, { plate: { left: 0, top: 190, right: 120, bottom: 250 } });
-  assert.equal(blocked.visible, false, '与主牌相撞时 badge 没有隐藏');
+  // Main plate: round 86 — a colliding plate pushes the badge **below** it (visible, not hidden),
+  // while a plate that does not overlap keeps the centred spot.
+  const blockedPlate = { left: 0, top: 190, right: 120, bottom: 250 };
+  const blocked = angerLevelBadgeRect(420, 440, 2, 1, { plate: blockedPlate });
+  assert.equal(blocked.visible, true, '与主牌相撞时 badge 被直接隐藏（round 85 的 bug）');
+  assert.ok(
+    !(blocked.left < blockedPlate.right + 8 && blocked.left + blocked.width > blockedPlate.left - 8 &&
+      blocked.top < blockedPlate.bottom + 8 && blocked.top + blocked.height > blockedPlate.top - 8),
+    '挪开后的 badge 仍然压着主牌',
+  );
   const clear = angerLevelBadgeRect(420, 440, 2, 1, { plate: { left: 120, top: 190, right: 300, bottom: 250 } });
   assert.equal(clear.visible, true, '不撞主牌时 badge 被藏了');
+});
+
+test('anger level badge: the real 247 × 77 plate never hides it (round 86)', () => {
+  const intersects = (r, p) =>
+    r.left < p.right + 8 && r.left + r.width > p.left - 8 && r.top < p.bottom + 8 && r.top + r.height > p.top - 8;
+  const table = [];
+  for (const cx of [190, 200, 210]) {
+    for (const cy of [200, 207, 220, 240]) {
+      const plate = { left: cx - 247 / 2, top: cy - 77 / 2, right: cx + 247 / 2, bottom: cy + 77 / 2 };
+      for (const level of [1, 2, 3]) {
+        const rect = angerLevelBadgeRect(420, 440, level, 1, { plate });
+        assert.equal(rect.visible, true, `cx=${cx} cy=${cy} LV${level}: badge 被隐藏`);
+        assert.ok(!intersects(rect, plate), `cx=${cx} cy=${cy} LV${level}: badge 与主牌相交`);
+        assert.ok(rect.left >= 0 && rect.left + rect.width <= Math.min(92, 0.26 * 420) + 1e-9, `cx=${cx} cy=${cy}: 右沿越界`);
+        assert.ok(rect.top >= 0 && rect.top + rect.height <= 0.72 * 440 + 1e-9, `cx=${cx} cy=${cy}: 上下越界`);
+        table.push({ cx, cy, level, rect });
+      }
+    }
+  }
+  console.log('[round86 badge table]', JSON.stringify(table));
+  // The 1.12 pop envelope is held to the same non-intersection rule.
+  const plate = { left: 200 - 247 / 2, top: 220 - 77 / 2, right: 200 + 247 / 2, bottom: 220 + 77 / 2 };
+  const popped = angerLevelBadgeRect(420, 440, 3, 1 + ANGER_LEVEL_BADGE.popScale, { plate });
+  assert.equal(popped.visible, true, 'pop 峰值时 badge 被隐藏');
+  assert.ok(!intersects(popped, plate), 'pop 峰值 badge 与主牌相交');
+  // Extremely narrow window: hiding is allowed, but a visible answer may never sit on the plate.
+  const narrowPlate = { left: 130 - 247 / 2, top: 220 - 77 / 2, right: 130 + 247 / 2, bottom: 220 + 77 / 2 };
+  const narrow = angerLevelBadgeRect(260, 440, 3, 1.12, { plate: narrowPlate });
+  if (narrow.visible) {
+    assert.ok(!intersects(narrow, narrowPlate), '窄窗里 badge 可见却压着主牌');
+    assert.ok(narrow.left >= 0 && narrow.left + narrow.width <= Math.min(92, 0.26 * 260) + 1e-9, '窄窗 badge 右沿越界');
+  }
+  console.log('[round86 narrow]', JSON.stringify(narrow));
+});
+
+test('anger level badge: a shout that starts before the warm-up still bakes its labels mid-run', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateLevelBadge: true, angerPlateHoldSec: 5 });
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    idleQueue.length = 0;
+    // The first call only primes the clock; the second one is the shout. Its queued idle slice is the
+    // one that warms the badge while the plate is already on screen.
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 1);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 1);
+    assert.equal(mount().visible, true);
+    assert.equal(mount().badgeBakes[0], null, '可见帧同步烘了 badge（应等 idle）');
+    assert.equal(runIdle(), 1, '没有排队中的空闲回调');
+    assert.ok(mount().badgeBakes[0], '运行中的 idle slice 没有烘 LV1 badge');
+    assert.ok(mount().badgeBakes.every(Boolean), `运行期间 badge 没预热齐：${mount().badgeBakes.map(Boolean)}`);
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
 });
 
 test('anger level badge: off means no bake / no canvas; on pre-warms the three labels', async () => {
