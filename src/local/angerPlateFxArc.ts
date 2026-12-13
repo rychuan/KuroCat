@@ -127,6 +127,15 @@ export const ANGER_PLATE_ARC = {
   behindInset: 0.72,
   /** Births are smeared over this window so the field does not flash on one frame. */
   birthSpreadMs: 120,
+  /**
+   * Round 76: on the 0.47-size plate (`H < smallH`) the field is capped at `smallMaxCount` ribbons —
+   * 8/12 stay distinct between tiers, 16 would read as one bright band around the 90 × 20 px ink.
+   */
+  smallH: 60,
+  smallMaxCount: 12,
+  /** Round 76: each anger bonus tier widens the ribbon core and raises its opacity by this much. */
+  boostWidthPerTier: 0.12,
+  boostAlphaPerTier: 0.08,
   /** The longest plate life is `pop 220 + hold 5000 + fade 260` — the timeline is built to cover it. */
   maxLifeMs: 6000,
   /**
@@ -351,18 +360,26 @@ export function drawPlateArcs(
   enabled: boolean,
   only: 'behind' | 'front' | null,
   scratch: ArcScratch,
+  /** Round 76: the run's locked anger bonus (0/1/2); 0 reproduces the pre-76 frame exactly. */
+  bonus = 0,
 ): number {
   if (!enabled || !(ageSec >= 0) || !(halfW > 0) || !(halfH > 0) || !(hCss > 0)) return 0;
   // An empty palette would make the per-arc index NaN; bail before touching the context's state so
   // the caller's composite mode is never left changed.
   if (palette.length === 0) return 0;
-  const ms = ageSec * 1000;
-  const live = Math.min(slots.length, arcCount(strength));
-  if (live <= 0) return 0;
   const a = ANGER_PLATE_ARC;
+  const ms = ageSec * 1000;
+  // Round 76: the small plate draws at most 12 ribbons, however high the tier went. The base count
+  // still comes from the run's tier, so 低→中 still reads as 8→12.
+  const countCap = hCss < a.smallH ? a.smallMaxCount : slots.length;
+  const live = Math.min(slots.length, arcCount(strength), countCap);
+  if (live <= 0) return 0;
   const station = scratch.station;
   const stride = 5;
-  const halfMax = Math.max(a.ribbonHalfMinPx, hCss * a.ribbonHalfH);
+  const bonusTiers = Math.max(0, Math.min(2, bonus));
+  const widthBoost = 1 + bonusTiers * a.boostWidthPerTier;
+  const alphaBoost = 1 + bonusTiers * a.boostAlphaPerTier;
+  const halfMax = Math.max(a.ribbonHalfMinPx, hCss * a.ribbonHalfH) * widthBoost;
   const prevComposite = ctx.globalCompositeOperation;
   ctx.globalCompositeOperation = a.composite;
   let drawn = 0;
@@ -420,9 +437,9 @@ export function drawPlateArcs(
     // Two additive fills of the same ribbon: the wide dim one stands in for `UnrealBloomPass`
     // (strength 0.45 / radius 0.45 / threshold 0.15), the exact one is the bolt itself.
     ctx.fillStyle = tone;
-    ctx.globalAlpha = opacity * a.haloAlpha;
+    ctx.globalAlpha = Math.min(1, opacity * a.haloAlpha * alphaBoost);
     fillRibbon(ctx, station, a.segments, stride, halfMax * a.haloScale);
-    ctx.globalAlpha = opacity;
+    ctx.globalAlpha = Math.min(1, opacity * alphaBoost);
     fillRibbon(ctx, station, a.segments, stride, halfMax);
     drawn += 1;
   }
@@ -510,6 +527,7 @@ export function createArcFx(): FxUnit {
         true,
         ctx.pass === 'back' ? 'behind' : 'front',
         scratch,
+        ctx.bonus,
       );
     },
     release(): void {

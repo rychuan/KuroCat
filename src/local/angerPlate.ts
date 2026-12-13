@@ -86,6 +86,7 @@ export type { AngerPlateTint };
 
 // Round 66: the effects are their own modules; the plate owns only the mount and the pass loop.
 import { createPlateFx, type FxFrameContext, type FxUnit } from './angerPlateFx.ts';
+import { angerPlateTier } from './angerPlateBoost.ts';
 
 type ThreeNamespace = typeof import('three');
 
@@ -853,6 +854,11 @@ export interface AngerPlateSettings {
   /** Round 66: placement offset in keyboard-width units, x right / y down, ±0.50 (±50 % KW). */
   offsetX: number;
   offsetY: number;
+  /**
+   * Round 76: let the shout's `annoy` raise the intensity tier above the manual 「强度」 baseline
+   * (never above 高). Default on; off means the manual tier is used verbatim, old behaviour.
+   */
+  followAnger: boolean;
 }
 
 /** What an older `settings.json` (no `angerPlate*` keys) has to behave like. */
@@ -864,6 +870,7 @@ export const ANGER_PLATE_DEFAULT_SETTINGS: AngerPlateSettings = {
   arcs: true,
   offsetX: 0,
   offsetY: 0,
+  followAnger: true,
 };
 
 /**
@@ -883,6 +890,7 @@ export function normalizeAngerPlateSettings(
     angerPlateArcsEnabled?: unknown;
     angerPlateOffsetX?: unknown;
     angerPlateOffsetY?: unknown;
+    angerPlateFollowAnger?: unknown;
   } | null,
 ): AngerPlateSettings {
   return {
@@ -893,6 +901,7 @@ export function normalizeAngerPlateSettings(
     arcs: raw?.angerPlateArcsEnabled !== false,
     offsetX: clampAngerPlateOffset(raw?.angerPlateOffsetX ?? 0),
     offsetY: clampAngerPlateOffset(raw?.angerPlateOffsetY ?? 0),
+    followAnger: raw?.angerPlateFollowAnger !== false,
   };
 }
 
@@ -979,6 +988,7 @@ export function setAngerPlateSettings(
     angerPlateArcsEnabled?: unknown;
     angerPlateOffsetX?: unknown;
     angerPlateOffsetY?: unknown;
+    angerPlateFollowAnger?: unknown;
     angerPlateContent?: unknown;
   } | null,
 ): AngerPlateSettings {
@@ -2530,6 +2540,14 @@ interface PlateMount {
   dpr: number;
   draw: PlateDraw;
   /**
+   * Round 76: the run's locked anger tier and bonus. Written once when a shout starts (never read
+   * from live `annoy` afterwards), so the arcs, the shake and the fit cannot change mid-shout; a
+   * mid-shout arcs switch re-enable uses these same values. While the plate is idle the tier tracks
+   * the manual 「强度」, so the next shout starts from the owner's baseline.
+   */
+  runTier: number;
+  runBonus: number;
+  /**
    * Round 66: the effect units this mount owns (one instance each, created with the mount) and
    * whether each was enabled on the previous frame — the host releases a unit once when it turns off
    * and schedules it when a shout starts or it turns back on. `fxFrame` is the single reusable frame
@@ -3252,6 +3270,7 @@ function drawOverlay(
   frame.halfInkW = (((rect.width / 2) * boxW) / 2) * inkW;
   frame.halfInkH = (((rect.height / 2) * boxH) / 2) * inkH;
   frame.strength = arcStrength(timing);
+  frame.bonus = mount.runBonus;
   frame.pass = 'back';
   for (let i = 0; i < mount.fx.length; i += 1) {
     const unit = mount.fx[i];
@@ -3421,6 +3440,8 @@ export function stepAngerPlate(
   crossSince: number,
   dt: number,
   text: string,
+  /** The live anger value this frame; read only when a new shout starts (round 76). */
+  annoy = 0.45,
 ): number {
   // Round 37: take out overlays whose engine canvas was replaced (a 2D ↔ 3D switch). The mount that
   // owned one belongs to the disposed camera and is never stepped again, so this is the only place
@@ -3468,6 +3489,8 @@ export function stepAngerPlate(
       box: { left: 0, top: 0, width: 0, height: 0 },
       dpr: 1,
       draw: { x: 0, y: 0, rotDeg: 0, width: 0, height: 0, scale: 0, opacity: 0 },
+      runTier: clampAngerPlateShake(settings.shake),
+      runBonus: 0,
       fx,
       fxEnabled: fx.map(() => false),
       fxFrame: {
@@ -3479,6 +3502,7 @@ export function stepAngerPlate(
         halfInkW: 0,
         halfInkH: 0,
         strength: 1,
+        bonus: 0,
       },
       staleTimer: null,
       viewport: { width: 0, height: 0 },
@@ -3512,15 +3536,24 @@ export function stepAngerPlate(
     return 0;
   }
 
-  // 「强度」 picks the timing table and 「持续」 its hold; index 1 is `ANGER_PLATE_TIMING` itself at
-  // the default 3 s, so the shipped look is byte-identical to rounds 22–28 and the lookup allocates
-  // nothing (the (tier, hold) matrix is built once at module load).
-  const timing = angerPlateTiming(settings.shake, settings.hold);
   // Read *before* `advancePlate` primes the clock: the very first call for this mount only remembers
   // `crossSince` (so a shout that was already running when the plate was switched on does not graft a
   // plate onto itself), and that frame must answer `0` — no plate is on screen and none is coming for
   // this outburst.
   const firstCall = !mount.clock.primed;
+  // Round 76: snapshot the effective tier exactly once, on the frame the shout starts. The live
+  // `annoy` is never read again for this run (the arcs, the shake and the fit all keep this value);
+  // while idle the tier tracks the manual 「强度」 so the next shout starts from the owner's baseline.
+  const startsNow = !firstCall && crossSince !== mount.clock.seen;
+  if (startsNow) {
+    const manualTier = clampAngerPlateShake(settings.shake);
+    mount.runTier = angerPlateTier(manualTier, annoy, settings.followAnger);
+    mount.runBonus = mount.runTier - manualTier;
+  }
+  // 「强度」 (raised by the run's anger bonus) picks the timing table and 「持续」 its hold; index 1 is
+  // `ANGER_PLATE_TIMING` itself at the default 3 s, so the shipped look is byte-identical to rounds
+  // 22–28 when the bonus is 0, and the (tier, hold) lookup allocates nothing.
+  const timing = angerPlateTiming(mount.runTier, settings.hold);
   const advance = advancePlate(mount.clock, dt, crossSince, timing, mount.advance);
   // The run's own table, not the one just read: a hold changed while this plate is on screen must
   // not stretch or cut this appearance, and the entrance and the placement are part of that

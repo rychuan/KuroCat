@@ -153,6 +153,7 @@ interface AppSettings {
   /** The anger plate's settings (`LOCAL_FORK.md` #23); absent = on / 1.0x / medium / 3 s hold. */
   angerPlateEnabled?: boolean;
   angerPlateArcsEnabled?: boolean;
+  angerPlateFollowAnger?: boolean;
   angerPlateOffsetX?: number;
   angerPlateOffsetY?: number;
   angerPlateScale?: number;

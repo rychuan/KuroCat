@@ -103,6 +103,8 @@ const {
   createArcFx,
 } = await import('../src/local/angerPlateFxArc.ts');
 const angerContent = await import('../src/local/angerPlateContent.ts');
+const boost = await import('../src/local/angerPlateBoost.ts');
+const { angerPlateBonus, angerPlateTier, normalizeAngerAnnoy } = boost;
 
 const TEXT = '極・限界突破!!';
 
@@ -419,9 +421,10 @@ function drawAt(fx, t, opts = {}) {
     palette = ARC_PALETTE,
     halfW = 50,
     halfH = 37,
+    bonus = 0,
   } = opts;
   return drawPlateArcs(
-    fx.rec.ctx, fx.slots, t / 1000, halfW, halfH, hCss, strength, palette, enabled, only, fx.scratch,
+    fx.rec.ctx, fx.slots, t / 1000, halfW, halfH, hCss, strength, palette, enabled, only, fx.scratch, bonus,
   );
 }
 
@@ -519,6 +522,140 @@ test('anger plate: the 「强度」 row picks the prototype\'s 8 / 12 / 16', () 
   const highDrew = drawAt(low, 1000, { strength: 0.034 / 0.022 });
   assert.ok(lowDrew <= 8 && midDrew <= 12 && highDrew <= 16);
   assert.ok(highDrew > lowDrew, `高档 ${highDrew} 条不多于低档 ${lowDrew} 条`);
+});
+
+/** The strength number that maps to a tier in the arc module: 0.5 / 1 / 1.545. */
+function tierStrength(tier) {
+  return SHAKE_TIERS[tier].shakeFactor / TIMING.shakeFactor;
+}
+
+test('anger plate: annoy lifts the tier by 0/1/2 above the manual baseline, capped at 高', () => {
+  // Round 76's mapping: exact boundaries, invalid/absent annoy = 0.45, manual tier is the floor.
+  const cases = [[0.45, 0], [0.64, 0], [0.65, 1], [0.84, 1], [0.85, 2], [1.0, 2]];
+  for (const [a, bonus] of cases) assert.equal(angerPlateBonus(a), bonus, `annoy ${a} 的 bonus 不对`);
+  for (const bad of [Number.NaN, undefined, null, '0.9', -1, 5]) {
+    assert.equal(angerPlateBonus(bad), 0, `${String(bad)} 没有回落到 0.45`);
+  }
+  assert.equal(normalizeAngerAnnoy(5), 0.45);
+  assert.equal(normalizeAngerAnnoy(-1), 0.45);
+  assert.equal(normalizeAngerAnnoy(0.7), 0.7);
+  const expected = {
+    0: [8, 8, 12, 12, 16, 16],
+    1: [12, 12, 16, 16, 16, 16],
+    2: [16, 16, 16, 16, 16, 16],
+  };
+  for (const manual of [0, 1, 2]) {
+    cases.forEach(([a], i) => {
+      const tier = angerPlateTier(manual, a, true);
+      assert.equal(tier, Math.min(2, manual + angerPlateBonus(a)), `manual ${manual}, a ${a} 的有效档不对`);
+      assert.equal(arcCount(tierStrength(tier)), expected[manual][i], `manual ${manual}, a ${a} 的条数不对`);
+    });
+  }
+});
+
+test('anger plate: 跟随怒气 off is exactly the manual tier for any anger value', () => {
+  // The switch is the old behaviour: no bonus, no brightness/thickness boost, the same locked timing.
+  for (const manual of [0, 1, 2]) {
+    for (const a of [0.45, 0.65, 0.85, 1.0]) {
+      const tier = angerPlateTier(manual, a, false);
+      assert.equal(tier, manual, `manual ${manual}, a ${a} 在关闭时升档了`);
+      assert.equal(arcCount(tierStrength(tier)), arcCount(tierStrength(manual)));
+      assert.equal(angerPlateTiming(tier, 3), angerPlateTiming(manual, 3));
+    }
+  }
+  assert.equal(normalizeAngerPlateSettings(null).followAnger, true);
+  assert.equal(normalizeAngerPlateSettings({ angerPlateFollowAnger: true }).followAnger, true);
+  assert.equal(normalizeAngerPlateSettings({ angerPlateFollowAnger: false }).followAnger, false);
+  assert.equal(normalizeAngerPlateSettings({ angerPlateFollowAnger: 'no' }).followAnger, true);
+});
+
+test('anger plate: the small plate caps the anger-boosted field at 12 ribbons', () => {
+  // H = 32.7 (scale 0.47) tops out at 12; H = 73.4 may still reach 16 from the same 高 tier.
+  const high = tierStrength(2);
+  const fx = arcFixtures();
+  let maxSmall = 0;
+  let maxLarge = 0;
+  for (let t = 200; t <= 5400; t += 20) {
+    maxSmall = Math.max(maxSmall, drawAt(fx, t, { hCss: 32.7, strength: high, bonus: 2, halfW: 43.6, halfH: 11.9 }));
+    maxLarge = Math.max(maxLarge, drawAt(fx, t, { hCss: 73.4, strength: high, bonus: 2 }));
+  }
+  assert.ok(maxSmall > 8 && maxSmall <= 12, `小尺寸最多画了 ${maxSmall} 条`);
+  assert.ok(maxLarge > 12, `大尺寸只画了 ${maxLarge} 条，16 档没有生效`);
+});
+
+test('anger plate: raising the tier reuses the same slots and timelines', () => {
+  // 8 → 16 mid-shout must not rebuild the pool: the first eight arrays keep their identity and
+  // contents, the extra eight are allocated once, and a later shout (new rotation) only rewrites
+  // phases.
+  const slots = createArcSlots();
+  plateArcSchedule(slots, 0, 8);
+  const refs8 = slots.slice(0, 8).map((slot) => slot.starts);
+  const timelines8 = refs8.map((a) => Array.from(a));
+  const phase0 = slots[0].phase;
+  plateArcSchedule(slots, 0, 16);
+  for (let i = 0; i < 8; i += 1) {
+    assert.equal(slots[i].starts, refs8[i], `第 ${i} 槽在升档时重建了数组`);
+    assert.deepEqual(Array.from(slots[i].starts), timelines8[i], `第 ${i} 槽的时间线变了`);
+  }
+  for (let i = 8; i < 16; i += 1) {
+    assert.ok(slots[i].starts.length > 0 && slots[i].starts.length === slots[i].gens, `第 ${i} 槽没有按需分配`);
+  }
+  const refs16 = slots.map((slot) => slot.starts);
+  const timelines16 = slots.map((slot) => Array.from(slot.starts));
+  plateArcSchedule(slots, 1, 16);
+  for (let i = 0; i < 16; i += 1) {
+    assert.equal(slots[i].starts, refs16[i], `下一次喊话重建了第 ${i} 槽`);
+    assert.deepEqual(Array.from(slots[i].starts), timelines16[i], `下一次喊话改了第 ${i} 槽的时间线`);
+  }
+  assert.notEqual(slots[0].phase, phase0, '换 rotation 后 phase 没有更新');
+  // The pool is not the old 16 × 144: every array is exactly its own generation count.
+  for (const slot of slots) assert.equal(slot.starts.length, slot.gens);
+  const bytes = slots.reduce((n, slot) => n + slot.starts.byteLength, 0);
+  assert.ok(bytes < 16 * 144 * 8, `槽位仍按 144 代满额分配（${bytes}B）`);
+});
+
+test('anger plate: the run snapshots its anger tier and never reads live annoy again', async () => {
+  const THREE = await import('three');
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(22, 420 / 440, 0.1, 100);
+  camera.position.set(0.06, 4.31, 8.01);
+  camera.lookAt(new THREE.Vector3(0.06, 0.82, 0.36));
+  const board = new THREE.Group();
+  const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
+  [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+    keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
+  });
+  keys.instanceMatrix.needsUpdate = true;
+  board.add(keys);
+  scene.add(board);
+  scene.updateMatrixWorld(true);
+  const frame = (cross, annoy) => stepAngerPlate(THREE, scene, camera, board, cross, 1 / 60, TEXT, annoy);
+  try {
+    setAngerPlateSettings({ angerPlateShake: 1, angerPlateHoldSec: 3, angerPlateFollowAnger: true });
+    frame(-100, 0.5); // prime
+    frame(3.5, 0.82); // shout starts: bonus 1 → effective 高
+    const mount = angerPlateMount(camera);
+    assert.ok(mount);
+    assert.equal(mount.runTier, 2);
+    assert.equal(mount.runBonus, 1);
+    assert.equal(mount.clock.timing.shakeFactor, SHAKE_TIERS[2].shakeFactor, '整场没有用有效档的 timing');
+    assert.equal(arcCount(mount.clock.timing.shakeFactor / TIMING.shakeFactor), 16);
+    // Live annoy wanders; the run must not move on any of those frames.
+    for (const live of [1.0, 0.45, 0.7, 1.0]) {
+      frame(3.5, live);
+      assert.equal(mount.runTier, 2, `live annoy ${live} 改了本场档位`);
+      assert.equal(mount.runBonus, 1, `live annoy ${live} 改了本场 bonus`);
+      assert.equal(mount.clock.timing.shakeFactor, SHAKE_TIERS[2].shakeFactor, `live annoy ${live} 改了本场 timing`);
+    }
+    // The next shout recomputes from its own annoy.
+    frame(9.5, 0.45);
+    assert.equal(mount.runTier, 1);
+    assert.equal(mount.runBonus, 0);
+    assert.equal(mount.clock.timing.shakeFactor, SHAKE_TIERS[1].shakeFactor);
+    assert.equal(arcCount(mount.clock.timing.shakeFactor / TIMING.shakeFactor), 12);
+  } finally {
+    setAngerPlateSettings(null);
+  }
 });
 
 test('anger plate: respawn cadence, opacity and the 10 % dark lives are the prototype\'s', () => {
@@ -3262,7 +3399,7 @@ test('anger plate: an old settings.json (no angerPlate keys) means on / 1.0× / 
   assert.deepEqual(normalizeAngerPlateSettings(null), ANGER_PLATE_DEFAULT_SETTINGS);
   assert.deepEqual(normalizeAngerPlateSettings({}), ANGER_PLATE_DEFAULT_SETTINGS);
   assert.deepEqual(normalizeAngerPlateSettings({ other: 1 }), ANGER_PLATE_DEFAULT_SETTINGS);
-  assert.deepEqual(ANGER_PLATE_DEFAULT_SETTINGS, { enabled: true, scale: 1, shake: 1, hold: 3, arcs: true, offsetX: 0, offsetY: 0 });
+  assert.deepEqual(ANGER_PLATE_DEFAULT_SETTINGS, { enabled: true, scale: 1, shake: 1, hold: 3, arcs: true, offsetX: 0, offsetY: 0, followAnger: true });
 
   // A hand-edited / stale value cannot put the plate somewhere the slider cannot express.
   assert.equal(clampAngerPlateScale(9), SCALE_RANGE.max);
@@ -5040,4 +5177,141 @@ test('anger plate: the size-floor growth machinery is gone from production code 
   assert.equal(POLICY.maxInkWidthVsKeyboard, undefined, 'POLICY 又带上了宽度上限键');
   assert.equal(module_.plateFitScale, undefined, 'plateFitScale 又被导出');
   assert.equal(module_.plateFitRect, undefined, 'plateFitRect 又被导出');
+});
+
+// ------------------------------------------------------------------------------------------------
+// 13. round 75: the arc pool's lazy allocation is a behaviour, not an implementation detail.
+//     createArcSlots builds 16 EMPTY records; each slot's timeline is allocated on first use at
+//     its exact generation count (52–60, not the 144 cap); plateArcSchedule touches only `count`
+//     slots; a repeat shout rewrites phase without reallocating. These guards fail if anyone
+//     restores "fill all 16 slots every time" or "preallocate maxGens at creation".
+// ------------------------------------------------------------------------------------------------
+
+test('anger plate: arc slots start empty and grow only where scheduled (lazy-allocation guard)', () => {
+  const slots = createArcSlots();
+  assert.equal(slots.length, ARC.pool, '池不是 16 个槽');
+  // A fresh pool allocates NO timelines: every starts is a zero-length array, gens 0.
+  for (const [i, slot] of slots.entries()) {
+    assert.equal(slot.starts.length, 0, `新建池的第 ${i} 槽预分配了 ${slot.starts.length} 项（应懒分配）`);
+    assert.equal(slot.gens, 0, `新建池的第 ${i} 槽 gens 不是 0`);
+  }
+  // Scheduling the low tier (8) touches exactly the first 8 slots; the rest stay empty.
+  plateArcSchedule(slots, 0, arcCount(0.5));
+  for (let i = 0; i < 8; i += 1) {
+    assert.ok(slots[i].gens > 0, `低档排程后第 ${i} 槽没有时间线`);
+    assert.equal(slots[i].starts.length, slots[i].gens, `第 ${i} 槽的 starts 长度 ${slots[i].starts.length} 不等于实际代数 ${slots[i].gens}（按档精确分配才对）`);
+    assert.ok(slots[i].gens < ARC.maxGens, `第 ${i} 槽分配了 ${slots[i].gens} 代（>= 上限 ${ARC.maxGens}，固定满分配回来了）`);
+    assert.ok(slots[i].gens >= 52 && slots[i].gens <= 60, `第 ${i} 槽实际代数 ${slots[i].gens} 不在出厂 52–60 区间`);
+  }
+  for (let i = 8; i < ARC.pool; i += 1) {
+    assert.equal(slots[i].gens, 0, `低档排程碰了第 ${i} 槽（count 之外的槽被填了）`);
+    assert.equal(slots[i].starts.length, 0, `低档排程给第 ${i} 槽分配了时间线`);
+  }
+});
+
+test('anger plate: plateArcSchedule really uses count — 8 vs 16 write different slot sets', () => {
+  // Behaviour-level proof, not source text: two fresh pools, one scheduled at count=8 and one at
+  // count=16, must differ in exactly which slots carry data.
+  const low = createArcSlots();
+  const high = createArcSlots();
+  plateArcSchedule(low, 3, 8);
+  plateArcSchedule(high, 3, 16);
+  const lowLive = low.filter((s) => s.gens > 0).length;
+  const highLive = high.filter((s) => s.gens > 0).length;
+  assert.equal(lowLive, 8, `count=8 排程后活槽是 ${lowLive}（count 被忽略了）`);
+  assert.equal(highLive, 16, `count=16 排程后活槽是 ${highLive}`);
+  assert.notEqual(lowLive, highLive, 'count=8 与 count=16 写入的槽数相同（count 参数没有生效）');
+  // The first 8 timelines are identical between the two (same seeds, same rotation) — the tier
+  // changes how many slots are live, never a slot's own geometry.
+  for (let i = 0; i < 8; i += 1) {
+    assert.deepEqual([...low[i].starts], [...high[i].starts], `第 ${i} 槽的时间线随 count 变了`);
+    assert.equal(low[i].phase, high[i].phase, `第 ${i} 槽的 phase 随 count 变了`);
+  }
+  // Promotion mid-shout: scheduling the same pool again at a larger count fills the extra slots
+  // with exactly the timelines a full schedule would have produced, and leaves the first 8 alone.
+  const before = low.slice(0, 8).map((s) => s.starts);
+  plateArcSchedule(low, 3, 16);
+  assert.equal(low.filter((s) => s.gens > 0).length, 16, '升档后没有补建多出的槽');
+  for (let i = 0; i < 8; i += 1) {
+    assert.equal(low[i].starts, before[i], `升档把第 ${i} 槽的时间线重新分配了（引用变了）`);
+  }
+  for (let i = 8; i < 16; i += 1) {
+    assert.deepEqual([...low[i].starts], [...high[i].starts], `升档补建的第 ${i} 槽与全量排程不一致`);
+  }
+});
+
+test('anger plate: a repeat shout rewrites phase only — no reallocation (lazy-allocation guard)', () => {
+  const slots = createArcSlots();
+  plateArcSchedule(slots, 0, 12);
+  // Snapshot the array references and contents of every live slot.
+  const refs = slots.map((s) => s.starts);
+  const gens = slots.map((s) => s.gens);
+  const timelines = slots.map((s) => [...s.starts]);
+  const phases = slots.map((s) => s.phase);
+  // Same tier, next rotation: the unit's repeat-shout path. Nothing may be reallocated.
+  plateArcSchedule(slots, 1, 12);
+  for (let i = 0; i < ARC.pool; i += 1) {
+    assert.equal(slots[i].starts, refs[i], `重复喊话把第 ${i} 槽的 starts 重新分配了（引用变了）`);
+    assert.equal(slots[i].gens, gens[i], `重复喊话改了第 ${i} 槽的代数`);
+    assert.deepEqual([...slots[i].starts], timelines[i], `重复喊话重写了第 ${i} 槽的时间线`);
+  }
+  // The phase DID move for the live slots (rotation 0 → 1 is π/8), and stayed put for the dead ones.
+  for (let i = 0; i < 12; i += 1) {
+    assert.ok(Math.abs(slots[i].phase - phases[i] - Math.PI / 8) < 1e-9, `第 ${i} 槽的 phase 没有按 rotation 重写`);
+  }
+  for (let i = 12; i < ARC.pool; i += 1) {
+    assert.equal(slots[i].phase, phases[i], `重复喊话碰了 count 之外第 ${i} 槽的 phase`);
+    assert.equal(slots[i].gens, 0, `重复喊话给第 ${i} 槽分配了时间线`);
+  }
+  // Ten more shouts: still the same references (the timeline is built once per mount).
+  for (let r = 2; r < 12; r += 1) plateArcSchedule(slots, r, 12);
+  for (let i = 0; i < ARC.pool; i += 1) {
+    assert.equal(slots[i].starts, refs[i], `第 12 次喊话后第 ${i} 槽的 starts 引用变了`);
+  }
+});
+
+test('anger plate: the fx unit schedules only its tier and promotes without rebuilding (lazy-allocation guard)', () => {
+  // Through the real createArcFx, observed by what it PAINTS (the slot table is private). A
+  // low-tier shout paints at most 8 ribbons; a mid-shout promotion to high paints more, using the
+  // shout's own rotation; a repeat shout at the same tier paints the identical field again.
+  const unit = createArcFx();
+  const rec = arcCtx();
+  const scratch = createArcScratch();
+  const frame = (strength, ageSec, pass = 'front') => ({
+    ctx: rec.ctx, pass, ageSec, started: ageSec === 0, hCss: 73.4,
+    halfInkW: 50, halfInkH: 37, strength,
+  });
+  const countFills = () => rec.fills.length;
+  unit.schedule(frame(0.5, 0));
+  rec.fills.length = 0;
+  unit.draw(frame(0.5, 0.5));
+  const lowFills = countFills();
+  assert.ok(lowFills > 0, '低档一条都没画');
+  // Each ribbon is 2 fills (core + halo) per station quad; the tier caps the ribbon count at 8.
+  // Compare against an external low-tier pool drawn at the same instant: identical fill counts.
+  const extLow = createArcSlots();
+  plateArcSchedule(extLow, 0, 8);
+  const extRec = arcCtx();
+  drawPlateArcs(extRec.ctx, extLow, 0.5, 50, 37, 73.4, 0.5, ARC_PALETTE, true, 'front', scratch);
+  assert.equal(lowFills, extRec.fills.length, 'fx 低档画的条数与外部 count=8 池不一致（unit 没有按档排程）');
+  // Promote to high mid-shout: more ribbons appear, and the first 8 keep their geometry (the
+  // external pool promoted the same way paints the identical field).
+  rec.fills.length = 0;
+  unit.draw(frame(0.034 / 0.022, 0.6));
+  const highFills = countFills();
+  assert.ok(highFills > lowFills, `升档后 ${highFills} 不多于低档 ${lowFills}（补建没有发生）`);
+  plateArcSchedule(extLow, 0, 16);
+  extRec.fills.length = 0;
+  drawPlateArcs(extRec.ctx, extLow, 0.6, 50, 37, 73.4, 0.034 / 0.022, ARC_PALETTE, true, 'front', scratch);
+  assert.equal(highFills, extRec.fills.length, 'fx 升档画的条数与外部补建池不一致');
+  // A repeat shout at the same tier: the unit rewrites phase only. Observe via the external pool
+  // that went through the identical rotation sequence — the painted field must match again.
+  unit.schedule(frame(0.034 / 0.022, 0));
+  rec.fills.length = 0;
+  unit.draw(frame(0.034 / 0.022, 0.5));
+  const repeatFills = countFills();
+  plateArcSchedule(extLow, 1, 16);
+  extRec.fills.length = 0;
+  drawPlateArcs(extRec.ctx, extLow, 0.5, 50, 37, 73.4, 0.034 / 0.022, ARC_PALETTE, true, 'front', scratch);
+  assert.equal(repeatFills, extRec.fills.length, '重复喊话后 fx 画的条数与外部同 rotation 池不一致（重建或 rotation 错了）');
 });

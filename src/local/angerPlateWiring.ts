@@ -49,6 +49,7 @@ export const ANGER_PLATE_FIT_EVENT = 'kuro-anger-plate-fit'
 export interface AngerPlateSettingsPayload {
   angerPlateEnabled?: unknown
   angerPlateArcsEnabled?: unknown
+  angerPlateFollowAnger?: unknown
   angerPlateOffsetX?: unknown
   angerPlateOffsetY?: unknown
   angerPlateScale?: unknown

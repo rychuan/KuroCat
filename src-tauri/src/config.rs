@@ -42,6 +42,23 @@ fn default_anger_plate_arcs_enabled() -> bool {
     true
 }
 
+/// Round 76: let the shout's `annoy` raise the intensity tier above the manual baseline. On by
+/// default; a wrong type falls back to on rather than rejecting the whole settings file.
+fn default_anger_plate_follow_anger() -> bool {
+    true
+}
+
+fn deserialize_anger_plate_follow_anger<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    Ok(match raw {
+        serde_json::Value::Bool(value) => value,
+        _ => default_anger_plate_follow_anger(),
+    })
+}
+
 /// Round 66: the plate's position offset, in **keyboard-projected-width** units (1.0 = one keyboard
 /// width; x positive right, y positive down). 0 is the shipped anchor.
 fn default_anger_plate_offset() -> f32 {
@@ -995,6 +1012,11 @@ pub struct AppSettings {
     #[serde(default = "default_anger_plate_arcs_enabled")]
     pub anger_plate_arcs_enabled: bool,
     #[serde(
+        default = "default_anger_plate_follow_anger",
+        deserialize_with = "deserialize_anger_plate_follow_anger"
+    )]
+    pub anger_plate_follow_anger: bool,
+    #[serde(
         default = "default_anger_plate_offset",
         deserialize_with = "deserialize_anger_plate_offset"
     )]
@@ -1106,6 +1128,7 @@ impl Default for AppSettings {
             white_keyboard: false,
             anger_plate_enabled: default_anger_plate_enabled(),
             anger_plate_arcs_enabled: default_anger_plate_arcs_enabled(),
+            anger_plate_follow_anger: default_anger_plate_follow_anger(),
             anger_plate_offset_x: default_anger_plate_offset(),
             anger_plate_offset_y: default_anger_plate_offset(),
             anger_plate_scale: default_anger_plate_scale(),
@@ -1530,6 +1553,7 @@ mod tests {
         let parsed: AppSettings = serde_json::from_str(legacy).expect("legacy json should parse");
         assert!(parsed.anger_plate_enabled, "字牌默认必须是开着的");
         assert!(parsed.anger_plate_arcs_enabled, "电弧默认必须是开着的");
+        assert!(parsed.anger_plate_follow_anger, "跟随怒气默认必须是开着的");
         assert_eq!(parsed.anger_plate_offset_x, 0.0, "X 偏移默认必须是 0");
         assert_eq!(parsed.anger_plate_offset_y, 0.0, "Y 偏移默认必须是 0");
         assert_eq!(parsed.anger_plate_scale, 1.0, "尺寸默认必须是 1.0（跟随宠物缩放）");
@@ -1540,6 +1564,7 @@ mod tests {
         let fresh = AppSettings::default();
         assert!(fresh.anger_plate_enabled);
         assert!(fresh.anger_plate_arcs_enabled);
+        assert!(fresh.anger_plate_follow_anger);
         assert_eq!(fresh.anger_plate_offset_x, 0.0);
         assert_eq!(fresh.anger_plate_offset_y, 0.0);
         assert_eq!(fresh.anger_plate_scale, 1.0);
@@ -1550,6 +1575,7 @@ mod tests {
         let mut s = AppSettings::default();
         s.anger_plate_enabled = false;
         s.anger_plate_arcs_enabled = false;
+        s.anger_plate_follow_anger = false;
         s.anger_plate_offset_x = 0.25;
         s.anger_plate_offset_y = -0.1;
         s.anger_plate_scale = 1.35;
@@ -1562,6 +1588,10 @@ mod tests {
         );
         assert_eq!(
             serialized.get("angerPlateArcsEnabled").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert_eq!(
+            serialized.get("angerPlateFollowAnger").and_then(|v| v.as_bool()),
             Some(false)
         );
         assert_eq!(
@@ -1589,6 +1619,7 @@ mod tests {
             serde_json::from_value(serialized).expect("round-trip should parse");
         assert!(!round_tripped.anger_plate_enabled);
         assert!(!round_tripped.anger_plate_arcs_enabled);
+        assert!(!round_tripped.anger_plate_follow_anger);
         assert_eq!(round_tripped.anger_plate_offset_x, 0.25);
         assert_eq!(round_tripped.anger_plate_offset_y, -0.1);
         assert_eq!(round_tripped.anger_plate_scale, 1.35);
@@ -1627,6 +1658,26 @@ mod tests {
         let grid: AppSettings = serde_json::from_value(value).unwrap();
         assert_eq!(grid.anger_plate_offset_x, 0.13);
         assert_eq!(grid.anger_plate_offset_y, 0.0);
+    }
+
+    /// Round 76: `angerPlateFollowAnger` is on by default, round-trips, and a wrong type costs only
+    /// this one field (it reads as on) instead of failing the file.
+    #[test]
+    fn anger_plate_follow_anger_defaults_true_and_tolerates_bad_types() {
+        assert!(default_anger_plate_follow_anger());
+        assert!(AppSettings::default().anger_plate_follow_anger);
+
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value["angerPlateFollowAnger"] = serde_json::Value::String("off".into());
+        value["angerPlateScale"] = serde_json::json!(1.2);
+        let parsed: AppSettings = serde_json::from_value(value).expect("bad bool must not fail the file");
+        assert!(parsed.anger_plate_follow_anger);
+        assert_eq!(parsed.anger_plate_scale, 1.2);
+
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value["angerPlateFollowAnger"] = serde_json::json!(false);
+        let off: AppSettings = serde_json::from_value(value).unwrap();
+        assert!(!off.anger_plate_follow_anger);
     }
 
     /// The hold's whole contract: three tiers, 3.0 by default, and a value that is not one of them

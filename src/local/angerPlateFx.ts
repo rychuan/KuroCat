@@ -36,6 +36,8 @@ export interface FxFrameContext {
   halfInkH: number;
   /** The run's strength tier as a multiplier around 1 (0.7…1.2 after the arc's own clamp). */
   strength: number;
+  /** Round 76: the run's locked anger bonus (0/1/2). Effects may brighten/thicken by it. */
+  bonus: number;
 }
 
 /** The settings slice an effect may gate itself on. */
