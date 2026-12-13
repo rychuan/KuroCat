@@ -285,14 +285,15 @@
 /* Round 67: the plate's position row stays on ONE line at the menu's 298 px width; round 69 put the
    missing 「位置」 label back at its left end; round 71 gave the owner his own spacing:
 
-     位置                    x: [  ] | y: [  ] ↺
+     位置                    x: [  ] y: [  ] ↺
 
    — the label alone on the left (a plain `.setting-label`, so it lands on the same left edge as
    尺寸 / 强度 / 持续; `flex: 0 0 auto` from the rule above means the two number fields cannot squash
    it into an ellipsis), and the `x: / [ ] | [ ] / ↺` cluster pushed hard right by
    `.anger-plate-offset-controls { margin-left: auto }`. The cluster's own spacing is NOT the row's
-   `gap`: every gap inside it is set on the item that owns it, so the axis→field gap (2 spaces at
-   `.75rem`, ≈6 px) stays the widest one in the row and the `|` can sit tighter than it. `.setting-row`
+   `gap`: every gap inside it is set on the item that owns it, and every one of them is the same
+   2-space unit (6.75 px at `.75rem`) — so the row reads as evenly spaced, no gap wider than another.
+   `.setting-row`
    upstream is `justify-content: space-between`; `flex-end` makes the right edge explicit instead of
    leaning on an auto margin to eat the free space. */
 #anger-plate-block .anger-plate-offset-row {
@@ -320,27 +321,27 @@
   flex: 0 0 auto;
   /* The owner's unit: exactly the width of two spaces at this 0.75rem axis size — measured 6.75 px in
      real Chrome by `scripts/test-local-anger-plate-offset-row.mjs`, which also fails if any gap in
-     the row ever beats it. Everything else in the cluster (the `|`, the ↺) is held to the same
-     ceiling, so no gap can read as a column break. */
+     the row ever beats it. Every other gap in the cluster (the X field's right side, the ↺) uses
+     this same 6.75 px, so no gap can read as a column break. */
   margin-right: 6.75px;
   font-size: 0.75rem;
   line-height: 1;
   opacity: 0.8;
 }
 
-/* Round 71: the owner's separator between the two fields. Dimmed (`opacity: .5`) so it reads as
-   punctuation and not as a third label, and 2 px each side — narrower than the axis→field gap, which
-   is the rule the row is held to. */
-#anger-plate-block .anger-plate-offset-sep {
+/* Round 72: the `|` between the two fields is gone (owner: 「把 | 去掉吧，留两个空格的位置就可以」).
+   The gap it used to occupy is not collapsed to nothing — the X field keeps **two spaces** between
+   itself and the `y:` axis that follows it, i.e. the very same 6.75 px unit the axis uses on its own
+   right side. The item that owns the gap sets it, as everywhere else in this cluster: the X field
+   (the only `input` followed by an axis) owns the field→axis gap, and the ↺ owns the Y field→button
+   gap below. */
+#anger-plate-block .anger-plate-offset-input + .anger-plate-offset-axis {
   flex: 0 0 auto;
-  margin: 0 2px;
-  font-size: 0.75rem;
-  line-height: 1;
-  opacity: 0.5;
+  margin-left: 6.75px;
 }
 
 /* ↺ sits at the row's right end, one axis-gap away from the Y field — the same gap, so the eye reads
-   `x: [ ] | y: [ ] ↺` as one cluster rather than a field with a button bolted on. */
+   `x: [ ] y: [ ] ↺` as one cluster rather than a field with a button bolted on. */
 #anger-plate-block .anger-plate-offset-row .anger-plate-icon-btn {
   margin-left: 6.75px;
 }

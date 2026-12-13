@@ -893,20 +893,20 @@ test('anger plate: bad offset values fall back per field and leave the rest alon
 test('anger plate: the position row resets both offsets and is not the content restore', () => {
   // Round 66 C: one click writes 0 / 0 through the normal settings patch; it must not go anywhere
   // near the content editor's two-step restore. Round 71 rebuilt the row into
-  // `位置 …… x: [ ] | y: [ ] ↺` — same controls, same ids, new cluster + separator — so the smoke
-  // checks here follow the new shape instead of the old flat one.
+  // `位置 …… x: [ ] y: [ ] ↺` — same controls, same ids, one cluster — so the smoke checks here
+  // follow the new shape instead of the old flat one. Round 72 dropped the `|` between the fields.
   const html = read('menu.html');
   assert.match(html, /id="anger-plate-offset-row"/);
   assert.match(html, /id="anger-plate-offset-x"[\s\S]{0,240}min="-50"[\s\S]{0,80}max="50"/);
   assert.match(html, /id="anger-plate-offset-y"/);
   assert.match(html, /id="anger-plate-offset-reset"/);
-  // Round 71: the whole cluster (axis labels, both fields, the `|` and the ↺) rides in one container,
-  // and the separator between the two fields is a real, dimmed element between them.
+  // Round 71: the whole cluster (axis labels, both fields and the ↺) rides in one container. Round 72
+  // removed the `|` that used to separate the two fields (the owner asked for two spaces instead), so
+  // the row must now contain no separator element at all — the gap is CSS, not markup.
   assert.match(html, /class="anger-plate-offset-controls"/, '控件没有包进 .anger-plate-offset-controls（不会整簇靠右）');
-  assert.match(
-    html,
-    /id="anger-plate-offset-x"[\s\S]{0,400}class="anger-plate-offset-sep" aria-hidden="true">\|<\/span>[\s\S]{0,200}id="anger-plate-offset-y"/,
-    'x 与 y 之间没有 `|` 分隔符',
+  assert.ok(
+    !html.includes('anger-plate-offset-sep'),
+    '位置行里还有分隔符元素（第 72 轮把 `|` 换成两个空格的空隙了）',
   );
   assert.ok(
     html.indexOf('data-anger-plate-text="position"') < html.indexOf('class="anger-plate-offset-controls"'),

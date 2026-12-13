@@ -1,9 +1,10 @@
 /**
  * Round 67: the anger plate's position row is one line — `x: [ ] y: [ ] 重置` — inside the menu's
  * 298 px width. Round 69 put the missing 「位置」 label back at its left end and turned the reset into
- * the content editor's ↺ icon button. Round 71 gave the owner the spacing he drew himself:
+ * the content editor's ↺ icon button. Round 71 gave the owner the spacing he drew himself, and round
+ * 72 removed the `|` between the two fields (owner: 「把 | 去掉吧，留两个空格的位置就可以」):
  *
- *     位置                    x: [  ] | y: [  ] ↺
+ *     位置                    x: [  ] y: [  ] ↺
  *
  *   node scripts/test-local-anger-plate-offset-row.mjs
  *
@@ -14,13 +15,15 @@
  *      the shared icon button (glyph `↺`, word in `aria-label` / `title`) rather than a text button.
  *      Round 71 adds the two structural pieces of the owner's drawing: the `位置` label stays OUTSIDE
  *      the cluster (`.anger-plate-offset-controls`, a `<span>` so the row is still one `<div>`) while
- *      `x: / [ ] | y: [ ] / ↺` live inside it, and the `|` separator sits between the two fields;
+ *      `x: / [ ] y: [ ] / ↺` live inside it; round 72 requires that NO separator element sits between
+ *      the two fields — the gap is two spaces of CSS, not a `|` span;
  *   2. **layout**, in a real headless Chrome (the only engine that gives `scrollWidth`/`clientWidth`):
  *      the row must not overflow or wrap at a 298 px menu, in both the normal and the clamped state,
  *      and the clamped badge must not grow the row past 1.1× its natural height;
- *   3. **spacing** (round 71), same Chrome: the axis→field gap IS two spaces of the axis font (measured
- *      against a real `'  '` span, not a guess), no other gap in the row beats it, the `|` sits 1–2 px
- *      from each field, and the ↺ shares the row's right edge (so the cluster is really flush right);
+ *   3. **spacing** (round 71, extended in 72), same Chrome: the axis→field gap IS two spaces of the
+ *      axis font (measured against a real `'  '` span, not a guess), the field→field gap is that same
+ *      two spaces (it replaced the `|`), no other gap in the row beats it, and the ↺ shares the row's
+ *      right edge (so the cluster is really flush right);
  *   4. **alignment** (round 69), same Chrome: the whole `#anger-plate-block` is mounted at 298 px and
  *      the five label texts the owner named — 尺寸 / 强度 / 持续 / 电弧 / 位置 — plus the block title
  *      must share one left edge within 0.5 px.
@@ -149,7 +152,6 @@ function measureInChrome(blockMarkup) {
   const label = row.querySelector('.setting-label');
   const controls = row.querySelector('.anger-plate-offset-controls');
   const axes = Array.from(row.querySelectorAll('.anger-plate-offset-axis'));
-  const sep = row.querySelector('.anger-plate-offset-sep');
   const x = document.getElementById('anger-plate-offset-x');
   const y = document.getElementById('anger-plate-offset-y');
   const box = (el) => el.getBoundingClientRect();
@@ -179,8 +181,9 @@ function measureInChrome(blockMarkup) {
     gaps: {
       axisToInputX: px(box(x).left - box(axes[0]).right),
       axisToInputY: px(box(y).left - box(axes[1]).right),
-      inputXToSep: px(box(sep).left - box(x).right),
-      sepToAxisY: px(box(axes[1]).left - box(sep).right),
+      // Round 72: no separator between the fields any more — the gap runs from the X field straight
+      // to the y: axis label that follows it, and it must be the same two-space unit as elsewhere.
+      inputXToAxisY: px(box(axes[1]).left - box(x).right),
       inputYToButton: px(box(button).left - box(y).right),
     },
     // The label is on the left, the cluster on the right: the free space between them is the only
@@ -269,18 +272,17 @@ test('anger plate: the position row is one line — x / y inputs and the reset b
       ROW.indexOf('id="anger-plate-offset-y"') < ROW.indexOf('id="anger-plate-offset-reset"'),
     '控件容器里的顺序不是 x: → X 框 → Y 框 → ↺',
   );
-  // The `|` between the two fields: exactly one, dimmed, aria-hidden, and strictly between the
-  // X field and the `y:` label (a separator anywhere else reads as a typo).
-  assert.equal((ROW.match(/anger-plate-offset-sep/g) ?? []).length, 1, '`|` 分隔符不是 1 个');
-  assert.match(
-    ROW,
-    /<span class="anger-plate-offset-sep" aria-hidden="true">\|<\/span>/,
-    'x / y 之间没有 `|` 分隔符（或是没标 aria-hidden）',
+  // Round 72: the `|` between the two fields is gone — there must be NO separator element left in
+  // the row (the gap is CSS now), and the two fields must still be in order with the `y:` axis
+  // strictly between them (a stray axis anywhere else reads as a typo).
+  assert.ok(
+    !ROW.includes('anger-plate-offset-sep'),
+    '位置行里还有分隔符元素（`|` 已经换成两个空格的空隙）',
   );
   assert.ok(
-    ROW.indexOf('id="anger-plate-offset-x"') < ROW.indexOf('anger-plate-offset-sep') &&
-      ROW.indexOf('anger-plate-offset-sep') < ROW.indexOf('>y:<'),
-    '`|` 不在 X 框与 `y:` 之间',
+    ROW.indexOf('id="anger-plate-offset-x"') < ROW.indexOf('>y:<') &&
+      ROW.indexOf('>y:<') < ROW.indexOf('id="anger-plate-offset-y"'),
+    '`y:` 轴标不在 X 框与 Y 框之间（分隔符被删过头了）',
   );
 
   // Round 69 (2): the reset is the content editor's ↺ icon button — the glyph is the markup, the
@@ -321,10 +323,23 @@ test('anger plate: the position row is one line — x / y inputs and the reset b
   assert.match(controlsRule[1], /margin-left:\s*auto/, '控件容器没有 margin-left:auto（不会靠右）');
   assert.match(controlsRule[1], /display:\s*flex/, '控件容器不是 flex');
   assert.match(controlsRule[1], /align-items:\s*center/, '控件容器没有居中对齐（轴标会错位）');
-  const sepRule = /#anger-plate-block \.anger-plate-offset-sep\s*\{([^}]*)\}/.exec(CSS);
-  assert.ok(sepRule, '`|` 分隔符的 CSS 规则没了');
-  assert.match(sepRule[1], /opacity:\s*0?\.5\b/, '`|` 没有被压暗（opacity .5）');
-  assert.match(sepRule[1], /margin:\s*0 2px/, '`|` 的左右空隙不是各 2px');
+  // Round 72: the gap the `|` used to occupy belongs to the X field now, and it is the SAME 6.75 px
+  // two-space unit the axis uses on its own right side. Declared on `input + .anger-plate-offset-axis`
+  // — i.e. on the X field's next sibling, so the Y field→↺ gap (owned by the icon-button rule) is not
+  // touched by it. The pixel truth is measured in Chrome below; this locks the declaration in the
+  // stylesheet so a missing or doubled margin shows up even where no Chrome exists.
+  const fieldGapRule =
+    /#anger-plate-block \.anger-plate-offset-input \+ \.anger-plate-offset-axis\s*\{([^}]*)\}/.exec(CSS);
+  assert.ok(fieldGapRule, '两框之间（X 框 → `y:` 轴标）的空隙规则没了');
+  assert.match(
+    fieldGapRule[1],
+    /margin-left:\s*6\.75px/,
+    '两框之间的空隙不是轴标那个 6.75px 标尺（两个空格）',
+  );
+  assert.ok(
+    !/anger-plate-offset-sep/.test(CSS),
+    'src/local/menu-overrides.css 里还有分隔符的样式（元素已经删了）',
+  );
   // Round 71: the row keeps no flex gap of its own — every visible gap is owned by the item that
   // makes it, so the 2-space axis gap cannot be inflated by a stray `gap: 4px`.
   assert.match(rowRule[1], /gap:\s*0\b/, '位置行还留着 flex gap（会把轴标空隙撑大）');
@@ -408,10 +423,11 @@ test('anger plate: the position row fits 298 px without wrapping (normal and cla
   );
 });
 
-test('anger plate: the position row is packed — 2-space axis gaps, a tight `|`, ↺ on the right edge', (t) => {
-  // Round 71, owner's drawing. Every number here is measured edge-to-edge in real Chrome at the
-  // menu's 298 px; the reference for 「2 个空格」 is a real `'  '` span in the axis font, so the test
-  // cannot drift from the font the owner sees.
+test('anger plate: the position row is packed — 2-space gaps everywhere, no `|`, ↺ on the right edge', (t) => {
+  // Round 71, owner's drawing; round 72 removed the `|` and kept two spaces in its place. Every
+  // number here is measured edge-to-edge in real Chrome at the menu's 298 px; the reference for
+  // 「2 个空格」 is a real `'  '` span in the axis font, so the test cannot drift from the font the
+  // owner sees.
   const measured = measureInChrome(BLOCK);
   if (!measured) {
     t.skip('本机没有 Chrome，跳过真实间距测量（结构锁已在上面跑过）');
@@ -433,19 +449,23 @@ test('anger plate: the position row is packed — 2-space axis gaps, a tight `|`
   );
   assert.ok(b.twoSpaces >= 5 && b.twoSpaces <= 7, `2 个空格在这套字体下是 ${b.twoSpaces}px，不在 5–7px（字号变了？）`);
 
-  // 2) No gap in the row may be wider than that axis gap — including the two around the `|`, which
-  //    must stay 1–2 px each side.
+  // 2) Round 72: the gap between the two fields (X field → `y:` axis) is that SAME two spaces — it
+  //    is literally where the `|` used to be, so if it shrank to nothing the row would read as one
+  //    joined cluster, and if it grew it would beat the axis gap.
+  assert.ok(
+    Math.abs(g.inputXToAxisY - b.twoSpaces) <= 0.75,
+    `两框之间的空隙 ${g.inputXToAxisY}px 不是两个空格（${b.twoSpaces}px）`,
+  );
+
+  // 3) No gap in the row may be wider than the 2-space unit — including the ↺'s, which shares it.
   for (const [name, value] of Object.entries(g)) {
     assert.ok(
       value <= g.axisToInputX + 0.01,
-      `行里出现了比轴标空隙更大的空隙：${name} = ${value}px > ${g.axisToInputX}px`,
+      `行里出现了比基准空隙更大的空隙：${name} = ${value}px > ${g.axisToInputX}px`,
     );
   }
-  for (const name of ['inputXToSep', 'sepToAxisY']) {
-    assert.ok(g[name] >= 1 && g[name] <= 2.5, `\`|\` 两侧空隙 ${name} = ${g[name]}px 不在 1–2px`);
-  }
 
-  // 3) The cluster is flush right: ↺ and the container both end on the row's right edge, and the
+  // 4) The cluster is flush right: ↺ and the container both end on the row's right edge, and the
   //    only wide space in the row is the one between 「位置」 and the cluster.
   assert.ok(
     Math.abs(b.rowRight - b.buttonRight) <= 0.5,
