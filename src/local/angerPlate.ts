@@ -445,6 +445,12 @@ export interface AngerPlateBakeParams {
   waveFreq: number;
   /** Each advance keeps (1 − overlap) of its width, so neighbours overlap. */
   overlap: number;
+  /**
+   * Round 62: linear baseline rise across the string, as a fraction of each glyph's size.
+   * `dy` gets `−(u − 0.5) × factor × size` (canvas y is down), so the first glyph sits low and the
+   * last sits `factor × size` higher; a one-glyph string uses u = 0.5 and does not tilt.
+   */
+  baselineRiseFactor: number;
   /** Per-glyph rotation: ±charRotDeg, plus sin(phase/2)·charRotDeg·0.35. */
   charRotDeg: number;
   /** Whole-string lean, degrees. Negative leans right-hand-side up. */
@@ -569,7 +575,8 @@ export const ANGER_PLATE_BAKE: AngerPlateBakeParams = {
   smallFactor: 0.82,
   waveAmp: 0.04,
   waveFreq: 1.4,
-  overlap: 0.05,
+  overlap: 0,
+  baselineRiseFactor: 0.55,
   charRotDeg: 2,
   skewDeg: -4,
   strokeWidthFactor: 0.13,
@@ -762,6 +769,11 @@ export const ANGER_PLATE_POLICY = {
    * looser spacing makes the string ~9 % wider, and at the old outer width the extra width would
    * have come out of the glyphs on screen. The extra width grows leftwards — the right edge is
    * still pinned a hair past the keyboard's, and the left edge stays well inside the viewport.
+   *
+   * Round 62 kept 0.70: widening it to compensate for overlap 0 (0.737) would change the locked
+   * round-22 on-screen size and push the plate's left edge; the 640-px fit absorbs the extra 5 % by
+   * shrinking the bake type (89.186 → 84.726), so the glyphs are ~5 % smaller at the same plate
+   * width while the air between them gains the 5 %. See the round-62 report.
    */
   widthFactor: 0.70,
   /** The plate's TOP edge sits upFactor × the keyboard's projected width above the keyboard's top edge. */
@@ -1352,9 +1364,13 @@ export function layoutPlate(
       const jitter = 1 + (rnd() * 2 - 1) * params.sizeJitter;
       const size = baseSize * small * jitter;
       const phase = i * params.waveFreq * Math.PI;
+      // Round 62: the baseline climbs left→right. `dy` is canvas-down, so subtract the rise.
+      const u = chars.length > 1 ? i / (chars.length - 1) : 0.5;
+      const rise = (u - 0.5) * params.baselineRiseFactor * size;
       const dy =
         Math.sin(phase) * size * params.waveAmp * 0.5 +
-        Math.cos(phase * 0.62 + 1.1) * size * params.waveAmp * 0.22;
+        Math.cos(phase * 0.62 + 1.1) * size * params.waveAmp * 0.22 -
+        rise;
       const rot = (rnd() * 2 - 1) * params.charRotDeg + Math.sin(phase * 0.5) * params.charRotDeg * 0.35;
       const w = Math.max(1, measure(ch, size));
       glyphs.push({ ch, size, dy, rot, x: totalW + w / 2, w });

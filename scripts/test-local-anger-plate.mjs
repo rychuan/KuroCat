@@ -213,17 +213,16 @@ test('anger plate: small glyphs ride at 0.82 of a full-width glyph', () => {
   assert.equal(other.glyphs[0].size, full.glyphs[0].size);
 });
 
-test('anger plate: advances walk 95 % of the glyph width (overlap 0.05)', () => {
-  // Round 21 opened the letters up 0.20 → 0.13; round 22 opened them again 0.13 → **0.05**: each
-  // advance now keeps 95 % of its own width, so neighbours part instead of leaning on each other.
-  assert.equal(BAKE.overlap, 0.05);
+test('anger plate: advances use the full glyph width (overlap 0)', () => {
+  // Round 62: the owner asked for 5 % more letter spacing, so each advance now keeps the whole
+  // glyph width instead of 95 %. `totalW` is exactly the sum of the advances — no overlap left.
+  assert.equal(BAKE.overlap, 0);
   const layout = layoutPlate(TEXT, stubMeasure);
   const sum = layout.glyphs.reduce((a, g) => a + g.w, 0);
   assert.equal(layout.naturalW, sum);
-  assert.ok(layout.totalW < layout.naturalW, '字距没有收紧');
   assert.ok(
-    Math.abs(layout.totalW - sum * (1 - BAKE.overlap)) < 1e-6,
-    `重叠后总宽应为 95 %，实得 ${(layout.totalW / sum).toFixed(4)}`,
+    Math.abs(layout.totalW - sum) < 1e-6,
+    `字距没有走满字宽：totalW ${layout.totalW.toFixed(6)} ≠ sum ${sum.toFixed(6)}`,
   );
   // The three numbers the owner asked for, locked where a retune has to notice them.
   assert.equal(BAKE.strokeWidthFactor, 0.13);
@@ -301,14 +300,40 @@ test('anger plate: baseline wave, lean and baked canvas match the chosen prototy
   // on round 24 with the frequency left at 1.4.
   assert.equal(BAKE.waveFreq, 1.4);
   assert.equal(BAKE.waveAmp, 0.04);
+  const n = layout.glyphs.length;
   for (const [i, g] of layout.glyphs.entries()) {
     const phase = i * 1.4 * Math.PI;
-    const expected = Math.sin(phase) * g.size * 0.02 + Math.cos(phase * 0.62 + 1.1) * g.size * 0.0088;
+    const wave = Math.sin(phase) * g.size * 0.02 + Math.cos(phase * 0.62 + 1.1) * g.size * 0.0088;
+    const u = n > 1 ? i / (n - 1) : 0.5;
+    const rise = (u - 0.5) * BAKE.baselineRiseFactor * g.size;
+    const expected = wave - rise;
     assert.ok(Math.abs(g.dy - expected) < 0.02 * g.size, `第 ${i} 字基线偏移 ${g.dy.toFixed(2)} ≠ ${expected.toFixed(2)}`);
   }
   // The whole string has to fit, glow and extrusion included.
   assert.ok(layout.ink.left >= 0 && layout.ink.right <= layout.canvasW, '字幅装不进画布');
   assert.ok(layout.ink.top >= 0 && layout.ink.bottom <= layout.canvasH, '字高装不进画布');
+});
+
+test('anger plate: the baseline rises left-low → right-high by 0.55 of a glyph height', () => {
+  // Round 62, the owner: 「基线左低右高」 — 0.55 glyph height across the whole string, linear.
+  assert.equal(BAKE.baselineRiseFactor, 0.55);
+  const high = layoutPlate(TEXT, stubMeasure);
+  // Same seed, rise off: every term except the rise is bit-identical, so the difference *is* the rise.
+  const flat = layoutPlate(TEXT, stubMeasure, { ...BAKE, baselineRiseFactor: 0 });
+  const glyphs = high.glyphs;
+  const n = glyphs.length;
+  // First vs last: 0.55 × the baked glyph height, 2 % tolerance (per-glyph sizes carry ±8 % jitter).
+  const span = glyphs[0].dy - glyphs[n - 1].dy;
+  const wanted = 0.55 * high.baseSize;
+  assert.ok(
+    Math.abs(span - wanted) <= 0.02 * wanted,
+    `首末字基线差 ${span.toFixed(2)} ≠ 0.55 × ${high.baseSize.toFixed(2)}`,
+  );
+  // …and it never reverses: each glyph's rise is strictly greater than the one before it.
+  const rises = glyphs.map((g, i) => flat.glyphs[i].dy - g.dy);
+  for (let i = 1; i < n; i += 1) {
+    assert.ok(rises[i] > rises[i - 1], `第 ${i} 字升幅没有递增：${rises[i].toFixed(2)} ≤ ${rises[i - 1].toFixed(2)}`);
+  }
 });
 
 test('anger plate: a bake is reproducible — same text and seed, same drawing', () => {
@@ -891,9 +916,9 @@ test('anger plate: while it fades only opacity moves — scale frozen, no jitter
   }
 });
 
-test('anger plate: overlap 0.05, stroke 0.13, extrusion steps derived from the font size', () => {
-  // (5) the three typography numbers round 22 changed.
-  assert.equal(BAKE.overlap, 0.05);
+test('anger plate: overlap 0, stroke 0.13, extrusion steps derived from the font size', () => {
+  // (5) the three typography numbers round 22 changed; overlap 0 since round 62.
+  assert.equal(BAKE.overlap, 0);
   assert.equal(BAKE.strokeWidthFactor, 0.13);
   assert.equal(BAKE.hardEdgeFactor, 0.04);
 
@@ -1070,10 +1095,11 @@ test('anger plate: the on-screen size floor is off — the plate is round 22’s
   const layout = layoutPlate(TEXT, stubMeasure);
   // The scenario that used to trigger a 1.737× growth: a big window, small keyboard, ~19 px of ink.
   const board = { left: -0.25, right: 0.25, top: -0.1, bottom: -0.4 };
-  const viewport = 900;
+  // Round 62's baseline rise makes the same placement ~5 px taller on screen (35.7 px at 900); use
+  // 800 so the 34-px floor still has a smaller ink to magnify and the machinery stays exercised.
+  const viewport = 800;
   const base = plateNdcRect(board, 1);
-  // Let the window read like the real one (420 × 440) so the ink height is in the same league as the
-  // 0.47 projection below.
+  // Keep the window in the same league as the 0.47 projection below.
   const before = plateInkHeightCss(base, layout, viewport);
   assert.ok(before > 0);
 
@@ -1092,8 +1118,11 @@ test('anger plate: the on-screen size floor is off — the plate is round 22’s
   assert.ok(Math.abs(fitted.bottom - base.bottom) < 1e-12, '下沿没锚住');
   assert.ok(fitted.left < base.left && fitted.top > base.top, '不是往左/往上长');
   assert.ok(Math.abs(fitted.width / fitted.height - base.width / base.height) < 1e-12, '放大改变了宽高比');
-  // …and when there is no room, the cap decides (round 23's shortfall, unchanged).
-  const tight = { left: -0.5, right: 0.5, top: -0.1, bottom: -0.4 };
+  // …and when there is no room, the cap decides (round 23's shortfall, unchanged). Round 62's rise
+  // makes the ink relatively taller, so a *wide* board now wants less growth than the width cap
+  // allows and the 34-px floor alone binds. A narrow board keeps the ink short on screen, the floor
+  // wants ~3.7× while `maxInkWidthVsKeyboard` refuses past ~1.7× — the width cap is the binding one.
+  const tight = { left: -0.2, right: 0.2, top: -0.1, bottom: -0.4 };
   const tightRect = plateNdcRect(tight, 420 / 440);
   const tightFit = plateFitScale(tightRect, layout, tight.right - tight.left, 300, FLOOR_POLICY);
   assert.ok(tightFit > 1 && tightFit < 34 / plateInkHeightCss(tightRect, layout, 300), '宽度上限没夹住');
@@ -2576,19 +2605,18 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
           // the assertion that stops the size from being quietly inflated again.
           assert.equal(fit, 1, `${layoutId}: 0.47 下又放大了（${fit.toFixed(3)}）`);
           assert.equal(quad.width, baseQuad.width, `${layoutId}: 0.47 的宽度被改过`);
-          // The ink box shrinks a hair versus round 22 (−0.5 px tall, −1.5 px wide for the 65 % board)
-          // because the lean and the roll that the box has to contain were halved — still inside the
-          // ±1 px the owner's 「回到原来那版」 allows on the height, and ±2 px on the width (the lean is
-          // the only parameter that stretches the *box* rather than the glyphs: tan 8° − tan 4° ≈ 0.07
-          // of the 119-bake-px ink height ≈ 1.5 CSS px at this bake ratio).
+          // Width stays within ±2 px of round 22 (the lean is the only parameter that stretches the
+          // *box* rather than the glyphs); height only grew (round 62's rise).
           const measured = layoutId === '65' ? ROUND22_047 : ROUND22_047_108;
           assert.ok(
             Math.abs(quad.width - measured.quadW) <= 1 && Math.abs(quad.height - measured.quadH) <= 1,
             `${layoutId}: 0.47 的 quad 是 ${quad.width.toFixed(1)}×${quad.height.toFixed(1)}，回退目标 ${measured.quadW}×${measured.quadH}`,
           );
+          // Round 62's baseline rise makes the box taller by design; the promise here is that it did
+          // not shrink (the rise adds ~0.55 × size of ink height on screen).
           assert.ok(
-            Math.abs(ink.height - measured.inkH) <= 1,
-            `${layoutId}: 0.47 的墨迹高 ${ink.height.toFixed(2)}px 偏离 5.2.4-22 的 ${measured.inkH}px 超过 1px`,
+            ink.height >= measured.inkH - 1,
+            `${layoutId}: 0.47 的墨迹高 ${ink.height.toFixed(2)}px 比 5.2.4-22 的 ${measured.inkH}px 还小`,
           );
           assert.ok(
             Math.abs(ink.width - measured.inkW) <= 2,
@@ -3284,7 +3312,7 @@ test('anger plate: the size the pet really used is reported once per answer, for
   const THREE = await import('three');
   const restoreDom = installFakeCanvasDom();
   const realWindow = globalThis.window;
-  // A short window — 420 × 220 — where 1.4× does not fit but 1.25× does: the owner's own ceiling.
+  // A short window — 420 × 220 — where 1.4× does not fit; round 62's taller ink clamps it at 1.20×.
   globalThis.window = { innerWidth: 420, innerHeight: 220 };
   const reported = [];
   const snapshot = (fit) => reported.push({ scale: fit.scale, requested: fit.requested, clamped: fit.clamped });
@@ -3320,7 +3348,7 @@ test('anger plate: the size the pet really used is reported once per answer, for
 
     // The slider is at 1.4×, which this window cannot give. A fresh mount answers twice on its first
     // outburst: the first visible frame measures against the layout it was created with, the next
-    // against the one the bake really laid out — and that second answer is the honest one, 1.25×,
+    // against the one the bake really laid out — and that second answer is the honest one, 1.20×,
     // exactly the ceiling the owner's window shows. (The menu keeps the latest.)
     setAngerPlateSettings({ angerPlateScale: 1.4 });
     for (let i = 0; i < 60; i += 1) frame(3.5);
@@ -3328,8 +3356,8 @@ test('anger plate: the size the pet really used is reported once per answer, for
     assert.equal(settled.requested, 1.4);
     assert.equal(settled.clamped, true, '1.4× 在 420×220 的窗口里应该被钳制');
     assert.ok(
-      Math.abs(settled.scale - 1.25) < 0.005,
-      `钳制后的倍率是 ${settled.scale}，不是注释说的 1.25×`,
+      Math.abs(settled.scale - 1.2) < 0.005,
+      `钳制后的倍率是 ${settled.scale}，不是注释说的 1.20×`,
     );
     assert.ok(reported.length >= 1 && reported.length <= 2, `一次生气里汇报了 ${reported.length} 次`);
     const afterSettling = reported.length;
@@ -3978,8 +4006,8 @@ test('anger plate: the measured clamp reaches the menu readout — relay, withdr
   const resizeHandlers = [];
   const clock = { now: 1000 };
   globalThis.performance = { now: () => clock.now };
-  // A short window — 420 × 220 — where 1.4× does not fit but ~1.25× does: the owner's own ceiling,
-  // the same one the round-33 reporting test measures against.
+  // A short window — 420 × 220 — where 1.4× does not fit; round 62's taller ink clamps it at 1.20×,
+  // the same ceiling the round-33 reporting test measures against.
   globalThis.window = {
     innerWidth: 420,
     innerHeight: 220,
@@ -4038,7 +4066,7 @@ test('anger plate: the measured clamp reaches the menu readout — relay, withdr
     // visible frames and the wiring relays that answer on the event. This is the shipped path —
     // `stepAngerPlate` → `onAngerPlateFit` callback → wiring `report` → Tauri emit — not a stub.
     // The camera matches the 420×220 window (the round-33 reporting test's own ceiling), so 1.4×
-    // genuinely does not fit and the answer comes back clamped to ~1.25×.
+    // genuinely does not fit and the answer comes back clamped to ~1.20×.
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(22, 420 / 220, 0.1, 100);
     camera.position.set(0.06, 4.31, 8.01);
@@ -4066,11 +4094,11 @@ test('anger plate: the measured clamp reaches the menu readout — relay, withdr
     const settled = fits.at(-1).payload;
     assert.equal(settled.requested, 1.4);
     assert.equal(settled.clamped, true, '1.4× 在 420×220 的窗口里应该被钳制');
-    assert.ok(Math.abs(settled.scale - 1.25) < 0.005, `钳制后的倍率是 ${settled.scale}，不是 ~1.25×`);
+    assert.ok(Math.abs(settled.scale - 1.2) < 0.005, `钳制后的倍率是 ${settled.scale}，不是 ~1.20×`);
     // The three numbers are copied out of the module's scratch object, not the object itself.
     assert.deepEqual(Object.keys(settled).sort(), ['clamped', 'requested', 'scale']);
 
-    // Resizing the pet window withdraws the answer: a 「最多 1.25×」 measured at another window size
+    // Resizing the pet window withdraws the answer: a 「最多 1.20×」 measured at another window size
     // is a wrong sentence, so the wiring sends null.
     const beforeResize = fitEvents().length;
     resizeHandlers[0]();
@@ -4091,7 +4119,7 @@ test('anger plate: the measured clamp reaches the menu readout — relay, withdr
     const settledSecond = second.filter((e) => e.payload && e.payload.clamped).at(-1);
     assert.ok(settledSecond, '撤回之后新的一次生气没有重新量出被钳制的答案');
     assert.equal(settledSecond.payload.requested, 1.4);
-    assert.ok(Math.abs(settledSecond.payload.scale - 1.25) < 0.005);
+    assert.ok(Math.abs(settledSecond.payload.scale - 1.2) < 0.005);
 
     handle.dispose();
     assert.equal(resizeHandlers.length, 0, 'dispose 没有摘掉 resize 监听');

@@ -103,15 +103,15 @@ setAngerPlateLocaleSource(getActiveLocale);
 export type AngerPlateLabelKey = 'title' | 'scale' | 'shake' | 'hold' | 'low' | 'mid' | 'high' | 's2' | 's3' | 's5';
 
 const ANGER_PLATE_LABELS: Record<string, Record<AngerPlateLabelKey, string>> = {
-  'zh-CN': { title: '生气字牌', scale: '尺寸', shake: '强度', hold: '持续', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
-  'zh-TW': { title: '生氣字牌', scale: '尺寸', shake: '強度', hold: '持續', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
-  'en-US': { title: 'Anger sign', scale: 'Size', shake: 'Intensity', hold: 'Duration', low: 'Low', mid: 'Mid', high: 'High', s2: '2s', s3: '3s', s5: '5s' },
+  'zh-CN': { title: '愤怒字牌', scale: '尺寸', shake: '强度', hold: '持续', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
+  'zh-TW': { title: '憤怒字牌', scale: '尺寸', shake: '強度', hold: '持續', low: '低', mid: '中', high: '高', s2: '2s', s3: '3s', s5: '5s' },
+  'en-US': { title: 'Rage sign', scale: 'Size', shake: 'Intensity', hold: 'Duration', low: 'Low', mid: 'Mid', high: 'High', s2: '2s', s3: '3s', s5: '5s' },
   'ja-JP': { title: '怒りの看板', scale: 'サイズ', shake: '強さ', hold: '表示', low: '弱', mid: '中', high: '強', s2: '2s', s3: '3s', s5: '5s' },
-  'ko-KR': { title: '화남 팻말', scale: '크기', shake: '강도', hold: '지속', low: '약', mid: '중', high: '강', s2: '2s', s3: '3s', s5: '5s' },
-  'de-DE': { title: 'Wut-Schild', scale: 'Größe', shake: 'Stärke', hold: 'Dauer', low: 'Niedrig', mid: 'Mittel', high: 'Hoch', s2: '2s', s3: '3s', s5: '5s' },
-  'es-ES': { title: 'Cartel de enfado', scale: 'Tamaño', shake: 'Intensidad', hold: 'Duración', low: 'Baja', mid: 'Media', high: 'Alta', s2: '2s', s3: '3s', s5: '5s' },
-  'pt-BR': { title: 'Placa de raiva', scale: 'Tamanho', shake: 'Intensidade', hold: 'Duração', low: 'Baixa', mid: 'Média', high: 'Alta', s2: '2s', s3: '3s', s5: '5s' },
-  'ru-RU': { title: 'Табличка злости', scale: 'Размер', shake: 'Сила', hold: 'Время', low: 'Низкая', mid: 'Средняя', high: 'Высокая', s2: '2s', s3: '3s', s5: '5s' },
+  'ko-KR': { title: 'Rage sign', scale: '크기', shake: '강도', hold: '지속', low: '약', mid: '중', high: '강', s2: '2s', s3: '3s', s5: '5s' },
+  'de-DE': { title: 'Rage sign', scale: 'Größe', shake: 'Stärke', hold: 'Dauer', low: 'Niedrig', mid: 'Mittel', high: 'Hoch', s2: '2s', s3: '3s', s5: '5s' },
+  'es-ES': { title: 'Rage sign', scale: 'Tamaño', shake: 'Intensidad', hold: 'Duración', low: 'Baja', mid: 'Media', high: 'Alta', s2: '2s', s3: '3s', s5: '5s' },
+  'pt-BR': { title: 'Rage sign', scale: 'Tamanho', shake: 'Intensidade', hold: 'Duração', low: 'Baixa', mid: 'Média', high: 'Alta', s2: '2s', s3: '3s', s5: '5s' },
+  'ru-RU': { title: 'Rage sign', scale: 'Размер', shake: 'Сила', hold: 'Время', low: 'Низкая', mid: 'Средняя', high: 'Высокая', s2: '2s', s3: '3s', s5: '5s' },
 };
 
 /** One of the plate's menu labels, keyed by the resolved locale. */
