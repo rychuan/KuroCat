@@ -2007,6 +2007,8 @@ function measurePeakExtent(
   timing: AngerPlateTiming,
   /** Round 101: the level-up punch peak, folded into every scanned frame. */
   peakScale = 1,
+  /** Round 101: the desk hop's projected vertical displacement, window px (y down). */
+  extraDyPx = 0,
 ): void {
   const w = ((right - left) / 2) * viewport.width;
   const h = ((top - bottom) / 2) * viewport.height;
@@ -2027,7 +2029,7 @@ function measurePeakExtent(
     const cos = Math.cos(rad);
     const sin = Math.sin(rad);
     const dx = phase.shakeX * amp;
-    const dy = -phase.shakeY * amp;
+    const dy = -phase.shakeY * amp + extraDyPx;
     const sc = phase.scale > peakScale ? phase.scale : peakScale;
     for (const f of fx) {
       for (const g of fy) {
@@ -2092,6 +2094,11 @@ export function plateScaleFit(
    * below the pop peak in practice, so the shipped numbers do not move.
    */
   peakScale = 1,
+  /**
+   * Round 101: an extra vertical displacement (window px, y down) the run adds after the entrance —
+   * the desk hop. Every scanned frame is offset by it, so the fit reserves the room.
+   */
+  extraDyPx = 0,
 ): PlateScaleFit {
   const want = clampAngerPlateScale(requested);
   const result = out ?? ({} as PlateScaleFit);
@@ -2114,7 +2121,7 @@ export function plateScaleFit(
     // Shrinking (or the shipped 1.0) cannot leave the frame *because of its size* — it sits inside
     // the rect `plateNdcRect` already clamped. Only the tier's own shiver can still poke out, and
     // that is measured below for every multiplier.
-    slideIntoFrame(result, base, layout, board, viewport, timing, peakScale);
+    slideIntoFrame(result, base, layout, board, viewport, timing, peakScale, extraDyPx);
     return result;
   }
 
@@ -2145,7 +2152,7 @@ export function plateScaleFit(
     const sin = Math.sin(rad);
     // Both jitters are fractions of the *keyboard's* width, so the amplitude does not follow `m`.
     const dx = phase.shakeX * timing.shakeFactor * kbWidthPx;
-    const dy = -phase.shakeY * timing.shakeFactor * kbWidthPx;
+    const dy = -phase.shakeY * timing.shakeFactor * kbWidthPx + extraDyPx;
     // Round 101: the level-up punch can peak above this frame's phase scale (the hold breathes at
     // ~1), so the scan measures the larger of the two.
     const sc = phase.scale > peakScale ? phase.scale : peakScale;
@@ -2184,7 +2191,7 @@ export function plateScaleFit(
   result.clamped = result.scale < want;
   // Even a plate that fits by size can be pushed out by the entrance's own shiver — that is what the
   // slide below is for, and it is measured at the multiplier we just settled on.
-  slideIntoFrame(result, base, layout, board, viewport, timing, peakScale);
+  slideIntoFrame(result, base, layout, board, viewport, timing, peakScale, extraDyPx);
   return result;
 }
 
@@ -2212,6 +2219,7 @@ function slideIntoFrame(
   viewport: { width: number; height: number },
   timing: AngerPlateTiming,
   peakScale = 1,
+  extraDyPx = 0,
 ): void {
   const w = base.width * result.scale;
   const h = base.height * result.scale;
@@ -2237,7 +2245,7 @@ function slideIntoFrame(
   const sinMax = Math.sin((timing.shakeRotDeg * Math.PI) / 180);
   const amp = timing.shakeFactor * Math.max(1e-6, (board.right - board.left) * (viewport.width / 2));
   const reachX = scaleMax * (oxMax + oyMax * sinMax) + amp;
-  const reachY = scaleMax * (oyMax + oxMax * sinMax) + amp;
+  const reachY = scaleMax * (oyMax + oxMax * sinMax) + amp + Math.abs(extraDyPx);
   if (
     cx - reachX >= 0 &&
     cx + reachX <= viewport.width &&
@@ -2247,7 +2255,7 @@ function slideIntoFrame(
     return;
   }
 
-  measurePeakExtent(left, right, top, bottom, layout, board, viewport, timing, peakScale);
+  measurePeakExtent(left, right, top, bottom, layout, board, viewport, timing, peakScale, extraDyPx);
   const overLeft = FIT_EXTENT.left < 0 ? -FIT_EXTENT.left + PEAK_SCAN_PAD_PX : 0;
   const overRight = FIT_EXTENT.right > viewport.width ? FIT_EXTENT.right - viewport.width + PEAK_SCAN_PAD_PX : 0;
   const overTop = FIT_EXTENT.top < 0 ? -FIT_EXTENT.top + PEAK_SCAN_PAD_PX : 0;
@@ -3270,21 +3278,46 @@ export function plateLocalQuad(
  * `mount.layout` is `null` until something has been baked, which is the same state the first angry
  * frame used to be in.
  */
+/**
+ * Round 101: how far the desk hop moves the board on screen, in window px (y down). Projects the
+ * board's world centre twice — once at rest, once `hopY` higher — and reuses the scratch vectors, so
+ * a frame with no hop does not even touch the camera.
+ */
+function deskHopProjectedPx(camera: THREE.PerspectiveCamera, mount: PlateMount, hopY: number): number {
+  if (!(Math.abs(hopY) > 1e-9)) return 0;
+  const scratch = mount.scratch;
+  const a = scratch.corners[0];
+  const b = scratch.corners[1];
+  scratch.box.getCenter(a);
+  const x = a.x;
+  const y = a.y;
+  const z = a.z;
+  a.set(x, y, z).project(camera);
+  b.set(x, y + hopY, z).project(camera);
+  // NDC y is up, window y is down.
+  return -(b.y - a.y) * 0.5 * mount.viewport.height;
+}
+
 function projectPlate(
   camera: THREE.PerspectiveCamera,
   boardGroup: THREE.Object3D,
   mount: PlateMount,
   settings: AngerPlateSettings,
   timing: AngerPlateTiming,
+  deskHopY = 0,
 ): NdcRect {
   readViewportCss(mount.viewport);
   const board = boardNdcRect(camera, boardGroup, mount.scratch, mount.boardNdc);
   const base = plateNdcRect(board, camera.aspect, ANGER_PLATE_POLICY, ANGER_PLATE_BAKE, mount.baseNdc);
   // The owner's relative multiplier — measured against the **worst frame of the entrance**, so a
   // 1.4× plate can never poke out of the window or climb into the cat's eyelid (`plateScaleFit`).
-  // Round 101: the level-up punch peak is folded into that same worst frame.
+  // Round 101: the level-up punch peak and the desk hop are folded into that same worst frame.
   const plateHCss = base.height * mount.viewport.height * 0.5;
   const punchSmall = upgradePunchSmall(plateHCss, mount.viewport.width, mount.viewport.height);
+  // The hop's projected travel is tiny (<1 px), but the small window still gets a literal hard cap so
+  // no future tuning can push the plate around behind the owner's back.
+  const hopPxRaw = deskHopProjectedPx(camera, mount, deskHopY);
+  const hopPx = punchSmall ? Math.max(-1, Math.min(1, hopPxRaw)) : hopPxRaw;
   const fit = plateScaleFit(
     base,
     mount.layout,
@@ -3295,6 +3328,7 @@ function projectPlate(
     ANGER_PLATE_POLICY,
     mount.fit,
     upgradePunchPeak(punchSmall),
+    hopPx,
   );
   // The multiplier, then the (rare, small) nudge that keeps the peak frame inside the window, then
   // the owner's own offset (round 66) — clamped last, and only by giving back offset, never size.
@@ -3920,6 +3954,12 @@ export function stepAngerPlate(
    * ended (the level clears that same frame).
    */
   run: AngerPlateRunFacts | null = null,
+  /**
+   * Round 101: the desk hop's current vertical offset in world units. The plate is projected off the
+   * board, so this is the same motion; folding it into the fit's worst frame keeps the plate inside
+   * the window while the desk is displaced.
+   */
+  deskHopY = 0,
 ): number {
   if (run) {
     run.available = false;
@@ -4138,7 +4178,7 @@ export function stepAngerPlate(
   // Project once: the bake size, the min-size floor, the owner's multiplier and the shake amplitude
   // all come off it. Every buffer is the mount's, so a visible frame allocates nothing (see
   // `PlateMount`).
-  const rect = projectPlate(camera, boardGroup, mount, settings, runTiming);
+  const rect = projectPlate(camera, boardGroup, mount, settings, runTiming, deskHopY);
   const fit = mount.fit;
   const keyboardWidthNdc = Math.max(1e-6, mount.boardNdc.right - mount.boardNdc.left);
   // Relay a changed answer to the menu (round 33, `onAngerPlateFit`): three comparisons, and a

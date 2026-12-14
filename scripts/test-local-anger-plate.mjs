@@ -870,9 +870,10 @@ test('anger level: the engine really passes the live level into stepAngerPlate',
   assert.ok(code.includes('angerLevelTyping(this.plateLevel, t)'), '没有每帧「是否在打字」入口');
   assert.ok(code.includes('angerLevelTick(this.plateLevel, t, dt, this.plateRun)'), '没有把字牌事实传给 tick');
   const args = callArgs(code, 'stepAngerPlate');
-  assert.equal(args.length, 9, `stepAngerPlate 只有 ${args.length} 个实参（level/facts 没传）`);
+  assert.equal(args.length, 10, `stepAngerPlate 只有 ${args.length} 个实参（level/facts/deskHop 没传）`);
   assert.equal(args[7], 'this.plateLevel.level', `第 8 个实参不是 this.plateLevel.level：${args[7]}`);
   assert.equal(args[8], 'this.plateRun', `第 9 个实参不是 this.plateRun：${args[8]}`);
+  assert.equal(args[9], 'this.deskHopY', `第 10 个实参不是 this.deskHopY：${args[9]}`);
   assert.equal(code.split('stepAngerPlate(').length - 1, 1, 'catEngine3d.ts 里有多处 stepAngerPlate 调用');
   // The tick must follow the step in the same frame — that is what puts the fade-end clear on the
   // fade-end frame instead of one frame later.
@@ -7524,7 +7525,7 @@ test('round 101: the fit folds the punch peak into its worst frame', () => {
   assert.ok(Math.abs(punch.shiftY) > Math.abs(rest.shiftY) + 1e-6, 'fit 没有把 1.06 算进最坏帧');
   // And the production call really passes the peak for the frame's size.
   const source = read('src/local/angerPlate.ts');
-  assert.match(source, /plateScaleFit\([\s\S]*?upgradePunchPeak\(punchSmall\),\s*\);/);
+  assert.match(source, /plateScaleFit\([\s\S]*?upgradePunchPeak\(punchSmall\),\s*hopPx,\s*\);/);
   assert.match(source, /const sc = phase\.scale > peakScale \? phase\.scale : peakScale;/);
   assert.match(source, /const scaleMax = Math\.max\(timing\.popPeak, 1 \+ timing\.breathAmp, peakScale\);/);
 });
@@ -7596,4 +7597,158 @@ test('round 101: the arc unit reads punchAt and never buffers a second, pixel-id
   const code = plateSource.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
   assert.ok(!/flash/i.test(code), '引入了白闪');
   assert.ok(!/zoom/i.test(code), '引入了 zoom');
+});
+
+// ------------------------------------------------------------------------------------------------
+// Round 101: the scene half — desk hop + pet impulse, and the fit's desk-hop input.
+// ------------------------------------------------------------------------------------------------
+
+const levelPunch = await import('../src/local/levelUpPunch.ts');
+
+test('round 101: only a real LV1→LV2 / LV2→LV3 rise punches the scene', () => {
+  assert.equal(levelPunch.levelUpPunchOnRise(0, 1), false, 'LV0→1 不该叠桌面/宠物 punch');
+  assert.equal(levelPunch.levelUpPunchOnRise(1, 2), true);
+  assert.equal(levelPunch.levelUpPunchOnRise(2, 3), true);
+  assert.equal(levelPunch.levelUpPunchOnRise(1, 1), false, '同一等级重复触发');
+  assert.equal(levelPunch.levelUpPunchOnRise(2, 1), false, '降级也触发了');
+  assert.equal(levelPunch.levelUpPunchOnRise(3, 3), false);
+  assert.equal(levelPunch.levelUpPunchOnRise(0, 3), false, '跳级也不该从 LV0 触发');
+  assert.deepEqual({ ...levelPunch.LEVEL_UP_PUNCH }, {
+    deskKick: 0.12,
+    deskKickSmall: 0.08,
+    squashKick: -0.6,
+    squashKickSmall: -0.4,
+    yawKick: 0.8,
+    yawKickSmall: 0.5,
+  });
+});
+
+test('round 101: the pet only reacts while angry and with no pose conflict', () => {
+  assert.equal(levelPunch.petPunchEligible(true, false, false, false, false, false, false, false, false), true);
+  const conflicts = [
+    'privacy', 'asleep', 'scruffed', 'booped', 'dizzy', 'dragging', 'tailDemo', 'naiwa',
+  ];
+  const values = { privacy: 1, asleep: 2, scruffed: 3, booped: 4, dizzy: 5, dragging: 6, tailDemo: 7, naiwa: 8 };
+  for (const name of conflicts) {
+    const args = [true, false, false, false, false, false, false, false, false];
+    args[values[name]] = true;
+    assert.equal(levelPunch.petPunchEligible(...args), false, `${name} 期间还触发了`);
+  }
+  assert.equal(levelPunch.petPunchEligible(false, false, false, false, false, false, false, false, false), false, '没生气也触发');
+});
+
+test('round 101: the pet kick is an impulse with a visible peak and a settled tail', async () => {
+  // `keyboard3d.ts` has extensionless upstream imports, so plain Node cannot load it here. This is
+  // the exact Spring1D integration; the assertions below pin the real class and the engine's tuning.
+  class Spring1D {
+    constructor(x = 0, hz = 2, damping = 0.7) {
+      this.x = x;
+      this.v = 0;
+      this.hz = hz;
+      this.damping = damping;
+    }
+    step(target, dt) {
+      const w = 2 * Math.PI * this.hz;
+      const n = Math.max(1, Math.ceil(dt * 240));
+      const h = dt / n;
+      for (let i = 0; i < n; i += 1) {
+        this.v += (w * w * (target - this.x) - 2 * this.damping * w * this.v) * h;
+        this.x += this.v * h;
+      }
+      return this.x;
+    }
+    kick(v) {
+      this.v += v;
+    }
+  }
+  const run = (hz, damping, kick) => {
+    const spring = new Spring1D(0, hz, damping);
+    spring.kick(kick);
+    let peak = 0;
+    let early = 0;
+    const xs = [];
+    for (let i = 1; i <= 36; i += 1) {
+      const x = spring.step(0, 1 / 60);
+      const t = i / 60;
+      xs.push(x);
+      if (Math.abs(x) > Math.abs(peak)) peak = x;
+      if (t <= 0.2 && Math.abs(x) > Math.abs(early)) early = x;
+    }
+    return { peak, early, at500: xs[29] };
+  };
+  // sSquash = Spring1D(0, 2.3, 0.54); sYaw = Spring1D(0, 2.8, 0.72) (keyboard3d.ts declarations).
+  const squash = run(2.3, 0.54, levelPunch.LEVEL_UP_PUNCH.squashKick);
+  const yaw = run(2.8, 0.72, levelPunch.LEVEL_UP_PUNCH.yawKick);
+  assert.ok(squash.early < -0.01, `前 200ms 看不到 squash 响应（${squash.early}）`);
+  assert.ok(yaw.early > 0.01, `前 200ms 看不到 yaw 响应（${yaw.early}）`);
+  assert.ok(Math.abs(squash.at500) < 0.01, `500ms 后 squash 还有 ${squash.at500}`);
+  assert.ok(Math.abs(yaw.at500) < 0.01, `500ms 后 yaw 还有 ${yaw.at500}`);
+  // Impulse vs fixed angle: the kick set velocity, so the first frame moves by a fraction of it.
+  const s = new Spring1D(0, 2.3, 0.54);
+  s.kick(-0.6);
+  const first = s.step(0, 1 / 60);
+  assert.ok(first > -0.6 && first < 0, `kick 不是冲量（第一帧 ${first}）`);
+
+  // The desk hop stays inside the pixel caps. Spring1D(0, 9.2, 0.34), kick 0.12.
+  const desk = new Spring1D(0, 9.2, 0.34);
+  desk.kick(levelPunch.LEVEL_UP_PUNCH.deskKick);
+  let hopPeak = 0;
+  let hopEnd = 0;
+  for (let i = 1; i <= 30; i += 1) {
+    const x = desk.step(0, 1 / 60);
+    if (Math.abs(x) > Math.abs(hopPeak)) hopPeak = x;
+    if (i === 24) hopEnd = x;
+  }
+  assert.ok(Math.abs(hopEnd) < 0.001, `400ms 后桌面没回基线（${hopEnd}）`);
+  const THREE = await import('three');
+  for (const [w, h] of [[280, 220], [420, 440]]) {
+    const stage = ownerStage(THREE, w, h);
+    const a = new THREE.Vector3(0, 0, 0).project(stage.camera);
+    const b = new THREE.Vector3(0, hopPeak, 0).project(stage.camera);
+    const px = Math.abs((b.y - a.y) * 0.5 * h);
+    assert.ok(px <= (w <= 320 ? 1 : 2), `${w}×${h} 下桌面投影位移 ${px.toFixed(3)}px 超上限`);
+  }
+  // The real Spring1D treats `kick` as a velocity impulse, and the engine's three springs are these
+  // exact tunings (the local copy above mirrors the integration).
+  const keyboard = read('src/keyboard3d.ts');
+  assert.match(keyboard, /public kick\(v: number\): void \{\s*\n\s*this\.v \+= v;/, 'Spring1D.kick 不再是冲量');
+  const engine = read('src/catEngine3d.ts');
+  assert.match(engine, /new Spring1D\(0, 2\.3, 0\.54\)/, 'sSquash 调参变了');
+  assert.match(engine, /new Spring1D\(0, 2\.8, 0\.72\)/, 'sYaw 调参变了');
+  assert.match(engine, /new Spring1D\(0, 9\.2, 0\.34\)/, 'sDeskHop 调参变了');
+});
+
+test('round 101: the engine kicks once per rise, never per frame, and never writes the board', () => {
+  const engine = read('src/catEngine3d.ts');
+  const code = engine.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const start = code.indexOf('if (levelUpPunchOnRise(levelPrev, levelNow)) {');
+  assert.ok(start >= 0, 'catEngine3d.ts 里没有 levelUpPunchOnRise 分支');
+  const end = code.indexOf('this.plateLevelPrev = levelNow;', start);
+  const block = code.slice(start, end);
+  assert.ok(block.includes('this.sDeskHop.kick(small ? LEVEL_UP_PUNCH.deskKickSmall : LEVEL_UP_PUNCH.deskKick)'), '桌面 kick 档位不对');
+  assert.ok(block.includes('this.sSquash.kick(small ? LEVEL_UP_PUNCH.squashKickSmall : LEVEL_UP_PUNCH.squashKick)'), '宠物 squash kick 档位不对');
+  assert.ok(block.includes('this.sYaw.kick(small ? LEVEL_UP_PUNCH.yawKickSmall : LEVEL_UP_PUNCH.yawKick)'), '宠物 yaw kick 档位不对');
+  assert.ok(block.includes('petPunchEligible('), '没有姿态冲突守卫');
+  assert.ok(block.includes('t < this.tailGlanceUntil || this.tailRecoil > 0.02'), '尾巴演示期间没有跳过');
+  for (const forbidden of ['thumpPhase', 'sCross.kick', 'tailPose', 'boardGroup.position']) {
+    assert.ok(!block.includes(forbidden), `升级 punch 块里碰了 ${forbidden}`);
+  }
+  assert.equal((code.match(/this\.sDeskHop\.kick\(small \? LEVEL_UP_PUNCH/g) ?? []).length, 1, '桌面 kick 不只在升级点出现');
+  assert.equal((code.match(/this\.sSquash\.kick\(small \? LEVEL_UP_PUNCH/g) ?? []).length, 1, '宠物 kick 不只在升级点出现');
+  assert.match(code, /this\.deskHopY = deskHopY;/, '没有把桌面位移交给字牌 fit');
+});
+
+test('round 101: the fit reserves the desk hop in the same worst frame', () => {
+  const layout = layoutPlate(TEXT, stubMeasure);
+  const board = { left: -0.2, right: 0.6, top: 0.8, bottom: 0.4 };
+  const viewport = { width: 420, height: 440 };
+  const base = plateNdcRect(board, viewport.width / viewport.height);
+  const rest = plateScaleFit(base, layout, board, viewport, 1.4, TIMING, POLICY, undefined, 1, 0);
+  const hop = plateScaleFit(base, layout, board, viewport, 1.4, TIMING, POLICY, undefined, 1, -2);
+  assert.ok(Math.abs(hop.shiftY) > Math.abs(rest.shiftY) + 1e-6, 'fit 没有把 deskHop 算进最坏帧');
+  const source = read('src/local/angerPlate.ts');
+  assert.match(source, /function deskHopProjectedPx\(/, '没有 no-allocation 的桌面位移投影');
+  assert.match(source, /const hopPx = punchSmall \? Math\.max\(-1, Math\.min\(1, hopPxRaw\)\) : hopPxRaw;/, '小窗没有 1px 硬上限');
+  assert.match(source, /upgradePunchPeak\(punchSmall\),\s*hopPx,\s*\);/, 'deskHop 没有作为数值输入 plateScaleFit');
+  assert.match(source, /const rect = projectPlate\(camera, boardGroup, mount, settings, runTiming, deskHopY\);/, 'deskHop 没有进入投影');
 });

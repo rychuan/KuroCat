@@ -157,6 +157,9 @@ export type {
 // Anger tuning for both cat engines.
 export { angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './grumpy';
 
+// Round 101: the level-up punch's scene half (desk hop + pet impulse).
+export { LEVEL_UP_PUNCH, levelUpPunchOnRise, petPunchEligible } from './levelUpPunch';
+
 // Wiring: the few aggregate hooks the upstream hot files keep as call sites.
 export { localAfterBubbleShown, localGuardEvent } from './companionWiring';
 export type { LocalBubbleEntry, LocalBubbleShownHost } from './companionWiring';

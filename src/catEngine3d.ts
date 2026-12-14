@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, type AngerPlateRunFacts } from './local'
+import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, petPunchEligible, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -1664,6 +1664,8 @@ export class KuroCatEngine3D {
   private readonly sCross = new Spring1D(0, 1.8, 0.88);
   private readonly sCurious = new Spring1D(0, 3.6, 0.74);
   private readonly sDeskHop = new Spring1D(0, 9.2, 0.34);
+  /** Round 101: the desk hop's last stepped offset, handed to the plate's fit next frame. */
+  private deskHopY = 0;
   private readonly sScruff = new Spring1D(0, 5.0, 0.72);
   private readonly sScruffSwing = new Spring1D(0, 2.9, 0.24);
   private readonly sTailRecoil = new Spring1D(0, 7.6, 0.42);
@@ -8247,7 +8249,7 @@ export class KuroCatEngine3D {
       const grumpy = grumpyParams();
       // Round 89: the run's real end comes back in the facts, the same scalar `stepAngerPlate`
       // returns — including the hold a typist earned and the real age on the fade-end frame.
-      stepAngerPlate(THREE, this.scene, this.camera, this.desk.boardGroup, this.crossSince, dt, angerPlateText(), this.plateLevel.level, this.plateRun);
+      stepAngerPlate(THREE, this.scene, this.camera, this.desk.boardGroup, this.crossSince, dt, angerPlateText(), this.plateLevel.level, this.plateRun, this.deskHopY);
       const plateSec = this.plateRun.plateSec;
       if (this.isCross) {
         // Always cool down even while the user keeps typing so the cat never stays stuck angry (#188).
@@ -8286,6 +8288,7 @@ export class KuroCatEngine3D {
     // not by `annoy` and not by mashing. The level's own 2 s-silence reset is the throttle, so the
     // old 5 s cooldown deliberately does not apply here (`pokeAnnoy` keeps it for `annoy` itself).
     const levelNow = this.plateLevel ? this.plateLevel.level : 0;
+    const levelPrev = this.plateLevelPrev;
     if (
       angerLevelWantsOutburst(
         levelNow,
@@ -8300,6 +8303,29 @@ export class KuroCatEngine3D {
       this.thumpPhase = 0;
       this.curiousUntil = -100;
       this.idleAct = null;
+    }
+    // Round 101: a real LV1→LV2 / LV2→LV3 rise kicks the desk once, and the cat tenses when it is
+    // angry and no other pose owns the springs. LV0→LV1 is excluded (opening pop); impulses are
+    // one per rise, never per frame, and `thumpPhase` / tail / `sCross` are untouched.
+    if (levelUpPunchOnRise(levelPrev, levelNow)) {
+      const small = this.getSmallStageAtten() < 0.999;
+      this.sDeskHop.kick(small ? LEVEL_UP_PUNCH.deskKickSmall : LEVEL_UP_PUNCH.deskKick);
+      if (
+        petPunchEligible(
+          this.isCross,
+          this.privacyMode,
+          this.asleep,
+          scruffWanted,
+          boopActive,
+          dizzyActive,
+          this.isDragging,
+          t < this.tailGlanceUntil || this.tailRecoil > 0.02,
+          isNaiwa,
+        )
+      ) {
+        this.sSquash.kick(small ? LEVEL_UP_PUNCH.squashKickSmall : LEVEL_UP_PUNCH.squashKick);
+        this.sYaw.kick(small ? LEVEL_UP_PUNCH.yawKickSmall : LEVEL_UP_PUNCH.yawKick);
+      }
     }
     this.plateLevelPrev = levelNow;
     const cross = clamp(this.sCross.step(this.isCross ? 1 : 0, dt), 0, 1);
@@ -8464,6 +8490,9 @@ export class KuroCatEngine3D {
     // 3) Keyboard & cordless mouse / drawing tablet update (smoothly slides away & hides in Edge Peek Mode!)
     const mousing = this.isMousing();
     const deskHopY = this.sDeskHop.step(0, dt);
+    // Round 101: the plate's fit reads this next frame (the board projection it uses already carries
+    // the previous frame's offset; the hop is tiny, and the fit treats it as a bound).
+    this.deskHopY = deskHopY;
     if (this.privacyClose > 0.01 || this.privacyMode) {
       this.desk.syncPrivacyLabel(this.currentSkin?.id === 'dafeiyu');
     }
