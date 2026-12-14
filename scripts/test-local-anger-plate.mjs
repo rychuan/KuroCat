@@ -16,7 +16,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -6729,6 +6729,7 @@ test('round 94: the plate step reserves the highest tier and uses T as the silen
 
 const {
   ANGER_PLATE_BADGE_GAP,
+  ANGER_PLATE_BADGE_FONT_SCALE,
   plateBadgePlacement: placeBadge,
   rectOverlapRatio: badgeOverlap,
   badgeInsideBox: badgeInside,
@@ -6997,3 +6998,406 @@ test('round 99: painted ink matrix — 2 windows × 3 sizes × 3 labels all touc
   }
   console.log('[round99 ink matrix]', JSON.stringify(rows));
 });
+
+// ------------------------------------------------------------------------------------------------
+// 20. round 100: reverse locks for the badge's six rounds (95–99). Every one of these rounds shipped
+//     "tests green, real machine wrong" at least once: the acceptance window was 420×440 while the
+//     owner runs 280×220 (round 85/86), the badge was only baked in an idle callback and the shrink
+//     tier drew the old 88×30 (round 92), and the vertical contact used the layout box instead of the
+//     painted alpha ink (round 99). These locks pin the OWNER's window first, the supply path with
+//     idle never firing, draw size == geometry size, one shared transform, the 0.80 font ratio across
+//     three scale tiers, the Lv. lettering, the alpha-ink contact matrix, the ink-right alignment,
+//     the arc union, and the line endings of the two upstream hot files.
+// ------------------------------------------------------------------------------------------------
+
+/** Drive one owner-window shout and return the mount + its badge blit (idle queue left untouched). */
+async function badgeShout(THREE, W, H, scale, level, extra = {}) {
+  const stage = ownerStage(THREE, W, H, scale);
+  stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 0);
+  stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, level);
+  const m = stage.mount();
+  const bake = [...m.badgePool.values()][0] ?? null;
+  const blit = bake
+    ? m.overlay.getContext('2d').calls.find((c) => c[0] === 'drawImage' && c[1] === bake.canvas) ?? null
+    : null;
+  return { stage, m, bake, blit, extra };
+}
+
+test('round 100 lock 1: the owner window 280×220 shows the whole badge inside the box (and 420×440 still does)', async () => {
+  const THREE = await import('three');
+  for (const { W, H, scale } of [{ W: 280, H: 220, scale: 0.5 }, { W: 420, H: 440, scale: 1.0 }]) {
+    const dom = installCountingCanvasDom(makeFakeHost(W, H));
+    const prevWindow = globalThis.window;
+    globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+    setAngerPlateSettings({ angerPlateScale: scale, angerPlateHoldSec: 3, angerPlateLevelBadge: true });
+    try {
+      for (const level of [1, 2, 3]) {
+        const { m, bake, blit } = await badgeShout(THREE, W, H, scale, level);
+        assert.ok(m.visible, `${W}×${H}/Lv.${level}: 主牌没可见`);
+        assert.ok(bake && blit, `${W}×${H}/Lv.${level}: badge 判定可见却没有 blit（round 85/86 的死功能形态）`);
+        const left = blit[2] + m.draw.x;
+        const top = blit[3] + m.draw.y;
+        const right = left + blit[4];
+        const bottom = top + blit[5];
+        assert.ok(left >= 0, `${W}×${H}/Lv.${level}: badge 左沿 ${left.toFixed(2)} 出窗`);
+        assert.ok(top >= 0, `${W}×${H}/Lv.${level}: badge 上沿 ${top.toFixed(2)} 出窗`);
+        assert.ok(right <= W, `${W}×${H}/Lv.${level}: badge 右沿 ${right.toFixed(2)} 越过窗口 ${W}`);
+        assert.ok(bottom <= H, `${W}×${H}/Lv.${level}: badge 下沿 ${bottom.toFixed(2)} 越过窗口 ${H}`);
+        assert.equal(badgeInside({ left, top, right, bottom }, W, H), true, `${W}×${H}/Lv.${level}: badgeInsideBox 与实测不一致`);
+      }
+    } finally {
+      globalThis.window = prevWindow;
+      setAngerPlateSettings(null);
+      dom.restoreDom();
+    }
+  }
+  // The owner's window with the plate pushed to the very top: the badge no longer fits above it, so
+  // round 93's vertical shift fallback must move the WHOLE component down instead of hiding/cropping.
+  {
+    const W = 280;
+    const H = 220;
+    const dom = installCountingCanvasDom(makeFakeHost(W, H));
+    const prevWindow = globalThis.window;
+    globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+    setAngerPlateSettings({ angerPlateScale: 1.4, angerPlateHoldSec: 3, angerPlateLevelBadge: true, angerPlateOffsetY: -0.5 });
+    try {
+      const { m, bake, blit } = await badgeShout(THREE, W, H, 1.4, 3);
+      assert.ok(bake && blit, '顶部极端 offset 下 badge 被静默隐藏（round 93 前的形态）');
+      const left = blit[2] + m.draw.x;
+      const top = blit[3] + m.draw.y;
+      assert.ok(top >= 0, `顶部极端 offset 下 badge 上沿 ${top.toFixed(2)} 出窗（垂直兜底没生效）`);
+      assert.ok(left >= 0 && left + blit[4] <= W, '顶部极端 offset 下 badge 横向出窗');
+      assert.ok(top + blit[5] <= H, '顶部极端 offset 下 badge 下沿出窗');
+    } finally {
+      globalThis.window = prevWindow;
+      setAngerPlateSettings(null);
+      dom.restoreDom();
+    }
+  }
+});
+
+test('round 100 lock 2: with idle never firing the first LV1 visible frame bakes and blits; off means 0 bake / 0 canvas', async () => {
+  const THREE = await import('three');
+  const W = 280;
+  const H = 220;
+  // ON: drain nothing — the idle queue is deliberately never run for this whole test.
+  const on = installCountingCanvasDom(makeFakeHost(W, H));
+  const prevWindow = globalThis.window;
+  globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+  setAngerPlateSettings({ angerPlateScale: 0.5, angerPlateHoldSec: 3, angerPlateLevelBadge: true });
+  try {
+    idleQueue.length = 0;
+    const stage = ownerStage(THREE, W, H, 0.5);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 0);
+    const beforeCalm = on.created();
+    const sec = stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 1);
+    const m = stage.mount();
+    assert.ok(sec > 0 && m.visible, '前提：第一个 LV1 帧没可见');
+    assert.equal(m.badgePool.size, 1, `idle 永不回调时第一个可见帧没有同步补烘 badge（pool ${m.badgePool.size}）——round 92 的真凶`);
+    const bake = [...m.badgePool.values()][0];
+    const blits = m.overlay.getContext('2d').calls.filter((c) => c[0] === 'drawImage' && c[1] === bake.canvas);
+    assert.ok(blits.length >= 1, 'idle 永不回调时 badge 一次都没 blit');
+    assert.ok(on.created() > beforeCalm, '补烘没有真的建画布');
+    assert.ok(idleQueue.length >= 1, '可见帧没有排队主牌预热（前提）');
+  } finally {
+    idleQueue.length = 0;
+    globalThis.window = prevWindow;
+    setAngerPlateSettings(null);
+    on.restoreDom();
+  }
+  // OFF: no badge bake, no badge canvas, no badge blit — while the plate itself still paints.
+  let offCreated = 0;
+  let offOverlayBlits = 0;
+  const off = installCountingCanvasDom(makeFakeHost(W, H));
+  globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+  setAngerPlateSettings({ angerPlateScale: 0.5, angerPlateHoldSec: 3, angerPlateLevelBadge: false });
+  try {
+    idleQueue.length = 0;
+    const stage = ownerStage(THREE, W, H, 0.5);
+    for (let i = 0; i < 6; i += 1) {
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 0);
+      runIdle();
+    }
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 3);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 3);
+    runIdle();
+    const m = stage.mount();
+    assert.ok(m.visible, '前提：off 时主牌应照常可见');
+    assert.equal(m.badgePool.size, 0, `badge 关闭时还烘了 ${m.badgePool.size} 张`);
+    offCreated = off.created();
+    offOverlayBlits = m.overlay.getContext('2d').calls.filter((c) => c[0] === 'drawImage').length;
+  } finally {
+    idleQueue.length = 0;
+    globalThis.window = prevWindow;
+    setAngerPlateSettings(null);
+    off.restoreDom();
+  }
+  // The same frames with the badge ON must create MORE canvases (the badge's own bake + probe) and
+  // blit more — that differential is what "off = 0 badge canvas" means, without mis-attributing the
+  // plate's own display copy (which the first visible frame legitimately creates either way).
+  const onCmp = installCountingCanvasDom(makeFakeHost(W, H));
+  globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+  setAngerPlateSettings({ angerPlateScale: 0.5, angerPlateHoldSec: 3, angerPlateLevelBadge: true });
+  try {
+    idleQueue.length = 0;
+    const stage = ownerStage(THREE, W, H, 0.5);
+    for (let i = 0; i < 6; i += 1) {
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 0);
+      runIdle();
+    }
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 3);
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 3);
+    runIdle();
+    const m = stage.mount();
+    assert.ok(m.badgePool.size >= 1, 'ON 对照组没有烘 badge');
+    assert.ok(onCmp.created() > offCreated, `badge 开启只建了 ${onCmp.created()} 张画布、关闭 ${offCreated} 张（off 没有真的省掉 badge 画布）`);
+    const onBlits = m.overlay.getContext('2d').calls.filter((c) => c[0] === 'drawImage').length;
+    assert.ok(onBlits > offOverlayBlits, `badge 开启 blit ${onBlits} 次、关闭 ${offOverlayBlits} 次（off 还在画 badge）`);
+  } finally {
+    idleQueue.length = 0;
+    globalThis.window = prevWindow;
+    setAngerPlateSettings(null);
+    onCmp.restoreDom();
+  }
+});
+
+test('round 100 lock 3: the badge blit size equals its geometry size at every ladder tier (±0.01)', async () => {
+  const THREE = await import('three');
+  // 280×220 at a small scale is where round 92 drew 88×30 while the geometry said 64×22.
+  for (const { W, H, scale } of [{ W: 280, H: 220, scale: 0.47 }, { W: 280, H: 220, scale: 0.8 }, { W: 420, H: 440, scale: 1.4 }]) {
+    const dom = installCountingCanvasDom(makeFakeHost(W, H));
+    const prevWindow = globalThis.window;
+    globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+    setAngerPlateSettings({ angerPlateScale: scale, angerPlateHoldSec: 3, angerPlateLevelBadge: true });
+    try {
+      const { m, bake, blit } = await badgeShout(THREE, W, H, scale, 3);
+      assert.ok(bake && blit, `${W}×${H}/${scale}: badge 没画`);
+      const k = m.draw.width / Math.max(1, m.canvasW);
+      assert.ok(Math.abs(blit[4] - bake.canvasW * k) <= 0.01, `${W}×${H}/${scale}: blit 宽 ${blit[4]} ≠ 几何宽 ${(bake.canvasW * k).toFixed(2)}（round 92 的固定 88×30 形态）`);
+      assert.ok(Math.abs(blit[5] - bake.canvasH * k) <= 0.01, `${W}×${H}/${scale}: blit 高 ${blit[5]} ≠ 几何高 ${(bake.canvasH * k).toFixed(2)}`);
+      // The rect the host computed and the rect actually blitted are the same rectangle.
+      assert.notEqual(bake.canvasW, 384, 'badge bake 宽度回到固定 384');
+      assert.notEqual(bake.canvasH, 128, 'badge bake 高度回到固定 128');
+    } finally {
+      globalThis.window = prevWindow;
+      setAngerPlateSettings(null);
+      dom.restoreDom();
+    }
+  }
+});
+
+test('round 100 lock 4: one shared transform — badge rides the plate translate/rotate/scale, no independent pop', async () => {
+  const THREE = await import('three');
+  const W = 280;
+  const H = 220;
+  const dom = installCountingCanvasDom(makeFakeHost(W, H));
+  const prevWindow = globalThis.window;
+  globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+  setAngerPlateSettings({ angerPlateScale: 0.5, angerPlateHoldSec: 3, angerPlateLevelBadge: true });
+  try {
+    const { m, bake, blit } = await badgeShout(THREE, W, H, 0.5, 2);
+    const ctx = m.overlay.getContext('2d');
+    // Exactly one setTransform / translate / rotate for the whole frame: the badge adds none.
+    const overlayCalls = ctx.calls;
+    assert.equal(overlayCalls.filter((c) => c[0] === 'setTransform').length, 2, 'setTransform 次数不是 2（覆盖层准备 + drawOverlay 各一次；badge 不得再加）');
+    assert.equal(overlayCalls.filter((c) => c[0] === 'translate').length, 1, 'badge 引入了第二个 translate');
+    assert.ok(overlayCalls.filter((c) => c[0] === 'rotate').length <= 1, 'badge 引入了独立 rotate');
+    // The badge blit happens AFTER the plate blit inside that same transform, at the plate's k.
+    const plateIdx = overlayCalls.findIndex((c) => c[0] === 'drawImage' && c[1] === (m.copy ?? m.canvas));
+    const badgeIdx = overlayCalls.findIndex((c) => c[0] === 'drawImage' && c[1] === bake.canvas);
+    assert.ok(plateIdx >= 0 && badgeIdx > plateIdx, 'badge 不在主牌之后、同一变换里绘制');
+    const k = m.draw.width / Math.max(1, m.canvasW);
+    assert.ok(Math.abs(blit[4] - bake.canvasW * k) <= 0.01, 'badge 用了独立缩放（不是主牌的 k）');
+    // No independent pop envelope anywhere in the badge path.
+    const code = read('src/local/angerPlate.ts').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    const badgeCode = read('src/local/angerPlateBadge.ts').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    for (const banned of ['badgePopAt', 'badgePopScale', 'ANGER_LEVEL_BADGE.popScale', 'ANGER_LEVEL_BADGE.popMs']) {
+      assert.ok(!code.includes(banned), `badge 独立 pop 残留：${banned}`);
+      assert.ok(!badgeCode.includes(banned), `badge 模块独立 pop 残留：${banned}`);
+    }
+    const layoutStart = code.indexOf('function layoutBadge(');
+    const layoutEnd = code.indexOf('function drawOverlay(', layoutStart);
+    const layoutBody = code.slice(layoutStart, layoutEnd);
+    assert.ok(!/1\.12/.test(layoutBody), 'layoutBadge 里还有 1.12 的独立 pop 常量');
+    assert.ok(!/popScale|popMs/.test(layoutBody), 'layoutBadge 里还有独立 pop 包络');
+  } finally {
+    globalThis.window = prevWindow;
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('round 100 lock 5: the badge font is 0.80 × the plate font at scale 0.8 / 1.0 / 1.4', async () => {
+  const THREE = await import('three');
+  assert.equal(ANGER_PLATE_BADGE_FONT_SCALE, 0.8, '字号基准不是 0.80');
+  assert.equal(badgeLadder()[0], ANGER_PLATE_BADGE_FONT_SCALE, '降级阶梯首档与基准不是同一个数');
+  for (const { W, H } of [{ W: 280, H: 220 }, { W: 420, H: 440 }]) {
+    for (const scale of [0.8, 1.0, 1.4]) {
+      const dom = installCountingCanvasDom(makeFakeHost(W, H));
+      const prevWindow = globalThis.window;
+      globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+      setAngerPlateSettings({ angerPlateScale: scale, angerPlateHoldSec: 3, angerPlateLevelBadge: true });
+      try {
+        const { m, bake } = await badgeShout(THREE, W, H, scale, 2);
+        assert.ok(bake, `${W}×${H}/${scale}: badge 没烘`);
+        const ratio = bake.layout.baseSize / m.layout.baseSize;
+        assert.ok(Math.abs(ratio - 0.8) <= 0.008, `${W}×${H}/${scale}: badge/主牌字号比 ${ratio.toFixed(4)} 不是 0.80±1%`);
+        // The on-screen ratio is the same number (both ride the same k).
+        const k = m.draw.width / Math.max(1, m.canvasW);
+        const blit = m.overlay.getContext('2d').calls.find((c) => c[0] === 'drawImage' && c[1] === bake.canvas);
+        assert.ok(Math.abs(blit[4] / bake.canvasW - k) <= 0.01, `${W}×${H}/${scale}: badge 与主牌缩放不同步`);
+      } finally {
+        globalThis.window = prevWindow;
+        setAngerPlateSettings(null);
+        dom.restoreDom();
+      }
+    }
+  }
+});
+
+test('round 100 lock 6: the lettering is exactly Lv. and no LV. survives anywhere in src/', () => {
+  assert.deepEqual([...PLATE_BADGE_TEXTS], ['', 'Lv.1', 'Lv.2', 'Lv.3 MAX']);
+  const files = readdirSync(path.join(ROOT, 'src'), { recursive: true })
+    .filter((f) => /\.(ts|tsx|css|html)$/.test(String(f)));
+  assert.ok(files.length > 20, 'src/ 扫描名单为空（锁会空转）');
+  for (const rel of files) {
+    const src = read(path.join('src', String(rel)));
+    assert.ok(!/LV\./.test(src), `src/${rel} 还留着大写 LV.`);
+  }
+  for (const rel of ['menu.html']) {
+    assert.ok(!/LV\./.test(read(rel)), `${rel} 还留着大写 LV.`);
+  }
+});
+
+test('round 100 lock 7: alpha-ink contact holds across 18 cells, and the box-based fallback is really different', async () => {
+  const THREE = await import('three');
+  const cells = [];
+  for (const { W, H } of [{ W: 280, H: 220 }, { W: 420, H: 440 }]) {
+    for (const scale of [0.8, 1.0, 1.4]) {
+      for (const level of [1, 2, 3]) {
+        const dom = installCountingCanvasDom(makeFakeHost(W, H));
+        const prevWindow = globalThis.window;
+        globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+        setAngerPlateSettings({ angerPlateScale: scale, angerPlateHoldSec: 3, angerPlateLevelBadge: true });
+        try {
+          const { m, bake, blit } = await badgeShout(THREE, W, H, scale, level);
+          assert.ok(blit, `${W}×${H}/${scale}/Lv.${level}: badge 没画`);
+          const k = m.draw.width / Math.max(1, m.canvasW);
+          const sy = m.draw.height / m.layout.canvasH;
+          const platePaintTop = m.draw.y - m.draw.height / 2 + m.paintTop * sy;
+          const badgePaintBottom = blit[3] + m.draw.y + bake.paintBottom * k;
+          const gap = platePaintTop - badgePaintBottom;
+          assert.ok(gap >= -1e-6 && gap <= 1, `${W}×${H}/${scale}/Lv.${level}: 字墨间隙 ${gap.toFixed(3)}px 不在 0–1px`);
+          assert.ok(badgePaintBottom <= platePaintTop + 1e-6, `${W}×${H}/${scale}/Lv.${level}: badge 字墨压过主牌字墨顶`);
+          // The alpha scan must actually differ from the layout box, otherwise this lock would pass
+          // even if someone deleted the scan and went back to `layout.ink` (round 99's whole point).
+          const boxGap = platePaintTop - (blit[3] + m.draw.y + bake.layout.ink.bottom * k);
+          cells.push({ cell: `${W}x${H}/${scale}/Lv.${level}`, gap: +gap.toFixed(3), boxGap: +boxGap.toFixed(3), alphaVsBox: +(bake.layout.ink.bottom - bake.paintBottom).toFixed(2) });
+        } finally {
+          globalThis.window = prevWindow;
+          setAngerPlateSettings(null);
+          dom.restoreDom();
+        }
+      }
+    }
+  }
+  assert.equal(cells.length, 18, `矩阵不是 18 格（${cells.length}）`);
+  const differing = cells.filter((c) => Math.abs(c.alphaVsBox) > 0.5);
+  assert.ok(differing.length >= 9, `alpha 字墨与 layout 盒子在 ${differing.length}/18 格上不同——差异太小说明扫描没起作用，改回 ink 盒子也不会红`);
+  // And the host really reads the scanned bounds, not the layout box.
+  const code = read('src/local/angerPlate.ts').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  assert.match(code, /badgeTopForInkContact\(platePaintTop, bake\.paintBottom \* k\)/, '垂直贴合没有用 bake.paintBottom（alpha 扫描结果）');
+  assert.match(code, /scanPaintBounds\(canvas\)/, 'badge bake 没有调用 alpha 扫描');
+  assert.match(code, /paintBottom: paint \? paint\.bottom : layout\.ink\.bottom/, 'alpha 扫描结果没有优先于 layout 盒子');
+  console.log('[round100 ink matrix]', JSON.stringify(cells));
+});
+
+test('round 100 lock 8: the badge right edge is the plate ink right — no window-right-minus-8 alignment', async () => {
+  const THREE = await import('three');
+  for (const { W, H, scale } of [{ W: 280, H: 220, scale: 0.5 }, { W: 420, H: 440, scale: 1.0 }]) {
+    const dom = installCountingCanvasDom(makeFakeHost(W, H));
+    const prevWindow = globalThis.window;
+    globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+    setAngerPlateSettings({ angerPlateScale: scale, angerPlateHoldSec: 3, angerPlateLevelBadge: true });
+    try {
+      const { m, blit } = await badgeShout(THREE, W, H, scale, 3);
+      const right = blit[2] + m.draw.x + blit[4];
+      const inkRight = m.draw.x + (m.layout.ink.right / m.layout.canvasW - 0.5) * m.draw.width;
+      assert.ok(Math.abs(right - inkRight) <= 1, `${W}×${H}: badge 右沿 ${right.toFixed(2)} ≠ 主牌墨迹右沿 ${inkRight.toFixed(2)}`);
+      // The retired round-97 alignment (window right − 8) must not be what decides it.
+      assert.ok(Math.abs(right - (W - 8)) > 1 || Math.abs(inkRight - (W - 8)) <= 1, `${W}×${H}: badge 右沿贴的是窗口右沿 −8，不是主牌墨迹`);
+    } finally {
+      globalThis.window = prevWindow;
+      setAngerPlateSettings(null);
+      dom.restoreDom();
+    }
+  }
+  for (const rel of ['src/local/angerPlate.ts', 'src/local/angerPlateBadge.ts']) {
+    const code = read(rel).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert.ok(!code.includes('RIGHT_MARGIN'), `${rel} 又出现 RIGHT_MARGIN（窗口右沿对齐那套）`);
+    assert.ok(!/boxW\s*-\s*8/.test(code), `${rel} 又出现 boxW - 8 的窗口右沿对齐`);
+  }
+  // The placement helper's default right is the plate ink, not a window edge.
+  const plateInk = { left: -19, right: 19, top: -6, bottom: 6 };
+  assert.equal(placeBadge(plateInk, 45, 8).right, plateInk.right, 'plateBadgePlacement 默认右沿不是主牌墨迹右沿');
+});
+
+test('round 100 lock 9: the arc envelope wraps the whole component (union right == badge right)', async () => {
+  const THREE = await import('three');
+  for (const { W, H, scale } of [{ W: 280, H: 220, scale: 0.5 }, { W: 420, H: 440, scale: 1.0 }]) {
+    const dom = installCountingCanvasDom(makeFakeHost(W, H));
+    const prevWindow = globalThis.window;
+    globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+    setAngerPlateSettings({ angerPlateScale: scale, angerPlateHoldSec: 3, angerPlateLevelBadge: true });
+    try {
+      const { m, blit } = await badgeShout(THREE, W, H, scale, 3);
+      const unionRight = m.fxFrame.centerX + m.fxFrame.halfInkW;
+      const badgeRightLocal = blit[2] + blit[4];
+      assert.ok(Math.abs(unionRight - badgeRightLocal) <= 1, `${W}×${H}: 电弧包络右沿 ${unionRight.toFixed(2)} 没到 badge 右沿 ${badgeRightLocal.toFixed(2)}`);
+      const unionTop = m.fxFrame.centerY - m.fxFrame.halfInkH;
+      assert.ok(unionTop <= blit[3] + 1, `${W}×${H}: 电弧包络顶 ${unionTop.toFixed(2)} 没覆盖 badge 顶 ${blit[3].toFixed(2)}`);
+      const unionLeft = m.fxFrame.centerX - m.fxFrame.halfInkW;
+      assert.ok(unionLeft <= blit[2] + 1, `${W}×${H}: 电弧包络左沿 ${unionLeft.toFixed(2)} 没覆盖 badge 左沿 ${blit[2].toFixed(2)}`);
+      // With the badge off the envelope is the plate alone. Since round 98 the badge's right edge IS
+      // the plate's ink right, so the union grows UP/LEFT (not right): the top must rise and the
+      // centre must move up when the badge joins. That differential proves the union includes it.
+      setAngerPlateSettings({ angerPlateScale: scale, angerPlateHoldSec: 3, angerPlateLevelBadge: false });
+      const off = await badgeShout(THREE, W, H, scale, 3);
+      const offTop = off.m.fxFrame.centerY - off.m.fxFrame.halfInkH;
+      const offLeft = off.m.fxFrame.centerX - off.m.fxFrame.halfInkW;
+      assert.ok(unionTop < offTop - 0.5, `${W}×${H}: 关掉 badge 后包络顶没下降（${offTop.toFixed(2)} vs ${unionTop.toFixed(2)}）——union 没真的算 badge`);
+      const badgeWiderThanPlate = blit[2] < -m.draw.width / 2 + m.layout.ink.left * (m.draw.width / Math.max(1, m.canvasW));
+      if (badgeWiderThanPlate) {
+        assert.ok(unionLeft < offLeft - 0.5, `${W}×${H}: badge 比主牌宽，关掉后包络左沿却没右移（${offLeft.toFixed(2)} vs ${unionLeft.toFixed(2)}）`);
+      } else {
+        assert.ok(Math.abs(unionLeft - offLeft) <= 0.01, `${W}×${H}: badge 不比主牌宽，包络左沿却被改动了`);
+      }
+    } finally {
+      globalThis.window = prevWindow;
+      setAngerPlateSettings(null);
+      dom.restoreDom();
+    }
+  }
+});
+
+test('round 100 lock 10: the two upstream hot files keep CRLF; our own badge module keeps the local LF convention', () => {
+  // main.ts / catEngine.ts are upstream files this fork edits: an LF rewrite turns the next merge
+  // into a whole-file conflict (both were flipped once, rounds 89/90).
+  for (const rel of ['src/main.ts', 'src/catEngine.ts']) {
+    const raw = readFileSync(path.join(ROOT, rel), 'utf8');
+    const lf = (raw.match(/\n/g) ?? []).length;
+    const crlf = (raw.match(/\r\n/g) ?? []).length;
+    assert.ok(crlf > 0, `${rel} 一个 CRLF 都没有（被整文件转成 LF）`);
+    assert.equal(lf, crlf, `${rel} 有 ${lf - crlf} 行裸 LF（CRLF 被部分破坏）`);
+  }
+  // src/local/** is OURS (upstream has no such directory) and every file in it is LF. The badge
+  // module must match its own directory, not the upstream hot files — a lone CRLF file here would
+  // be the anomaly. Verified against the whole directory so the convention cannot drift silently.
+  const locals = readdirSync(path.join(ROOT, 'src/local')).filter((f) => f.endsWith('.ts'));
+  assert.ok(locals.includes('angerPlateBadge.ts'), 'badge 模块不在 src/local/');
+  for (const f of locals) {
+    const raw = readFileSync(path.join(ROOT, 'src/local', f), 'utf8');
+    assert.ok(!raw.includes('\r\n'), `src/local/${f} 出现了 CRLF（本目录约定是 LF，与上游热文件相反）`);
+  }
+});
+
