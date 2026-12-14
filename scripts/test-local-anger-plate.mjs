@@ -7893,3 +7893,361 @@ test('round 101: the fit reserves the desk hop in the same worst frame', () => {
   assert.match(source, /upgradePunchPeak\(punchSmall\),\s*hopPx,\s*\);/, 'deskHop 没有作为数值输入 plateScaleFit');
   assert.match(source, /const rect = projectPlate\(camera, boardGroup, mount, settings, runTiming, deskHopY\);/, 'deskHop 没有进入投影');
 });
+
+// ------------------------------------------------------------------------------------------------
+// 21. round 103: reverse locks for the level-up "motion" rounds 101–102. The existing round-101/102
+//     tests pin the constants and the pure helpers; these pin the RUNTIME paths: the punch envelope
+//     frame by frame on a real shout (plate and badge同帧), the arc burst's live slot count through
+//     the real fx unit (old generation timelines untouched), the desk kick's projected pixels against
+//     the numbers written in the module header, the pet impulse settling, the no-stacking rule on a
+//     real rise chain, the fit really consuming the desk-hop cap, and zero allocation on ordinary
+//     frames of all four paths.
+// ------------------------------------------------------------------------------------------------
+
+/** Drive a real shout at 420×440 (or 280×220) and return the mount + a per-frame scale reader. */
+async function punchShout(THREE, W, H, scale) {
+  const stage = ownerStage(THREE, W, H, scale);
+  const mount = () => angerPlateMount(stage.camera);
+  const step = (level, dt = 1 / 60, cross = 3.5) =>
+    stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, cross, dt, TEXT, level);
+  step(1, 1 / 60, -100);
+  step(1);
+  for (let i = 0; i < 40; i += 1) step(1);
+  return { stage, mount, step };
+}
+
+test('round 103 lock 1: the punch envelope is 1.00 / peak / 1.00 frame by frame, plate and badge同帧同 scale', async () => {
+  const THREE = await import('three');
+  for (const { W, H, scale, peak } of [{ W: 420, H: 440, scale: 1.0, peak: 1.06 }, { W: 280, H: 220, scale: 0.5, peak: 1.04 }]) {
+    const dom = installCountingCanvasDom(makeFakeHost(W, H));
+    const prevWindow = globalThis.window;
+    globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 1 };
+    setAngerPlateSettings({ angerPlateScale: scale, angerPlateLevelBadge: true, angerPlateHoldSec: 5 });
+    try {
+      const { mount, step } = await punchShout(THREE, W, H, scale);
+      const ratio = () => mount().draw.scale / mount().advance.phase.scale;
+      const widths = () => {
+        const calls = mount().overlay.getContext('2d').calls.filter((c) => c[0] === 'drawImage');
+        const badgeSources = new Set(Array.from(mount().badgePool.values(), (b) => b.canvas));
+        const badge = calls.filter((c) => badgeSources.has(c[1])).at(-1);
+        // The plate's own blit dest width IS draw.width (the punch multiplies it); reading the
+        // call list can pick the outgoing cross-fade source instead, so use the mount's number.
+        return { plate: mount().draw.width, badge: badge ? badge[4] : 0 };
+      };
+      const restScale = mount().draw.scale;
+      const rest = widths();
+      assert.ok(rest.plate > 0 && rest.badge > 0, `${W}×${H}: 平静帧没画主牌/badge`);
+      assert.ok(Math.abs(ratio() - 1) < 1e-9, `${W}×${H}: 升级前就有 punch`);
+      // The rise frame itself is at rest (0 ms → 1.00).
+      step(2, 0.06);
+      assert.ok(mount().upgradePunchAt >= 0, `${W}×${H}: LV1→LV2 没记录 punchAt`);
+      assert.ok(Math.abs(ratio() - 1) < 1e-9, `${W}×${H}: 0ms 不是 1.00（${ratio()}）`);
+      // +60 ms: the peak, and the badge scales by exactly the same factor as the plate.
+      step(2, 0.06);
+      const peakRatio = ratio();
+      assert.ok(Math.abs(peakRatio - peak) < 0.005, `${W}×${H}: 60ms 峰值 ${peakRatio.toFixed(4)} 不是 ${peak}`);
+      const at = widths();
+      // Same-frame identity: the badge blit width IS its own bake width × the plate's k, and the
+      // plate's draw.width IS canvasW × k × punch. Comparing across the upgrade would mix in the
+      // row cross-fade's re-bake, so pin the shared transform within THIS frame.
+      const k = mount().draw.width / Math.max(1, mount().canvasW);
+      const badgeBake = [...mount().badgePool.values()].find((b) => b.canvasW > 0);
+      assert.ok(badgeBake, `${W}×${H}: 峰值帧没有 badge bake`);
+      assert.ok(Math.abs(at.badge - badgeBake.canvasW * k) < 0.02, `${W}×${H}: badge blit 宽 ${at.badge.toFixed(3)} ≠ bake×k ${(badgeBake.canvasW * k).toFixed(3)}（不同变换）`);
+      const plateBlit = mount().overlay.getContext('2d').calls
+        .filter((c) => c[0] === 'drawImage' && (c[1] === mount().copy || c[1] === mount().canvas)).at(-1);
+      assert.ok(plateBlit, `${W}×${H}: 峰值帧没画主牌`);
+      assert.ok(Math.abs(plateBlit[4] - mount().draw.width) < 0.02, `${W}×${H}: 主牌 blit 宽 ${plateBlit[4].toFixed(3)} ≠ draw.width ${mount().draw.width.toFixed(3)}`);
+      assert.ok(Math.abs(plateBlit[4] / mount().canvasW - k) < 0.02, `${W}×${H}: 主牌与 badge 不共享同一个 k`);
+      // +120 ms: back to rest, and stays there.
+      step(2, 0.06);
+      assert.ok(Math.abs(ratio() - 1) < 1e-9, `${W}×${H}: 120ms 没回 1.00（${ratio()}）`);
+      step(2, 0.06);
+      assert.ok(Math.abs(ratio() - 1) < 1e-9, `${W}×${H}: 120ms 之后还在放大`);
+      assert.ok(Math.abs(mount().draw.scale - restScale) < 1e-6, `${W}×${H}: punch 结束后 scale 没回到基线`);
+    } finally {
+      globalThis.window = prevWindow;
+      setAngerPlateSettings(null);
+      dom.restoreDom();
+    }
+  }
+});
+
+test('round 103 lock 2: the real arc unit bursts +4 (+2 small) for 100 ms, LV3 only brightens, old starts unchanged', () => {
+  // The burst is an UPGRADE event: the unit was scheduled at the lower tier, then the level rises.
+  // Inside the 100 ms window the new tier's slots show immediately (no 75 ms ramp) PLUS the temporary
+  // extra ribbons; after it, the field settles back to the new tier's own count. Two units driven by
+  // the identical frame sequence — one with punchAt, one without — isolate the burst's contribution.
+  const mk = () => {
+    const u = createArcFx();
+    const r = arcCtx();
+    return {
+      u, r,
+      f: (a, p, l, h = 73.4) => ({ ctx: r.ctx, pass: 'front', ageSec: a, started: false, hCss: h, halfInkW: 50, halfInkH: 37, centerX: 0, centerY: 0, level: l, plateOpacity: 1, punchAt: p }),
+      c(a, p, l, h = 73.4) { r.fills.length = 0; u.draw(this.f(a, p, l, h)); return r.fills.length; },
+    };
+  };
+  for (const { from, to, hCss, extra } of [{ from: 1, to: 2, hCss: 73.4, extra: 4 }, { from: 1, to: 2, hCss: 11.9, extra: 2 }, { from: 2, to: 3, hCss: 73.4, extra: 0 }]) {
+    const no = mk();
+    const yes = mk();
+    no.u.schedule(no.f(0, -1, from, hCss));
+    yes.u.schedule(yes.f(0, -1, from, hCss));
+    let burstWins = 0;
+    let settledEqual = 0;
+    for (let i = 0; i < 10; i += 1) {
+      const a = 1.0 + i * 0.01;
+      const n = no.c(a, -1, to, hCss);
+      const y = yes.c(a, 1.0, to, hCss);
+      if (y > n) burstWins += 1;
+      assert.ok(y >= n, `hCss=${hCss} ${from}→${to} @${a.toFixed(2)}: 爆发反而少画（${y} < ${n}）`);
+    }
+    if (extra > 0) {
+      assert.ok(burstWins >= 5, `hCss=${hCss} ${from}→${to}: 100ms 内只有 ${burstWins}/10 帧多画（爆发没生效）`);
+    } else {
+      // LV3: the upgrade itself raises the tier count (16→20); the BURST must add nothing on top.
+      const bb = { slots: 0, brightness: 1 };
+      arcBurstInto(bb, 1.05, 1.0, 3, hCss);
+      assert.equal(bb.slots, 0, 'LV3 爆发加了槽（应只提亮）');
+      assert.ok(bb.brightness > 1, 'LV3 爆发没有提亮');
+    }
+    // After the window the burst contributes nothing: a fresh unit scheduled straight at the
+    // target tier (no upgrade history) paints the same field as the bursted one at the same age.
+    for (let i = 11; i < 20; i += 1) {
+      const a = 1.0 + i * 0.01;
+      const fresh = mk();
+      fresh.u.schedule(fresh.f(a, -1, to, hCss));
+      const ref = fresh.c(a, -1, to, hCss);
+      if (yes.c(a, 1.0, to, hCss) === ref) settledEqual += 1;
+    }
+    assert.ok(settledEqual >= 7, `hCss=${hCss}: 爆发结束后只有 ${settledEqual}/9 帧回到本档条数`);
+    // Brightness is a pure alpha lift (LV3 especially): same ribbon count, alpha × peak.
+    const b = mk();
+    b.u.schedule(b.f(0, -1, to, hCss));
+    b.r.fills.length = 0;
+    b.u.draw(b.f(1.05, 1.0, to, hCss));
+    const bright = b.r.fills.map((x) => x.alpha);
+    b.r.fills.length = 0;
+    b.u.draw(b.f(1.05, -1, to, hCss));
+    const dim = b.r.fills.map((x) => x.alpha);
+    const peak = hCss < ARC.burstSmallH ? ARC.burstBrightSmall : ARC.burstBright;
+    let checked = 0;
+    for (let i = 0; i < Math.min(bright.length, dim.length); i += 1) {
+      if (dim[i] > 0 && dim[i] * peak < 1) {
+        assert.ok(Math.abs(bright[i] - dim[i] * peak) < 1e-9, `第 ${i} 笔 alpha 不是 ${peak}×`);
+        checked += 1;
+      }
+    }
+    assert.ok(checked > 0, '没有可检查的未饱和 alpha');
+  }
+  // The burst never rewrites an existing generation timeline.
+  const fx = arcFixtures(73.4);
+  const starts = fx.slots.map((s) => Array.from(s.starts.slice(0, s.gens)));
+  const gens = fx.slots.map((s) => s.gens);
+  for (let t = 0; t <= 2000; t += 40) drawAt(fx, t, { level: 2, limit: 20, extraSlots: 4, brightness: 1.25 });
+  assert.deepEqual(fx.slots.map((s) => Array.from(s.starts.slice(0, s.gens))), starts, '爆发改写了旧 generation 的 starts');
+  assert.deepEqual(fx.slots.map((s) => s.gens), gens, '爆发改了旧 generation 的 gens');
+  // Never past the pool, and the duration is inside 80–120 ms.
+  assert.ok(ARC.burstSec * 1000 >= 80 && ARC.burstSec * 1000 <= 120, '爆发时长不在 80–120ms');
+  const b2 = { slots: 0, brightness: 1 };
+  for (const lv of [1, 2]) {
+    arcBurstInto(b2, 5.05, 5, lv, 73.4);
+    assert.ok(angerLevelArcs(lv) + b2.slots <= ARC.pool, `LV${lv} 爆发后超过 pool`);
+  }
+  arcBurstInto(b2, 5.05, 5, 3, 73.4);
+  assert.equal(b2.slots, 0, 'LV3 加了槽');
+});
+
+test('round 103 lock 3: the desk kicks match the header projection table and settle back to baseline by 400 ms', async () => {
+  const THREE = await import('three');
+  // The numbers written in levelUpPunch.ts's header are the contract; pin them literally so a
+  // comment edit that no longer matches the constants goes red.
+  const header = read('src/local/levelUpPunch.ts');
+  assert.match(header, /7\.1 → 2\.54 px small;\s*6\.5 → 4\.47 px large/, '模块头注释的投影目标与常量不再一致');
+  assert.equal(levelPunch.LEVEL_UP_PUNCH.deskKick, 6.5, 'deskKick 不是注释里的 6.5');
+  assert.equal(levelPunch.LEVEL_UP_PUNCH.deskKickSmall, 7.1, 'deskKickSmall 不是注释里的 7.1');
+  for (const [w, h, kick, lo, hi] of [[280, 220, levelPunch.LEVEL_UP_PUNCH.deskKickSmall, 2.5, 3.0], [420, 440, levelPunch.LEVEL_UP_PUNCH.deskKick, 4.0, 5.0]]) {
+    const stage = realBoardStage(THREE, w, h);
+    const px = Math.abs(projectHopPx(THREE, stage.camera, stage.center, h, deskPeakWorld(kick)));
+    assert.ok(px >= lo && px <= hi, `${w}×${h}: kick ${kick} 投影 ${px.toFixed(3)}px 不在 ${lo}–${hi}`);
+    // The header's own calibration rows must still hold (0.12 → under 0.1 px, monotone in kick).
+    const cal = [0.12, 0.24, 0.4, 0.6, 0.8].map((k) => Math.abs(projectHopPx(THREE, stage.camera, stage.center, h, deskPeakWorld(k))));
+    for (let i = 1; i < cal.length; i += 1) assert.ok(cal[i] > cal[i - 1], `${w}px kick→px 不单调`);
+    assert.ok(cal[0] < 0.1, `${w}px 下 kick 0.12 超过 0.1px（round 101 的不可见形态）`);
+    // 400 ms after the impulse the desk is back at baseline.
+    const spring = new PunchSpring(0, 9.2, 0.34);
+    spring.kick(kick);
+    let at400 = 0;
+    for (let i = 1; i <= 400; i += 1) at400 = spring.step(0, 0.001);
+    assert.ok(Math.abs(at400) < 1e-4, `${w}×${h}: 400ms 后桌面还在 ${at400}（没归基线）`);
+  }
+});
+
+test('round 103 lock 4: the pet impulse matches its tier and settles under 0.01 by 500 ms; eligible excludes every pose conflict', () => {
+  const settle = (hz, damping, kick) => {
+    const s = new PunchSpring(0, hz, damping);
+    s.kick(kick);
+    let x = 0;
+    for (let i = 1; i <= 30; i += 1) x = s.step(0, 1 / 60);
+    return x;
+  };
+  const P = levelPunch.LEVEL_UP_PUNCH;
+  assert.deepEqual({ ...P }, { deskKick: 6.5, deskKickSmall: 7.1, squashKick: -0.9, squashKickSmall: -0.6, yawKick: 1.1, yawKickSmall: 0.75 });
+  for (const [kick, hz, damp, name] of [[P.squashKick, 2.3, 0.54, 'squash'], [P.yawKick, 2.8, 0.72, 'yaw'], [P.squashKickSmall, 2.3, 0.54, 'squashSmall'], [P.yawKickSmall, 2.8, 0.72, 'yawSmall']]) {
+    assert.ok(Math.abs(settle(hz, damp, kick)) < 0.01, `${name}: 500ms 后还有 ${settle(hz, damp, kick)}`);
+  }
+  // Every single conflict flag alone must veto the pet (positional args, no options object).
+  const base = [true, false, false, false, false, false, false, false, false];
+  assert.equal(levelPunch.petPunchEligible(...base), true);
+  for (let i = 1; i < base.length; i += 1) {
+    const args = [...base];
+    args[i] = true;
+    assert.equal(levelPunch.petPunchEligible(...args), false, `第 ${i} 个姿态冲突位没有否决`);
+  }
+  assert.equal(levelPunch.petPunchEligible(false, false, false, false, false, false, false, false, false), false, '没生气也触发');
+});
+
+test('round 103 lock 5: a rise chain inside the window resets the punch but never stacks a second impulse', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom(makeFakeHost(420, 440));
+  const prevWindow = globalThis.window;
+  globalThis.window = { innerWidth: 420, innerHeight: 440, devicePixelRatio: 1 };
+  setAngerPlateSettings({ angerPlateScale: 1.0, angerPlateLevelBadge: true, angerPlateHoldSec: 5 });
+  try {
+    const { mount, step } = await punchShout(THREE, 420, 440, 1.0);
+    const ratio = () => mount().draw.scale / mount().advance.phase.scale;
+    step(2, 0.06);
+    const firstAt = mount().upgradePunchAt;
+    assert.ok(firstAt >= 0, '第一次升级没记录');
+    // A second rise 60 ms later: the envelope RESETS (punchAt advances) but the peak stays 1.06.
+    step(3, 0.06);
+    const secondAt = mount().upgradePunchAt;
+    assert.ok(secondAt > firstAt, '连续升级没有重置 punchAt');
+    step(3, 0.06);
+    const peak = ratio();
+    assert.ok(Math.abs(peak - 1.06) < 0.005, `连续升级后峰值 ${peak.toFixed(4)} 不是 1.06（叠乘了）`);
+    assert.ok(peak < 1.12, `连续升级把峰值叠到 ${peak.toFixed(4)}（应只重置）`);
+    step(3, 0.06);
+    assert.ok(Math.abs(ratio() - 1) < 1e-9, '重置后的 120ms 没回 1.00');
+    // The pure no-stacking predicate: inside the window false, at/after it true.
+    assert.equal(levelPunch.levelUpPunchImpulseDue(5, 5.06), false, '窗口内又判定可 kick');
+    assert.equal(levelPunch.levelUpPunchImpulseDue(5, 5.12), true, '窗口边界没放行');
+    assert.equal(levelPunch.LEVEL_UP_PUNCH_WINDOW_SEC, 0.12);
+    // The engine's kick is guarded by that predicate and appears exactly once per channel.
+    const code = read('src/catEngine3d.ts').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert.equal((code.match(/this\.sDeskHop\.kick\(small \? LEVEL_UP_PUNCH/g) ?? []).length, 1, '桌面 kick 出现多处');
+    assert.equal((code.match(/this\.sSquash\.kick\(small \? LEVEL_UP_PUNCH/g) ?? []).length, 1, 'squash kick 出现多处');
+    assert.equal((code.match(/this\.sYaw\.kick\(small \? LEVEL_UP_PUNCH/g) ?? []).length, 1, 'yaw kick 出现多处');
+    assert.match(code, /const due = levelUpPunchImpulseDue\(this\.lastLevelPunchAt, t\);\s*this\.lastLevelPunchAt = t;\s*if \(due\) \{/, 'kick 没被不叠加守卫包住');
+  } finally {
+    globalThis.window = prevWindow;
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('round 103 lock 6: the fit really consumes the desk-hop cap — relaxing it changes the worst frame', () => {
+  assert.deepEqual({ ...DESK_HOP_CAP }, { smallPx: 3.5, largePx: 5.5 });
+  // The cap bounds the fit input in both directions and for both size tiers.
+  assert.equal(clampDeskHopPx(-99, true), -3.5);
+  assert.equal(clampDeskHopPx(-99, false), -5.5);
+  assert.equal(clampDeskHopPx(99, true), 3.5);
+  assert.equal(clampDeskHopPx(99, false), 5.5);
+  assert.equal(clampDeskHopPx(-2.54, true), -2.54, '出厂小窗值被上限裁了');
+  assert.equal(clampDeskHopPx(-4.47, false), -4.47, '出厂大窗值被上限裁了');
+  const layout = layoutPlate(TEXT, stubMeasure);
+  const board = { left: -0.2, right: 0.6, top: 0.8, bottom: 0.4 };
+  const viewport = { width: 420, height: 440 };
+  const base = plateNdcRect(board, viewport.width / viewport.height);
+  const noHop = plateScaleFit(base, layout, board, viewport, 1.4, TIMING, POLICY, undefined, 1.06, 0);
+  const capped = plateScaleFit(base, layout, board, viewport, 1.4, TIMING, POLICY, undefined, 1.06, clampDeskHopPx(-99, false));
+  const uncapped = plateScaleFit(base, layout, board, viewport, 1.4, TIMING, POLICY, undefined, 1.06, -99);
+  assert.ok(Math.abs(capped.shiftY) > Math.abs(noHop.shiftY) + 1e-6, 'fit 没把桌面位移算进最坏帧');
+  assert.ok(Math.abs(uncapped.shiftY) > Math.abs(capped.shiftY) + 1e-6, '上限没有真的约束 fit 的最坏帧（放宽前后无差异）');
+  // The production call site passes the clamped value, not the raw projection.
+  const source = read('src/local/angerPlate.ts');
+  assert.match(source, /const hopPxRaw = deskHopProjectedPx\(camera, mount, deskHopY\);/, '没有先投影桌面位移');
+  assert.match(source, /const hopPx = clampDeskHopPx\(hopPxRaw, punchSmall\);/, '投影没有过上限');
+  assert.match(source, /upgradePunchPeak\(punchSmall\),\s*hopPx,\s*\);/, 'fit 没吃到上限后的 hopPx');
+});
+
+test('round 103 lock 7: LV0→LV1 never punches on a real shout, LV1→LV2 and LV2→LV3 do', async () => {
+  const THREE = await import('three');
+  assert.equal(levelPunch.levelUpPunchOnRise(0, 1), false);
+  assert.equal(levelPunch.levelUpPunchOnRise(1, 2), true);
+  assert.equal(levelPunch.levelUpPunchOnRise(2, 3), true);
+  const dom = installCountingCanvasDom(makeFakeHost(420, 440));
+  const prevWindow = globalThis.window;
+  globalThis.window = { innerWidth: 420, innerHeight: 440, devicePixelRatio: 1 };
+  setAngerPlateSettings({ angerPlateScale: 1.0, angerPlateLevelBadge: true, angerPlateHoldSec: 5 });
+  try {
+    const stage = ownerStage(THREE, 420, 440, 1.0);
+    const mount = () => angerPlateMount(stage.camera);
+    const step = (level, dt = 1 / 60, cross = 3.5) =>
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, cross, dt, TEXT, level);
+    step(0, 1 / 60, -100);
+    step(0);
+    for (let i = 0; i < 40; i += 1) step(0);
+    mount().upgradePunchAt = -1;
+    step(1, 0.06); // LV0 → LV1: the opening pop owns this, no upgrade punch
+    assert.equal(mount().upgradePunchAt, -1, 'LV0→LV1 记录了 upgrade punch（应只走 opening pop）');
+    step(2, 0.06);
+    assert.ok(mount().upgradePunchAt >= 0, 'LV1→LV2 没记录 punch');
+    const at2 = mount().upgradePunchAt;
+    step(3, 0.2);
+    assert.ok(mount().upgradePunchAt > at2, 'LV2→LV3 没记录 punch');
+  } finally {
+    globalThis.window = prevWindow;
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('round 103 lock 8: ordinary frames of punch / burst / desk / pet allocate nothing new', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom(makeFakeHost(420, 440));
+  const prevWindow = globalThis.window;
+  globalThis.window = { innerWidth: 420, innerHeight: 440, devicePixelRatio: 1 };
+  setAngerPlateSettings({ angerPlateScale: 1.0, angerPlateLevelBadge: true, angerPlateHoldSec: 5 });
+  try {
+    const { mount, step } = await punchShout(THREE, 420, 440, 1.0);
+    step(2, 0.06); // arm the punch + burst
+    const createdBefore = dom.created();
+    const poolBefore = mount().badgePool.size;
+    const bakesBefore = mount().bakes;
+    // 30 ordinary frames inside the hold: no new canvas, no new bake, no new badge.
+    for (let i = 0; i < 30; i += 1) step(2);
+    assert.equal(dom.created(), createdBefore, `punch/爆发期间普通帧新建了 ${dom.created() - createdBefore} 张画布`);
+    assert.equal(mount().bakes, bakesBefore, 'punch 期间重烘了主牌');
+    assert.equal(mount().badgePool.size, poolBefore, 'punch 期间新建了 badge bake');
+    // The pure helpers allocate nothing observable: same object identity out, no array growth.
+    const b = { slots: 0, brightness: 1 };
+    const same = arcBurstInto(b, 5.05, 5, 2, 73.4);
+    assert.equal(same, b, 'arcBurstInto 返回了新对象（应就地写）');
+    const s = new PunchSpring(0, 9.2, 0.34);
+    s.kick(6.5);
+    for (let i = 0; i < 60; i += 1) s.step(0, 1 / 60);
+    // Source level: the four paths must not build objects/arrays per frame.
+    const plate = read('src/local/angerPlate.ts').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    const punchFn = plate.slice(plate.indexOf('export function upgradePunchFactor('), plate.indexOf('export const ANGER_PLATE_DESK_HOP_CAP'));
+    assert.ok(!/new |\[\]|\{\s*\w+:/.test(punchFn), 'upgradePunchFactor 里出现分配');
+    const hopFn = plate.slice(plate.indexOf('function deskHopProjectedPx('), plate.indexOf('function projectPlate('));
+    assert.ok(!/new Array|\[\]\s*;|push\(/.test(hopFn), 'deskHopProjectedPx 里出现数组分配');
+    const punchMod = read('src/local/levelUpPunch.ts').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert.ok(!/new /.test(punchMod), 'levelUpPunch.ts 里出现 new（应全是标量）');
+  } finally {
+    globalThis.window = prevWindow;
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('round 103 lock 9: main.ts and catEngine.ts still keep CRLF after the motion rounds', () => {
+  for (const rel of ['src/main.ts', 'src/catEngine.ts']) {
+    const raw = readFileSync(path.join(ROOT, rel), 'utf8');
+    const lf = (raw.match(/\n/g) ?? []).length;
+    const crlf = (raw.match(/\r\n/g) ?? []).length;
+    assert.ok(crlf > 0, `${rel} 一个 CRLF 都没有（被整文件转成 LF）`);
+    assert.equal(lf, crlf, `${rel} 有 ${lf - crlf} 行裸 LF`);
+  }
+});
+
