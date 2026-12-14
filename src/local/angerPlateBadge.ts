@@ -8,15 +8,15 @@
  * (canvas), the quad spanning `[-w/2, w/2] × [-h/2, h/2]`.
  */
 
-/** Gap between the plate's ink top and the badge's ink bottom, in CSS px before the component scale. */
-export const ANGER_PLATE_BADGE_GAP = 6;
-
-/** Round 97: the badge's right edge sits this far from the window's right edge (CSS px). */
-export const ANGER_PLATE_BADGE_RIGHT_MARGIN = 8;
+/**
+ * Gap between the plate's ink top and the badge's ink bottom. Owner decision, 2026-12-13: **0** —
+ * the badge is meant to look joined to the sign, not separated from it.
+ */
+export const ANGER_PLATE_BADGE_GAP = 0;
 
 /**
  * Owner decision, 2026-12-13: the badge's font is **0.80 ×** the plate's. Same type size made
- * `LV.3 MAX` wider than a short shouted line (the badge is sized by its own character count), so the
+ * `Lv.3 MAX` wider than a short shouted line (the badge is sized by its own character count), so the
  * badge steps down once, permanently. This is the **baseline**, not the space-deficiency ladder
  * below: if space runs out it still shrinks further (0.75 → 0.65), never hides.
  */

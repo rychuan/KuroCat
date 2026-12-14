@@ -86,7 +86,7 @@ export type { AngerPlateTint };
 
 // Round 66: the effects are their own modules; the plate owns only the mount and the pass loop.
 import { createPlateFx, type FxFrameContext, type FxUnit } from './angerPlateFx.ts';
-import { ANGER_PLATE_BADGE_GAP, ANGER_PLATE_BADGE_RIGHT_MARGIN, badgeScaleLadder, badgeShiftIntoBox, plateBadgePlacement, plateComponentUnion } from './angerPlateBadge.ts';
+import { ANGER_PLATE_BADGE_GAP, badgeScaleLadder, badgeShiftIntoBox, plateBadgePlacement, plateComponentUnion } from './angerPlateBadge.ts';
 import { angerEffectiveLevel, angerLevelShakeRamp, angerLevelShakeTier } from './angerLevel.ts';
 import { ANGER_LEVEL, angerLevelChargeSec, setAngerLevelChargeSec } from './angerLevel.ts';
 import type { AngerPlateRunFacts } from './angerLevel.ts';
@@ -868,7 +868,7 @@ export interface AngerPlateSettings {
    */
   followAnger: boolean;
   /**
-   * Round 85: the left-middle `LV.n` badge. Default **on**; off = 0 badge bake / 0 badge warm-up /
+   * Round 85: the left-middle `Lv.n` badge. Default **on**; off = 0 badge bake / 0 badge warm-up /
    * 0 badge canvas, while the level keeps ticking for the arcs exactly as before.
    */
   levelBadge: boolean;
@@ -2617,7 +2617,7 @@ interface PlateMount {
   /** Round 85: the outgoing canvas during the 120 ms row cross-fade, and when it started. */
   outgoingSource: CanvasImageSource | null;
   transitionAt: number;
-  /** Round 95: the LV badges baked on demand (current + outgoing during a row cross-fade). */
+  /** Round 95: the Lv badges baked on demand (current + outgoing during a row cross-fade). */
   badgePool: Map<string, PlateBadgeBake>;
   /** Round 95: the outgoing row's line during a cross-fade, for its badge tint. */
   outgoingLine: AngerPlateLine | null;
@@ -3325,7 +3325,7 @@ function syncOverlay(mount: PlateMount, host: HTMLCanvasElement): CanvasRenderin
  * read back.
  */
 /** Round 95: the LV badge's lettering (LV0 draws nothing). */
-const PLATE_BADGE_TEXTS = ['', 'LV.1', 'LV.2', 'LV.3 MAX'] as const;
+export const PLATE_BADGE_TEXTS = ['', 'Lv.1', 'Lv.2', 'Lv.3 MAX'] as const;
 
 /**
  * Round 95: bake one LV badge at the plate's own type size. The canvas is tightly sized from the
@@ -3424,20 +3424,18 @@ function layoutBadge(
     // shares the whole component's transform.
     const bake = badgeBakeFor(mount, level, line, baseSize * scale);
     if (!bake) return null;
-    // The gap is a screen-space design constant (6 CSS px); it is not part of the plate's scale.
+    // Round 98: the drawn box follows the plate's ink again and sits **flush** on top of it (gap 0),
+    // so the badge reads as part of the same sign; the baked canvas's own padding stays inside.
     const gap = ANGER_PLATE_BADGE_GAP;
     const width = bake.canvasW * k;
     const height = bake.canvasH * k;
-    // Round 97: the **drawn box** is right-aligned to the window's right edge (8 px margin) and sits
-    // one line above the plate; the baked canvas's own padding stays inside that box.
-    const rightLocal = boxW - ANGER_PLATE_BADGE_RIGHT_MARGIN - draw.x;
-    const place = plateBadgePlacement(plateInk, width, height, gap, rightLocal);
+    const place = plateBadgePlacement(plateInk, width, height, gap);
     const left = place.left;
     const top = place.top;
     const rect = { left, top, right: left + width, bottom: top + height };
     const screen = { left: rect.left + draw.x, top: rect.top + draw.y, right: rect.right + draw.x, bottom: rect.bottom + draw.y };
-    // The right edge is pinned to the window (winW − 8): never slide the component horizontally for
-    // the badge. If it does not fit horizontally, the next (smaller) ladder step tries.
+    // The badge follows the plate's ink right edge; if it does not fit horizontally, the next
+    // (smaller) ladder step tries (never hide, never crop).
     if (screen.left < 0 || screen.right > boxW) continue;
     if (screen.top >= 0 && screen.bottom <= boxH) {
       return { bake, left, top, width, height, rect };

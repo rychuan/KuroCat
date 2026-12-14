@@ -155,9 +155,9 @@ const ANGER_PLATE_HINTS: Record<string, Partial<Record<'scale', string>>> = {
  * translated, everything else reads `en-US`.
  */
 const ANGER_PLATE_HOLD_HINTS: Record<string, (holdSec: string) => string> = {
-  'zh-CN': (hold) => `连续打字 ${hold} 秒触发 LV.1；升 LV.2 再需 2 秒、LV.3 再需 3 秒；停手后保留 ${hold} 秒再淡出`,
-  'zh-TW': (hold) => `連續打字 ${hold} 秒觸發 LV.1；升 LV.2 再需 2 秒、LV.3 再需 3 秒；停手後保留 ${hold} 秒再淡出`,
-  'en-US': (hold) => `Keep typing for ${hold}s to trigger LV.1; LV.2 needs 2s more and LV.3 3s more; after stopping it stays ${hold}s, then fades`,
+  'zh-CN': (hold) => `连续打字 ${hold} 秒触发 Lv.1；升 Lv.2 再需 2 秒、Lv.3 再需 3 秒；停手后保留 ${hold} 秒再淡出`,
+  'zh-TW': (hold) => `連續打字 ${hold} 秒觸發 Lv.1；升 Lv.2 再需 2 秒、Lv.3 再需 3 秒；停手後保留 ${hold} 秒再淡出`,
+  'en-US': (hold) => `Keep typing for ${hold}s to trigger Lv.1; Lv.2 needs 2s more and Lv.3 3s more; after stopping it stays ${hold}s, then fades`,
 };
 
 /** `2` → `2`, `3.0` → `3` — the row's tiers are whole seconds, and 「停留 3.0 秒」 reads like a measurement. */

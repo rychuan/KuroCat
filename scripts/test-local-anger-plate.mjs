@@ -27,6 +27,7 @@ const module_ = await import('../src/local/angerPlate.ts');
 const {
   ANGER_PLATE_BAKE: BAKE,
   ANGER_PLATE_BAKE_SIZE,
+  PLATE_BADGE_TEXTS,
   ANGER_PLATE_DEFAULT_SETTINGS,
   ANGER_PLATE_FONT_FAMILY,
   ANGER_PLATE_FONT_PROBE_SENTINEL,
@@ -1280,7 +1281,7 @@ test('anger level: one copy, one ledger — charge time only, no hidden-setting 
   assert.ok(holds.includes('蓄力时长'), 'zh-CN 的 hold 标签不是「蓄力时长」');
   assert.ok(holds.includes('Charge time'), 'en-US 的 hold 标签不是「Charge time」');
   // The hold tooltip names T and the fixed +2 / +3 tails, not the old total-lifetime arithmetic.
-  assert.match(strings, /再需 2 秒、LV\.3 再需 3 秒/);
+  assert.match(strings, /再需 2 秒、Lv\.3 再需 3 秒/);
   assert.ok(!strings.includes('总 ${total} 秒'), '旧「总寿命」tooltip 还在');
   // UI: the two hidden rows are gone from the menu; the fields stay only on the wire.
   const menu = read('menu.html');
@@ -4223,9 +4224,9 @@ test('anger plate: the 「持续」 tooltip says both numbers — the hold and t
     assert.deepEqual(
       [2, 3, 5].map((hold) => strings.angerPlateHint('hold', 'zh-CN', hold)),
       [
-        '连续打字 2 秒触发 LV.1；升 LV.2 再需 2 秒、LV.3 再需 3 秒；停手后保留 2 秒再淡出',
-        '连续打字 3 秒触发 LV.1；升 LV.2 再需 2 秒、LV.3 再需 3 秒；停手后保留 3 秒再淡出',
-        '连续打字 5 秒触发 LV.1；升 LV.2 再需 2 秒、LV.3 再需 3 秒；停手后保留 5 秒再淡出',
+        '连续打字 2 秒触发 Lv.1；升 Lv.2 再需 2 秒、Lv.3 再需 3 秒；停手后保留 2 秒再淡出',
+        '连续打字 3 秒触发 Lv.1；升 Lv.2 再需 2 秒、Lv.3 再需 3 秒；停手后保留 3 秒再淡出',
+        '连续打字 5 秒触发 Lv.1；升 Lv.2 再需 2 秒、Lv.3 再需 3 秒；停手后保留 5 秒再淡出',
       ],
     );
     // The labels of the row itself: 「蓄力时长」 and the three tiers, 2s / 3s / 5s.
@@ -4238,12 +4239,12 @@ test('anger plate: the 「持续」 tooltip says both numbers — the hold and t
     // from them), and a locale we do not ship falls back to en-US rather than to undefined.
     for (const locale of ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'de-DE', 'es-ES', 'pt-BR', 'ru-RU']) {
       const hint = strings.angerPlateHint('hold', locale, 5);
-      assert.ok(hint.includes('5') && hint.includes('LV.1'), `${locale} 的提示没写清 5 秒 / LV.1：${hint}`);
+      assert.ok(hint.includes('5') && hint.includes('Lv.1'), `${locale} 的提示没写清 5 秒 / Lv.1：${hint}`);
       assert.ok(!/undefined|NaN/.test(hint), `${locale} 的提示里有 undefined/NaN：${hint}`);
       assert.ok(strings.angerPlateLabel('hold', locale).length > 0, `${locale} 没有「蓄力时长」标签`);
     }
     // A caller that passes no tier gets the shipped 3 s, not a blank sentence.
-    assert.equal(strings.angerPlateHint('hold', 'zh-CN'), '连续打字 3 秒触发 LV.1；升 LV.2 再需 2 秒、LV.3 再需 3 秒；停手后保留 3 秒再淡出');
+    assert.equal(strings.angerPlateHint('hold', 'zh-CN'), '连续打字 3 秒触发 Lv.1；升 Lv.2 再需 2 秒、Lv.3 再需 3 秒；停手后保留 3 秒再淡出');
   } finally {
     await vite.close();
   }
@@ -6663,7 +6664,6 @@ test('round 94: the plate step reserves the highest tier and uses T as the silen
 
 const {
   ANGER_PLATE_BADGE_GAP,
-  ANGER_PLATE_BADGE_RIGHT_MARGIN,
   plateBadgePlacement: placeBadge,
   rectOverlapRatio: badgeOverlap,
   badgeInsideBox: badgeInside,
@@ -6691,17 +6691,17 @@ test('round 95: the badge shares the plate transform — no independent pop, jit
 test('round 95: badge placement is one line above, right-aligned, with a 6 px gap', () => {
   const plateInk = { left: -19, right: 19, top: -6, bottom: 6 };
   const box = placeBadge(plateInk, 70, 14);
-  assert.equal(ANGER_PLATE_BADGE_GAP, 6);
+  assert.equal(ANGER_PLATE_BADGE_GAP, 0, '上下间隙不是 0（owner 要求连在一起）');
   assert.equal(box.right, plateInk.right, 'badge 没有右对齐主牌');
-  assert.equal(box.bottom, plateInk.top - 6, 'badge 与主牌间距不是 6px');
+  assert.equal(box.bottom, plateInk.top, 'badge 下沿没有贴住主牌墨迹顶（零间隙）');
   assert.equal(box.left, plateInk.right - 70, 'badge 宽度没有决定左沿（可能还在按固定宽度裁）');
   // A badge wider than the plate extends past its left edge instead of being clipped.
   assert.ok(box.left < plateInk.left, 'badge 比主牌宽时被裁到主牌左沿');
-  // Round 97: the host passes the window's right edge (winW − 8) instead of the plate's ink right.
-  const pinned = placeBadge(plateInk, 45, 8, 6, 272);
-  assert.equal(pinned.right, 272, 'badge 没有贴到窗口右沿');
-  assert.equal(pinned.left, 272 - 45);
-  assert.equal(pinned.bottom, plateInk.top - 6, '上移后垂直位置变了');
+  // Round 98: the default right is the plate's ink again; an explicit right still works for callers.
+  const pinned = placeBadge(plateInk, 45, 8, 0, plateInk.right);
+  assert.equal(pinned.right, plateInk.right, 'badge 右沿不是主牌墨迹右沿');
+  assert.equal(pinned.left, plateInk.right - 45);
+  assert.equal(pinned.bottom, plateInk.top, '零间隙被破坏');
 });
 
 test('round 95: the arc envelope is the union of the plate and the badge, centred on both', () => {
@@ -6723,10 +6723,8 @@ test('round 95: the window shift and the 1 / 0.85 / 0.75 ladder never hide the b
   assert.equal(badgeLadder()[0], 0.8, '空间降级阶梯的第一档不是字号基准 0.80（两套基准混用了）');
   const plateInk = { left: -19, right: 19, top: -5.95, bottom: 5.95 };
   for (const badgeWidth of [45, 58]) {
-    const screen = placeBadge(plateInk, badgeWidth, 8, 6, 280 - ANGER_PLATE_BADGE_RIGHT_MARGIN);
-    const positioned = { left: screen.left, right: screen.right, top: 119 + screen.top - 119, bottom: 119 + screen.bottom - 119 };
-    assert.equal(positioned.right, 272, '280×220 下 badge 右沿不是 272');
-    assert.ok(positioned.left >= 0 && badgeInside({ ...positioned, top: 90, bottom: 110 }, 280, 220), `280×220 的 LV.3 MAX（宽 ${badgeWidth}）出窗`);
+    const screen = { left: 149 + plateInk.right - badgeWidth, right: 149 + plateInk.right, top: 119 + plateInk.top - 8, bottom: 119 + plateInk.top };
+    assert.ok(screen.left >= 0 && badgeInside(screen, 280, 220), `280×220 的 Lv.3 MAX（宽 ${badgeWidth}）出窗`);
   }
   // Plate extra scale loss: the fit does not look at the badge at all (0% by construction).
   const src = read('src/local/angerPlate.ts');
@@ -6786,10 +6784,12 @@ test('round 95: runtime badge follows the row tint and the plate font size exact
     );
     const screenLeft = blit[2] + m.draw.x;
     const screenTop = blit[3] + m.draw.y;
-    // Round 97: right edge pinned to the window (280 − 8) and bottom one gap above the plate ink top.
-    assert.ok(Math.abs(screenLeft + blit[4] - (W - ANGER_PLATE_BADGE_RIGHT_MARGIN)) <= 1, 'badge 右沿不是 winW − 8');
+    // Round 98: right edge follows the plate's ink; bottom is flush with the plate ink top (gap 0).
+    const inkRightScreen = m.draw.x + (m.layout.ink.right / m.layout.canvasW - 0.5) * m.draw.width;
+    assert.ok(Math.abs(screenLeft + blit[4] - inkRightScreen) <= 1, 'badge 右沿不是主牌墨迹右沿');
     const inkTopScreen = m.draw.y - m.draw.height / 2 + m.layout.ink.top * (m.draw.height / m.layout.canvasH);
-    assert.ok(Math.abs(screenTop + blit[5] - (inkTopScreen - 6)) <= 1, 'badge 下沿不是主牌墨迹顶 − 6');
+    assert.ok(Math.abs(screenTop + blit[5] - inkTopScreen) <= 1, 'badge 下沿没有贴住主牌墨迹顶（零间隙）');
+    assert.ok(screenTop + blit[5] <= inkTopScreen + 1e-6, 'badge 与主牌墨迹重叠（零间隙应相接不重叠）');
     assert.ok(screenLeft >= 0, 'badge 左沿出窗');
     // Union envelope really reaches the badge's right edge (arcs wrap the shifted component).
     const unionRightLocal = m.fxFrame.centerX + m.fxFrame.halfInkW;
@@ -6825,7 +6825,7 @@ test('round 95: runtime badge follows the row tint and the plate font size exact
   }
 });
 
-test('round 97: the right edge is winW − 8 at 420×440 and 260×220 as well', async () => {
+test('round 98: the badge right edge follows the plate ink at 420×440 and 260×220 too', async () => {
   const THREE = await import('three');
   const cases = [
     { W: 420, H: 440, scale: 1.0 },
@@ -6857,7 +6857,8 @@ test('round 97: the right edge is winW − 8 at 420×440 and 260×220 as well', 
       const top = blit[3] + m.draw.y;
       const right = left + blit[4];
       const bottom = top + blit[5];
-      assert.ok(Math.abs(right - (W - ANGER_PLATE_BADGE_RIGHT_MARGIN)) <= 1, `${W}×${H}: 右沿 ${right} 不是 ${W - 8}`);
+      const inkRight = m.draw.x + (m.layout.ink.right / m.layout.canvasW - 0.5) * m.draw.width;
+      assert.ok(Math.abs(right - inkRight) <= 1, `${W}×${H}: 右沿 ${right} 不是主牌墨迹右沿 ${inkRight}`);
       assert.ok(left >= 0 && top >= 0 && bottom <= H + 1, `${W}×${H}: badge 出窗 (${left},${top},${right},${bottom})`);
       assert.ok(
         Math.abs(bake.layout.baseSize / m.layout.baseSize - 0.8) <= 0.01,
@@ -6873,4 +6874,14 @@ test('round 97: the right edge is winW − 8 at 420×440 and 260×220 as well', 
     }
   }
   console.log('[round97 windows]', JSON.stringify(rows));
+});
+
+test('round 98: the badge lettering is Lv. (lowercase v) everywhere', () => {
+  assert.deepEqual([...PLATE_BADGE_TEXTS], ['', 'Lv.1', 'Lv.2', 'Lv.3 MAX']);
+  for (const rel of ['src/local/angerPlate.ts', 'src/local/angerPlateBadge.ts', 'src/local/strings.ts']) {
+    const src = read(rel);
+    assert.ok(!/LV\./.test(src), `${rel} 还留着大写的 LV.`);
+  }
+  const strings = read('src/local/strings.ts');
+  assert.ok(strings.includes('Lv.1') && strings.includes('Lv.3'), 'strings.ts 的 tooltip 没有改成 Lv.');
 });

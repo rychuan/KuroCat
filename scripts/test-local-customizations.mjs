@@ -620,8 +620,8 @@ test('the anger plate is configurable from the menu, and the settings survive an
   );
   assert.match(
     strings,
-    /再需 2 秒、LV\.3 再需 3 秒/,
-    lost('蓄力时长 tooltip 不再说明 LV.2/LV.3 各再需 2 / 3 秒'),
+    /再需 2 秒、Lv\.3 再需 3 秒/,
+    lost('蓄力时长 tooltip 不再说明 Lv.2/Lv.3 各再需 2 / 3 秒'),
   );
   for (const name of readdirSync(path.join(ROOT, 'locales'))) {
     const raw = read(path.join('locales', name));
