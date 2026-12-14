@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, petPunchEligible, type AngerPlateRunFacts } from './local'
+import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -1666,6 +1666,8 @@ export class KuroCatEngine3D {
   private readonly sDeskHop = new Spring1D(0, 9.2, 0.34);
   /** Round 101: the desk hop's last stepped offset, handed to the plate's fit next frame. */
   private deskHopY = 0;
+  /** Round 102: when the last desk/pet punch fired, so a rapid second rise only resets. */
+  private lastLevelPunchAt = -100;
   private readonly sScruff = new Spring1D(0, 5.0, 0.72);
   private readonly sScruffSwing = new Spring1D(0, 2.9, 0.24);
   private readonly sTailRecoil = new Spring1D(0, 7.6, 0.42);
@@ -8308,23 +8310,30 @@ export class KuroCatEngine3D {
     // angry and no other pose owns the springs. LV0→LV1 is excluded (opening pop); impulses are
     // one per rise, never per frame, and `thumpPhase` / tail / `sCross` are untouched.
     if (levelUpPunchOnRise(levelPrev, levelNow)) {
-      const small = this.getSmallStageAtten() < 0.999;
-      this.sDeskHop.kick(small ? LEVEL_UP_PUNCH.deskKickSmall : LEVEL_UP_PUNCH.deskKick);
-      if (
-        petPunchEligible(
-          this.isCross,
-          this.privacyMode,
-          this.asleep,
-          scruffWanted,
-          boopActive,
-          dizzyActive,
-          this.isDragging,
-          t < this.tailGlanceUntil || this.tailRecoil > 0.02,
-          isNaiwa,
-        )
-      ) {
-        this.sSquash.kick(small ? LEVEL_UP_PUNCH.squashKickSmall : LEVEL_UP_PUNCH.squashKick);
-        this.sYaw.kick(small ? LEVEL_UP_PUNCH.yawKickSmall : LEVEL_UP_PUNCH.yawKick);
+      const small = levelUpPunchSmall(this.viewportSize.x, this.viewportSize.y);
+      // A second rise inside the punch window only resets the plate's envelope; it does not add a
+      // second scene impulse (consecutive upgrades must not stack). The timestamp advances on every
+      // rise so a burst of upgrades keeps the impulse suppressed until the chain settles.
+      const due = levelUpPunchImpulseDue(this.lastLevelPunchAt, t);
+      this.lastLevelPunchAt = t;
+      if (due) {
+        this.sDeskHop.kick(small ? LEVEL_UP_PUNCH.deskKickSmall : LEVEL_UP_PUNCH.deskKick);
+        if (
+          petPunchEligible(
+            this.isCross,
+            this.privacyMode,
+            this.asleep,
+            scruffWanted,
+            boopActive,
+            dizzyActive,
+            this.isDragging,
+            t < this.tailGlanceUntil || this.tailRecoil > 0.02,
+            isNaiwa,
+          )
+        ) {
+          this.sSquash.kick(small ? LEVEL_UP_PUNCH.squashKickSmall : LEVEL_UP_PUNCH.squashKick);
+          this.sYaw.kick(small ? LEVEL_UP_PUNCH.yawKickSmall : LEVEL_UP_PUNCH.yawKick);
+        }
       }
     }
     this.plateLevelPrev = levelNow;

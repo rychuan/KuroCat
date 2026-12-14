@@ -27,6 +27,7 @@ const module_ = await import('../src/local/angerPlate.ts');
 const {
   ANGER_PLATE_BAKE: BAKE,
   ANGER_PLATE_BAKE_SIZE,
+  ANGER_PLATE_DESK_HOP_CAP: DESK_HOP_CAP,
   PLATE_BADGE_TEXTS,
   ANGER_PLATE_DEFAULT_SETTINGS,
   ANGER_PLATE_FONT_FAMILY,
@@ -65,6 +66,7 @@ const {
   clampAngerPlateOffset,
   clampAngerPlateScale,
   clampAngerPlateShake,
+  clampDeskHopPx,
   createPlateClock,
   createPlateScratch,
   drawPlate,
@@ -7605,6 +7607,84 @@ test('round 101: the arc unit reads punchAt and never buffers a second, pixel-id
 
 const levelPunch = await import('../src/local/levelUpPunch.ts');
 
+/**
+ * The exact `Spring1D` integration from `keyboard3d.ts`. That file has extensionless upstream
+ * imports, so plain Node cannot load it here; the source assertion below pins the real class.
+ */
+class PunchSpring {
+  constructor(x = 0, hz = 2, damping = 0.7) {
+    this.x = x;
+    this.v = 0;
+    this.hz = hz;
+    this.damping = damping;
+  }
+  step(target, dt) {
+    const w = 2 * Math.PI * this.hz;
+    const n = Math.max(1, Math.ceil(dt * 240));
+    const h = dt / n;
+    for (let i = 0; i < n; i += 1) {
+      this.v += (w * w * (target - this.x) - 2 * this.damping * w * this.v) * h;
+      this.x += this.v * h;
+    }
+    return this.x;
+  }
+  kick(v) {
+    this.v += v;
+  }
+}
+
+/** Peak world displacement of `Spring1D(0, 9.2, 0.34)` for a kick (linear in the kick). */
+function deskPeakWorld(kick) {
+  const spring = new PunchSpring(0, 9.2, 0.34);
+  spring.kick(kick);
+  let peak = 0;
+  for (let i = 1; i <= 600; i += 1) {
+    const x = spring.step(0, 0.001);
+    if (Math.abs(x) > Math.abs(peak)) peak = x;
+  }
+  return peak;
+}
+
+/** The owner camera (fov 22°, anchor 0.06/0.82/0.36, 24.5° elevation, renderScale 0.5). */
+function ownerCameraFor(THREE, width, height, renderScale = 0.5) {
+  const aspect = width / height;
+  const camera = new THREE.PerspectiveCamera(22, aspect, 0.1, 100);
+  const anchor = new THREE.Vector3(0.06, 0.82, 0.36);
+  const el = (24.5 * Math.PI) / 180;
+  const tanHalfFov = Math.tan((22 * Math.PI) / 360);
+  const dist = Math.max(8.1, 1.56 / (tanHalfFov * Math.max(0.55, aspect))) / Math.max(0.25, renderScale);
+  camera.position.set(anchor.x, anchor.y + Math.sin(el) * dist, anchor.z + Math.cos(el) * dist);
+  camera.lookAt(anchor);
+  camera.updateMatrixWorld(true);
+  return camera;
+}
+
+/** The real engine's board transform + keys, and its world-space AABB centre. */
+function realBoardStage(THREE, width, height) {
+  const scene = new THREE.Scene();
+  const board = new THREE.Group();
+  board.position.set(0.24, 0.015, 1.08);
+  const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
+  [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+    keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
+  });
+  keys.instanceMatrix.needsUpdate = true;
+  board.add(keys);
+  scene.add(board);
+  scene.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(board);
+  const center = new THREE.Vector3();
+  box.getCenter(center);
+  return { scene, board, camera: ownerCameraFor(THREE, width, height), center };
+}
+
+/** Project a world-space vertical hop at `center` to window px (y down). */
+function projectHopPx(THREE, camera, center, height, hopWorld) {
+  const a = center.clone().project(camera);
+  const b = center.clone().add(new THREE.Vector3(0, hopWorld, 0)).project(camera);
+  return -(b.y - a.y) * 0.5 * height;
+}
+
 test('round 101: only a real LV1→LV2 / LV2→LV3 rise punches the scene', () => {
   assert.equal(levelPunch.levelUpPunchOnRise(0, 1), false, 'LV0→1 不该叠桌面/宠物 punch');
   assert.equal(levelPunch.levelUpPunchOnRise(1, 2), true);
@@ -7614,13 +7694,20 @@ test('round 101: only a real LV1→LV2 / LV2→LV3 rise punches the scene', () =
   assert.equal(levelPunch.levelUpPunchOnRise(3, 3), false);
   assert.equal(levelPunch.levelUpPunchOnRise(0, 3), false, '跳级也不该从 LV0 触发');
   assert.deepEqual({ ...levelPunch.LEVEL_UP_PUNCH }, {
-    deskKick: 0.12,
-    deskKickSmall: 0.08,
-    squashKick: -0.6,
-    squashKickSmall: -0.4,
-    yawKick: 0.8,
-    yawKickSmall: 0.5,
+    deskKick: 6.5,
+    deskKickSmall: 7.1,
+    squashKick: -0.9,
+    squashKickSmall: -0.6,
+    yawKick: 1.1,
+    yawKickSmall: 0.75,
   });
+  // Window-size split and the no-stacking window.
+  assert.equal(levelPunch.levelUpPunchSmall(280, 220), true);
+  assert.equal(levelPunch.levelUpPunchSmall(420, 440), false);
+  assert.equal(levelPunch.levelUpPunchSmall(320, 440), true);
+  assert.equal(levelPunch.levelUpPunchImpulseDue(-100, 5), true);
+  assert.equal(levelPunch.levelUpPunchImpulseDue(5, 5.05), false, '120ms 内的连续升级又 kick 了一次');
+  assert.equal(levelPunch.levelUpPunchImpulseDue(5, 5.12), true);
 });
 
 test('round 101: the pet only reacts while angry and with no pose conflict', () => {
@@ -7638,31 +7725,8 @@ test('round 101: the pet only reacts while angry and with no pose conflict', () 
 });
 
 test('round 101: the pet kick is an impulse with a visible peak and a settled tail', async () => {
-  // `keyboard3d.ts` has extensionless upstream imports, so plain Node cannot load it here. This is
-  // the exact Spring1D integration; the assertions below pin the real class and the engine's tuning.
-  class Spring1D {
-    constructor(x = 0, hz = 2, damping = 0.7) {
-      this.x = x;
-      this.v = 0;
-      this.hz = hz;
-      this.damping = damping;
-    }
-    step(target, dt) {
-      const w = 2 * Math.PI * this.hz;
-      const n = Math.max(1, Math.ceil(dt * 240));
-      const h = dt / n;
-      for (let i = 0; i < n; i += 1) {
-        this.v += (w * w * (target - this.x) - 2 * this.damping * w * this.v) * h;
-        this.x += this.v * h;
-      }
-      return this.x;
-    }
-    kick(v) {
-      this.v += v;
-    }
-  }
   const run = (hz, damping, kick) => {
-    const spring = new Spring1D(0, hz, damping);
+    const spring = new PunchSpring(0, hz, damping);
     spring.kick(kick);
     let peak = 0;
     let early = 0;
@@ -7677,37 +7741,29 @@ test('round 101: the pet kick is an impulse with a visible peak and a settled ta
     return { peak, early, at500: xs[29] };
   };
   // sSquash = Spring1D(0, 2.3, 0.54); sYaw = Spring1D(0, 2.8, 0.72) (keyboard3d.ts declarations).
+  const oldSquash = run(2.3, 0.54, -0.6);
+  const oldYaw = run(2.8, 0.72, 0.8);
   const squash = run(2.3, 0.54, levelPunch.LEVEL_UP_PUNCH.squashKick);
   const yaw = run(2.8, 0.72, levelPunch.LEVEL_UP_PUNCH.yawKick);
+  const squashSmall = run(2.3, 0.54, levelPunch.LEVEL_UP_PUNCH.squashKickSmall);
+  const yawSmall = run(2.8, 0.72, levelPunch.LEVEL_UP_PUNCH.yawKickSmall);
   assert.ok(squash.early < -0.01, `前 200ms 看不到 squash 响应（${squash.early}）`);
   assert.ok(yaw.early > 0.01, `前 200ms 看不到 yaw 响应（${yaw.early}）`);
   assert.ok(Math.abs(squash.at500) < 0.01, `500ms 后 squash 还有 ${squash.at500}`);
   assert.ok(Math.abs(yaw.at500) < 0.01, `500ms 后 yaw 还有 ${yaw.at500}`);
-  // Impulse vs fixed angle: the kick set velocity, so the first frame moves by a fraction of it.
-  const s = new Spring1D(0, 2.3, 0.54);
-  s.kick(-0.6);
+  assert.ok(Math.abs(squashSmall.at500) < 0.01, `小窗 500ms 后 squash 还有 ${squashSmall.at500}`);
+  assert.ok(Math.abs(yawSmall.at500) < 0.01, `小窗 500ms 后 yaw 还有 ${yawSmall.at500}`);
+  // Round 102: one notch stronger than round 101 in both windows.
+  assert.ok(Math.abs(squash.peak) > Math.abs(oldSquash.peak) * 1.4, '大窗 squash 峰值没加一档');
+  assert.ok(Math.abs(yaw.peak) > Math.abs(oldYaw.peak) * 1.3, '大窗 yaw 峰值没加一档');
+  assert.ok(Math.abs(squashSmall.peak) > Math.abs(run(2.3, 0.54, -0.4).peak) * 1.4, '小窗 squash 峰值没加一档');
+  assert.ok(Math.abs(yawSmall.peak) > Math.abs(run(2.8, 0.72, 0.5).peak) * 1.4, '小窗 yaw 峰值没加一档');
+  // Impulse vs fixed angle: the kick sets velocity, so the first frame moves by a fraction of it.
+  const s = new PunchSpring(0, 2.3, 0.54);
+  const squashKick = levelPunch.LEVEL_UP_PUNCH.squashKick;
+  s.kick(squashKick);
   const first = s.step(0, 1 / 60);
-  assert.ok(first > -0.6 && first < 0, `kick 不是冲量（第一帧 ${first}）`);
-
-  // The desk hop stays inside the pixel caps. Spring1D(0, 9.2, 0.34), kick 0.12.
-  const desk = new Spring1D(0, 9.2, 0.34);
-  desk.kick(levelPunch.LEVEL_UP_PUNCH.deskKick);
-  let hopPeak = 0;
-  let hopEnd = 0;
-  for (let i = 1; i <= 30; i += 1) {
-    const x = desk.step(0, 1 / 60);
-    if (Math.abs(x) > Math.abs(hopPeak)) hopPeak = x;
-    if (i === 24) hopEnd = x;
-  }
-  assert.ok(Math.abs(hopEnd) < 0.001, `400ms 后桌面没回基线（${hopEnd}）`);
-  const THREE = await import('three');
-  for (const [w, h] of [[280, 220], [420, 440]]) {
-    const stage = ownerStage(THREE, w, h);
-    const a = new THREE.Vector3(0, 0, 0).project(stage.camera);
-    const b = new THREE.Vector3(0, hopPeak, 0).project(stage.camera);
-    const px = Math.abs((b.y - a.y) * 0.5 * h);
-    assert.ok(px <= (w <= 320 ? 1 : 2), `${w}×${h} 下桌面投影位移 ${px.toFixed(3)}px 超上限`);
-  }
+  assert.ok(first > squashKick && first < 0, `kick 不是冲量（第一帧 ${first}）`);
   // The real Spring1D treats `kick` as a velocity impulse, and the engine's three springs are these
   // exact tunings (the local copy above mirrors the integration).
   const keyboard = read('src/keyboard3d.ts');
@@ -7718,6 +7774,84 @@ test('round 101: the pet kick is an impulse with a visible peak and a settled ta
   assert.match(engine, /new Spring1D\(0, 9\.2, 0\.34\)/, 'sDeskHop 调参变了');
 });
 
+test('round 102: kick → projected px is calibrated from the real board, and the chosen kicks hit target', async () => {
+  const THREE = await import('three');
+  const rows = [];
+  for (const [w, h] of [[280, 220], [420, 440]]) {
+    const stage = realBoardStage(THREE, w, h);
+    for (const kick of [0.12, 0.24, 0.4, 0.6, 0.8]) {
+      const px = projectHopPx(THREE, stage.camera, stage.center, h, deskPeakWorld(kick));
+      rows.push({ w, h, kick, px });
+    }
+  }
+  // Linear in the kick, and every point small enough to prove the old 0.12 was invisible.
+  for (const [w, h] of [[280, 220], [420, 440]]) {
+    const own = rows.filter((r) => r.w === w);
+    for (let i = 1; i < own.length; i += 1) {
+      assert.ok(Math.abs(own[i].px) > Math.abs(own[i - 1].px), `${w}px 窗口的 kick→px 不单调`);
+    }
+    assert.ok(Math.abs(own[0].px) < 0.1, `${w}px 下 kick 0.12 居然超过 0.1px`);
+  }
+  const pxAt = (kick, w, h) => {
+    const stage = realBoardStage(THREE, w, h);
+    return projectHopPx(THREE, stage.camera, stage.center, h, deskPeakWorld(kick));
+  };
+  const smallPx = Math.abs(pxAt(levelPunch.LEVEL_UP_PUNCH.deskKickSmall, 280, 220));
+  const largePx = Math.abs(pxAt(levelPunch.LEVEL_UP_PUNCH.deskKick, 420, 440));
+  assert.ok(smallPx >= 2.5 && smallPx <= 3.0, `小窗峰值 ${smallPx.toFixed(3)}px 不在 2.5–3.0`);
+  assert.ok(largePx >= 4.0 && largePx <= 5.0, `大窗峰值 ${largePx.toFixed(3)}px 不在 4.0–5.0`);
+  // The cap admits the chosen values and bounds anything larger.
+  assert.equal(clampDeskHopPx(smallPx, true), smallPx);
+  assert.equal(clampDeskHopPx(largePx, false), largePx);
+  assert.equal(clampDeskHopPx(99, true), 3.5);
+  assert.equal(clampDeskHopPx(99, false), 5.5);
+  assert.equal(DESK_HOP_CAP.smallPx, 3.5);
+  assert.equal(DESK_HOP_CAP.largePx, 5.5);
+  const source = read('src/local/angerPlate.ts');
+  assert.match(source, /const hopPx = clampDeskHopPx\(hopPxRaw, punchSmall\);/, '上限没有接到 fit 输入');
+  assert.match(source, /const topLimitPx = extraDyPx < 0 \? Math\.max\(0, lidPx\) : 0;/, '向上的 hop 没有用猫眼线做上界');
+});
+
+test('round 102: the punch + deskHop worst frame stays in the window and below the eyelid', async () => {
+  const THREE = await import('three');
+  const layout = layoutPlate(TEXT, stubMeasure);
+  for (const [w, h] of [[280, 220], [420, 440]]) {
+    const stage = realBoardStage(THREE, w, h);
+    const scratch = createPlateScratch(THREE);
+    const board = boardNdcRect(stage.camera, stage.board, scratch);
+    const base = plateNdcRect(board, stage.camera.aspect);
+    const small = w <= 320 || h <= 260;
+    const peak = small ? 1.04 : 1.06;
+    const kick = small ? levelPunch.LEVEL_UP_PUNCH.deskKickSmall : levelPunch.LEVEL_UP_PUNCH.deskKick;
+    const hopPx = projectHopPx(THREE, stage.camera, stage.center, h, deskPeakWorld(kick));
+    assert.ok(hopPx < 0, `${w}px 窗口的 hop 不是向上`);
+    const fit = plateScaleFit(base, layout, board, { width: w, height: h }, 1, TIMING, POLICY, undefined, peak, hopPx);
+    const rect = ndcRectToPx(
+      plateShiftRect(plateScaleRect(base, fit.scale), fit.shiftX, fit.shiftY),
+      w,
+      h,
+    );
+    // Worst frame: quad at the punch peak about the rect centre, moved by the hop.
+    const cx = (rect.left + rect.right) / 2;
+    const cy = (rect.top + rect.bottom) / 2;
+    const qw = rect.width * peak;
+    const qh = rect.height * peak;
+    const ink = {
+      left: cx - qw / 2 + (layout.ink.left / layout.canvasW) * qw,
+      right: cx - qw / 2 + (layout.ink.right / layout.canvasW) * qw,
+      top: cy - qh / 2 + (layout.ink.top / layout.canvasH) * qh + hopPx,
+      bottom: cy - qh / 2 + (layout.ink.bottom / layout.canvasH) * qh + hopPx,
+    };
+    const kbW = board.right - board.left;
+    const lidPx = (0.5 - (board.top + POLICY.eyelidClearanceVsKeyboardWidth * kbW) * 0.5) * h;
+    assert.ok(ink.left >= 0, `${w}×${h} 最坏帧左出框 ${ink.left.toFixed(1)}`);
+    assert.ok(ink.right <= w, `${w}×${h} 最坏帧右出框 ${ink.right.toFixed(1)}`);
+    assert.ok(ink.top >= lidPx, `${w}×${h} 最坏帧压猫眼：top ${ink.top.toFixed(1)} < lid ${lidPx.toFixed(1)}`);
+    assert.ok(ink.bottom <= h, `${w}×${h} 最坏帧下出框 ${ink.bottom.toFixed(1)}`);
+    assert.equal(fit.scale, 1, `${w}×${h} 放宽位移后反而缩了字牌`);
+  }
+});
+
 test('round 101: the engine kicks once per rise, never per frame, and never writes the board', () => {
   const engine = read('src/catEngine3d.ts');
   const code = engine.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
@@ -7725,6 +7859,13 @@ test('round 101: the engine kicks once per rise, never per frame, and never writ
   assert.ok(start >= 0, 'catEngine3d.ts 里没有 levelUpPunchOnRise 分支');
   const end = code.indexOf('this.plateLevelPrev = levelNow;', start);
   const block = code.slice(start, end);
+  assert.ok(block.includes('levelUpPunchSmall(this.viewportSize.x, this.viewportSize.y)'), '大小窗档位不是按窗口判断');
+  assert.ok(!block.includes('getSmallStageAtten'), '还在用渲染缩放判断大小窗');
+  assert.match(
+    block,
+    /const due = levelUpPunchImpulseDue\(this\.lastLevelPunchAt, t\);\s*this\.lastLevelPunchAt = t;\s*if \(due\) \{\s*this\.sDeskHop\.kick/,
+    '桌面 kick 没有被「连续升级不叠加」守卫包住',
+  );
   assert.ok(block.includes('this.sDeskHop.kick(small ? LEVEL_UP_PUNCH.deskKickSmall : LEVEL_UP_PUNCH.deskKick)'), '桌面 kick 档位不对');
   assert.ok(block.includes('this.sSquash.kick(small ? LEVEL_UP_PUNCH.squashKickSmall : LEVEL_UP_PUNCH.squashKick)'), '宠物 squash kick 档位不对');
   assert.ok(block.includes('this.sYaw.kick(small ? LEVEL_UP_PUNCH.yawKickSmall : LEVEL_UP_PUNCH.yawKick)'), '宠物 yaw kick 档位不对');
@@ -7748,7 +7889,7 @@ test('round 101: the fit reserves the desk hop in the same worst frame', () => {
   assert.ok(Math.abs(hop.shiftY) > Math.abs(rest.shiftY) + 1e-6, 'fit 没有把 deskHop 算进最坏帧');
   const source = read('src/local/angerPlate.ts');
   assert.match(source, /function deskHopProjectedPx\(/, '没有 no-allocation 的桌面位移投影');
-  assert.match(source, /const hopPx = punchSmall \? Math\.max\(-1, Math\.min\(1, hopPxRaw\)\) : hopPxRaw;/, '小窗没有 1px 硬上限');
+  assert.match(source, /const hopPx = clampDeskHopPx\(hopPxRaw, punchSmall\);/, '位移上限没有放宽到 3.5/5.5');
   assert.match(source, /upgradePunchPeak\(punchSmall\),\s*hopPx,\s*\);/, 'deskHop 没有作为数值输入 plateScaleFit');
   assert.match(source, /const rect = projectPlate\(camera, boardGroup, mount, settings, runTiming, deskHopY\);/, 'deskHop 没有进入投影');
 });

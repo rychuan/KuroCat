@@ -1577,6 +1577,19 @@ export function upgradePunchFactor(punchAt: number, ageSec: number, small: boole
   return 1 + (upgradePunchPeak(small) - 1) * Math.sin(Math.PI * u);
 }
 
+/**
+ * Round 102: how far the desk hop may move the plate's fit input. Owner feedback made the upgrade
+ * hop visible (2.5–3.0 px small / 4.0–5.0 px large), and the plate is expected to follow it — this
+ * only bounds the value the fit reserves room for. The desk impulse itself is clamped to this too,
+ * so the plate can never be asked to leave the window on the hop's account.
+ */
+export const ANGER_PLATE_DESK_HOP_CAP = { smallPx: 3.5, largePx: 5.5 } as const;
+
+export function clampDeskHopPx(px: number, small: boolean): number {
+  const cap = small ? ANGER_PLATE_DESK_HOP_CAP.smallPx : ANGER_PLATE_DESK_HOP_CAP.largePx;
+  return Math.max(-cap, Math.min(cap, px));
+}
+
 /** −1…1 from an integer: the same cell always answers the same value. */
 function shakeCell(cell: number, axis: number): number {
   let h = Math.imul(cell ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(axis + 1, 0x27d4eb2d);
@@ -2117,20 +2130,23 @@ export function plateScaleFit(
   // and the pop is still at 0.62 of its final size on frame 1, so the one unclamped frame shows the
   // plate at its smallest.)
   if (!layout || !(viewport.width > 0) || !(viewport.height > 0)) return result;
+  // The eyelid, in window px. NDC y is up, window px y is down, hence `0.5 − y/2`. Round 102: an
+  // upward desk hop may not push the plate into it, so the positional nudge treats it as the top
+  // bound in that case (the plate is moved back, never shrunk).
+  const lidNdc = board.top + policy.eyelidClearanceVsKeyboardWidth * Math.max(1e-6, board.right - board.left);
+  const lidPx = (0.5 - lidNdc * 0.5) * viewport.height;
+  const topLimitPx = extraDyPx < 0 ? Math.max(0, lidPx) : 0;
   if (!(want > 1)) {
     // Shrinking (or the shipped 1.0) cannot leave the frame *because of its size* — it sits inside
     // the rect `plateNdcRect` already clamped. Only the tier's own shiver can still poke out, and
     // that is measured below for every multiplier.
-    slideIntoFrame(result, base, layout, board, viewport, timing, peakScale, extraDyPx);
+    slideIntoFrame(result, base, layout, board, viewport, timing, peakScale, extraDyPx, topLimitPx);
     return result;
   }
 
   const sx = viewport.width / 2;
   const sy = viewport.height / 2;
   const kbWidthPx = Math.max(1e-6, (board.right - board.left) * sx);
-  // The eyelid, in window px. NDC y is up, window px y is down, hence `0.5 − y/2`.
-  const lidNdc = board.top + policy.eyelidClearanceVsKeyboardWidth * Math.max(1e-6, board.right - board.left);
-  const lidPx = (0.5 - lidNdc * 0.5) * viewport.height;
 
   // The quad at multiplier 1, in px, and the ink's box inside it. Every corner is then `a + m·b`.
   const rightPx = (0.5 + base.right * 0.5) * viewport.width;
@@ -2191,7 +2207,7 @@ export function plateScaleFit(
   result.clamped = result.scale < want;
   // Even a plate that fits by size can be pushed out by the entrance's own shiver — that is what the
   // slide below is for, and it is measured at the multiplier we just settled on.
-  slideIntoFrame(result, base, layout, board, viewport, timing, peakScale, extraDyPx);
+  slideIntoFrame(result, base, layout, board, viewport, timing, peakScale, extraDyPx, topLimitPx);
   return result;
 }
 
@@ -2220,6 +2236,8 @@ function slideIntoFrame(
   timing: AngerPlateTiming,
   peakScale = 1,
   extraDyPx = 0,
+  /** Round 102: the top bound for an upward desk hop (the eyelid, in window px); 0 otherwise. */
+  topLimitPx = 0,
 ): void {
   const w = base.width * result.scale;
   const h = base.height * result.scale;
@@ -2249,7 +2267,7 @@ function slideIntoFrame(
   if (
     cx - reachX >= 0 &&
     cx + reachX <= viewport.width &&
-    cy - reachY >= 0 &&
+    cy - reachY >= topLimitPx &&
     cy + reachY <= viewport.height
   ) {
     return;
@@ -2258,7 +2276,7 @@ function slideIntoFrame(
   measurePeakExtent(left, right, top, bottom, layout, board, viewport, timing, peakScale, extraDyPx);
   const overLeft = FIT_EXTENT.left < 0 ? -FIT_EXTENT.left + PEAK_SCAN_PAD_PX : 0;
   const overRight = FIT_EXTENT.right > viewport.width ? FIT_EXTENT.right - viewport.width + PEAK_SCAN_PAD_PX : 0;
-  const overTop = FIT_EXTENT.top < 0 ? -FIT_EXTENT.top + PEAK_SCAN_PAD_PX : 0;
+  const overTop = FIT_EXTENT.top < topLimitPx ? topLimitPx - FIT_EXTENT.top + PEAK_SCAN_PAD_PX : 0;
   const overBottom = FIT_EXTENT.bottom > viewport.height ? FIT_EXTENT.bottom - viewport.height + PEAK_SCAN_PAD_PX : 0;
   const shiftPx = overLeft - overRight;
   const shiftDownPx = overTop - overBottom;
@@ -3314,10 +3332,10 @@ function projectPlate(
   // Round 101: the level-up punch peak and the desk hop are folded into that same worst frame.
   const plateHCss = base.height * mount.viewport.height * 0.5;
   const punchSmall = upgradePunchSmall(plateHCss, mount.viewport.width, mount.viewport.height);
-  // The hop's projected travel is tiny (<1 px), but the small window still gets a literal hard cap so
-  // no future tuning can push the plate around behind the owner's back.
+  // Round 102: the hop is now visible (2.5–5 px), so the fit reserves it; the cap keeps any future
+  // impulse from asking for more room than the window has.
   const hopPxRaw = deskHopProjectedPx(camera, mount, deskHopY);
-  const hopPx = punchSmall ? Math.max(-1, Math.min(1, hopPxRaw)) : hopPxRaw;
+  const hopPx = clampDeskHopPx(hopPxRaw, punchSmall);
   const fit = plateScaleFit(
     base,
     mount.layout,

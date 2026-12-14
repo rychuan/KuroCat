@@ -158,7 +158,14 @@ export type {
 export { angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './grumpy';
 
 // Round 101: the level-up punch's scene half (desk hop + pet impulse).
-export { LEVEL_UP_PUNCH, levelUpPunchOnRise, petPunchEligible } from './levelUpPunch';
+export {
+  LEVEL_UP_PUNCH,
+  LEVEL_UP_PUNCH_WINDOW_SEC,
+  levelUpPunchImpulseDue,
+  levelUpPunchOnRise,
+  levelUpPunchSmall,
+  petPunchEligible,
+} from './levelUpPunch';
 
 // Wiring: the few aggregate hooks the upstream hot files keep as call sites.
 export { localAfterBubbleShown, localGuardEvent } from './companionWiring';
