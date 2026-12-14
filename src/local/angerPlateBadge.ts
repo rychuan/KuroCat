@@ -9,10 +9,21 @@
  */
 
 /**
- * Gap between the plate's ink top and the badge's ink bottom. Owner decision, 2026-12-13: **0** —
- * the badge is meant to look joined to the sign, not separated from it.
+ * Box-level gap kept for the pure placement helper. Round 99: the host no longer uses it for the
+ * vertical position — it aligns the **painted alpha ink** instead (see `ANGER_PLATE_BADGE_INK_GAP`).
  */
 export const ANGER_PLATE_BADGE_GAP = 0;
+
+/** Round 99: half a CSS pixel of anti-aliasing air between the two painted ink edges. */
+export const ANGER_PLATE_BADGE_INK_GAP = 0.5;
+
+/**
+ * The badge's draw-top so its painted bottom sits `INK_GAP` above the plate's painted top.
+ * `badgePaintBottomOffset` is the badge paint bottom in the badge's own drawn CSS coordinates.
+ */
+export function badgeTopForInkContact(platePaintTop: number, badgePaintBottomOffset: number): number {
+  return platePaintTop - ANGER_PLATE_BADGE_INK_GAP - badgePaintBottomOffset;
+}
 
 /**
  * Owner decision, 2026-12-13: the badge's font is **0.80 ×** the plate's. Same type size made

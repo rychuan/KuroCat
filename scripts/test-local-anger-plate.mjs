@@ -3539,6 +3539,20 @@ function makeFakeCanvas2DContext() {
   const calls = [];
   let lastSource = null;
   const sizeOf = (font) => Number(/(\d+(?:\.\d+)?)px/.exec(String(font))?.[1] ?? 92);
+  // Round 99: a synthetic alpha band, so `scanPaintBounds` can be exercised end-to-end in Node. The
+  // real canvas reads its own pixels; this fake paints the rows each glyph call would cover.
+  let bandTop = Infinity;
+  let bandBottom = -Infinity;
+  let tx = 0;
+  let ty = 0;
+  const transformStack = [];
+  const mark = (top, bottom) => {
+    bandTop = Math.min(bandTop, top);
+    bandBottom = Math.max(bandBottom, bottom);
+  };
+  const publish = () => {
+    if (target.canvas) target.canvas.__band = bandTop < Infinity ? { top: bandTop, bottom: bandBottom } : null;
+  };
   const target = {
     calls,
     canvas: null,
@@ -3560,11 +3574,34 @@ function makeFakeCanvas2DContext() {
     // Size-proportional, unlike the mount's stand-in: `paintBake`'s 4× layout has to be the same
     // drawing at 4× the type size, which only a real metric can show.
     measureText: (t) => ({ width: stubMeasure(String(t ?? ''), sizeOf(target.font)) }),
-    strokeText: (t, x, y) => calls.push(['strokeText', t, x, y, target.strokeStyle, target.lineWidth, target.shadowBlur, target.font]),
-    fillText: (t, x, y) => calls.push(['fillText', t, x, y, target.fillStyle, target.globalAlpha]),
-    clearRect: (...a) => calls.push(['clearRect', ...a]),
+    strokeText: (t, x, y) => {
+      calls.push(['strokeText', t, x, y, target.strokeStyle, target.lineWidth, target.shadowBlur, target.font]);
+      const size = sizeOf(target.font);
+      mark(ty + y - size * 0.58 - target.lineWidth / 2, ty + y + size * 0.58 + target.lineWidth / 2);
+      publish();
+    },
+    fillText: (t, x, y) => {
+      calls.push(['fillText', t, x, y, target.fillStyle, target.globalAlpha]);
+      const size = sizeOf(target.font);
+      mark(ty + y - size * 0.55, ty + y + size * 0.55);
+      publish();
+    },
+    clearRect: (...a) => {
+      calls.push(['clearRect', ...a]);
+      bandTop = Infinity;
+      bandBottom = -Infinity;
+      publish();
+    },
     drawImage: (img, ...a) => {
       lastSource = img;
+      const band = img?.__band;
+      if (band) {
+        const dest = a.length >= 8 ? { x: a[4], y: a[5], w: a[6], h: a[7] } : a.length >= 4 ? { x: a[0], y: a[1], w: a[2], h: a[3] } : { x: a[0], y: a[1], w: img.width, h: img.height };
+        const srcH = Math.max(1, img.height);
+        const scale = dest.h / srcH;
+        mark(dest.y + band.top * scale, dest.y + band.bottom * scale);
+        publish();
+      }
       // Snapshot the source canvas's size **at blit time**: since round 26 `paintBake` releases the
       // supersample canvas (`width = height = 0`) right after this call, so reading `img.width`
       // afterwards measures the release, not the drawing.
@@ -3573,9 +3610,37 @@ function makeFakeCanvas2DContext() {
     // Round 34: `paintBake` reads one pixel off the texture canvas to force the raster *before* the
     // supersample canvas is released. The last blitted source's width at that moment is the proof of
     // the order: its real size means "read while the 4× canvas still existed", 0 means "too late".
-    getImageData: (...a) => calls.push(['getImageData', ...a, { srcW: lastSource?.width ?? -1 }]),
+    getImageData: (x, y, w, h) => {
+      calls.push(['getImageData', x, y, w, h, { srcW: lastSource?.width ?? -1 }]);
+      const data = new Uint8ClampedArray(w * h * 4);
+      if (bandTop < Infinity) {
+        for (let row = 0; row < h; row += 1) {
+          const abs = y + row;
+          if (abs >= bandTop && abs <= bandBottom) {
+            for (let col = 0; col < w; col += 1) data[(row * w + col) * 4 + 3] = 255;
+          }
+        }
+      }
+      return { data, width: w, height: h };
+    },
     scale: (...a) => calls.push(['scale', ...a]),
-    translate: (...a) => calls.push(['translate', ...a]),
+    save: () => {
+      transformStack.push([tx, ty]);
+      calls.push(['save']);
+    },
+    restore: () => {
+      const prev = transformStack.pop();
+      if (prev) {
+        tx = prev[0];
+        ty = prev[1];
+      }
+      calls.push(['restore']);
+    },
+    translate: (...a) => {
+      calls.push(['translate', ...a]);
+      tx += Number(a[0]) || 0;
+      ty += Number(a[1]) || 0;
+    },
     rotate: (...a) => calls.push(['rotate', ...a]),
     setTransform: (...a) => calls.push(['setTransform', ...a]),
   };
@@ -6787,9 +6852,12 @@ test('round 95: runtime badge follows the row tint and the plate font size exact
     // Round 98: right edge follows the plate's ink; bottom is flush with the plate ink top (gap 0).
     const inkRightScreen = m.draw.x + (m.layout.ink.right / m.layout.canvasW - 0.5) * m.draw.width;
     assert.ok(Math.abs(screenLeft + blit[4] - inkRightScreen) <= 1, 'badge 右沿不是主牌墨迹右沿');
-    const inkTopScreen = m.draw.y - m.draw.height / 2 + m.layout.ink.top * (m.draw.height / m.layout.canvasH);
-    assert.ok(Math.abs(screenTop + blit[5] - inkTopScreen) <= 1, 'badge 下沿没有贴住主牌墨迹顶（零间隙）');
-    assert.ok(screenTop + blit[5] <= inkTopScreen + 1e-6, 'badge 与主牌墨迹重叠（零间隙应相接不重叠）');
+    const platePaintTopScreen = m.draw.y - m.draw.height / 2 + m.paintTop * (m.draw.height / m.layout.canvasH);
+    const badgePaintBottomScreen = screenTop + bake.paintBottom * plateK;
+    console.log('[99 paint]', JSON.stringify({ mountTop: m.paintTop, mountBottom: m.paintBottom, badgeTop: bake.paintTop, badgeBottom: bake.paintBottom, k: plateK, canvasH: m.layout.canvasH, drawH: m.draw.height, screenTop, blitH: blit[5], platePaintTopScreen, badgePaintBottomScreen, paintGap: platePaintTopScreen - badgePaintBottomScreen }));
+    const paintGap = platePaintTopScreen - badgePaintBottomScreen;
+    assert.ok(paintGap >= -1e-6 && paintGap <= 1, `字墨间隙 ${paintGap.toFixed(2)}px 不在 0–1px`);
+    assert.ok(badgePaintBottomScreen <= platePaintTopScreen + 1e-6, 'badge 字墨越过了主牌字墨顶（重叠）');
     assert.ok(screenLeft >= 0, 'badge 左沿出窗');
     // Union envelope really reaches the badge's right edge (arcs wrap the shifted component).
     const unionRightLocal = m.fxFrame.centerX + m.fxFrame.halfInkW;
@@ -6884,4 +6952,48 @@ test('round 98: the badge lettering is Lv. (lowercase v) everywhere', () => {
   }
   const strings = read('src/local/strings.ts');
   assert.ok(strings.includes('Lv.1') && strings.includes('Lv.3'), 'strings.ts 的 tooltip 没有改成 Lv.');
+});
+
+test('round 99: painted ink matrix — 2 windows × 3 sizes × 3 labels all touch within 0–1px', async () => {
+  const THREE = await import('three');
+  const rows = [];
+  for (const { W, H } of [{ W: 280, H: 220 }, { W: 420, H: 440 }]) {
+    for (const scale of [0.8, 1.0, 1.4]) {
+      for (const level of [1, 2, 3]) {
+        const dom = installCountingCanvasDom(makeFakeHost(W, H));
+        const prevWindow = globalThis.window;
+        globalThis.window = { innerWidth: W, innerHeight: H, devicePixelRatio: 2 };
+        setAngerPlateSettings({
+          angerPlateScale: scale,
+          angerPlateHoldSec: 3,
+          angerPlateLevelBadge: true,
+        });
+        try {
+          const stage = ownerStage(THREE, W, H, scale);
+          stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 0);
+          stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, level);
+          const m = stage.mount();
+          const bake = [...m.badgePool.values()][0];
+          const blit = m.overlay
+            .getContext('2d')
+            .calls.find((c) => c[0] === 'drawImage' && c[1] === bake.canvas);
+          assert.ok(blit, `${W}×${H}/${scale}/Lv.${level}: badge 没画`);
+          const k = m.draw.width / Math.max(1, m.canvasW);
+          const platePaintTop = m.draw.y - m.draw.height / 2 + m.paintTop * (m.draw.height / m.layout.canvasH);
+          const badgePaintBottom = blit[3] + m.draw.y + bake.paintBottom * k;
+          const gap = platePaintTop - badgePaintBottom;
+          assert.ok(gap >= -1e-6 && gap <= 1, `${W}×${H}/${scale}/Lv.${level}: 字墨间隙 ${gap.toFixed(2)}px`);
+          const right = blit[2] + m.draw.x + blit[4];
+          const inkRight = m.draw.x + (m.layout.ink.right / m.layout.canvasW - 0.5) * m.draw.width;
+          assert.ok(Math.abs(right - inkRight) <= 1, `${W}×${H}/${scale}/Lv.${level}: 右沿 ${right} ≠ ${inkRight}`);
+          rows.push({ window: `${W}x${H}`, scale, level, platePaintTop: +platePaintTop.toFixed(2), badgePaintBottom: +badgePaintBottom.toFixed(2), gap: +gap.toFixed(2) });
+        } finally {
+          globalThis.window = prevWindow;
+          setAngerPlateSettings(null);
+          dom.restoreDom();
+        }
+      }
+    }
+  }
+  console.log('[round99 ink matrix]', JSON.stringify(rows));
 });

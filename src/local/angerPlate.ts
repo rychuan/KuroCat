@@ -86,7 +86,7 @@ export type { AngerPlateTint };
 
 // Round 66: the effects are their own modules; the plate owns only the mount and the pass loop.
 import { createPlateFx, type FxFrameContext, type FxUnit } from './angerPlateFx.ts';
-import { ANGER_PLATE_BADGE_GAP, badgeScaleLadder, badgeShiftIntoBox, plateBadgePlacement, plateComponentUnion } from './angerPlateBadge.ts';
+import { ANGER_PLATE_BADGE_GAP, badgeScaleLadder, badgeShiftIntoBox, badgeTopForInkContact, plateBadgePlacement, plateComponentUnion } from './angerPlateBadge.ts';
 import { angerEffectiveLevel, angerLevelShakeRamp, angerLevelShakeTier } from './angerLevel.ts';
 import { ANGER_LEVEL, angerLevelChargeSec, setAngerLevelChargeSec } from './angerLevel.ts';
 import type { AngerPlateRunFacts } from './angerLevel.ts';
@@ -2423,6 +2423,9 @@ interface PlateBadgeBake {
   canvasH: number;
   line: AngerPlateLine;
   palette: AngerPlatePalette;
+  /** Round 99: painted alpha bounds, in bake pixels. */
+  paintTop: number;
+  paintBottom: number;
 }
 
 /** One baked line: the bake, the layout it was fitted with, and its display copy (round 35). */
@@ -2440,6 +2443,9 @@ interface PlateBake {
   canvasW: number;
   /** Width of whichever of the two canvases is drawn — the display copy's half of `plateCopyStale`. */
   copyW: number;
+  /** Round 99: painted alpha bounds of the bake, in bake pixels (vertical ink contact only). */
+  paintTop: number;
+  paintBottom: number;
 }
 
 /** One row of the effective rotation, with the pool key it is stored under. */
@@ -2621,6 +2627,9 @@ interface PlateMount {
   badgePool: Map<string, PlateBadgeBake>;
   /** Round 95: the outgoing row's line during a cross-fade, for its badge tint. */
   outgoingLine: AngerPlateLine | null;
+  /** Round 99: painted alpha bounds of the bake in play (bake pixels). */
+  paintTop: number;
+  paintBottom: number;
   /** Round 89: virtual-age offset while the 2 s rule runs the fade early (0 for normal runs). */
   fadeShift: number;
   /**
@@ -2976,7 +2985,19 @@ function bakeMount(mount: PlateMount, row: PlateRow, rect: NdcRect, deviceWidth:
 
   // Round 36: the bake goes into the pool as its own row and becomes the row in play. It is added
   // last, so the entry that goes when the pool is over its limit is always the least recently used.
-  const bake: PlateBake = { key: row.key, text, line: row.line, canvas, copy: null, layout, canvasW, copyW: canvasW };
+  const paint = scanPaintBounds(canvas);
+  const bake: PlateBake = {
+    key: row.key,
+    text,
+    line: row.line,
+    canvas,
+    copy: null,
+    layout,
+    canvasW,
+    copyW: canvasW,
+    paintTop: paint ? paint.top : layout.ink.top,
+    paintBottom: paint ? paint.bottom : layout.ink.bottom,
+  };
   mount.pool.delete(row.key);
   mount.pool.set(row.key, bake);
   while (mount.pool.size > ANGER_PLATE_POOL.maxBakes) {
@@ -3051,6 +3072,8 @@ function useBake(mount: PlateMount, bake: PlateBake): void {
   mount.layout = bake.layout;
   mount.canvasW = bake.canvasW;
   mount.copyW = bake.copyW;
+  mount.paintTop = bake.paintTop;
+  mount.paintBottom = bake.paintBottom;
 }
 
 /**
@@ -3324,6 +3347,48 @@ function syncOverlay(mount: PlateMount, host: HTMLCanvasElement): CanvasRenderin
  * Nothing here allocates: the numbers are written into `mount.draw`, which is also what the tests
  * read back.
  */
+/** Round 99: the painted alpha bounds of one bake, in bake pixels. */
+interface PaintBounds {
+  top: number;
+  bottom: number;
+}
+
+/**
+ * Round 99: scan a finished bake for its real painted ink (alpha > 8). Called **once per bake**, never
+ * per frame; `layout.ink` keeps serving fit/arcs, this only drives the badge's vertical contact.
+ */
+function scanPaintBounds(canvas: HTMLCanvasElement): PaintBounds | null {
+  const w = canvas.width;
+  const h = canvas.height;
+  if (!(w > 0 && h > 0)) return null;
+  const ctx = canvas.getContext('2d');
+  if (!ctx || typeof ctx.getImageData !== 'function') return null;
+  let data: Uint8ClampedArray;
+  try {
+    data = ctx.getImageData(0, 0, w, h).data;
+  } catch {
+    return null;
+  }
+  if (!data || data.length < w * h * 4) return null;
+  let top = -1;
+  let bottom = -1;
+  for (let y = 0; y < h; y += 1) {
+    const row = y * w * 4;
+    let painted = false;
+    for (let x = 0; x < w; x += 1) {
+      if (data[row + x * 4 + 3] > 8) {
+        painted = true;
+        break;
+      }
+    }
+    if (painted) {
+      if (top < 0) top = y;
+      bottom = y;
+    }
+  }
+  return top < 0 ? null : { top, bottom: bottom + 1 };
+}
+
 /** Round 95: the LV badge's lettering (LV0 draws nothing). */
 export const PLATE_BADGE_TEXTS = ['', 'Lv.1', 'Lv.2', 'Lv.3 MAX'] as const;
 
@@ -3378,7 +3443,18 @@ function badgeBakeFor(mount: PlateMount, level: number, line: AngerPlateLine, ba
     palette,
     plateBadgeFont,
   );
-  const bake: PlateBadgeBake = { key, canvas, layout, canvasW, canvasH, line, palette };
+  const paint = scanPaintBounds(canvas);
+  const bake: PlateBadgeBake = {
+    key,
+    canvas,
+    layout,
+    canvasW,
+    canvasH,
+    line,
+    palette,
+    paintTop: paint ? paint.top : layout.ink.top,
+    paintBottom: paint ? paint.bottom : layout.ink.bottom,
+  };
   mount.badgePool.set(key, bake);
   while (mount.badgePool.size > 4) {
     const oldest = mount.badgePool.keys().next().value as string;
@@ -3412,6 +3488,7 @@ function layoutBadge(
   baseSize: number,
   k: number,
   plateInk: { left: number; right: number; top: number; bottom: number },
+  platePaintTop: number,
   boxW: number,
   boxH: number,
   draw: PlateDraw,
@@ -3424,14 +3501,13 @@ function layoutBadge(
     // shares the whole component's transform.
     const bake = badgeBakeFor(mount, level, line, baseSize * scale);
     if (!bake) return null;
-    // Round 98: the drawn box follows the plate's ink again and sits **flush** on top of it (gap 0),
-    // so the badge reads as part of the same sign; the baked canvas's own padding stays inside.
-    const gap = ANGER_PLATE_BADGE_GAP;
+    // Round 99: horizontal stays the plate's ink right; vertical uses the **painted alpha** edges so
+    // the visible glyphs touch (half a pixel of anti-aliasing air), not the canvas boxes.
     const width = bake.canvasW * k;
     const height = bake.canvasH * k;
-    const place = plateBadgePlacement(plateInk, width, height, gap);
+    const place = plateBadgePlacement(plateInk, width, height, ANGER_PLATE_BADGE_GAP);
     const left = place.left;
-    const top = place.top;
+    const top = badgeTopForInkContact(platePaintTop, bake.paintBottom * k);
     const rect = { left, top, right: left + width, bottom: top + height };
     const screen = { left: rect.left + draw.x, top: rect.top + draw.y, right: rect.right + draw.x, bottom: rect.bottom + draw.y };
     // The badge follows the plate's ink right edge; if it does not fit horizontally, the next
@@ -3513,10 +3589,13 @@ function drawOverlay(
         bottom: -h / 2 + layoutNow.ink.bottom * sy,
       }
     : { left: -w / 2, right: w / 2, top: -h / 2, bottom: h / 2 };
+  // Round 99: the plate's painted (alpha > 8) top in local CSS px; the badge's painted bottom is put
+  // half a pixel above it. `layout.ink` still owns fit/arcs.
+  const platePaintTopLocal = mount.paintTop > 0 ? -h / 2 + mount.paintTop * sy : plateInk.top;
   // Round 95: lay the badge out before the FX frame so the arcs can wrap the whole component.
   const badgeDraw =
     settings.levelBadge && mount.line
-      ? layoutBadge(mount, mount.line, layoutNow ? layoutNow.baseSize : 0, sx, plateInk, boxW, boxH, draw)
+      ? layoutBadge(mount, mount.line, layoutNow ? layoutNow.baseSize : 0, sx, plateInk, platePaintTopLocal, boxW, boxH, draw)
       : null;
   let outgoingBadgeDraw: BadgeFrameDraw | null = null;
   if (badgeDraw && mount.transitionAt >= 0 && mount.outgoingLine) {
@@ -3527,6 +3606,7 @@ function drawOverlay(
       layoutNow ? layoutNow.baseSize : 0,
       sx,
       plateInk,
+      platePaintTopLocal,
       boxW,
       boxH,
       probeDraw,
@@ -3838,6 +3918,8 @@ export function stepAngerPlate(
       transitionAt: -1,
       badgePool: new Map(),
       outgoingLine: null,
+      paintTop: 0,
+      paintBottom: 0,
       fadeShift: 0,
       fx,
       fxEnabled: fx.map(() => false),
