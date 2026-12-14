@@ -44,6 +44,11 @@ export interface FxFrameContext {
   /** Round 95: the union centre of the plate ink and the LV badge, in plate-local CSS px. */
   centerX: number;
   centerY: number;
+  /**
+   * Round 101: the run age (seconds) of the last level-up punch, or `-1`. The arc effect reads it
+   * for its 100 ms burst; purely a scalar, nothing is allocated for it.
+   */
+  punchAt: number;
 }
 
 /** The settings slice an effect may gate itself on. */

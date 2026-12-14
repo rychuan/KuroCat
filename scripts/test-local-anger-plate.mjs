@@ -45,6 +45,7 @@ const {
   ANGER_PLATE_SHAKE_TIERS: SHAKE_TIERS,
   ANGER_PLATE_TIMING: TIMING,
   ANGER_PLATE_TINTS,
+  ANGER_PLATE_UPGRADE_PUNCH: UPGRADE_PUNCH,
   ANGER_PLATE_WARM: WARM,
   advancePlate,
   angerPlateContentRevision,
@@ -54,6 +55,9 @@ const {
   angerPlateLine,
   angerPlateMount,
   plateBadgeFont,
+  upgradePunchFactor,
+  upgradePunchPeak,
+  upgradePunchSmall,
   angerPlateSettings,
   angerPlateTiming,
   boardNdcRect,
@@ -103,6 +107,7 @@ const {
   createArcSlots,
   createArcScratch,
   createArcFx,
+  arcBurstInto,
 } = await import('../src/local/angerPlateFxArc.ts');
 const angerContent = await import('../src/local/angerPlateContent.ts');
 const { isMashingBurst } = await import('../src/local/grumpy.ts');
@@ -443,9 +448,27 @@ function drawAt(fx, t, opts = {}) {
     halfH = 37,
     limit = 16,
     fade = 1,
+    extraSlots = 0,
+    brightness = 1,
   } = opts;
   return drawPlateArcs(
-    fx.rec.ctx, fx.slots, t / 1000, halfW, halfH, hCss, level, palette, enabled, only, fx.scratch, limit, fade,
+    fx.rec.ctx,
+    fx.slots,
+    t / 1000,
+    halfW,
+    halfH,
+    hCss,
+    level,
+    palette,
+    enabled,
+    only,
+    fx.scratch,
+    limit,
+    fade,
+    0,
+    0,
+    extraSlots,
+    brightness,
   );
 }
 
@@ -7401,3 +7424,176 @@ test('round 100 lock 10: the two upstream hot files keep CRLF; our own badge mod
   }
 });
 
+
+// ------------------------------------------------------------------------------------------------
+// Round 101: the level-up punch (plate + badge together) and the arc burst.
+// ------------------------------------------------------------------------------------------------
+
+test('round 101: the punch is 1.00 → 1.06 → 1.00 over 120 ms (small plate 1.04)', () => {
+  assert.equal(UPGRADE_PUNCH.ms, 120, 'punch 不是 120 ms');
+  assert.equal(UPGRADE_PUNCH.peak, 1.06, '大窗峰值不是 1.06');
+  assert.equal(UPGRADE_PUNCH.peakSmall, 1.04, '小窗峰值不是 1.04');
+  // Start and end are exactly at rest; the half sine peaks at 60 ms.
+  assert.equal(upgradePunchFactor(2, 2, false), 1, 'punch 起点不是 1.00');
+  assert.ok(Math.abs(upgradePunchFactor(2, 2.06, false) - 1.06) < 1e-9, '60 ms 没到 1.06');
+  assert.ok(Math.abs(upgradePunchFactor(2, 2.06, true) - 1.04) < 1e-9, '小窗 60 ms 没到 1.04');
+  assert.equal(upgradePunchFactor(2, 2.12, false), 1, '120 ms 没回到 1.00');
+  assert.equal(upgradePunchFactor(2, 2.5, false), 1, '120 ms 之后还在放大');
+  assert.equal(upgradePunchFactor(-1, 5, false), 1, '没有事件也在放大');
+  // 40 ms is already close to the peak (the plan's phase table).
+  assert.ok(upgradePunchFactor(2, 2.04, false) > 1.05, '40 ms 还没接近峰值');
+  // Small-window selector: the owner's real 280 × 220 and a short plate both downgrade; 420 × 440 does not.
+  assert.equal(upgradePunchSmall(73.4, 420, 440), false);
+  assert.equal(upgradePunchSmall(11.9, 420, 440), true);
+  assert.equal(upgradePunchSmall(73.4, 280, 220), true);
+  assert.equal(upgradePunchPeak(true), 1.04);
+  assert.equal(upgradePunchPeak(false), 1.06);
+});
+
+test('round 101: the arc burst lasts 100 ms, adds +4 (+2 small) but never past the pool or on LV3', () => {
+  assert.ok(ARC.burstSec * 1000 >= 80 && ARC.burstSec * 1000 <= 120, '爆发时长不在 80–120 ms');
+  const b = { slots: 0, brightness: 1 };
+  arcBurstInto(b, 5, 5, 2, 73.4);
+  assert.equal(b.slots, 4, 'LV2 爆发没有 +4');
+  assert.equal(b.brightness, 1, '爆发起点不是 1.00');
+  arcBurstInto(b, 5.05, 5, 2, 73.4);
+  assert.equal(b.slots, 4, '50 ms 时没有 +4');
+  assert.ok(Math.abs(b.brightness - 1.25) < 1e-9, `大窗亮度峰值不是 1.25（${b.brightness}）`);
+  arcBurstInto(b, 5.099, 5, 2, 73.4);
+  assert.equal(b.slots, 4, '爆发提前结束');
+  arcBurstInto(b, 5.101, 5, 2, 73.4);
+  assert.equal(b.slots, 0, '100 ms 之后还在加槽');
+  assert.equal(b.brightness, 1, '100 ms 之后还亮着');
+  arcBurstInto(b, 5.05, 5, 3, 73.4);
+  assert.equal(b.slots, 0, 'LV3 不该加槽（池子已满）');
+  assert.ok(Math.abs(b.brightness - 1.25) < 1e-9, 'LV3 没有只提亮');
+  arcBurstInto(b, 5.05, 5, 2, 11.9);
+  assert.equal(b.slots, 2, '小窗爆发不是 +2');
+  assert.ok(Math.abs(b.brightness - 1.15) < 1e-9, `小窗亮度峰值不是 1.15（${b.brightness}）`);
+  // The burst never reschedules or rewrites a generation timeline.
+  const fx = arcFixtures(73.4);
+  const starts = fx.slots.map((s) => Array.from(s.starts.slice(0, s.gens)));
+  let baseTotal = 0;
+  let burstTotal = 0;
+  for (let t = 0; t <= 2000; t += 50) {
+    baseTotal += drawAt(fx, t, { level: 2, limit: 16 });
+    burstTotal += drawAt(fx, t, { level: 2, limit: 20, extraSlots: 4 });
+  }
+  assert.ok(burstTotal > baseTotal, `爆发没有多画（${burstTotal} ≤ ${baseTotal}）`);
+  assert.deepEqual(
+    fx.slots.map((s) => Array.from(s.starts.slice(0, s.gens))),
+    starts,
+    '爆发改写了 generation 时间线',
+  );
+  // Brightness is a pure alpha multiplier: the halo fill is 1.25× at the same frame.
+  fx.rec.fills.length = 0;
+  drawAt(fx, 1000, { level: 2, limit: 16, brightness: 1 });
+  const dim = fx.rec.fills.map((f) => f.alpha);
+  fx.rec.fills.length = 0;
+  drawAt(fx, 1000, { level: 2, limit: 16, brightness: 1.25 });
+  const bright = fx.rec.fills.map((f) => f.alpha);
+  assert.equal(bright.length, dim.length, '提亮改变了条数');
+  let checked = 0;
+  for (let i = 0; i < dim.length; i += 1) {
+    if (dim[i] > 0 && dim[i] * 1.25 < 1) {
+      assert.ok(Math.abs(bright[i] - dim[i] * 1.25) < 1e-9, `第 ${i} 笔 alpha 不是 1.25×`);
+      checked += 1;
+    }
+  }
+  assert.ok(checked > 0, '没有可检查的未饱和 alpha');
+});
+
+test('round 101: the fit folds the punch peak into its worst frame', () => {
+  // With a fixed-scale phase (popPeak = 1), the extra 1.06 is the only thing above rest. A plate
+  // hanging at the window's top edge needs a larger downward nudge with the punch included.
+  const layout = layoutPlate(TEXT, stubMeasure);
+  const timing = {
+    ...TIMING,
+    popPeak: 1,
+    popFrom: 1,
+    popMs: 1,
+    breathAmp: 0,
+    shakeFactor: 0,
+    shakeMs: 1,
+  };
+  const board = { left: -0.2, right: 0.6, top: 0.8, bottom: 0.4 };
+  const viewport = { width: 420, height: 440 };
+  const base = plateNdcRect(board, viewport.width / viewport.height);
+  const rest = plateScaleFit(base, layout, board, viewport, 1.4, timing, POLICY, undefined, 1);
+  const punch = plateScaleFit(base, layout, board, viewport, 1.4, timing, POLICY, undefined, 1.06);
+  assert.ok(Math.abs(punch.shiftY) > Math.abs(rest.shiftY) + 1e-6, 'fit 没有把 1.06 算进最坏帧');
+  // And the production call really passes the peak for the frame's size.
+  const source = read('src/local/angerPlate.ts');
+  assert.match(source, /plateScaleFit\([\s\S]*?upgradePunchPeak\(punchSmall\),\s*\);/);
+  assert.match(source, /const sc = phase\.scale > peakScale \? phase\.scale : peakScale;/);
+  assert.match(source, /const scaleMax = Math\.max\(timing\.popPeak, 1 \+ timing\.breathAmp, peakScale\);/);
+});
+
+test('round 101: the punch divides into the plate and the badge in one transform', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  const prevWindow = globalThis.window;
+  globalThis.window = { innerWidth: 420, innerHeight: 440, devicePixelRatio: 1 };
+  setAngerPlateSettings({ angerPlateLevelBadge: true });
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    const step = (level, dt = 1 / 60, cross = 3.5) =>
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, cross, dt, TEXT, level);
+    step(1, 1 / 60, -100); // prime calm
+    step(1); // start the shout at LV1
+    for (let i = 0; i < 40; i += 1) step(1); // inside the hold, past the pop
+    const readWidths = () => {
+      const calls = mount().overlay.getContext('2d').calls.filter((c) => c[0] === 'drawImage');
+      const plateSource = mount().copy ?? mount().canvas;
+      const plate = calls.filter((c) => c[1] === plateSource).at(-1);
+      const badgeSources = new Set(Array.from(mount().badgePool.values(), (b) => b.canvas));
+      const badge = calls.filter((c) => badgeSources.has(c[1])).at(-1);
+      return { plate: plate ? plate[5] : 0, badge: badge ? badge[5] : 0, calls };
+    };
+    const punchNow = () => mount().draw.scale / mount().advance.phase.scale;
+    const before = mount().draw.scale;
+    const rest = readWidths();
+    assert.ok(rest.plate > 0, '平静帧没画主牌');
+    assert.ok(rest.badge > 0, '平静帧没画 badge');
+    step(2, 0.06); // rise: punch starts at 1.00
+    assert.ok(mount().upgradePunchAt >= 0, 'LV1→LV2 没有记录 punch 时间');
+    assert.ok(Math.abs(punchNow() - 1) < 1e-9, `起点不是 1.00（${punchNow()}）`);
+    step(2, 0.06); // +60 ms: peak
+    const peak = mount().draw.scale;
+    const peakWidths = readWidths();
+    assert.ok(punchNow() > 1.05 && punchNow() < 1.07, `60 ms 峰值是 ${punchNow().toFixed(3)}`);
+    assert.ok(
+      Math.abs(peakWidths.plate / rest.plate - peak / before) < 0.02,
+      '主牌没有跟着 punch 缩放',
+    );
+    assert.ok(
+      Math.abs(peakWidths.badge / rest.badge - peakWidths.plate / rest.plate) < 0.02,
+      'badge 与主牌没有同一变换',
+    );
+    step(2, 0.06); // +120 ms: back to 1.00
+    assert.ok(Math.abs(punchNow() - 1) < 1e-9, `120 ms 没回到 1.00（${punchNow()}）`);
+    // LV0→LV1 never punches (it owns the opening pop).
+    const calmMount = mount();
+    calmMount.upgradePunchAt = -1;
+  } finally {
+    globalThis.window = prevWindow;
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('round 101: the arc unit reads punchAt and never buffers a second, pixel-identical object', async () => {
+  const arcSource = read('src/local/angerPlateFxArc.ts');
+  assert.match(arcSource, /arcBurstInto\(burst, ctx\.ageSec, ctx\.punchAt, ctx\.level, ctx\.hCss\)/);
+  assert.match(arcSource, /ctx\.centerX,\s*\n\s*ctx\.centerY,\s*\n\s*burst\.slots,\s*\n\s*burst\.brightness,/);
+  // Only additive values were added to the FX frame; no new unit, array or canvas in the arc module.
+  const fxSource = read('src/local/angerPlateFx.ts');
+  assert.match(fxSource, /punchAt: number;/);
+  assert.equal((fxSource.match(/createArcFx\(\)/g) ?? []).length, 1, '新建了第二个电弧单元');
+  const plateSource = read('src/local/angerPlate.ts');
+  assert.match(plateSource, /frame\.punchAt = mount\.upgradePunchAt;/);
+  const code = plateSource.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  assert.ok(!/flash/i.test(code), '引入了白闪');
+  assert.ok(!/zoom/i.test(code), '引入了 zoom');
+});

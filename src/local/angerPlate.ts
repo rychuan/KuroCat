@@ -1536,6 +1536,47 @@ export function plateShakeEnvelope(ageSec: number, timing = ANGER_PLATE_TIMING):
  */
 export const ANGER_PLATE_SHAKE_BURST = { ms: 100, weight: 0.6, cellsPerSec: 45 } as const;
 
+/**
+ * Round 101: the level-up punch (only LV1→LV2 and LV2→LV3 — LV0→LV1 already owns the opening pop).
+ * One scalar envelope multiplied into `phase.scale`, so the plate and the badge scale together; no
+ * white flash, no second bake. 0 ms → 1.00, 60 ms → 1.06 (small plate 1.04), 120 ms → 1.00.
+ */
+export const ANGER_PLATE_UPGRADE_PUNCH = {
+  ms: 120,
+  peak: 1.06,
+  peakSmall: 1.04,
+  /** A plate this short — or a window this small — takes the gentle peak. */
+  smallH: 20,
+  smallW: 320,
+  smallViewportH: 260,
+} as const;
+
+/** True when the level-up effects take their small-window downgrade. */
+export function upgradePunchSmall(hCss: number, viewW: number, viewH: number): boolean {
+  return (
+    hCss < ANGER_PLATE_UPGRADE_PUNCH.smallH ||
+    viewW <= ANGER_PLATE_UPGRADE_PUNCH.smallW ||
+    viewH <= ANGER_PLATE_UPGRADE_PUNCH.smallViewportH
+  );
+}
+
+/** The punch's peak multiplier for the frame's size. */
+export function upgradePunchPeak(small: boolean): number {
+  return small ? ANGER_PLATE_UPGRADE_PUNCH.peakSmall : ANGER_PLATE_UPGRADE_PUNCH.peak;
+}
+
+/**
+ * The punch scalar at `ageSec` for an upgrade recorded at `punchAt` (both are the run's own age,
+ * seconds). Exactly 1 outside the 120 ms window; a half sine inside, so it leaves and returns at
+ * 1.00 and peaks at 60 ms. Pure and allocation-free.
+ */
+export function upgradePunchFactor(punchAt: number, ageSec: number, small: boolean): number {
+  if (!(punchAt >= 0) || !(ageSec >= punchAt)) return 1;
+  const u = (ageSec - punchAt) / (ANGER_PLATE_UPGRADE_PUNCH.ms / 1000);
+  if (!(u >= 0) || u >= 1) return 1;
+  return 1 + (upgradePunchPeak(small) - 1) * Math.sin(Math.PI * u);
+}
+
 /** −1…1 from an integer: the same cell always answers the same value. */
 function shakeCell(cell: number, axis: number): number {
   let h = Math.imul(cell ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(axis + 1, 0x27d4eb2d);
@@ -1964,6 +2005,8 @@ function measurePeakExtent(
   board: PlateBox,
   viewport: { width: number; height: number },
   timing: AngerPlateTiming,
+  /** Round 101: the level-up punch peak, folded into every scanned frame. */
+  peakScale = 1,
 ): void {
   const w = ((right - left) / 2) * viewport.width;
   const h = ((top - bottom) / 2) * viewport.height;
@@ -1985,12 +2028,13 @@ function measurePeakExtent(
     const sin = Math.sin(rad);
     const dx = phase.shakeX * amp;
     const dy = -phase.shakeY * amp;
+    const sc = phase.scale > peakScale ? phase.scale : peakScale;
     for (const f of fx) {
       for (const g of fy) {
         const ox = w * (f - 0.5);
         const oy = h * (g - 0.5);
-        const x = cx + phase.scale * (ox * cos - oy * sin) + dx;
-        const y = cy + phase.scale * (ox * sin + oy * cos) + dy;
+        const x = cx + sc * (ox * cos - oy * sin) + dx;
+        const y = cy + sc * (ox * sin + oy * cos) + dy;
         if (x < lo) lo = x;
         if (x > hi) hi = x;
         if (y < up) up = y;
@@ -2042,6 +2086,12 @@ export function plateScaleFit(
   timing: AngerPlateTiming = ANGER_PLATE_TIMING,
   policy = ANGER_PLATE_POLICY,
   out?: PlateScaleFit,
+  /**
+   * Round 101: the highest scale the run can reach **after** the entrance — the level-up punch
+   * (1.06, small 1.04). Folded into every scanned frame so the fit reserves room for it too; it is
+   * below the pop peak in practice, so the shipped numbers do not move.
+   */
+  peakScale = 1,
 ): PlateScaleFit {
   const want = clampAngerPlateScale(requested);
   const result = out ?? ({} as PlateScaleFit);
@@ -2064,7 +2114,7 @@ export function plateScaleFit(
     // Shrinking (or the shipped 1.0) cannot leave the frame *because of its size* — it sits inside
     // the rect `plateNdcRect` already clamped. Only the tier's own shiver can still poke out, and
     // that is measured below for every multiplier.
-    slideIntoFrame(result, base, layout, board, viewport, timing);
+    slideIntoFrame(result, base, layout, board, viewport, timing, peakScale);
     return result;
   }
 
@@ -2096,14 +2146,17 @@ export function plateScaleFit(
     // Both jitters are fractions of the *keyboard's* width, so the amplitude does not follow `m`.
     const dx = phase.shakeX * timing.shakeFactor * kbWidthPx;
     const dy = -phase.shakeY * timing.shakeFactor * kbWidthPx;
+    // Round 101: the level-up punch can peak above this frame's phase scale (the hold breathes at
+    // ~1), so the scan measures the larger of the two.
+    const sc = phase.scale > peakScale ? phase.scale : peakScale;
     for (const f of fx) {
       for (const g of fy) {
         const ox = quadW * (f - 0.5);
         const oy = quadH * (g - 0.5);
         const ax = cx + quadW / 2 + dx;
         const ay = cy + quadH / 2 + dy;
-        const bx = -quadW / 2 + phase.scale * (ox * cos - oy * sin);
-        const by = -quadH / 2 + phase.scale * (ox * sin + oy * cos);
+        const bx = -quadW / 2 + sc * (ox * cos - oy * sin);
+        const by = -quadH / 2 + sc * (ox * sin + oy * cos);
         // x(m) = ax + m·bx must stay in [0, width]; y(m) = ay + m·by in [lid, height].
         //
         // **The window's right edge is deliberately not a size constraint.** Growth is pinned to the
@@ -2131,7 +2184,7 @@ export function plateScaleFit(
   result.clamped = result.scale < want;
   // Even a plate that fits by size can be pushed out by the entrance's own shiver — that is what the
   // slide below is for, and it is measured at the multiplier we just settled on.
-  slideIntoFrame(result, base, layout, board, viewport, timing);
+  slideIntoFrame(result, base, layout, board, viewport, timing, peakScale);
   return result;
 }
 
@@ -2158,6 +2211,7 @@ function slideIntoFrame(
   board: PlateBox,
   viewport: { width: number; height: number },
   timing: AngerPlateTiming,
+  peakScale = 1,
 ): void {
   const w = base.width * result.scale;
   const h = base.height * result.scale;
@@ -2179,7 +2233,7 @@ function slideIntoFrame(
   const canvasH = Math.max(1, layout.canvasH);
   const oxMax = wPx * Math.max(Math.abs(layout.ink.left / canvasW - 0.5), Math.abs(layout.ink.right / canvasW - 0.5));
   const oyMax = hPx * Math.max(Math.abs(layout.ink.top / canvasH - 0.5), Math.abs(layout.ink.bottom / canvasH - 0.5));
-  const scaleMax = Math.max(timing.popPeak, 1 + timing.breathAmp);
+  const scaleMax = Math.max(timing.popPeak, 1 + timing.breathAmp, peakScale);
   const sinMax = Math.sin((timing.shakeRotDeg * Math.PI) / 180);
   const amp = timing.shakeFactor * Math.max(1e-6, (board.right - board.left) * (viewport.width / 2));
   const reachX = scaleMax * (oxMax + oyMax * sinMax) + amp;
@@ -2193,7 +2247,7 @@ function slideIntoFrame(
     return;
   }
 
-  measurePeakExtent(left, right, top, bottom, layout, board, viewport, timing);
+  measurePeakExtent(left, right, top, bottom, layout, board, viewport, timing, peakScale);
   const overLeft = FIT_EXTENT.left < 0 ? -FIT_EXTENT.left + PEAK_SCAN_PAD_PX : 0;
   const overRight = FIT_EXTENT.right > viewport.width ? FIT_EXTENT.right - viewport.width + PEAK_SCAN_PAD_PX : 0;
   const overTop = FIT_EXTENT.top < 0 ? -FIT_EXTENT.top + PEAK_SCAN_PAD_PX : 0;
@@ -2616,6 +2670,11 @@ interface PlateMount {
   /** Round 85: the raw level this frame (badge source) and the previous frame's (upgrade detector). */
   rawLevel: number;
   rawLevelPrev: number;
+  /**
+   * Round 101: the run age (seconds) of the last LV1→LV2 / LV2→LV3 rise; the punch envelope and the
+   * arc burst both read this scalar. `-1` between events / after a hide.
+   */
+  upgradePunchAt: number;
   /** Round 85: the row index this run ended on (upgrades move it); `-1` when nothing was shown. */
   runRowIndex: number;
   /** Round 85: the row the next baked frame should cross-fade to, once its bake exists. */
@@ -2798,6 +2857,7 @@ function hideMount(mount: PlateMount): void {
   mount.transitionAt = -1;
   mount.rawLevel = 0;
   mount.rawLevelPrev = 0;
+  mount.upgradePunchAt = -1;
   mount.outgoingLine = null;
   for (const bake of mount.badgePool.values()) {
     bake.canvas.width = 0;
@@ -3222,7 +3282,9 @@ function projectPlate(
   const base = plateNdcRect(board, camera.aspect, ANGER_PLATE_POLICY, ANGER_PLATE_BAKE, mount.baseNdc);
   // The owner's relative multiplier — measured against the **worst frame of the entrance**, so a
   // 1.4× plate can never poke out of the window or climb into the cat's eyelid (`plateScaleFit`).
-  // It writes into the mount's own objects.
+  // Round 101: the level-up punch peak is folded into that same worst frame.
+  const plateHCss = base.height * mount.viewport.height * 0.5;
+  const punchSmall = upgradePunchSmall(plateHCss, mount.viewport.width, mount.viewport.height);
   const fit = plateScaleFit(
     base,
     mount.layout,
@@ -3232,6 +3294,7 @@ function projectPlate(
     timing,
     ANGER_PLATE_POLICY,
     mount.fit,
+    upgradePunchPeak(punchSmall),
   );
   // The multiplier, then the (rare, small) nudge that keeps the peak frame inside the window, then
   // the owner's own offset (round 66) — clamped last, and only by giving back offset, never size.
@@ -3569,11 +3632,16 @@ function drawOverlay(
     // And a positive roll is counter-clockwise on screen, which is negative here for the same reason.
     draw.rotDeg = timing.shakeRotDeg > 0 ? phase.rotDeg * (shakeRotNow / timing.shakeRotDeg) : 0;
   }
-  const w = (rect.width / 2) * boxW * phase.scale;
-  const h = (rect.height / 2) * boxH * phase.scale;
+  // Round 101: the level-up punch is one scalar on top of the phase's own scale, so the plate, the
+  // badge (whose `k` is derived from `w`) and the FX envelope all move together.
+  const plateHCss = (rect.height / 2) * boxH;
+  const punchSmall = upgradePunchSmall(plateHCss, mount.viewport.width, mount.viewport.height);
+  const scaleNow = phase.scale * upgradePunchFactor(mount.upgradePunchAt, advance.age, punchSmall);
+  const w = (rect.width / 2) * boxW * scaleNow;
+  const h = (rect.height / 2) * boxH * scaleNow;
   draw.width = w;
   draw.height = h;
-  draw.scale = phase.scale;
+  draw.scale = scaleNow;
   draw.opacity = phase.opacity;
 
   const layoutNow = mount.layout;
@@ -3624,13 +3692,14 @@ function drawOverlay(
   frame.ctx = ctx;
   frame.ageSec = advance.age;
   frame.started = advance.started;
-  frame.hCss = (rect.height / 2) * boxH;
+  frame.hCss = plateHCss;
   frame.halfInkW = Math.max(1e-6, (union.ink.right - union.ink.left) / 2);
   frame.halfInkH = Math.max(1e-6, (union.ink.bottom - union.ink.top) / 2);
   frame.centerX = union.centerX;
   frame.centerY = union.centerY;
   frame.level = mount.runLevel;
   frame.plateOpacity = phase.opacity;
+  frame.punchAt = mount.upgradePunchAt;
   frame.pass = 'back';
   for (let i = 0; i < mount.fx.length; i += 1) {
     const unit = mount.fx[i];
@@ -3912,6 +3981,7 @@ export function stepAngerPlate(
       shakeTier: 0,
       rawLevel: 0,
       rawLevelPrev: 0,
+      upgradePunchAt: -1,
       runRowIndex: -1,
       pendingRow: null,
       outgoingSource: null,
@@ -3935,6 +4005,7 @@ export function stepAngerPlate(
         plateOpacity: 1,
         centerX: 0,
         centerY: 0,
+        punchAt: -1,
       },
       staleTimer: null,
       viewport: { width: 0, height: 0 },
@@ -3985,6 +4056,7 @@ export function stepAngerPlate(
     mount.runLevel = angerEffectiveLevel(level);
     mount.shakeTier = angerLevelShakeTier(mount.runLevel);
     mount.fadeShift = 0;
+    mount.upgradePunchAt = -1;
   }
   // 「强度」 picks the timing table (the run's cap, and its max-clearance tier) and 「持续」 its hold.
   // The live level only ramps the shake **amplitude/roll** inside `drawOverlay`; pop, hold and fade
@@ -4026,6 +4098,8 @@ export function stepAngerPlate(
   const rawLevel = Math.max(0, Math.min(3, Math.round(level) || 0));
   if (startsNow) mount.rawLevelPrev = rawLevel;
   if (rawLevel > mount.rawLevelPrev) {
+    // Round 101: only 1→2 and 2→3 punch; LV0→1 already owns the plate's opening pop.
+    if (mount.rawLevelPrev >= 1 && advance.age >= 0) mount.upgradePunchAt = advance.age;
     mount.rawLevelPrev = rawLevel;
     {
       const rows = mountRows(text);

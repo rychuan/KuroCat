@@ -147,6 +147,16 @@ export const ANGER_PLATE_ARC = {
   arcExtendAheadMs: 1000,
   /** Round 84: capacity grows by this many generations per reallocation. */
   arcGrowGens: 64,
+  /**
+   * Round 101: the level-up burst. 100 ms (inside the 80–120 ms band), LV1/LV2 temporarily add this
+   * many live slots (2 on a small plate); LV3 is already at the pool of 20, so it only brightens.
+   */
+  burstSec: 0.1,
+  burstSlots: 4,
+  burstSlotsSmall: 2,
+  burstSmallH: 20,
+  burstBright: 1.25,
+  burstBrightSmall: 1.15,
 } as const;
 
 /** One concurrent slot. Written in place by `plateArcSchedule`; never allocated per frame. */
@@ -175,6 +185,36 @@ export function arcHash(k: number): number {
 /** One hashed 0…1 draw from a `(slot, generation, stream)` triple. Pure; allocates nothing. */
 function arcDraw(seed: number, gen: number, stream: number): number {
   return arcHash(seed * 1.7 + gen * 13.37 + stream * 71.3);
+}
+
+/**
+ * Round 101: the level-up burst, written into a caller-owned object (the effect unit keeps one for
+ * the mount). `slots` is how many extra ribbons to add on top of the level's own count this frame;
+ * `brightness` multiplies alpha. A half sine so the burst starts and ends at rest and peaks 50 ms in.
+ */
+export interface ArcBurst {
+  slots: number;
+  brightness: number;
+}
+
+export function arcBurstInto(
+  out: ArcBurst,
+  ageSec: number,
+  punchAt: number,
+  level: number,
+  hCss: number,
+): ArcBurst {
+  out.slots = 0;
+  out.brightness = 1;
+  if (!(punchAt >= 0) || !(ageSec >= punchAt)) return out;
+  const u = (ageSec - punchAt) / ANGER_PLATE_ARC.burstSec;
+  if (!(u >= 0) || u >= 1) return out;
+  const small = hCss < ANGER_PLATE_ARC.burstSmallH;
+  const peak = small ? ANGER_PLATE_ARC.burstBrightSmall : ANGER_PLATE_ARC.burstBright;
+  out.brightness = 1 + (peak - 1) * Math.sin(Math.PI * u);
+  // LV3 already draws the whole pool: no extra slots, only the brightness lift.
+  if (level < 3) out.slots = small ? ANGER_PLATE_ARC.burstSlotsSmall : ANGER_PLATE_ARC.burstSlots;
+  return out;
 }
 
 /**
@@ -400,6 +440,10 @@ export function drawPlateArcs(
   /** Round 95: the union centre of the plate + badge, in plate-local CSS px (default the quad centre). */
   centerX = 0,
   centerY = 0,
+  /** Round 101: extra ribbons the level-up burst adds on top of the level's own count. */
+  extraSlots = 0,
+  /** Round 101: the burst's alpha multiplier (1 outside the 100 ms window). */
+  brightness = 1,
 ): number {
   if (!enabled || !(ageSec >= 0) || !(halfW > 0) || !(halfH > 0) || !(hCss > 0)) return 0;
   // An empty palette would make the per-arc index NaN; bail before touching the context's state so
@@ -408,13 +452,19 @@ export function drawPlateArcs(
   const a = ANGER_PLATE_ARC;
   const ms = ageSec * 1000;
   // Round 94: every level draws its own count (12 / 16 / 20) at any plate size. A small plate only
-  // gets a mild brightness lift; the count is never capped.
-  const live = Math.min(slots.length, angerLevelArcs(level), Math.max(0, Math.floor(limit)));
+  // gets a mild brightness lift; the count is never capped. Round 101: the level-up burst may add a
+  // few temporary ribbons, never past the pool.
+  const extra = Math.max(0, Math.floor(extraSlots));
+  const live = Math.min(
+    slots.length,
+    angerLevelArcs(level) + extra,
+    Math.max(0, Math.floor(limit)),
+  );
   if (live <= 0 || fade <= 0) return 0;
   const station = scratch.station;
   const stride = 5;
   const smallBoost = hCss < a.smallH ? 1 + Math.max(0, Math.min(3, level) - 2) * a.boostPerLevel : 1;
-  const alphaBoost = smallBoost * Math.min(1, Math.max(0, fade));
+  const alphaBoost = smallBoost * Math.max(0, brightness) * Math.min(1, Math.max(0, fade));
   const halfMax = Math.max(a.ribbonHalfMinPx, hCss * a.ribbonHalfH) * smallBoost;
   const prevComposite = ctx.globalCompositeOperation;
   ctx.globalCompositeOperation = a.composite;
@@ -544,6 +594,8 @@ export function createArcFx(): FxUnit {
   let shown = 0;
   let fade = 1;
   let lastAge = -1;
+  // Round 101: one reusable burst record for the mount; written in place every frame.
+  const burst: ArcBurst = { slots: 0, brightness: 1 };
   return {
     id: 'arc',
     isEnabled: (settings: FxSettings) => settings.arcs !== false,
@@ -560,6 +612,18 @@ export function createArcFx(): FxUnit {
     draw(ctx: FxFrameContext): void {
       if (!armed || !ctx.ctx) return;
       const target = angerLevelArcs(ctx.level);
+      // Round 101: inside the 100 ms burst the upgrade is immediate — the new level's slots show at
+      // once (the burst is the transition), instead of the 75 ms-per-slot ramp. Timelines untouched.
+      const bursting =
+        ctx.punchAt >= 0 && ctx.ageSec >= ctx.punchAt && ctx.ageSec - ctx.punchAt < ANGER_PLATE_ARC.burstSec;
+      if (bursting && target > shown) {
+        shown = target;
+        fade = 1;
+        if (target > scheduledCount) {
+          plateArcSchedule(slots, shoutRotation, target);
+          scheduledCount = target;
+        }
+      }
       if (lastAge >= 0) {
         const elapsed = Math.max(0, ctx.ageSec - lastAge);
         if (target > shown) {
@@ -588,6 +652,7 @@ export function createArcFx(): FxUnit {
       const plateOpacity = Number.isFinite(ctx.plateOpacity)
         ? Math.min(1, Math.max(0, ctx.plateOpacity))
         : 1;
+      arcBurstInto(burst, ctx.ageSec, ctx.punchAt, ctx.level, ctx.hCss);
       drawPlateArcs(
         ctx.ctx,
         slots,
@@ -600,10 +665,12 @@ export function createArcFx(): FxUnit {
         true,
         ctx.pass === 'back' ? 'behind' : 'front',
         scratch,
-        Math.floor(shown),
+        Math.floor(shown) + burst.slots,
         fade * plateOpacity,
         ctx.centerX,
         ctx.centerY,
+        burst.slots,
+        burst.brightness,
       );
     },
     release(): void {
