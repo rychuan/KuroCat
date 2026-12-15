@@ -108,6 +108,20 @@ test('#181 / PR #221: 3D name-tag strap matches ordinary collar scale without do
       bellGroup: new THREE.Group(),
       bend: { x: 0.04, z: -0.02, squash: 0.01, bellySwell: 0.0 },
       headRot: { pitch: 0.08, yaw: 0, roll: 0 },
+      // Upstream v5.2.5 reads the persisted knitting state while placing the collar (Christmas
+      // scarf); this partial engine stub needs the defaults it would normally load from settings.
+      knittingPersisted: {
+        enabled: true,
+        totalSeconds: 0,
+        santaHatUnlocked: false,
+        wearSantaHat: false,
+        santaHatBubbleDismissed: false,
+        scarfSeconds: 0,
+        christmasScarfUnlocked: false,
+        wearChristmasScarf: false,
+        christmasScarfBubbleDismissed: false,
+        sessionsCount: 0,
+      },
       sleepAmt: 0,
       scruffAmt: 0,
       scruffSwing: 0,

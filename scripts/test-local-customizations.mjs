@@ -467,9 +467,11 @@ test('the anger plate is configurable from the menu, and the settings survive an
   const config = read('src-tauri/src/config.rs');
   const menuMain = read('src/menuMain.ts');
 
-  // 1) The controls exist, in the emotions card, between the six expression buttons and the
-  //    expression-hotkey switch — the insertion point `LOCAL_FORK.md` picks out.
-  const emojiCard = menu.indexOf('data-collapse-card="emotions"');
+  // 1) The controls exist, in the same accordion that now owns the emotions strip, before the
+  //    expression-hotkey switch — the insertion point `LOCAL_FORK.md` picks out. Upstream v5.2.5
+  //    moved the old `data-collapse-card="emotions"` card into `sys-audio-acc`; the semantic anchor
+  //    (strip + switch together) is preserved, only its container id moved.
+  const emojiCard = menu.indexOf('id="sys-audio-acc"');
   // The anchor is the switch's `id`, not its `data-action`: the `LOCAL-FORK:` comment above the block
   // names the attribute, and `indexOf` would find that mention first.
   const emotionGridEnd = menu.indexOf('id="sw-emotion-hotkeys"', emojiCard);

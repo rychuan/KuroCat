@@ -127,13 +127,13 @@ fn resolve_win7_lbutton_action(
 
 #[inline]
 fn resolve_win7_interactive(
-    fishing_active: bool,
+    rhythm_active: bool,
     treat_active: bool,
     click_through_locked: bool,
     alt_pressed: bool,
     hover_fade: bool,
 ) -> bool {
-    if fishing_active || treat_active {
+    if rhythm_active || treat_active {
         return true;
     }
     if hover_fade && !alt_pressed {
@@ -406,11 +406,11 @@ fn is_interactive_now() -> bool {
     let hover_fade = h.hover_fade.load(Ordering::Relaxed);
     if let Some(app) = h.app.lock().unwrap().as_ref() {
         let state = app.state::<AppState>();
-        let fishing_active = state.fishing_active.load(Ordering::Relaxed);
+        let rhythm_active = state.rhythm_capture_active.load(Ordering::Relaxed);
         let treat_active = state.treat_active.load(Ordering::Relaxed);
         let locked = state.settings.lock().unwrap().click_through_locked;
         return resolve_win7_interactive(
-            fishing_active,
+            rhythm_active,
             treat_active,
             locked,
             crate::input_hook::is_alt_pressed(),
@@ -1297,17 +1297,17 @@ mod tests {
     }
 
     #[test]
-    fn win7_interactive_guard_prioritizes_fishing_treat_and_hover_fade() {
-        // Signature: (fishing_active, treat_active, locked, alt_pressed, hover_fade)
-        // Normal unlocked state -> interactive
+    fn win7_interactive_guard_prioritizes_rhythm_treat_and_hover_fade() {
+        // Signature: (rhythm_active, treat_active, locked, alt_pressed, hover_fade)
+        // Normal unlocked state (including Piano listen/type, Cafe, Fishing) -> interactive
         assert!(resolve_win7_interactive(false, false, false, false, false));
-        // Locked without Alt -> blocked; holding Alt -> interactive
+        // Locked without Alt -> passes through even in passive Piano/Cafe/Fishing; Alt overrides
         assert!(!resolve_win7_interactive(false, false, true, false, false));
         assert!(resolve_win7_interactive(false, false, true, true, false));
         // Hover-fade active blocks clicks even when not locked (Ctrl hover-fade), unless Alt overrides
         assert!(!resolve_win7_interactive(false, false, false, false, true));
         assert!(resolve_win7_interactive(false, false, false, true, true));
-        // Active Fishing or Treat always remains interactive even if locked or stale hover_fade
+        // Active Piano Rhythm or Treat feeding stays interactive even if locked or stale hover_fade
         assert!(resolve_win7_interactive(true, false, true, false, true));
         assert!(resolve_win7_interactive(false, true, true, false, true));
     }

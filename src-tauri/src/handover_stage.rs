@@ -101,12 +101,13 @@ fn apply_stage_size(win: &WebviewWindow, phys_w: u32, phys_h: u32, dpi: f64) -> 
     #[cfg(target_os = "linux")]
     {
         // Match `resize_window_anchored_bottom_right` on Linux GTK3/XWayland/Wayland by using
-        // logical coordinates so KWin fractional scaling never mismatches physical vs logical pixels (#210).
+        // logical coordinates + floating geometry hints so KWin/Wayland never maximize or mismatch DPI (#210).
         let safe_dpi = if dpi.is_finite() && dpi > 0.1 { dpi } else { 1.0 };
-        win.set_size(Size::Logical(LogicalSize::new(
+        crate::linux_webview::apply_floating_logical_size(
+            win,
             (f64::from(phys_w) / safe_dpi).max(60.0),
             (f64::from(phys_h) / safe_dpi).max(60.0),
-        )))
+        )
         .map_err(|e| e.to_string())
     }
     #[cfg(target_os = "macos")]
@@ -237,7 +238,7 @@ pub(crate) async fn begin_handover_stage(
                     return Err("Handover animation is disabled".into());
                 }
                 let (cw, ch) = crate::window_dimensions(&s.keyboard_layout, s.scale);
-                (s.scale.clamp(0.2, 1.5), cw, ch)
+                (s.scale.clamp(0.2, 2.0), cw, ch)
             };
             let dpi = win.scale_factor().map_err(|e| e.to_string())?;
             #[cfg(target_os = "macos")]

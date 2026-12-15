@@ -1,35 +1,53 @@
 /**
- * Lightweight global-shared knitting progress & wearable Santa Hat persistence.
- * Zero external dependencies, ~150-byte localStorage footprint, 30s write throttling.
+ * Lightweight global-shared knitting progress & wearable Santa Hat / Christmas Scarf persistence.
+ * Zero external dependencies, ~220-byte localStorage footprint, 30s write throttling.
  */
 
 export const KNITTING_STORAGE_KEY = 'kurocat_knitting_v1';
-export const KNITTING_TARGET_SECONDS = 90 * 60; // 1.5 hours (90 minutes) = 5,400 seconds
+export const KNITTING_TARGET_SECONDS = 90 * 60; // 1.5 hours (90 minutes) = 5,400 seconds (Santa Hat)
+export const KNITTING_SCARF_TARGET_SECONDS = 90 * 60; // 1.5 hours (90 minutes) = 5,400 seconds (Christmas Scarf)
 export const KNITTING_MAX_SESSION_SECONDS = 18 * 60; // 18 min post-unlock fun-knitting cap -> then 0-FPS sleep (never cuts off before unlock!)
 
 export type KnittingStage = 0 | 1 | 2 | 3;
+export type KnittingProject = 'hat' | 'scarf';
 
 export interface KnittingPersistedState {
   /** Whether resting cat knits before sleeping (default true). */
   enabled: boolean;
-  /** Cumulative seconds spent knitting across all cats (shared globally). */
+  /** Cumulative seconds spent knitting the Santa Hat (and legacy post-unlock fun knitting). */
   totalSeconds: number;
   /** Unlocked automatically when totalSeconds >= KNITTING_TARGET_SECONDS. */
   santaHatUnlocked: boolean;
   /** Whether the handmade Santa Hat is currently worn on the cat's head. */
   wearSantaHat: boolean;
-  /** Whether the user has explicitly closed the one-time unlock bubble (never repeats once true). */
+  /** Whether the user has explicitly closed the one-time Santa Hat unlock bubble (never repeats once true). */
   santaHatBubbleDismissed: boolean;
+  /** Cumulative seconds spent knitting the Red Christmas Scarf (starts once Santa Hat is unlocked). */
+  scarfSeconds: number;
+  /** Unlocked automatically when scarfSeconds >= KNITTING_SCARF_TARGET_SECONDS (1.5h). */
+  christmasScarfUnlocked: boolean;
+  /** Whether the handmade Red Christmas Scarf is currently worn around the cat's neck. */
+  wearChristmasScarf: boolean;
+  /** Whether the user has explicitly closed the one-time Christmas Scarf unlock bubble. */
+  christmasScarfBubbleDismissed: boolean;
   /** Total knitting sessions started (for subtle cozy stats). */
   sessionsCount: number;
 }
 
 export interface KnittingSnapshot extends KnittingPersistedState {
   targetSeconds: number;
-  /** Normalized progress in [0, 1]. */
+  /** Target duration for the Red Christmas Scarf in seconds (5400s = 1.5h). */
+  scarfTargetSeconds: number;
+  /** Current active or next unfinished knitting project ('hat' first, then 'scarf'). */
+  activeProject: KnittingProject;
+  /** Normalized progress in [0, 1] for the active project (hat by default for backwards compatibility). */
   progress: number;
-  /** Visual growth stage: 0=brim cast-on, 1=crimson body, 2=curved cone tip, 3=finished Santa hat. */
+  /** Normalized progress in [0, 1] for the Red Christmas Scarf. */
+  scarfProgress: number;
+  /** Visual growth stage: 0=cast-on, 1=body/jacquard, 2=long shape, 3=finished knitwear. */
   stage: KnittingStage;
+  /** Visual growth stage specifically for the Red Christmas Scarf. */
+  scarfStage: KnittingStage;
   /** True while the cat is actively knitting right now. */
   active: boolean;
   /** Seconds knitted in the current uninterrupted rest session. */
@@ -42,8 +60,18 @@ export const DEFAULT_KNITTING_PERSISTED: KnittingPersistedState = {
   santaHatUnlocked: false,
   wearSantaHat: false,
   santaHatBubbleDismissed: false,
+  scarfSeconds: 0,
+  christmasScarfUnlocked: false,
+  wearChristmasScarf: false,
+  christmasScarfBubbleDismissed: false,
   sessionsCount: 0,
 };
+
+export function resolveActiveKnittingProject(persisted: KnittingPersistedState): KnittingProject {
+  if (!persisted.santaHatUnlocked) return 'hat';
+  if (!persisted.christmasScarfUnlocked) return 'scarf';
+  return 'scarf';
+}
 
 export function resolveKnittingStage(progress: number, unlocked: boolean): KnittingStage {
   if (unlocked || progress >= 1) return 3;
@@ -60,6 +88,13 @@ function extractKnittingSeconds(obj: Record<string, unknown>): number {
   return Math.max(total, prog);
 }
 
+function extractScarfSeconds(obj: Record<string, unknown>): number {
+  const rawScarf = Number(obj.scarfSeconds);
+  return Number.isFinite(rawScarf) && rawScarf > 0
+    ? Math.min(KNITTING_SCARF_TARGET_SECONDS * 99, rawScarf)
+    : 0;
+}
+
 export function normalizeKnittingPersisted(raw: unknown): KnittingPersistedState {
   if (!raw || typeof raw !== 'object') {
     return { ...DEFAULT_KNITTING_PERSISTED };
@@ -70,6 +105,14 @@ export function normalizeKnittingPersisted(raw: unknown): KnittingPersistedState
   const santaHatUnlocked = Boolean(obj.santaHatUnlocked) || totalSeconds >= KNITTING_TARGET_SECONDS;
   const wearSantaHat = santaHatUnlocked && Boolean(obj.wearSantaHat);
   const santaHatBubbleDismissed = santaHatUnlocked && Boolean(obj.santaHatBubbleDismissed);
+
+  const scarfSeconds = extractScarfSeconds(obj);
+  const christmasScarfUnlocked =
+    Boolean(obj.christmasScarfUnlocked) || scarfSeconds >= KNITTING_SCARF_TARGET_SECONDS;
+  const wearChristmasScarf = christmasScarfUnlocked && Boolean(obj.wearChristmasScarf);
+  const christmasScarfBubbleDismissed =
+    christmasScarfUnlocked && Boolean(obj.christmasScarfBubbleDismissed);
+
   const rawSessions = Number(obj.sessionsCount);
   const sessionsCount = Number.isFinite(rawSessions) && rawSessions > 0 ? Math.floor(rawSessions) : 0;
   return {
@@ -78,18 +121,22 @@ export function normalizeKnittingPersisted(raw: unknown): KnittingPersistedState
     santaHatUnlocked,
     wearSantaHat,
     santaHatBubbleDismissed,
+    scarfSeconds,
+    christmasScarfUnlocked,
+    wearChristmasScarf,
+    christmasScarfBubbleDismissed,
     sessionsCount,
   };
 }
 
 /**
  * Monotonic merge for cross-window / host knitting state sync:
- * - `totalSeconds` & `sessionsCount` never regress backwards
- * - `santaHatUnlocked` is sticky true once unlocked
- * - `santaHatBubbleDismissed` is one-time sticky true once dismissed
- * - `wearSantaHat` & `enabled` honor explicit incoming updates (gated by unlock),
+ * - `totalSeconds`, `scarfSeconds` & `sessionsCount` never regress backwards
+ * - `santaHatUnlocked` & `christmasScarfUnlocked` are sticky true once unlocked
+ * - `santaHatBubbleDismissed` & `christmasScarfBubbleDismissed` are one-time sticky true once dismissed
+ * - `wearSantaHat`, `wearChristmasScarf` & `enabled` honor explicit incoming updates (gated by unlock),
  *   while guarding against an unhydrated zero-progress default or stale pre-unlock
- *   profile wiping an already-worn Santa Hat or user preference.
+ *   profile wiping already-worn knitwear or user preferences.
  */
 export function mergeKnittingPersisted(
   base: KnittingPersistedState,
@@ -102,28 +149,51 @@ export function mergeKnittingPersisted(
   const obj = incoming as Record<string, unknown>;
   const incSec = extractKnittingSeconds(obj);
   const totalSeconds = Math.max(cur.totalSeconds, incSec);
+  const incScarfSec = extractScarfSeconds(obj);
+  const scarfSeconds = Math.max(cur.scarfSeconds, incScarfSec);
+
   const rawSessions = Number(obj.sessionsCount);
   const incSessions = Number.isFinite(rawSessions) && rawSessions > 0 ? Math.floor(rawSessions) : 0;
   const sessionsCount = Math.max(cur.sessionsCount, incSessions);
+
   const incUnlocked = Boolean(obj.santaHatUnlocked) || incSec >= KNITTING_TARGET_SECONDS;
   const santaHatUnlocked = cur.santaHatUnlocked || incUnlocked || totalSeconds >= KNITTING_TARGET_SECONDS;
   const santaHatBubbleDismissed =
     santaHatUnlocked && (cur.santaHatBubbleDismissed || Boolean(obj.santaHatBubbleDismissed));
 
-  const curHasProgress = cur.totalSeconds > 0 || cur.santaHatUnlocked || cur.sessionsCount > 0;
+  const incScarfUnlocked =
+    Boolean(obj.christmasScarfUnlocked) || incScarfSec >= KNITTING_SCARF_TARGET_SECONDS;
+  const christmasScarfUnlocked =
+    cur.christmasScarfUnlocked || incScarfUnlocked || scarfSeconds >= KNITTING_SCARF_TARGET_SECONDS;
+  const christmasScarfBubbleDismissed =
+    christmasScarfUnlocked &&
+    (cur.christmasScarfBubbleDismissed || Boolean(obj.christmasScarfBubbleDismissed));
+
+  const curHasProgress =
+    cur.totalSeconds > 0 ||
+    cur.santaHatUnlocked ||
+    cur.scarfSeconds > 0 ||
+    cur.christmasScarfUnlocked ||
+    cur.sessionsCount > 0;
   const hasProgressKeys =
     'totalSeconds' in obj ||
     'progressSeconds' in obj ||
     'santaHatUnlocked' in obj ||
+    'scarfSeconds' in obj ||
+    'christmasScarfUnlocked' in obj ||
     'sessionsCount' in obj ||
     Object.keys(obj).length === 0;
   const incomingIsUnhydratedDefault =
     hasProgressKeys &&
     incSec === 0 &&
     !incUnlocked &&
+    incScarfSec === 0 &&
+    !incScarfUnlocked &&
     incSessions === 0 &&
     obj.wearSantaHat !== true &&
     obj.santaHatBubbleDismissed !== true &&
+    obj.wearChristmasScarf !== true &&
+    obj.christmasScarfBubbleDismissed !== true &&
     obj.enabled !== false;
   const preferCurMutable = curHasProgress && incomingIsUnhydratedDefault;
 
@@ -135,6 +205,16 @@ export function mergeKnittingPersisted(
         ? Boolean(obj.wearSantaHat)
         : cur.wearSantaHat
     : false;
+
+  const incScarfExplicitlyLocked = obj.christmasScarfUnlocked === false && !incScarfUnlocked;
+  const wearChristmasScarf = christmasScarfUnlocked
+    ? preferCurMutable || (incScarfExplicitlyLocked && cur.christmasScarfUnlocked)
+      ? cur.wearChristmasScarf
+      : obj.wearChristmasScarf !== undefined
+        ? Boolean(obj.wearChristmasScarf)
+        : cur.wearChristmasScarf
+    : false;
+
   const enabled = preferCurMutable
     ? cur.enabled
     : obj.enabled !== undefined
@@ -146,25 +226,50 @@ export function mergeKnittingPersisted(
     santaHatUnlocked,
     wearSantaHat,
     santaHatBubbleDismissed,
+    scarfSeconds,
+    christmasScarfUnlocked,
+    wearChristmasScarf,
+    christmasScarfBubbleDismissed,
     sessionsCount,
   };
 }
 
 export function buildKnittingSnapshot(
   persisted: KnittingPersistedState,
-  runtime: { active?: boolean; sessionSeconds?: number; targetSeconds?: number } = {},
+  runtime: {
+    active?: boolean;
+    sessionSeconds?: number;
+    targetSeconds?: number;
+    project?: KnittingProject;
+  } = {},
 ): KnittingSnapshot {
   const targetSeconds = Math.max(1, runtime.targetSeconds ?? KNITTING_TARGET_SECONDS);
-  const progress = Math.max(0, Math.min(1, persisted.totalSeconds / targetSeconds));
-  const unlocked = persisted.santaHatUnlocked || progress >= 1;
+  const hatProgress = Math.max(0, Math.min(1, persisted.totalSeconds / targetSeconds));
+  const hatUnlocked = persisted.santaHatUnlocked || hatProgress >= 1;
+  const scarfProgress = Math.max(0, Math.min(1, persisted.scarfSeconds / KNITTING_SCARF_TARGET_SECONDS));
+  const scarfUnlocked = persisted.christmasScarfUnlocked || scarfProgress >= 1;
+  const activeProject: KnittingProject =
+    runtime.project ?? (!hatUnlocked ? 'hat' : !scarfUnlocked ? 'scarf' : 'hat');
+  const useScarfForPrimary = runtime.project === 'scarf';
+  const progress = useScarfForPrimary ? scarfProgress : hatProgress;
+  const stage = useScarfForPrimary
+    ? resolveKnittingStage(scarfProgress, scarfUnlocked)
+    : resolveKnittingStage(hatProgress, hatUnlocked);
   return {
     ...persisted,
-    santaHatUnlocked: unlocked,
-    wearSantaHat: unlocked && persisted.wearSantaHat,
-    santaHatBubbleDismissed: unlocked && persisted.santaHatBubbleDismissed,
+    santaHatUnlocked: hatUnlocked,
+    wearSantaHat: hatUnlocked && persisted.wearSantaHat,
+    santaHatBubbleDismissed: hatUnlocked && persisted.santaHatBubbleDismissed,
+    christmasScarfUnlocked: scarfUnlocked,
+    wearChristmasScarf: scarfUnlocked && persisted.wearChristmasScarf,
+    christmasScarfBubbleDismissed: scarfUnlocked && persisted.christmasScarfBubbleDismissed,
     targetSeconds,
+    scarfTargetSeconds: KNITTING_SCARF_TARGET_SECONDS,
+    activeProject,
     progress,
-    stage: resolveKnittingStage(progress, unlocked),
+    scarfProgress,
+    stage,
+    scarfStage: resolveKnittingStage(scarfProgress, scarfUnlocked),
     active: Boolean(runtime.active),
     sessionSeconds: Math.max(0, runtime.sessionSeconds ?? 0),
   };

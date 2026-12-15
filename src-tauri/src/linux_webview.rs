@@ -19,6 +19,11 @@ use std::cell::RefCell;
 #[cfg(target_os = "linux")]
 use std::rc::Rc;
 #[cfg(target_os = "linux")]
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+#[cfg(target_os = "linux")]
 use tauri::Manager;
 #[cfg(target_os = "linux")]
 use webkit2gtk::{
@@ -45,6 +50,97 @@ pub(crate) fn should_enable_snapshot_clear(
         }
     }
     ((2, 46, 0)..(2, 52, 6)).contains(&webkit_ver)
+}
+
+/// During active Linux window drags on WebKitGTK 2.46–2.52.5, spawning new async
+/// `WebView::snapshot` GPU/Skia readbacks lags 1–2 frames behind compositor movement and causes
+/// visible drag tearing/smearing. Reuse the latest clean cached frame while dragging and resume
+/// snapshots immediately upon drop.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn should_capture_snapshot_frame(is_dragging: bool, has_cached_frame: bool) -> bool {
+    !is_dragging || !has_cached_frame
+}
+
+/// Normalizes target Linux floating pet logical dimensions to safe finite bounds so GTK geometry
+/// hints (`min_size == max_size`) never pass invalid or fullscreen dimensions to Wayland compositors.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn clamp_linux_logical_size(w: f64, h: f64) -> (f64, f64) {
+    let cw = if w.is_finite() {
+        w.clamp(60.0, 8192.0)
+    } else {
+        420.0
+    };
+    let ch = if h.is_finite() {
+        h.clamp(60.0, 8192.0)
+    } else {
+        440.0
+    };
+    (cw, ch)
+}
+
+/// Configures the Linux GTK pet window as a non-maximizable floating utility overlay so tiling
+/// Wayland compositors (Hyprland / Sway / Niri) and auto-maximizing KWin / Mutter rules do not
+/// force the pet fullscreen or lock out scale adjustments.
+#[cfg(target_os = "linux")]
+pub(crate) fn configure_floating_window(window: &tauri::WebviewWindow) {
+    let _ = window.set_maximizable(false);
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    }
+    if let Ok(gtk_win) = window.gtk_window() {
+        gtk_win.set_type_hint(gtk::gdk::WindowTypeHint::Utility);
+        gtk_win.unmaximize();
+    }
+}
+
+/// Resizes the Linux pet window in logical pixels while updating `min_size == max_size == target`
+/// (with zero GTK `min > max` warning transitions). Keeping `resizable: true` in config allows
+/// shrinking below 100% scale on GTK3, while matching `min_size == max_size` signals Wayland
+/// compositors to float the exact requested size instead of tiling or maximizing it.
+#[cfg(target_os = "linux")]
+pub(crate) fn apply_floating_logical_size(
+    window: &tauri::WebviewWindow,
+    w: f64,
+    h: f64,
+) -> tauri::Result<()> {
+    let (cw, ch) = clamp_linux_logical_size(w, h);
+    let _ = window.set_maximizable(false);
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    }
+    let target = tauri::Size::Logical(tauri::LogicalSize::new(cw, ch));
+    let relaxed_min =
+        tauri::Size::Logical(tauri::LogicalSize::new(60.0_f64.min(cw), 60.0_f64.min(ch)));
+    let _ = window.set_min_size(Some(relaxed_min));
+    let _ = window.set_max_size(Some(target));
+    let res = window.set_size(target);
+    let _ = window.set_min_size(Some(target));
+    let _ = window.set_max_size(Some(target));
+    res
+}
+
+/// Converts physical pixel dimensions into logical pixels on Linux before applying exact floating
+/// geometry hints, preventing KWin/Wayland fractional-DPI size mismatches.
+#[cfg(target_os = "linux")]
+pub(crate) fn apply_floating_physical_size(
+    window: &tauri::WebviewWindow,
+    phys_w: u32,
+    phys_h: u32,
+) -> tauri::Result<()> {
+    let sf = window.scale_factor().unwrap_or(1.0);
+    let safe_sf = if sf.is_finite() && sf > 0.1 { sf } else { 1.0 };
+    apply_floating_logical_size(
+        window,
+        f64::from(phys_w) / safe_sf,
+        f64::from(phys_h) / safe_sf,
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn request_redraw(window: &tauri::WebviewWindow) {
+    let _ = window.with_webview(|webview| {
+        webview.inner().queue_draw();
+    });
 }
 
 #[cfg(target_os = "linux")]
@@ -218,7 +314,10 @@ fn connect_draw_after<F: Fn(&WebView, &Context) -> Propagation + 'static>(view: 
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn configure_transparent_webview(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+pub(super) fn configure_transparent_webview(
+    window: &tauri::WebviewWindow,
+    dragging: Arc<AtomicBool>,
+) -> tauri::Result<()> {
     let version = unsafe {
         (
             ffi::webkit_get_major_version(),
@@ -236,7 +335,7 @@ pub(super) fn configure_transparent_webview(window: &tauri::WebviewWindow) -> ta
         return Ok(());
     }
 
-    window.with_webview(|webview| {
+    window.with_webview(move |webview| {
         let view = webview.inner();
         let frames = Rc::new(RefCell::new(Frames::default()));
 
@@ -244,6 +343,7 @@ pub(super) fn configure_transparent_webview(window: &tauri::WebviewWindow) -> ta
         // and ALWAYS return `Propagation::Proceed` so WebKitWebViewBase::draw() sends
         // `frameComplete` back to WebKitWebProcess (preventing 0.3 FPS WebGL stalls on WSLg/Wayland!).
         let frames_before = Rc::clone(&frames);
+        let dragging_before = Arc::clone(&dragging);
         view.connect_draw(move |view, _cr| {
             if !view.is_mapped() || !view.is_visible() {
                 return Propagation::Proceed;
@@ -253,6 +353,10 @@ pub(super) fn configure_transparent_webview(window: &tauri::WebviewWindow) -> ta
                 return Propagation::Proceed;
             }
             let mut state = frames_before.borrow_mut();
+            let is_dragging = dragging_before.load(Ordering::Relaxed);
+            if !should_capture_snapshot_frame(is_dragging, state.current.is_some()) {
+                return Propagation::Proceed;
+            }
             if state.presenting {
                 state.presenting = false;
             } else if state.capturing {
@@ -352,6 +456,10 @@ pub(crate) struct LinuxInputRegionSpec {
     pub left_offset_log: i32,
     pub right_offset_log: i32,
     pub is_2d_stage: bool,
+    pub skill_dock_active: bool,
+    pub skill_dock_rect: Option<(i32, i32, i32, i32)>,
+    pub night_lamp_rect: Option<(i32, i32, i32, i32)>,
+    pub companion_gift_rect: Option<(i32, i32, i32, i32)>,
     pub picker_rects: Option<[(i32, i32, i32, i32); 3]>,
 }
 
@@ -532,7 +640,7 @@ pub(crate) fn build_linux_input_region_shape(
         // floor larger than `base * scale`, whereas 3D always frames centered across `#pet-stage`.
         let (pet_x0, pet_y0, pet_w_frac, pet_h_frac) = if spec.is_2d_stage {
             let (bw, bh) = crate::base_dimensions(spec.layout);
-            let cur_scale = (f64::from(spec.scale_millis) / 1000.0).clamp(0.20, 1.50);
+            let cur_scale = (f64::from(spec.scale_millis) / 1000.0).clamp(0.20, 2.00);
             let pw = ((bw * cur_scale) / f64::from(win_w)).clamp(0.05, stage_w_frac);
             let ph = ((bh * cur_scale) / f64::from(win_h)).clamp(0.05, stage_h_frac);
             (stage_x0_frac + (stage_w_frac - pw), 1.0 - ph, pw, ph)
@@ -540,15 +648,16 @@ pub(crate) fn build_linux_input_region_shape(
             (stage_x0_frac, stage_y0_frac, stage_w_frac, stage_h_frac)
         };
 
-        let (cat_cx, cat_rx, tail_max_x, desk_min_x, desk_max_x, desk_max_y) = match spec.layout {
-            "108" => (0.51, 0.21, 0.85, 0.04, 0.96, 0.95),
-            "98" => (0.495, 0.23, 0.875, 0.05, 0.96, 0.94),
-            _ => (0.48, 0.25, 0.90, 0.06, 0.95, 0.94),
-        };
+        let (cat_cx, cat_rx, head_rx, tail_max_x, desk_min_x, desk_max_x, desk_max_y) =
+            match spec.layout {
+                "108" => (0.51, 0.21, 0.175, 0.85, 0.04, 0.96, 0.95),
+                "98" => (0.495, 0.23, 0.195, 0.875, 0.05, 0.96, 0.94),
+                _ => (0.48, 0.25, 0.215, 0.90, 0.06, 0.95, 0.94),
+            };
         push_oval_scanline_bands(
             &mut rects,
             cat_cx,
-            0.49,
+            0.50,
             cat_rx,
             0.27,
             pet_x0,
@@ -558,6 +667,20 @@ pub(crate) fn build_linux_input_region_shape(
             win_w,
             win_h,
             10,
+        );
+        push_oval_scanline_bands(
+            &mut rects,
+            cat_cx,
+            0.28,
+            head_rx,
+            0.165,
+            pet_x0,
+            pet_y0,
+            pet_w_frac,
+            pet_h_frac,
+            win_w,
+            win_h,
+            8,
         );
         // Tail zone
         push_clamped_norm_rect(
@@ -579,6 +702,43 @@ pub(crate) fn build_linux_input_region_shape(
             win_w,
             win_h,
         );
+        // Skill Dock strip: prefer dynamic hit rect (supports top / bottom / custom drag), fallback to legacy bottom strip
+        if spec.skill_dock_active {
+            if let Some((x, y, w, h)) = spec.skill_dock_rect {
+                if w > 0 && h > 0 {
+                    let cx0 = x.clamp(0, win_w);
+                    let cy0 = y.clamp(0, win_h);
+                    let cx1 = (x + w).clamp(cx0, win_w);
+                    let cy1 = (y + h).clamp(cy0, win_h);
+                    if cx1 > cx0 && cy1 > cy0 {
+                        rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
+                    }
+                }
+            } else {
+                push_clamped_norm_rect(
+                    &mut rects,
+                    pet_x0 + 0.14 * pet_w_frac,
+                    pet_y0 + 0.87 * pet_h_frac,
+                    pet_x0 + 0.86 * pet_w_frac,
+                    pet_y0 + 1.0 * pet_h_frac,
+                    win_w,
+                    win_h,
+                );
+            }
+        }
+        // Night Lamp (+ floating × 关灯 pill) and Companion Desk Gift Charm
+        for extra in [spec.night_lamp_rect, spec.companion_gift_rect].into_iter().flatten() {
+            let (x, y, w, h) = extra;
+            if w > 0 && h > 0 {
+                let cx0 = x.clamp(0, win_w);
+                let cy0 = y.clamp(0, win_h);
+                let cx1 = (x + w).clamp(cx0, win_w);
+                let cy1 = (y + h).clamp(cy0, win_h);
+                if cx1 > cx0 && cy1 > cy0 {
+                    rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
+                }
+            }
+        }
     }
 
     if spec.banner_open {
@@ -673,9 +833,25 @@ pub(super) fn apply_input_region(window: &tauri::WebviewWindow, shape: &LinuxInp
 #[cfg(test)]
 mod tests {
     use super::{
-        build_linux_input_region_shape, should_enable_snapshot_clear, LinuxInputRegionShape,
-        LinuxInputRegionSpec,
+        build_linux_input_region_shape, clamp_linux_logical_size, should_capture_snapshot_frame,
+        should_enable_snapshot_clear, LinuxInputRegionShape, LinuxInputRegionSpec,
     };
+
+    #[test]
+    fn snapshot_capture_pauses_while_dragging_when_cached_frame_exists() {
+        assert!(should_capture_snapshot_frame(false, false));
+        assert!(should_capture_snapshot_frame(false, true));
+        assert!(should_capture_snapshot_frame(true, false));
+        assert!(!should_capture_snapshot_frame(true, true));
+    }
+
+    #[test]
+    fn clamp_linux_logical_size_keeps_valid_floating_bounds() {
+        assert_eq!(clamp_linux_logical_size(420.0, 440.0), (420.0, 440.0));
+        assert_eq!(clamp_linux_logical_size(3440.0, 440.0), (3440.0, 440.0));
+        assert_eq!(clamp_linux_logical_size(20.0, 9999.0), (60.0, 8192.0));
+        assert_eq!(clamp_linux_logical_size(f64::NAN, f64::INFINITY), (420.0, 440.0));
+    }
 
     fn point_in_shape(shape: &LinuxInputRegionShape, x: i32, y: i32) -> bool {
         match shape {
@@ -722,6 +898,10 @@ mod tests {
             left_offset_log: 0,
             right_offset_log: 0,
             is_2d_stage: false,
+            skill_dock_active: false,
+            skill_dock_rect: None,
+            night_lamp_rect: None,
+            companion_gift_rect: None,
             picker_rects: None,
         };
         let shape = build_linux_input_region_shape(&base);

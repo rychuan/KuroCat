@@ -7,8 +7,26 @@ use crate::gtk_shell::{init_tray, set_tray_menu, TrayItemSpec};
 use crate::i18n::{platform_click_through_key, platform_hover_fade_ctrl_key, t, tf};
 use crate::updater::CURRENT_VERSION;
 use crate::AppState;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU8, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
+
+static LAST_VISIBLE_HUD_MODE: AtomicU8 = AtomicU8::new(0);
+
+pub fn remember_visible_hud_mode(mode: &str) {
+    match mode {
+        "always" => LAST_VISIBLE_HUD_MODE.store(1, Ordering::Relaxed),
+        "auto" => LAST_VISIBLE_HUD_MODE.store(0, Ordering::Relaxed),
+        _ => {}
+    }
+}
+
+fn last_visible_hud_mode() -> &'static str {
+    if LAST_VISIBLE_HUD_MODE.load(Ordering::Relaxed) == 1 {
+        "always"
+    } else {
+        "auto"
+    }
+}
 
 fn tray_tooltip(lang: &str, paused: bool) -> String {
     if paused {
@@ -79,7 +97,7 @@ pub fn build_tray_items(s: &AppSettings, paused: bool) -> Vec<TrayItemSpec> {
 
     // Breeds submenu
     items.push(TrayItemSpec::submenu_start(t(lang, "tray.breed_menu")));
-    let hide_naiwa = s.render_mode == "2d";
+    let in_2d_mode = s.render_mode == "2d";
     let pinned_first_ids: std::collections::HashSet<String> = crate::wardrobe::load_wardrobe_state()
         .imported_skins
         .into_iter()
@@ -89,9 +107,6 @@ pub fn build_tray_items(s: &AppSettings, paused: bool) -> Vec<TrayItemSpec> {
     let mut pinned: Vec<CatSkinConfig> = Vec::new();
     let mut rest: Vec<CatSkinConfig> = Vec::new();
     for cat in all_cats() {
-        if hide_naiwa && cat.id == "naiwa" {
-            continue;
-        }
         if pinned_first_ids.contains(&cat.id) {
             pinned.push(cat);
         } else {
@@ -100,9 +115,15 @@ pub fn build_tray_items(s: &AppSettings, paused: bool) -> Vec<TrayItemSpec> {
     }
     pinned.extend(rest);
     for cat in pinned {
+        let base_label = format_tray_breed_label(lang, &cat);
+        let label = if in_2d_mode && cat.id == "naiwa" {
+            format!("{base_label} (3D)")
+        } else {
+            base_label
+        };
         items.push(TrayItemSpec::check(
             format!("breed:{}", cat.id),
-            format_tray_breed_label(lang, &cat),
+            label,
             s.cat_breed == cat.id,
         ));
     }
@@ -117,6 +138,7 @@ pub fn build_tray_items(s: &AppSettings, paused: bool) -> Vec<TrayItemSpec> {
         ("tray.scale_100", 1.00),
         ("tray.scale_125", 1.25),
         ("tray.scale_150", 1.50),
+        ("tray.scale_200", 2.00),
     ] {
         let pct = (val * 100.0).round() as u32;
         items.push(TrayItemSpec::check(
@@ -239,6 +261,28 @@ pub fn build_tray_items(s: &AppSettings, paused: bool) -> Vec<TrayItemSpec> {
         s.hover_fade_mode == "locked",
     ));
     items.push(TrayItemSpec::submenu_end());
+    items.push(TrayItemSpec::submenu_start(t(lang, "tray.desktop_hud_menu")));
+    items.push(TrayItemSpec::check(
+        "desktop_hud:auto",
+        t(lang, "tray.desktop_hud_auto"),
+        s.desktop_hud_mode == "auto",
+    ));
+    items.push(TrayItemSpec::check(
+        "desktop_hud:always",
+        t(lang, "tray.desktop_hud_always"),
+        s.desktop_hud_mode == "always",
+    ));
+    let hidden_label = if s.hud_hotkey.trim().is_empty() {
+        t(lang, "tray.desktop_hud_hidden").to_string()
+    } else {
+        format!("{} ({})", t(lang, "tray.desktop_hud_hidden"), s.hud_hotkey.trim())
+    };
+    items.push(TrayItemSpec::check(
+        "desktop_hud:hidden",
+        hidden_label,
+        s.desktop_hud_mode == "hidden",
+    ));
+    items.push(TrayItemSpec::submenu_end());
     items.push(TrayItemSpec::check(
         "toggle_privacy",
         t(lang, "tray.privacy_guard"),
@@ -314,6 +358,11 @@ pub fn build_tray_items(s: &AppSettings, paused: bool) -> Vec<TrayItemSpec> {
         "fps:0",
         t(lang, "tray.fps_auto"),
         s.fps_cap == 0,
+    ));
+    items.push(TrayItemSpec::check(
+        "fps:999",
+        t(lang, "tray.fps_uncapped"),
+        s.fps_cap == 999,
     ));
     items.push(TrayItemSpec::check(
         "fps:60",
@@ -403,6 +452,7 @@ pub fn build_tray_items(s: &AppSettings, paused: bool) -> Vec<TrayItemSpec> {
         ("pt-BR", "Português".to_string()),
         ("ru-RU", "Русский".to_string()),
         ("de-DE", "Deutsch".to_string()),
+        ("ar-EG", "العربية".to_string()),
     ] {
         items.push(TrayItemSpec::check(
             format!("lang:{}", code),
@@ -463,6 +513,46 @@ pub fn toggle_pause_guard(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
     let next = !state.paused_guard.load(Ordering::SeqCst);
     set_pause_guard(app, next)
+}
+
+pub fn apply_desktop_hud_mode_and_save(app: &AppHandle, mode: &str, emit_toast: bool) -> String {
+    let normalized = crate::config::normalize_desktop_hud_mode(mode);
+    remember_visible_hud_mode(&normalized);
+    let state = app.state::<AppState>();
+    let updated = {
+        let mut s = state.settings.lock().unwrap();
+        s.desktop_hud_mode = normalized.clone();
+        save_settings(&s);
+        s.clone()
+    };
+    sync_tray_from_app(app);
+    let hotkey = updated.hud_hotkey.clone();
+    let _ = app.emit("kuro-settings", updated);
+    if emit_toast {
+        let _ = app.emit(
+            "kuro-desktop-hud-toggled",
+            serde_json::json!({
+                "mode": normalized,
+                "hotkey": hotkey,
+            }),
+        );
+    }
+    normalized
+}
+
+pub fn toggle_desktop_hud_hidden(app: &AppHandle) -> String {
+    let state = app.state::<AppState>();
+    let current = {
+        let s = state.settings.lock().unwrap();
+        s.desktop_hud_mode.clone()
+    };
+    let next = if current == "hidden" {
+        last_visible_hud_mode()
+    } else {
+        remember_visible_hud_mode(&current);
+        "hidden"
+    };
+    apply_desktop_hud_mode_and_save(app, next, true)
 }
 
 pub fn handle_tray_action(app: &AppHandle, id: &str) {
@@ -616,7 +706,7 @@ pub fn handle_tray_action(app: &AppHandle, id: &str) {
                 }
             } else if let Some(pct_s) = id.strip_prefix("scale:") {
                 if let Ok(pct) = pct_s.parse::<f64>() {
-                    patch.scale = (pct / 100.0).clamp(0.20, 1.50);
+                    patch.scale = (pct / 100.0).clamp(0.20, 2.00);
                 } else {
                     changed = false;
                 }
@@ -630,6 +720,10 @@ pub fn handle_tray_action(app: &AppHandle, id: &str) {
                 patch.tail_key_mode = tail.to_string();
             } else if let Some(hf) = id.strip_prefix("hover_fade:") {
                 patch.hover_fade_mode = hf.to_string();
+            } else if let Some(hud) = id.strip_prefix("desktop_hud:") {
+                let normalized = crate::config::normalize_desktop_hud_mode(hud);
+                remember_visible_hud_mode(&normalized);
+                patch.desktop_hud_mode = normalized;
             } else if let Some(anchor) = id.strip_prefix("obs_anchor:") {
                 patch.obs_eye_anchor = anchor.to_string();
             } else if let Some(fps_s) = id.strip_prefix("fps:") {

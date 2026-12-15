@@ -13,13 +13,15 @@ use crate::gtk_shell::{self, GtkWindowManager, WindowCreateOptions};
 use crate::handover_stage::{self, HandoverStage};
 use crate::linux_webview::{build_linux_input_region_shape, LinuxInputRegionSpec};
 use crate::{
-    activity_stats, game_detect, gamepad, input_hook, mcp, obs, privacy, skills, skills_image,
-    tray, updater, wardrobe,
+    activity_stats, companion_memory, game_detect, gamepad, input_hook, mcp, obs, piano_history,
+    piano_scores, privacy, skills, skills_file, skills_image, tray, updater, wardrobe,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{
     AppHandle, Emitter, Listener, LogicalSize, Manager, PhysicalPosition, WebviewWindow,
@@ -34,7 +36,13 @@ pub const BASE_HEIGHT_108: f64 = 456.0;
 pub const MIN_WINDOW_WIDTH: f64 = 100.0;
 pub const MIN_WINDOW_HEIGHT: f64 = 100.0;
 const SIDE_MENU_LOGICAL_W: f64 = 298.0;
+const PIANO_MENU_LOGICAL_W: f64 = 362.0;
 const SIDE_MENU_IDLE_DESTROY_SECS: u64 = 10;
+const AQUARIUM_WINDOW_LABEL: &str = "aquarium";
+const AQUARIUM_BASE_LOGICAL_W: f64 = 472.0;
+const AQUARIUM_BASE_LOGICAL_H: f64 = 364.0;
+const AQUARIUM_MIN_USER_SCALE: f64 = 0.62;
+const AQUARIUM_MAX_USER_SCALE: f64 = 1.65;
 const PERIODIC_WEBVIEW_TRIM_STARTUP_SETTLE_SECS: u64 = 12;
 const PERIODIC_WEBVIEW_TRIM_CHECK_INTERVAL_SECS: u64 = 30;
 const PERIODIC_WEBVIEW_TRIM_MIN_INTERVAL_SECS: u64 = 90;
@@ -50,7 +58,7 @@ pub fn base_dimensions(layout: &str) -> (f64, f64) {
 
 pub fn window_dimensions(layout: &str, scale: f64) -> (f64, f64) {
     let (bw, bh) = base_dimensions(layout);
-    let s = scale.clamp(0.20, 1.50);
+    let s = scale.clamp(0.20, 2.00);
     (
         (bw * s).round().max(MIN_WINDOW_WIDTH),
         (bh * s).round().max(MIN_WINDOW_HEIGHT),
@@ -77,7 +85,6 @@ fn is_allowed_release_url(url: &str) -> bool {
     u.starts_with("https://github.com/qianyiai/KuroCat/")
         || u.starts_with("https://kurocat.org/")
         || u.starts_with("https://cnb.cool/kurocat/KuroCat/")
-        || u.starts_with("https://qianyi.one/kurocat/")
 }
 
 fn resolve_safe_release_url(url: Option<&str>) -> &str {
@@ -147,6 +154,8 @@ pub struct AppState {
     pub menu_creating: Arc<AtomicBool>,
     pub wardrobe_creating: Arc<AtomicBool>,
     pub wardrobe_keep_open: Arc<AtomicBool>,
+    pub piano_menu_open: Arc<AtomicBool>,
+    pub piano_menu_creating: Arc<AtomicBool>,
     pub live_creating: Arc<AtomicBool>,
     pub menu_close_gen: Arc<AtomicU64>,
     pub wardrobe_close_gen: Arc<AtomicU64>,
@@ -159,8 +168,21 @@ pub struct AppState {
     pub headroom_banner_open: Arc<AtomicBool>,
     pub treat_active: Arc<AtomicBool>,
     pub fishing_active: Arc<AtomicBool>,
+    pub rhythm_capture_active: Arc<AtomicBool>,
+    pub skill_dock_active: Arc<AtomicBool>,
+    pub skill_dock_hit_rect: Arc<Mutex<Option<[f64; 4]>>>,
+    pub skill_dock_dragging: Arc<AtomicBool>,
+    pub night_lamp_hit_rect: Arc<Mutex<Option<[f64; 4]>>>,
+    pub companion_gift_hit_rect: Arc<Mutex<Option<[f64; 4]>>>,
     pub fishing_snapshot: Mutex<Option<Value>>,
     pub knitting_snapshot: Mutex<Option<Value>>,
+    pub aquarium_open: Arc<AtomicBool>,
+    pub aquarium_creating: Arc<AtomicBool>,
+    pub aquarium_docked: Arc<AtomicBool>,
+    pub aquarium_dock_side: Arc<Mutex<String>>,
+    pub aquarium_free_pos: Arc<Mutex<Option<(i32, i32)>>>,
+    pub aquarium_custom_scale: Arc<Mutex<f64>>,
+    pub aquarium_snapshot: Mutex<Option<Value>>,
     pub display_sleeping: Arc<AtomicBool>,
     pub paused_guard: Arc<AtomicBool>,
     pub peek_edge: Arc<Mutex<String>>,
@@ -258,6 +280,7 @@ pub fn set_pet_visible(app: &AppHandle, visible: bool) {
         }
     }
     let _ = app.emit("kuro-pet-visibility", visible);
+    sync_aquarium_visibility(app, visible);
 }
 
 fn keep_open_menu_above_pet(app: &AppHandle) {
@@ -304,6 +327,7 @@ pub fn set_pet_always_on_top_with_yield(app: &AppHandle, on_top: bool, _yield_fu
             keep_open_menu_above_pet(app);
         }
     }
+    sync_aquarium_always_on_top(app, on_top);
 }
 
 pub fn set_pet_always_on_top(app: &AppHandle, on_top: bool) {
@@ -368,6 +392,8 @@ fn resize_window_anchored_bottom_right(
         None
     };
     bubble_headroom::notify_resize_settled(win.app_handle());
+    let _ = sync_aquarium_if_docked(win.app_handle(), Some(scale));
+    reposition_piano_menu_if_open(win.app_handle());
     result
 }
 
@@ -420,17 +446,20 @@ pub fn reset_window_position(app: &AppHandle) {
         bubble_headroom::notify_resize_settled(app);
         let _ = app.emit("kuro-settings", updated);
         reposition_context_menu_if_open(app);
+        let _ = sync_aquarium_if_docked(app, None);
+        reposition_piano_menu_if_open(app);
     } else {
         bubble_headroom::notify_resize_settled(app);
     }
 }
 
-fn compute_side_menu_pos(
+fn compute_side_menu_pos_preferring(
     pet_rect: (i32, i32, i32, i32),
     work_area: (i32, i32, i32, i32),
     menu_size: (i32, i32),
     gap: i32,
     pad: i32,
+    prefer_right: bool,
 ) -> (i32, i32) {
     let (px, py, pw, ph) = pet_rect;
     let (wx, wy, ww, wh) = work_area;
@@ -444,17 +473,32 @@ fn compute_side_menu_pos(
     let space_left = (px - gap) - min_x;
     let space_right = (wx + ww - pad) - (px + pw + gap);
 
-    if space_left >= mw {
-        return (
-            (px - mw - gap).clamp(min_x, max_x),
-            (py + ph - mh).clamp(min_y, max_y),
-        );
-    }
-    if space_right >= mw {
-        return (
-            (px + pw + gap).clamp(min_x, max_x),
-            (py + ph - mh).clamp(min_y, max_y),
-        );
+    if prefer_right {
+        if space_right >= mw {
+            return (
+                (px + pw + gap).clamp(min_x, max_x),
+                (py + ph - mh).clamp(min_y, max_y),
+            );
+        }
+        if space_left >= mw {
+            return (
+                (px - mw - gap).clamp(min_x, max_x),
+                (py + ph - mh).clamp(min_y, max_y),
+            );
+        }
+    } else {
+        if space_left >= mw {
+            return (
+                (px - mw - gap).clamp(min_x, max_x),
+                (py + ph - mh).clamp(min_y, max_y),
+            );
+        }
+        if space_right >= mw {
+            return (
+                (px + pw + gap).clamp(min_x, max_x),
+                (py + ph - mh).clamp(min_y, max_y),
+            );
+        }
     }
     let space_above = (py - gap) - min_y;
     if space_above >= mh {
@@ -473,33 +517,16 @@ pub struct VisualHorizontalBounds {
     right: f64,
 }
 
-fn side_menu_geometry(
+fn current_pet_rect_and_monitor_kylin(
     app: &AppHandle,
-    visual_bounds: Option<VisualHorizontalBounds>,
-) -> Option<(i32, i32, f64, f64)> {
+) -> Option<((i32, i32, i32, i32), (i32, i32, i32, i32), f64)> {
     let main_win = app.get_webview_window("main")?;
     let sf = main_win.scale_factor().unwrap_or(1.0);
     let (raw_x, raw_y, raw_w, raw_h) = linux_window_client_rect(&main_win)?;
     let (px, py, pw, ph) =
         bubble_headroom::strip_headroom_rect(app, raw_x, raw_y, raw_w as i32, raw_h as i32);
     let pet_w = handover_stage::hit_width(app, sf, f64::from(pw)).round() as i32;
-    let mut pet_rect = (px, py, pet_w, ph);
-    if let Some(vb) = visual_bounds {
-        if vb.left.is_finite() && vb.right.is_finite() && vb.right > vb.left + 20.0 {
-            let (rx, ry, rw, rh) = pet_rect;
-            let min_w = (120.0 * sf).round() as i32;
-            let left_phys = (vb.left * sf).round().clamp(0.0, (rw - min_w).max(0) as f64) as i32;
-            let right_phys = (vb.right * sf)
-                .round()
-                .clamp((left_phys + min_w) as f64, rw as f64) as i32;
-            pet_rect = (rx + left_phys, ry, (right_phys - left_phys).max(min_w), rh);
-        }
-    } else if app.state::<AppState>().fishing_active.load(Ordering::Relaxed) {
-        // Fallback when opened from system tray while fishing: trim the invisible mouse/keyboard right air
-        let (rx, ry, rw, rh) = pet_rect;
-        let trimmed_w = (f64::from(rw) * 0.64).round().max(120.0 * sf) as i32;
-        pet_rect = (rx, ry, trimmed_w.min(rw), rh);
-    }
+    let pet_rect = (px, py, pet_w, ph);
 
     let mon = main_win
         .current_monitor()
@@ -526,14 +553,55 @@ fn side_menu_geometry(
         (0, 0, sw, (sh - 48).max(320))
     };
 
+    Some((pet_rect, work_area, sf))
+}
+
+fn side_menu_geometry(
+    app: &AppHandle,
+    visual_bounds: Option<VisualHorizontalBounds>,
+) -> Option<(i32, i32, f64, f64)> {
+    let (mut pet_rect, work_area, sf) = current_pet_rect_and_monitor_kylin(app)?;
+    if let Some(vb) = visual_bounds {
+        if vb.left.is_finite() && vb.right.is_finite() && vb.right > vb.left + 20.0 {
+            let (rx, ry, rw, rh) = pet_rect;
+            let min_w = (120.0 * sf).round() as i32;
+            let left_phys = (vb.left * sf).round().clamp(0.0, (rw - min_w).max(0) as f64) as i32;
+            let right_phys = (vb.right * sf)
+                .round()
+                .clamp((left_phys + min_w) as f64, rw as f64) as i32;
+            pet_rect = (rx + left_phys, ry, (right_phys - left_phys).max(min_w), rh);
+        }
+    } else if app.state::<AppState>().fishing_active.load(Ordering::Relaxed) {
+        // Fallback when opened from system tray while fishing: trim the invisible mouse/keyboard right air
+        let (rx, ry, rw, rh) = pet_rect;
+        let trimmed_w = (f64::from(rw) * 0.64).round().max(120.0 * sf) as i32;
+        pet_rect = (rx, ry, trimmed_w.min(rw), rh);
+    }
+
     let mon_logical_h = work_area.3 as f64 / sf.max(0.5);
     let menu_logical_h = (mon_logical_h - 24.0).clamp(360.0, 608.0);
     let mw = (SIDE_MENU_LOGICAL_W * sf).round() as i32;
     let mh = (menu_logical_h * sf).round() as i32;
     let gap = (10.0 * sf).round() as i32;
     let pad = (10.0 * sf).round() as i32;
-    let (mx, my) = compute_side_menu_pos(pet_rect, work_area, (mw, mh), gap, pad);
+    let prefer_right = matches!(docked_aquarium_side_if_open(app).as_deref(), Some("left"));
+    let (mx, my) =
+        compute_side_menu_pos_preferring(pet_rect, work_area, (mw, mh), gap, pad, prefer_right);
     Some((mx, my, SIDE_MENU_LOGICAL_W, menu_logical_h))
+}
+
+fn piano_menu_geometry(app: &AppHandle) -> Option<(i32, i32, f64, f64)> {
+    let (pet_rect, work_area, sf) = current_pet_rect_and_monitor_kylin(app)?;
+    let mon_logical_h = work_area.3 as f64 / sf.max(0.5);
+    let logical_w = PIANO_MENU_LOGICAL_W;
+    let logical_h = (mon_logical_h - 32.0).clamp(390.0, 512.0);
+    let mw = (logical_w * sf).round() as i32;
+    let mh = (logical_h * sf).round() as i32;
+    let gap = (12.0 * sf).round() as i32;
+    let pad = (10.0 * sf).round() as i32;
+    let (mx, my) =
+        compute_side_menu_pos_preferring(pet_rect, work_area, (mw, mh), gap, pad, true);
+    Some((mx, my, logical_w, logical_h))
 }
 
 fn compute_tray_menu_pos(
@@ -722,7 +790,9 @@ fn start_periodic_memory_trim(app: AppHandle) {
                 let menu_open = state.menu_open.load(Ordering::Acquire)
                     || state.menu_creating.load(Ordering::Acquire)
                     || state.wardrobe_open.load(Ordering::Acquire)
-                    || state.wardrobe_creating.load(Ordering::Acquire);
+                    || state.wardrobe_creating.load(Ordering::Acquire)
+                    || state.piano_menu_open.load(Ordering::Acquire)
+                    || state.piano_menu_creating.load(Ordering::Acquire);
                 let dragging = state.dragging.load(Ordering::Acquire);
                 let recent_input =
                     input_hook::has_recent_key_or_click(PERIODIC_WEBVIEW_TRIM_INPUT_QUIET_MS);
@@ -988,6 +1058,532 @@ pub fn open_wardrobe_window(
     Ok(())
 }
 
+fn close_piano_menu_kylin(app: &AppHandle) {
+    app.state::<AppState>()
+        .piano_menu_open
+        .store(false, Ordering::Release);
+    if let Some(piano_win) = app.get_webview_window("piano-menu") {
+        let _ = piano_win.hide();
+    }
+}
+
+fn reposition_piano_menu_if_open(app: &AppHandle) {
+    if !app.state::<AppState>().piano_menu_open.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(piano_win) = app.get_webview_window("piano-menu") else {
+        return;
+    };
+    if !piano_win.is_visible().unwrap_or(false) {
+        return;
+    }
+    let Some((mx, my, lw, lh)) = piano_menu_geometry(app) else {
+        return;
+    };
+    let _ = piano_win.set_logical_size(LogicalSize::new(lw, lh));
+    let _ = piano_win.set_position(PhysicalPosition::new(mx, my));
+}
+
+fn open_piano_menu_kylin(app: &AppHandle) -> Result<bool, String> {
+    let Some((mx, my, lw, lh)) = piano_menu_geometry(app) else {
+        return Err("piano_menu_geometry returned None".into());
+    };
+    let state = app.state::<AppState>();
+
+    if app.get_webview_window("piano-menu").is_none() {
+        if state
+            .piano_menu_creating
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(true);
+        }
+        let url = state.bridge.page_url("piano-menu.html");
+        let init_script = state.bridge.build_init_script("piano-menu");
+        let res = state.win_mgr.create_window(WindowCreateOptions {
+            label: "piano-menu".to_string(),
+            title: "KuroCat Piano Hall".to_string(),
+            url,
+            init_script,
+            icon_path: state.icon_path.clone(),
+            width: lw.round() as i32,
+            height: lh.round() as i32,
+            decorated: false,
+            resizable: false,
+            transparent: true,
+            always_on_top: true,
+            skip_taskbar: true,
+            accept_focus: true,
+            initial_visible: false,
+        });
+        state.piano_menu_creating.store(false, Ordering::Release);
+        res.map_err(|e| e.to_string())?;
+    }
+
+    state.piano_menu_open.store(true, Ordering::Release);
+    if let Some(piano_win) = app.get_webview_window("piano-menu") {
+        let _ = piano_win.set_position(PhysicalPosition::new(mx, my));
+        let _ = piano_win.set_logical_size(LogicalSize::new(lw, lh));
+        let _ = piano_win.set_always_on_top(true);
+        let _ = piano_win.show();
+        let _ = piano_win.set_position(PhysicalPosition::new(mx, my));
+        let _ = piano_win.set_focus();
+    }
+    Ok(true)
+}
+
+// ---- Floating Desktop Aquarium Window & State (KylinOS / UOS / LoongArch Parity) ----
+
+static AQUARIUM_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static NEXT_AQUARIUM_WRITE_ID: AtomicUsize = AtomicUsize::new(0);
+static AQUARIUM_PROGRAMMATIC_MOVE: AtomicBool = AtomicBool::new(false);
+
+fn aquarium_io_lock() -> &'static Mutex<()> {
+    AQUARIUM_IO_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn clamp_aquarium_user_scale(v: f64) -> f64 {
+    if v.is_finite() && v > 0.0 {
+        v.clamp(AQUARIUM_MIN_USER_SCALE, AQUARIUM_MAX_USER_SCALE)
+    } else {
+        1.0
+    }
+}
+
+fn extract_aquarium_user_scale(snapshot: &Option<Value>) -> f64 {
+    snapshot
+        .as_ref()
+        .and_then(|v| v.get("userScale"))
+        .and_then(|v| v.as_f64())
+        .map(clamp_aquarium_user_scale)
+        .unwrap_or(1.0)
+}
+
+fn aquarium_path_kylin() -> PathBuf {
+    config::app_data_dir().join("aquarium.json")
+}
+
+fn load_aquarium_state_kylin() -> Option<Value> {
+    let _guard = aquarium_io_lock().lock().ok()?;
+    let raw = std::fs::read_to_string(aquarium_path_kylin()).ok()?;
+    serde_json::from_str::<Value>(&raw).ok()
+}
+
+fn save_aquarium_state_kylin(snapshot: &Value) -> Result<Value, String> {
+    let _guard = aquarium_io_lock().lock().map_err(|e| e.to_string())?;
+    let path = aquarium_path_kylin();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let write_id = NEXT_AQUARIUM_WRITE_ID.fetch_add(1, Ordering::Relaxed);
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(format!(".{}.{write_id}.tmp", std::process::id()));
+    let tmp_path = PathBuf::from(tmp_os);
+    let bytes = serde_json::to_vec_pretty(snapshot).map_err(|e| e.to_string())?;
+    {
+        let mut f = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+        f.write_all(&bytes).map_err(|e| e.to_string())?;
+        let _ = f.sync_all();
+    }
+    if std::fs::rename(&tmp_path, &path).is_err() {
+        let _ = std::fs::copy(&tmp_path, &path);
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    Ok(snapshot.clone())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KylinAquariumDockInfo {
+    open: bool,
+    docked: bool,
+    dock_side: String,
+    x: i32,
+    y: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KylinAquariumRectInfo {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale_factor: f64,
+    docked: bool,
+    dock_side: String,
+    user_scale: f64,
+    base_logical_w: f64,
+    base_logical_h: f64,
+}
+
+fn aquarium_logical_size(scale: f64, user_scale: f64) -> (f64, f64) {
+    let pet_factor = scale.clamp(0.75, 1.32);
+    let user_factor = clamp_aquarium_user_scale(user_scale);
+    let factor = (pet_factor * user_factor).clamp(0.58, 1.75);
+    let w = (AQUARIUM_BASE_LOGICAL_W * factor).round();
+    let h = (w * (AQUARIUM_BASE_LOGICAL_H / AQUARIUM_BASE_LOGICAL_W)).round();
+    (w, h)
+}
+
+fn compute_aquarium_dock_pos(
+    pet_rect: (i32, i32, i32, i32),
+    work_area: (i32, i32, i32, i32),
+    aq_size: (i32, i32),
+    gap: i32,
+    pad: i32,
+) -> (i32, i32, &'static str) {
+    let (px, py, pw, ph) = pet_rect;
+    let (wx, wy, ww, wh) = work_area;
+    let (aw, ah) = aq_size;
+
+    let min_x = wx + pad;
+    let max_x = (wx + ww - aw - pad).max(min_x);
+    let min_y = wy + pad;
+    let max_y = (wy + wh - ah - pad).max(min_y);
+
+    let prefer_right = px + pw / 2 <= wx + ww / 2;
+    let space_left = (px - gap) - min_x;
+    let space_right = (wx + ww - pad) - (px + pw + gap);
+
+    let right_x = (px + pw + gap).clamp(min_x, max_x);
+    let left_x = (px - aw - gap).clamp(min_x, max_x);
+    let ay = (py + ph - ah).clamp(min_y, max_y);
+
+    if prefer_right {
+        if space_right >= aw {
+            return (right_x, ay, "right");
+        }
+        if space_left >= aw {
+            return (left_x, ay, "left");
+        }
+        if space_right >= space_left {
+            return (right_x, ay, "right");
+        }
+        return (left_x, ay, "left");
+    }
+
+    if space_left >= aw {
+        return (left_x, ay, "left");
+    }
+    if space_right >= aw {
+        return (right_x, ay, "right");
+    }
+    if space_left >= space_right {
+        (left_x, ay, "left")
+    } else {
+        (right_x, ay, "right")
+    }
+}
+
+fn current_aquarium_geometry_kylin(
+    app: &AppHandle,
+    override_scale: Option<f64>,
+) -> Option<(i32, i32, &'static str, f64, f64, f64)> {
+    let (pet_rect, work_area, sf) = current_pet_rect_and_monitor_kylin(app)?;
+    let state = app.state::<AppState>();
+    let scale = override_scale.unwrap_or_else(|| state.settings.lock().map(|s| s.scale).unwrap_or(1.0));
+    let user_scale = state
+        .aquarium_custom_scale
+        .lock()
+        .map(|u| clamp_aquarium_user_scale(*u))
+        .unwrap_or(1.0);
+    let (lw, lh) = aquarium_logical_size(scale, user_scale);
+    let aw = (lw * sf).round() as i32;
+    let ah = (lh * sf).round() as i32;
+    let gap = (-10.0 * sf).round() as i32;
+    let pad = (8.0 * sf).round() as i32;
+    let (ax, ay, side) = compute_aquarium_dock_pos(pet_rect, work_area, (aw, ah), gap, pad);
+    Some((ax, ay, side, lw, lh, sf))
+}
+
+fn docked_aquarium_side_if_open(app: &AppHandle) -> Option<String> {
+    let state = app.state::<AppState>();
+    if !state.aquarium_open.load(Ordering::Acquire) || !state.aquarium_docked.load(Ordering::Acquire) {
+        return None;
+    }
+    app.get_webview_window(AQUARIUM_WINDOW_LABEL)?;
+    state.aquarium_dock_side.lock().ok().map(|s| s.clone())
+}
+
+fn apply_aquarium_pos(win: &WebviewWindow, x: i32, y: i32) {
+    AQUARIUM_PROGRAMMATIC_MOVE.store(true, Ordering::Release);
+    let _ = win.set_position(PhysicalPosition::new(x, y));
+    AQUARIUM_PROGRAMMATIC_MOVE.store(false, Ordering::Release);
+}
+
+fn build_aquarium_dock_info(app: &AppHandle, x: i32, y: i32, side: &str) -> KylinAquariumDockInfo {
+    let state = app.state::<AppState>();
+    KylinAquariumDockInfo {
+        open: state.aquarium_open.load(Ordering::Acquire),
+        docked: state.aquarium_docked.load(Ordering::Acquire),
+        dock_side: side.to_string(),
+        x,
+        y,
+    }
+}
+
+fn sync_aquarium_if_docked(app: &AppHandle, override_scale: Option<f64>) -> Option<KylinAquariumDockInfo> {
+    let state = app.state::<AppState>();
+    if !state.aquarium_open.load(Ordering::Acquire) || !state.aquarium_docked.load(Ordering::Acquire) {
+        return None;
+    }
+    let aq_win = app.get_webview_window(AQUARIUM_WINDOW_LABEL)?;
+    let (ax, ay, side, lw, lh, sf) = current_aquarium_geometry_kylin(app, override_scale)?;
+    let prev_side = {
+        let mut s = state.aquarium_dock_side.lock().unwrap();
+        let prev = s.clone();
+        *s = side.to_string();
+        prev
+    };
+    let needs_resize = match linux_window_client_rect(&aq_win) {
+        Some((_, _, sw, sh)) => {
+            let target_w = (lw * sf).round() as i32;
+            let target_h = (lh * sf).round() as i32;
+            (sw as i32 - target_w).abs() > 2 || (sh as i32 - target_h).abs() > 2
+        }
+        None => override_scale.is_some(),
+    };
+    if override_scale.is_some() || needs_resize {
+        let _ = aq_win.set_logical_size(LogicalSize::new(lw, lh));
+    }
+    let needs_move = match linux_window_client_rect(&aq_win) {
+        Some((cx, cy, _, _)) => (cx - ax).abs() > 1 || (cy - ay).abs() > 1,
+        None => true,
+    };
+    if needs_move {
+        apply_aquarium_pos(&aq_win, ax, ay);
+    }
+    let info = build_aquarium_dock_info(app, ax, ay, side);
+    if prev_side != side || override_scale.is_some() {
+        let _ = app.emit("kuro-aquarium-dock", &info);
+    }
+    Some(info)
+}
+
+fn sync_aquarium_always_on_top(app: &AppHandle, on_top: bool) {
+    if let Some(win) = app.get_webview_window(AQUARIUM_WINDOW_LABEL) {
+        let _ = win.set_always_on_top(on_top);
+    }
+}
+
+fn sync_aquarium_visibility(app: &AppHandle, visible: bool) {
+    let state = app.state::<AppState>();
+    if !state.aquarium_open.load(Ordering::Acquire) {
+        return;
+    }
+    if let Some(win) = app.get_webview_window(AQUARIUM_WINDOW_LABEL) {
+        if visible {
+            let _ = sync_aquarium_if_docked(app, None);
+            let _ = win.show();
+            let on_top = state
+                .settings
+                .lock()
+                .map(|s| s.always_on_top)
+                .unwrap_or(true);
+            sync_aquarium_always_on_top(app, on_top);
+        } else {
+            let _ = win.hide();
+        }
+    }
+}
+
+fn open_aquarium_window_kylin(app: &AppHandle) -> Result<KylinAquariumDockInfo, String> {
+    let Some((ax, ay, side, lw, lh, _sf)) = current_aquarium_geometry_kylin(app, None) else {
+        return Err("aquarium geometry unavailable (main window not ready)".into());
+    };
+    let state = app.state::<AppState>();
+    let on_top = state
+        .settings
+        .lock()
+        .map(|s| s.always_on_top)
+        .unwrap_or(true);
+
+    if app.get_webview_window(AQUARIUM_WINDOW_LABEL).is_none() {
+        if state
+            .aquarium_creating
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(build_aquarium_dock_info(app, ax, ay, side));
+        }
+        let url = state.bridge.page_url("aquarium.html");
+        let init_script = state.bridge.build_init_script(AQUARIUM_WINDOW_LABEL);
+        let res = state.win_mgr.create_window(WindowCreateOptions {
+            label: AQUARIUM_WINDOW_LABEL.to_string(),
+            title: "KuroCat Aquarium".to_string(),
+            url,
+            init_script,
+            icon_path: state.icon_path.clone(),
+            width: lw.round() as i32,
+            height: lh.round() as i32,
+            decorated: false,
+            resizable: false,
+            transparent: true,
+            always_on_top: on_top,
+            skip_taskbar: true,
+            accept_focus: false,
+            initial_visible: false,
+        });
+        state.aquarium_creating.store(false, Ordering::Release);
+        res.map_err(|e| e.to_string())?;
+    }
+
+    state.aquarium_open.store(true, Ordering::Release);
+    let docked = state.aquarium_docked.load(Ordering::Acquire);
+    let (target_x, target_y) = if docked {
+        (ax, ay)
+    } else if let Some((fx, fy)) = *state.aquarium_free_pos.lock().unwrap() {
+        (fx, fy)
+    } else {
+        state.aquarium_docked.store(true, Ordering::Release);
+        (ax, ay)
+    };
+    *state.aquarium_dock_side.lock().unwrap() = side.to_string();
+
+    if let Some(aq_win) = app.get_webview_window(AQUARIUM_WINDOW_LABEL) {
+        let _ = aq_win.set_logical_size(LogicalSize::new(lw, lh));
+        apply_aquarium_pos(&aq_win, target_x, target_y);
+        sync_aquarium_always_on_top(app, on_top);
+        let should_show = !state.paused_guard.load(Ordering::Acquire)
+            && !state
+                .settings
+                .lock()
+                .map(|s| should_hide_desktop_pet(&s))
+                .unwrap_or(false);
+        if should_show {
+            let _ = aq_win.show();
+            apply_aquarium_pos(&aq_win, target_x, target_y);
+        }
+    }
+
+    let info = build_aquarium_dock_info(app, target_x, target_y, side);
+    let _ = app.emit("kuro-aquarium-visibility", true);
+    let _ = app.emit("kuro-aquarium-dock", &info);
+    Ok(info)
+}
+
+fn close_aquarium_window_kylin(app: &AppHandle) {
+    app.state::<AppState>()
+        .aquarium_open
+        .store(false, Ordering::Release);
+    if let Some(win) = app.get_webview_window(AQUARIUM_WINDOW_LABEL) {
+        let _ = win.hide();
+    }
+    let _ = app.emit("kuro-aquarium-visibility", false);
+}
+
+fn aquarium_snap_to_pet_kylin(app: &AppHandle) -> Option<KylinAquariumDockInfo> {
+    let state = app.state::<AppState>();
+    state.aquarium_docked.store(true, Ordering::Release);
+    *state.aquarium_free_pos.lock().unwrap() = None;
+    let info = sync_aquarium_if_docked(app, None)?;
+    let _ = app.emit("kuro-aquarium-dock", &info);
+    Some(info)
+}
+
+fn aquarium_finish_drag_kylin(app: &AppHandle) -> Option<KylinAquariumDockInfo> {
+    let win = app.get_webview_window(AQUARIUM_WINDOW_LABEL)?;
+    let (cur_x, cur_y, _, _) = linux_window_client_rect(&win)?;
+    let (ideal_x, ideal_y, side, _lw, _lh, sf) = current_aquarium_geometry_kylin(app, None)?;
+    let snap_dx = (64.0 * sf).round() as i32;
+    let snap_dy = (92.0 * sf).round() as i32;
+    let state = app.state::<AppState>();
+
+    let info = if (cur_x - ideal_x).abs() <= snap_dx && (cur_y - ideal_y).abs() <= snap_dy {
+        state.aquarium_docked.store(true, Ordering::Release);
+        *state.aquarium_free_pos.lock().unwrap() = None;
+        *state.aquarium_dock_side.lock().unwrap() = side.to_string();
+        apply_aquarium_pos(&win, ideal_x, ideal_y);
+        build_aquarium_dock_info(app, ideal_x, ideal_y, side)
+    } else {
+        state.aquarium_docked.store(false, Ordering::Release);
+        *state.aquarium_free_pos.lock().unwrap() = Some((cur_x, cur_y));
+        *state.aquarium_dock_side.lock().unwrap() = side.to_string();
+        build_aquarium_dock_info(app, cur_x, cur_y, side)
+    };
+    let _ = app.emit("kuro-aquarium-dock", &info);
+    Some(info)
+}
+
+fn aquarium_get_dock_info_kylin(app: &AppHandle) -> KylinAquariumDockInfo {
+    let state = app.state::<AppState>();
+    let side = state
+        .aquarium_dock_side
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_else(|_| "right".to_string());
+    let (x, y) = app
+        .get_webview_window(AQUARIUM_WINDOW_LABEL)
+        .and_then(|w| linux_window_client_rect(&w))
+        .map(|(px, py, _, _)| (px, py))
+        .unwrap_or((0, 0));
+    build_aquarium_dock_info(app, x, y, &side)
+}
+
+fn aquarium_get_rect_kylin(app: &AppHandle) -> Option<KylinAquariumRectInfo> {
+    let win = app.get_webview_window(AQUARIUM_WINDOW_LABEL)?;
+    let (x, y, width, height) = linux_window_client_rect(&win)?;
+    let sf = win.scale_factor().unwrap_or(1.0);
+    let state = app.state::<AppState>();
+    let docked = state.aquarium_docked.load(Ordering::Acquire);
+    let dock_side = state
+        .aquarium_dock_side
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_else(|_| "right".to_string());
+    let user_scale = state
+        .aquarium_custom_scale
+        .lock()
+        .map(|u| clamp_aquarium_user_scale(*u))
+        .unwrap_or(1.0);
+    let pet_scale = state.settings.lock().map(|s| s.scale).unwrap_or(1.0);
+    let (base_logical_w, base_logical_h) = aquarium_logical_size(pet_scale, 1.0);
+    Some(KylinAquariumRectInfo {
+        x,
+        y,
+        width,
+        height,
+        scale_factor: sf,
+        docked,
+        dock_side,
+        user_scale,
+        base_logical_w,
+        base_logical_h,
+    })
+}
+
+fn aquarium_resize_proportional_kylin(
+    app: &AppHandle,
+    user_scale: f64,
+    free_x: Option<i32>,
+    free_y: Option<i32>,
+) -> Option<KylinAquariumDockInfo> {
+    let clamped = clamp_aquarium_user_scale(user_scale);
+    let state = app.state::<AppState>();
+    *state.aquarium_custom_scale.lock().unwrap() = clamped;
+    let win = app.get_webview_window(AQUARIUM_WINDOW_LABEL)?;
+
+    if state.aquarium_docked.load(Ordering::Acquire) {
+        return sync_aquarium_if_docked(app, None);
+    }
+
+    let pet_scale = state.settings.lock().map(|s| s.scale).unwrap_or(1.0);
+    let (lw, lh) = aquarium_logical_size(pet_scale, clamped);
+    let _ = win.set_logical_size(LogicalSize::new(lw, lh));
+    if let (Some(x), Some(y)) = (free_x, free_y) {
+        *state.aquarium_free_pos.lock().unwrap() = Some((x, y));
+        apply_aquarium_pos(&win, x, y);
+        let side = state
+            .aquarium_dock_side
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_else(|_| "right".to_string());
+        return Some(build_aquarium_dock_info(app, x, y, &side));
+    }
+    Some(aquarium_get_dock_info_kylin(app))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct KylinCatSnapshotReply {
@@ -1011,8 +1607,8 @@ pub fn open_skill_host_window_kylin(app: &AppHandle, skill_id: &str) -> Result<(
     close_context_menu(app);
     let clean_id = skills::sanitize_skill_id(skill_id);
     let meta = skills::get_installed_skill(&clean_id).ok_or_else(|| "技能未安装".to_string())?;
-    let win_w = meta.window.width.clamp(380.0, 960.0).round() as i32;
-    let win_h = meta.window.height.clamp(480.0, 960.0).round() as i32;
+    let win_w = meta.window.width.clamp(240.0, 960.0).round() as i32;
+    let win_h = meta.window.height.clamp(110.0, 960.0).round() as i32;
     let title = meta
         .name
         .get("zh-CN")
@@ -1059,8 +1655,9 @@ pub fn open_skill_host_window_kylin(app: &AppHandle, skill_id: &str) -> Result<(
 
 fn start_kylin_skills_workday_watcher(app: AppHandle) {
     std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(20));
+        std::thread::sleep(Duration::from_secs(15));
         activity_stats::flush_if_dirty(false);
+        companion_memory::flush_if_dirty(false);
         if let Some(due) = activity_stats::check_workday_reminder_due() {
             if let Some(skill) = skills::has_enabled_reminder_skill() {
                 if due.auto_open {
@@ -1075,6 +1672,9 @@ fn start_kylin_skills_workday_watcher(app: AppHandle) {
                 });
                 let _ = app.emit_to("main", "kuro-skill-workday-reminder", payload);
             }
+        }
+        for custom_due in skills::poll_due_custom_reminders() {
+            let _ = app.emit_to("main", "kuro-skill-custom-reminder", &custom_due);
         }
     });
 }
@@ -1207,7 +1807,7 @@ fn should_cancel_handover_stage_on_settings_change(
 
 pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
     let state = app.state::<AppState>();
-    patch.scale = patch.scale.clamp(0.20, 1.50);
+    patch.scale = patch.scale.clamp(0.20, 2.00);
     patch.opacity = config::normalize_opacity(patch.opacity);
     patch.sound_volume = config::normalize_sound_volume(patch.sound_volume);
     let clean_breed = sanitize_cat_id(&patch.cat_breed);
@@ -1248,7 +1848,12 @@ pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
     patch.fps_cap = config::normalize_fps_cap(patch.fps_cap);
     patch.language = config::normalize_language(&patch.language);
     patch.pause_hotkey = config::normalize_pause_hotkey(&patch.pause_hotkey);
+    patch.desktop_hud_mode = config::normalize_desktop_hud_mode(&patch.desktop_hud_mode);
+    patch.hud_hotkey = config::normalize_pause_hotkey(&patch.hud_hotkey);
     patch.treat_flavor = config::normalize_treat_flavor(&patch.treat_flavor);
+    patch.companion_mode = config::normalize_companion_mode(&patch.companion_mode);
+    patch.companion_bubble_style =
+        config::normalize_companion_bubble_style(&patch.companion_bubble_style);
     patch.autostart_admin = false;
 
     let should_cancel_stage = {
@@ -1269,6 +1874,7 @@ pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
         prev_hide_pet,
         prev_live_enabled,
         prev_pause_hotkey,
+        prev_hud_hotkey,
         prev_always_on_top,
         prev_yield_on_fullscreen,
         prev_render_mode,
@@ -1282,6 +1888,7 @@ pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
             should_hide_desktop_pet(&s),
             s.live_capture_enabled,
             s.pause_hotkey.clone(),
+            s.hud_hotkey.clone(),
             s.always_on_top,
             s.yield_on_fullscreen,
             s.render_mode.clone(),
@@ -1300,6 +1907,10 @@ pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
     if patch.pause_hotkey != prev_pause_hotkey {
         input_hook::set_pause_hotkey(&patch.pause_hotkey);
     }
+    if patch.hud_hotkey != prev_hud_hotkey {
+        input_hook::set_hud_hotkey(&patch.hud_hotkey);
+    }
+    tray::remember_visible_hud_mode(&patch.desktop_hud_mode);
     obs::sync_obs_server(app, patch.obs_enabled, patch.obs_port);
 
     let next_hide_pet = should_hide_desktop_pet(&patch);
@@ -1365,6 +1976,8 @@ pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
     let _ = app.emit("kuro-settings", patch.clone());
     if size_changed {
         reposition_context_menu_if_open(app);
+        let _ = sync_aquarium_if_docked(app, None);
+        reposition_piano_menu_if_open(app);
     }
     patch
 }
@@ -1649,6 +2262,8 @@ fn run_linux_x11_native_drag(app: &AppHandle) -> bool {
         if last_pos != Some((tx, ty)) {
             last_pos = Some((tx, ty));
             let _ = win.set_position(PhysicalPosition::new(tx, ty));
+            let _ = sync_aquarium_if_docked(app, None);
+            reposition_piano_menu_if_open(app);
             if !input_hook::linux_hook::has_recent_motion_event(120) {
                 input_hook::linux_hook::emit_polled_mouse_move(cur_x, cur_y);
             }
@@ -1963,6 +2578,8 @@ fn finalize_peek_edge_for_app(app: &AppHandle) -> String {
         *g = detected.clone();
     }
     let _ = app.emit("kuro-peek-edge", detected.clone());
+    let _ = sync_aquarium_if_docked(app, None);
+    reposition_piano_menu_if_open(app);
     detected
 }
 
@@ -2260,6 +2877,8 @@ pub fn quit_app(app: &AppHandle) {
     LIVE_WINDOW_OPEN.store(false, Ordering::Release);
     input_hook::set_hooks_paused(true);
     activity_stats::flush_if_dirty(true);
+    companion_memory::flush_if_dirty(true);
+    companion_memory::touch_last_active(true);
     shutdown_pet_windows();
     let state = app.state::<AppState>();
     state.bridge.shutdown();
@@ -2324,6 +2943,8 @@ fn reload_and_emit_all(app: &AppHandle) {
         .store(disk_settings.mcp_enabled, Ordering::Relaxed);
     input_hook::set_expression_hotkeys_enabled(disk_settings.expression_hotkeys);
     input_hook::set_pause_hotkey(&disk_settings.pause_hotkey);
+    input_hook::set_hud_hotkey(&disk_settings.hud_hotkey);
+    tray::remember_visible_hud_mode(&disk_settings.desktop_hud_mode);
     obs::sync_obs_server(app, disk_settings.obs_enabled, disk_settings.obs_port);
     if live_needs_sync
         || (disk_settings.live_capture_enabled && app.get_webview_window("live").is_none())
@@ -2357,8 +2978,12 @@ fn reload_and_emit_all(app: &AppHandle) {
         let _ = app.emit("kuro-wardrobe", w_snap);
     }
     let _ = app.emit("kuro-settings", disk_settings);
+    let p_store = piano_scores::load_piano_score_store();
+    let _ = app.emit("kuro-piano-scores-updated", &p_store);
     if size_changed {
         reposition_context_menu_if_open(app);
+        let _ = sync_aquarium_if_docked(app, None);
+        reposition_piano_menu_if_open(app);
     }
 }
 
@@ -2381,12 +3006,14 @@ fn start_storage_watcher(app: AppHandle) {
         .spawn(move || {
             let c_path = cats_path();
             let s_path = config_path();
+            let p_path = piano_scores::piano_scores_path();
             #[cfg(unix)]
             let wake_path = config::app_data_dir().join("kurocat.wake");
             #[cfg(unix)]
             let mut last_wake = file_mtime(&wake_path);
             let mut last_cats = file_mtime(&c_path);
             let mut last_settings = file_mtime(&s_path);
+            let mut last_piano = file_mtime(&p_path);
             loop {
                 std::thread::sleep(Duration::from_millis(400));
                 if APP_SHUTTING_DOWN.load(Ordering::Acquire) {
@@ -2406,9 +3033,11 @@ fn start_storage_watcher(app: AppHandle) {
                 }
                 let cur_cats = file_mtime(&c_path);
                 let cur_settings = file_mtime(&s_path);
-                if cur_cats != last_cats || cur_settings != last_settings {
+                let cur_piano = file_mtime(&p_path);
+                if cur_cats != last_cats || cur_settings != last_settings || cur_piano != last_piano {
                     last_cats = cur_cats;
                     last_settings = cur_settings;
+                    last_piano = cur_piano;
                     reload_and_emit_all(&app);
                 }
             }
@@ -2648,6 +3277,7 @@ fn start_hit_test_loop(app: AppHandle) {
                 let is_headroom_banner = state.headroom_banner_open.load(Ordering::Acquire);
                 let is_treat = state.treat_active.load(Ordering::Acquire);
                 let is_fishing = state.fishing_active.load(Ordering::Acquire);
+                let is_rhythm_capture = state.rhythm_capture_active.load(Ordering::Acquire);
                 let picker_bounds = *state.tail_picker_bounds.lock().unwrap();
 
                 if always_on_top && !is_menu && picker_bounds.is_none() && !is_drag {
@@ -2688,7 +3318,7 @@ fn start_hit_test_loop(app: AppHandle) {
                     && !is_menu
                     && !is_banner
                     && !is_treat
-                    && !is_fishing
+                    && !is_rhythm_capture
                     && picker_bounds.is_none()
                     && ctrl_pressed;
 
@@ -2750,13 +3380,45 @@ fn start_hit_test_loop(app: AppHandle) {
                     ]
                 });
 
+                let skill_dock_active = state.skill_dock_active.load(Ordering::Relaxed);
+                let is_skill_dock_dragging = state.skill_dock_dragging.load(Ordering::Relaxed);
+                let skill_dock_rect = state
+                    .skill_dock_hit_rect
+                    .lock()
+                    .ok()
+                    .and_then(|g| *g)
+                    .map(|r| crate::linux_webview::norm_box_to_logical_rect(r, win_log_w, win_log_h));
+                let night_lamp_rect = state.night_lamp_hit_rect.lock().ok().and_then(|g| *g).map(|r| {
+                    shift_rect(crate::linux_webview::norm_box_to_logical_rect(
+                        r,
+                        stage_log_w,
+                        stage_log_h,
+                    ))
+                });
+                let companion_gift_rect = state
+                    .companion_gift_hit_rect
+                    .lock()
+                    .ok()
+                    .and_then(|g| *g)
+                    .map(|r| {
+                        shift_rect(crate::linux_webview::norm_box_to_logical_rect(
+                            r,
+                            stage_log_w,
+                            stage_log_h,
+                        ))
+                    });
+
                 let spec = LinuxInputRegionSpec {
                     win_log_w,
                     win_log_h,
-                    full_capture: is_drag || is_treat || is_fishing,
-                    locked: (effective_locked || ctrl_click_through) && !(is_treat || is_fishing),
+                    full_capture: is_drag
+                        || is_treat
+                        || is_rhythm_capture
+                        || is_skill_dock_dragging
+                        || (is_fishing && !effective_locked && !ctrl_click_through),
+                    locked: (effective_locked || ctrl_click_through) && !(is_treat || is_rhythm_capture),
                     layout: layout_static,
-                    scale_millis: (scale.clamp(0.20, 1.50) * 1000.0).round() as u16,
+                    scale_millis: (scale.clamp(0.20, 2.00) * 1000.0).round() as u16,
                     peek_edge: peek_static,
                     banner_open: is_banner,
                     banner_height_log: state
@@ -2768,6 +3430,10 @@ fn start_hit_test_loop(app: AppHandle) {
                     left_offset_log,
                     right_offset_log,
                     is_2d_stage,
+                    skill_dock_active,
+                    skill_dock_rect,
+                    night_lamp_rect,
+                    companion_gift_rect,
                     picker_rects,
                 };
                 if last_region_spec.as_ref() != Some(&spec) {
@@ -2802,7 +3468,7 @@ fn start_hit_test_loop(app: AppHandle) {
                 let stage_log_w_f = (stage_w / sf).max(1.0);
                 let stage_log_h_f = (stage_h / sf).max(1.0);
                 let (pet_rx, pet_ry) = if is_2d_stage {
-                    let cur_scale = scale.clamp(0.20, 1.50);
+                    let cur_scale = scale.clamp(0.20, 2.00);
                     let pet_w_frac = ((bw * cur_scale) / stage_log_w_f).clamp(0.05, 1.0);
                     let pet_h_frac = ((bh * cur_scale) / stage_log_h_f).clamp(0.05, 1.0);
                     let pet_x0 = 1.0 - pet_w_frac;
@@ -2832,7 +3498,8 @@ fn start_hit_test_loop(app: AppHandle) {
                     || is_banner
                     || over_headroom_banner
                     || is_treat
-                    || is_fishing
+                    || is_rhythm_capture
+                    || is_skill_dock_dragging
                     || picker_bounds.is_some();
                 let hover_fade_active = compute_hover_fade_active(
                     hover_fade_mode,
@@ -3085,7 +3752,19 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
         "get_tablet_active" => json_ok(json!(game_detect::is_tablet_active())),
         "get_gamepad_active" => json_ok(json!(gamepad::is_gamepad_active())),
         "get_pause_hotkey_status" => json_ok(json!(input_hook::pause_hotkey_status())),
+        "get_hud_hotkey_status" => json_ok(json!(input_hook::hud_hotkey_status())),
+        "toggle_desktop_hud_mode" => json_ok(json!(tray::toggle_desktop_hud_hidden(app))),
         "get_mcp_config" => json_ok(json!(get_mcp_config())),
+        "copy_text_to_clipboard" => {
+            let text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            match crate::skills_image::copy_text_to_system_clipboard(text) {
+                Ok(()) => json_ok(Value::Null),
+                Err(e) => IpcReply::Error(e),
+            }
+        }
         "get_agent_hooks_config" => json_ok(json!(get_agent_hooks_config(app))),
         "get_obs_url" => {
             let port = state.settings.lock().unwrap().obs_port;
@@ -3433,6 +4112,9 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
             match skills::install_skill_by_code(code) {
                 Ok(res) => {
                     let _ = app.emit("kuro-skills-updated", &res.installed);
+                    if let Some(cached) = skills::get_cached_skill_updates() {
+                        let _ = app.emit("kuro-skills-updates-available", &cached);
+                    }
                     if res.updated && app.get_webview_window("skill-host").is_some() {
                         let _ = app.emit_to("skill-host", "kuro-skill-select", &res.skill.id);
                     }
@@ -3441,6 +4123,46 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                 Err(e) => IpcReply::Error(e),
             }
         }
+        "skills_get_cached_updates" => json_ok(skills::get_cached_skill_updates()),
+        "skills_check_updates" => {
+            let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+            match skills::check_skill_updates(force) {
+                Ok(res) => {
+                    let _ = app.emit("kuro-skills-updates-available", &res);
+                    json_ok(res)
+                }
+                Err(e) => IpcReply::Error(e),
+            }
+        }
+        "skills_update_one" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            match skills::update_skill_by_id(id) {
+                Ok(res) => {
+                    let _ = app.emit("kuro-skills-updated", &res.installed);
+                    if let Some(cached) = skills::get_cached_skill_updates() {
+                        let _ = app.emit("kuro-skills-updates-available", &cached);
+                    }
+                    if app.get_webview_window("skill-host").is_some() {
+                        let _ = app.emit_to("skill-host", "kuro-skill-select", &res.skill.id);
+                    }
+                    json_ok(res)
+                }
+                Err(e) => IpcReply::Error(e),
+            }
+        }
+        "skills_update_all" => match skills::update_all_compatible_skills() {
+            Ok(res) => {
+                let _ = app.emit("kuro-skills-updated", &res.installed);
+                let _ = app.emit("kuro-skills-updates-available", &res.remaining);
+                if let Some(first_id) = res.updated_ids.first() {
+                    if app.get_webview_window("skill-host").is_some() {
+                        let _ = app.emit_to("skill-host", "kuro-skill-select", first_id);
+                    }
+                }
+                json_ok(res)
+            }
+            Err(e) => IpcReply::Error(e),
+        },
         "skills_set_enabled" => {
             let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
             let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -3493,6 +4215,83 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                 Err(e) => IpcReply::Error(e),
             }
         }
+        "skills_storage_list_keys" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            match skills::list_skill_storage_keys(id) {
+                Ok(keys) => json_ok(keys),
+                Err(e) => IpcReply::Error(e),
+            }
+        }
+        "skills_storage_step_counter" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("");
+            let delta = args.get("delta").and_then(|v| v.as_i64()).unwrap_or(1);
+            let min_val = args.get("minVal").and_then(|v| v.as_i64()).unwrap_or(0);
+            let max_val = args.get("maxVal").and_then(|v| v.as_i64()).unwrap_or(9999);
+            match skills::step_skill_storage_counter(id, key, delta, min_val, max_val) {
+                Ok(next) => json_ok(next),
+                Err(e) => IpcReply::Error(e),
+            }
+        }
+        "skills_get_system_status" => json_ok(skills::get_skill_system_status()),
+        "skills_reminder_upsert" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let parsed = args
+                .get("rule")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<skills::SkillReminderInput>(v).ok());
+            match parsed {
+                Some(rule) => match skills::upsert_skill_reminder(id, rule) {
+                    Ok(saved) => json_ok(saved),
+                    Err(e) => IpcReply::Error(e),
+                },
+                None => IpcReply::Error("无效的提醒规则参数".to_string()),
+            }
+        }
+        "skills_reminder_list" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            match skills::list_skill_reminders(id) {
+                Ok(list) => json_ok(list),
+                Err(e) => IpcReply::Error(e),
+            }
+        }
+        "skills_reminder_remove" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let rule_id = args.get("ruleId").and_then(|v| v.as_str()).unwrap_or("");
+            match skills::remove_skill_reminder(id, rule_id) {
+                Ok(()) => json_ok(Value::Null),
+                Err(e) => IpcReply::Error(e),
+            }
+        }
+        "skills_reminder_clear" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            match skills::clear_skill_reminders(id) {
+                Ok(()) => json_ok(Value::Null),
+                Err(e) => IpcReply::Error(e),
+            }
+        }
+        "skill_pick_text_file" => {
+            let title = args.get("title").and_then(|v| v.as_str());
+            let exts: Option<Vec<String>> = args
+                .get("extensions")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            match skills_file::pick_text_file(title, exts.as_deref()) {
+                Ok(res) => json_ok(res),
+                Err(e) => IpcReply::Error(e),
+            }
+        }
+        "skill_save_text_file" => {
+            let title = args.get("title").and_then(|v| v.as_str());
+            let default_name = args.get("defaultName").and_then(|v| v.as_str());
+            let exts: Option<Vec<String>> = args
+                .get("extensions")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            match skills_file::save_text_file(title, default_name, exts.as_deref(), content) {
+                Ok(res) => json_ok(res),
+                Err(e) => IpcReply::Error(e),
+            }
+        }
         "skills_open_plaza_url" => {
             updater::open_url_in_browser("https://kurocat.org/skills/");
             json_ok(Value::Null)
@@ -3522,6 +4321,7 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
             let date = args.get("date").and_then(|v| v.as_str());
             json_ok(activity_stats::get_day_snapshot(date))
         }
+        "activity_get_live_state" => json_ok(activity_stats::get_live_activity_state()),
         "activity_get_history" => {
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(90) as usize;
             json_ok(activity_stats::get_recent_history(limit))
@@ -3557,6 +4357,82 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                 },
                 None => IpcReply::Error("无效的下班提醒配置".to_string()),
             }
+        }
+        "companion_get_snapshot" => {
+            let cat_id = args
+                .get("catId")
+                .or_else(|| args.get("cat_id"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| state.settings.lock().unwrap().cat_breed.clone());
+            json_ok(companion_memory::get_snapshot(&cat_id))
+        }
+        "companion_record_interaction" => {
+            let cat_id = args
+                .get("catId")
+                .or_else(|| args.get("cat_id"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| state.settings.lock().unwrap().cat_breed.clone());
+            let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            let detail = args.get("detail").and_then(|v| v.as_str());
+            json_ok(companion_memory::record_interaction(&cat_id, kind, detail))
+        }
+        "companion_record_trigger" => {
+            let cat_id = args
+                .get("catId")
+                .or_else(|| args.get("cat_id"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| state.settings.lock().unwrap().cat_breed.clone());
+            let scene_id = args
+                .get("sceneId")
+                .or_else(|| args.get("scene_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let counts_as_bubble = args
+                .get("countsAsBubble")
+                .or_else(|| args.get("counts_as_bubble"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let late_night_hour = args
+                .get("lateNightHour")
+                .or_else(|| args.get("late_night_hour"))
+                .and_then(|v| v.as_u64())
+                .map(|v| v.min(23) as u8);
+            let milestone_note = args
+                .get("milestoneNote")
+                .or_else(|| args.get("milestone_note"))
+                .and_then(|v| v.as_str());
+            json_ok(companion_memory::record_scene_trigger(
+                &cat_id,
+                scene_id,
+                counts_as_bubble,
+                late_night_hour,
+                milestone_note,
+            ))
+        }
+        "companion_claim_gift" => {
+            let cat_id = args
+                .get("catId")
+                .or_else(|| args.get("cat_id"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| state.settings.lock().unwrap().cat_breed.clone());
+            let gift_id = args
+                .get("giftId")
+                .or_else(|| args.get("gift_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            let note = args.get("note").and_then(|v| v.as_str()).unwrap_or("");
+            json_ok(companion_memory::claim_gift(&cat_id, gift_id, kind, note))
+        }
+        "trigger_worry_toss_from_menu" => {
+            close_context_menu(app);
+            set_pet_visible(app, true);
+            let _ = app.emit("kuro-companion-worry-toss", ());
+            json_ok(Value::Null)
         }
         "skill_save_png" => {
             let data_url = args
@@ -3676,6 +4552,216 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
             }
             json_ok(Value::Null)
         }
+        "set_main_keyboard_capture" => {
+            let active = args
+                .get("active")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            state.rhythm_capture_active.store(active, Ordering::Release);
+            json_ok(Value::Null)
+        }
+        "set_skill_dock_active" => {
+            let active = args.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+            state.skill_dock_active.store(active, Ordering::Relaxed);
+            if !active {
+                state.skill_dock_dragging.store(false, Ordering::Relaxed);
+                if let Ok(mut guard) = state.skill_dock_hit_rect.lock() {
+                    *guard = None;
+                }
+            }
+            json_ok(Value::Null)
+        }
+        "set_skill_dock_hit_rect" => {
+            let parsed = args
+                .get("rect")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<Option<[f64; 4]>>(v).ok())
+                .flatten()
+                .filter(|r| r.iter().all(|v| v.is_finite()) && r[2] > r[0] && r[3] > r[1]);
+            if let Ok(mut guard) = state.skill_dock_hit_rect.lock() {
+                *guard = parsed;
+            }
+            json_ok(Value::Null)
+        }
+        "set_skill_dock_dragging" => {
+            let dragging = args
+                .get("dragging")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            state.skill_dock_dragging.store(dragging, Ordering::Relaxed);
+            json_ok(Value::Null)
+        }
+        "set_night_lamp_hit_rect" => {
+            let parsed = args
+                .get("rect")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<Option<[f64; 4]>>(v).ok())
+                .flatten()
+                .filter(|r| r.iter().all(|v| v.is_finite()) && r[2] > r[0] && r[3] > r[1]);
+            if let Ok(mut guard) = state.night_lamp_hit_rect.lock() {
+                *guard = parsed;
+            }
+            json_ok(Value::Null)
+        }
+        "set_companion_gift_hit_rect" => {
+            let parsed = args
+                .get("rect")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<Option<[f64; 4]>>(v).ok())
+                .flatten()
+                .filter(|r| r.iter().all(|v| v.is_finite()) && r[2] > r[0] && r[3] > r[1]);
+            if let Ok(mut guard) = state.companion_gift_hit_rect.lock() {
+                *guard = parsed;
+            }
+            json_ok(Value::Null)
+        }
+        "open_piano_menu" => match open_piano_menu_kylin(app) {
+            Ok(v) => json_ok(json!(v)),
+            Err(e) => IpcReply::Error(e),
+        },
+        "close_piano_menu" => {
+            close_piano_menu_kylin(app);
+            let _ = app.emit("kuro-piano-panel-closed", ());
+            json_ok(Value::Null)
+        }
+        "reposition_piano_menu" => {
+            reposition_piano_menu_if_open(app);
+            json_ok(Value::Null)
+        }
+        "release_piano_menu_focus" => json_ok(Value::Null),
+        "piano_history_list" => json_ok(piano_history::list_records()),
+        "piano_history_add" => {
+            let Some(rec_val) = args.get("record") else {
+                return IpcReply::Error("Missing record payload".to_string());
+            };
+            match serde_json::from_value::<piano_history::PianoHistoryRecord>(rec_val.clone()) {
+                Ok(rec) => match piano_history::add_record(rec) {
+                    Ok(res) => {
+                        let _ = app.emit(piano_history::HISTORY_CHANGED_EVENT, res.total);
+                        json_ok(res)
+                    }
+                    Err(e) => IpcReply::Error(e),
+                },
+                Err(e) => IpcReply::Error(format!("Invalid record payload: {e}")),
+            }
+        }
+        "piano_history_delete" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            match piano_history::delete_record(id) {
+                Ok(total) => {
+                    let _ = app.emit(piano_history::HISTORY_CHANGED_EVENT, total);
+                    json_ok(total)
+                }
+                Err(e) => IpcReply::Error(e),
+            }
+        }
+        "piano_history_clear" => match piano_history::clear_records() {
+            Ok(()) => {
+                let _ = app.emit(piano_history::HISTORY_CHANGED_EVENT, 0usize);
+                json_ok(Value::Null)
+            }
+            Err(e) => IpcReply::Error(e),
+        },
+        "piano_list_scores" => json_ok(piano_scores::load_piano_score_store()),
+        "piano_delete_score" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            match piano_scores::delete_piano_score(id) {
+                Ok(store) => {
+                    let _ = app.emit("kuro-piano-scores-updated", &store);
+                    json_ok(store)
+                }
+                Err(e) => IpcReply::Error(e),
+            }
+        }
+        "open_aquarium_window" => match open_aquarium_window_kylin(app) {
+            Ok(info) => json_ok(info),
+            Err(e) => IpcReply::Error(e),
+        },
+        "close_aquarium_window" => {
+            close_aquarium_window_kylin(app);
+            json_ok(Value::Null)
+        }
+        "aquarium_sync_dock" => json_ok(sync_aquarium_if_docked(app, None)),
+        "aquarium_snap_to_pet" => json_ok(aquarium_snap_to_pet_kylin(app)),
+        "start_aquarium_drag" => {
+            state.aquarium_docked.store(false, Ordering::Release);
+            match app.get_webview_window(AQUARIUM_WINDOW_LABEL) {
+                Some(win) => match win.start_dragging() {
+                    Ok(()) => json_ok(Value::Null),
+                    Err(e) => IpcReply::Error(e.to_string()),
+                },
+                None => IpcReply::Error("aquarium window not open".to_string()),
+            }
+        }
+        "aquarium_finish_drag" => json_ok(aquarium_finish_drag_kylin(app)),
+        "aquarium_get_dock_info" => json_ok(aquarium_get_dock_info_kylin(app)),
+        "aquarium_get_rect" => json_ok(aquarium_get_rect_kylin(app)),
+        "aquarium_resize_proportional" => {
+            let user_scale = args
+                .get("userScale")
+                .or_else(|| args.get("user_scale"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1.0);
+            let free_x = args
+                .get("freeX")
+                .or_else(|| args.get("free_x"))
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32);
+            let free_y = args
+                .get("freeY")
+                .or_else(|| args.get("free_y"))
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32);
+            json_ok(aquarium_resize_proportional_kylin(app, user_scale, free_x, free_y))
+        }
+        "aquarium_get_state" => {
+            let mut guard = state.aquarium_snapshot.lock().unwrap();
+            if guard.is_none() {
+                *guard = load_aquarium_state_kylin();
+            }
+            json_ok(guard.clone())
+        }
+        "aquarium_sync_state" => {
+            let snapshot = args.get("snapshot").cloned().unwrap_or(Value::Null);
+            let canonical = save_aquarium_state_kylin(&snapshot).unwrap_or(snapshot);
+            let next_scale = extract_aquarium_user_scale(&Some(canonical.clone()));
+            *state.aquarium_custom_scale.lock().unwrap() = next_scale;
+            *state.aquarium_snapshot.lock().unwrap() = Some(canonical.clone());
+            let _ = app.emit("kuro-aquarium-state", canonical.clone());
+            json_ok(canonical)
+        }
+        "aquarium_emit_catch" => {
+            let payload = args.get("payload").cloned().unwrap_or(Value::Null);
+            if let Some(win) = app.get_webview_window(AQUARIUM_WINDOW_LABEL) {
+                let _ = win.emit("kuro-aquarium-catch", payload);
+            }
+            json_ok(Value::Null)
+        }
+        "aquarium_feed_treat_from_tank" => {
+            let clean = match args
+                .get("flavor")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "salmon" => "salmon",
+                "lobster" => "lobster",
+                _ => "chicken",
+            };
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.emit("kuro-aquarium-feed-treat", clean);
+            }
+            json_ok(Value::Null)
+        }
+        "aquarium_exchange_treat_delta" => {
+            let deltas = args.get("deltas").cloned().unwrap_or(Value::Null);
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.emit("kuro-aquarium-treat-delta", deltas);
+            }
+            json_ok(Value::Null)
+        }
         "sync_fishing_state" => {
             let snapshot = args.get("snapshot").cloned().unwrap_or(Value::Null);
             let canonical = crate::progress::save_fishing_state(&snapshot).unwrap_or(snapshot);
@@ -3709,21 +4795,15 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
         "fishing_command_from_menu" => {
             let cmd_val = args.get("cmd").cloned().unwrap_or(Value::Null);
             let action = cmd_val.get("action").and_then(|v| v.as_str());
-            if matches!(action, Some("start" | "feed-treat" | "summon-test")) {
+            if matches!(
+                action,
+                Some("start" | "feed-treat" | "summon-test" | "cafe-start" | "piano-start")
+            ) {
                 close_context_menu(app);
                 if !state.paused_guard.load(Ordering::Relaxed) {
                     set_pet_visible(app, true);
                 }
                 handover_stage::cancel(app);
-            }
-            match action {
-                Some("start") => {
-                    state.fishing_active.store(true, Ordering::Release);
-                }
-                Some("stop") => {
-                    state.fishing_active.store(false, Ordering::Release);
-                }
-                _ => {}
             }
             let _ = app.emit("kuro-fishing-cmd", cmd_val);
             json_ok(Value::Null)
@@ -3747,7 +4827,7 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
         }
         "preview_scale" => {
             if let Some(scale) = args.get("scale").and_then(|v| v.as_f64()) {
-                let clamped = scale.clamp(0.20, 1.50);
+                let clamped = scale.clamp(0.20, 2.00);
                 let _ = app.emit("kuro-scale-preview", clamped);
             }
             json_ok(Value::Null)
@@ -4052,6 +5132,15 @@ pub fn handle_window_event(app: &AppHandle, label: &str, kind: i32) -> bool {
             close_live_capture_window(app);
             true
         }
+        ("piano-menu", gtk_shell::WIN_EVENT_CLOSE_REQUESTED) => {
+            close_piano_menu_kylin(app);
+            let _ = app.emit("kuro-piano-panel-closed", ());
+            true
+        }
+        ("aquarium", gtk_shell::WIN_EVENT_CLOSE_REQUESTED) => {
+            close_aquarium_window_kylin(app);
+            true
+        }
         ("main", gtk_shell::WIN_EVENT_CLOSE_REQUESTED) => {
             quit_app(app);
             true
@@ -4119,6 +5208,7 @@ pub fn run_kylin_app() -> Result<(), String> {
     let is_first_run = !config::config_path().exists();
     updater::init_first_run_flag(is_first_run);
     activity_stats::init_from_disk();
+    companion_memory::init_from_disk();
     skills::sync_activity_tracking_flag();
     let mut initial_settings = load_settings();
     let mut initial_wardrobe = wardrobe::load_wardrobe_state();
@@ -4151,6 +5241,8 @@ pub fn run_kylin_app() -> Result<(), String> {
         menu_creating: Arc::new(AtomicBool::new(false)),
         wardrobe_creating: Arc::new(AtomicBool::new(false)),
         wardrobe_keep_open: Arc::new(AtomicBool::new(false)),
+        piano_menu_open: Arc::new(AtomicBool::new(false)),
+        piano_menu_creating: Arc::new(AtomicBool::new(false)),
         live_creating: Arc::new(AtomicBool::new(false)),
         menu_close_gen: Arc::new(AtomicU64::new(0)),
         wardrobe_close_gen: Arc::new(AtomicU64::new(0)),
@@ -4163,8 +5255,24 @@ pub fn run_kylin_app() -> Result<(), String> {
         headroom_banner_open: Arc::new(AtomicBool::new(false)),
         treat_active: Arc::new(AtomicBool::new(false)),
         fishing_active: Arc::new(AtomicBool::new(false)),
+        rhythm_capture_active: Arc::new(AtomicBool::new(false)),
+        skill_dock_active: Arc::new(AtomicBool::new(false)),
+        skill_dock_hit_rect: Arc::new(Mutex::new(None)),
+        skill_dock_dragging: Arc::new(AtomicBool::new(false)),
+        night_lamp_hit_rect: Arc::new(Mutex::new(None)),
+        companion_gift_hit_rect: Arc::new(Mutex::new(None)),
         fishing_snapshot: Mutex::new(crate::progress::load_fishing_state()),
         knitting_snapshot: Mutex::new(crate::progress::load_knitting_state()),
+        aquarium_open: Arc::new(AtomicBool::new(false)),
+        aquarium_creating: Arc::new(AtomicBool::new(false)),
+        aquarium_docked: Arc::new(AtomicBool::new(true)),
+        aquarium_dock_side: Arc::new(Mutex::new("right".to_string())),
+        aquarium_free_pos: Arc::new(Mutex::new(None)),
+        aquarium_custom_scale: {
+            let loaded = load_aquarium_state_kylin();
+            Arc::new(Mutex::new(extract_aquarium_user_scale(&loaded)))
+        },
+        aquarium_snapshot: Mutex::new(load_aquarium_state_kylin()),
         display_sleeping: Arc::new(AtomicBool::new(false)),
         paused_guard: paused_arc.clone(),
         peek_edge: Arc::new(Mutex::new("none".to_string())),
@@ -4239,6 +5347,8 @@ pub fn run_kylin_app() -> Result<(), String> {
     // Start shared Linux native background watchers
     input_hook::set_expression_hotkeys_enabled(initial_settings.expression_hotkeys);
     input_hook::set_pause_hotkey(&initial_settings.pause_hotkey);
+    input_hook::set_hud_hotkey(&initial_settings.hud_hotkey);
+    tray::remember_visible_hud_mode(&initial_settings.desktop_hud_mode);
     input_hook::start_global_hooks(app.clone());
     privacy::start_password_privacy_watcher(app.clone(), settings_arc.clone(), paused_arc.clone());
     game_detect::start_game_detection_watcher(app.clone(), settings_arc, paused_arc.clone());
@@ -4510,10 +5620,6 @@ mod tests {
         assert_eq!(
             resolve_safe_release_url(Some("https://cnb.cool/kurocat/KuroCat/-/releases")),
             "https://cnb.cool/kurocat/KuroCat/-/releases"
-        );
-        assert_eq!(
-            resolve_safe_release_url(Some("https://qianyi.one/kurocat/releases")),
-            "https://qianyi.one/kurocat/releases"
         );
         assert_eq!(
             resolve_safe_release_url(Some("https://kurocat.net/evil")),

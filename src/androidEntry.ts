@@ -82,15 +82,18 @@ interface AndroidSettingsPayload {
   treatFlavor?: TreatFlavor;
   hostRole?: AndroidHostRole;
   countTypingKeys?: boolean;
+  companionNightLamp?: boolean;
   fishingState?: Partial<FishingSnapshot>;
   knittingState?: Partial<KnittingPersistedState>;
 }
 
 const canvas = document.getElementById('pet-canvas') as HTMLCanvasElement;
 let canvas3d = document.getElementById('pet-canvas-3d') as HTMLCanvasElement;
+const petStageEl = document.getElementById('pet-stage') as HTMLDivElement | null;
 const fishingHudCanvasEl = document.getElementById('fishing-hud-canvas') as HTMLCanvasElement | null;
 const fishingTopBarEl = document.getElementById('fishing-top-bar') as HTMLElement | null;
 const fishingCrownChoiceEl = document.getElementById('fishing-crown-choice') as HTMLElement | null;
+const companionLampCloseEl = document.getElementById('companion-lamp-close') as HTMLButtonElement | null;
 const santaHatBubbleEl = document.getElementById('santa-hat-bubble') as HTMLDivElement | null;
 const santaHatBubbleTextEl = document.getElementById('santa-hat-bubble-text') as HTMLSpanElement | null;
 const btnSantaHatBubbleCloseEl = document.getElementById(
@@ -154,6 +157,10 @@ let lastTreatFedCount3d = 0;
 let previewPettingActive = false;
 let previewTouchStartedInTreat = false;
 let currentSkin = BUILTIN_WEB_CATS[0];
+let currentCompanionNightLamp = true;
+let androidNightLampLit = false;
+
+const NIGHT_LAMP_DISMISSED_UNTIL_KEY = 'kurocat_night_lamp_dismissed_until_v1';
 
 // ---- 3D & 2D Sailboat Fishing State & Zero-Leak Controller Management ----
 let fishingSnapshot: FishingSnapshot = loadFishingSnapshot();
@@ -240,10 +247,13 @@ function hasStrictFishingProgressGain(
     merged.typingTotalKeys > baseline.typingTotalKeys ||
     (merged.crownUnlocked && !baseline.crownUnlocked) ||
     (merged.goldRodUnlocked && !baseline.goldRodUnlocked) ||
+    (merged.diamondCrownUnlocked && !baseline.diamondCrownUnlocked) ||
+    (merged.diamondRodUnlocked && !baseline.diamondRodUnlocked) ||
     merged.dexCounts.drumstick > baseline.dexCounts.drumstick ||
     merged.dexCounts.salmon > baseline.dexCounts.salmon ||
     merged.dexCounts.lobster > baseline.dexCounts.lobster ||
-    merged.dexCounts.crown > baseline.dexCounts.crown
+    merged.dexCounts.crown > baseline.dexCounts.crown ||
+    merged.dexCounts.diamond_crown > baseline.dexCounts.diamond_crown
   );
 }
 
@@ -253,9 +263,12 @@ function hasStrictKnittingProgressGain(
 ): boolean {
   return (
     merged.totalSeconds > baseline.totalSeconds + 0.01 ||
+    merged.scarfSeconds > baseline.scarfSeconds + 0.01 ||
     merged.sessionsCount > baseline.sessionsCount ||
     (merged.santaHatUnlocked && !baseline.santaHatUnlocked) ||
-    (merged.santaHatBubbleDismissed && !baseline.santaHatBubbleDismissed)
+    (merged.santaHatBubbleDismissed && !baseline.santaHatBubbleDismissed) ||
+    (merged.christmasScarfUnlocked && !baseline.christmasScarfUnlocked) ||
+    (merged.christmasScarfBubbleDismissed && !baseline.christmasScarfBubbleDismissed)
   );
 }
 
@@ -372,14 +385,30 @@ function syncFishingSnapshotToHost(immediate = false): void {
 }
 
 function applyCrownVisibilityToEngines(): void {
-  const visible = Boolean(fishingSnapshot.crownUnlocked && fishingSnapshot.wearCrown);
-  engine3d?.setCrownVisible(visible);
-  engine?.setCrownVisible(visible);
+  const showDiamond = Boolean(
+    fishingSnapshot.diamondCrownUnlocked && fishingSnapshot.wearDiamondCrown,
+  );
+  const showGold = Boolean(!showDiamond && fishingSnapshot.crownUnlocked && fishingSnapshot.wearCrown);
+  const visible = showDiamond || showGold;
+  const variant: 'gold' | 'diamond' = showDiamond ? 'diamond' : 'gold';
+  engine3d?.setCrownVisible(visible, variant);
+  engine?.setCrownVisible(visible, variant);
 }
 
 function isSantaHatActive(): boolean {
-  const crownActive = Boolean(fishingSnapshot.crownUnlocked && fishingSnapshot.wearCrown);
+  const crownActive = Boolean(
+    (fishingSnapshot.diamondCrownUnlocked && fishingSnapshot.wearDiamondCrown) ||
+      (fishingSnapshot.crownUnlocked && fishingSnapshot.wearCrown),
+  );
   return Boolean(knittingState.santaHatUnlocked && knittingState.wearSantaHat && !crownActive);
+}
+
+function isChristmasScarfActive(): boolean {
+  return Boolean(
+    knittingState.christmasScarfUnlocked &&
+      knittingState.wearChristmasScarf &&
+      !isNonCatBreedId(currentSkin?.id),
+  );
 }
 
 function notifyHostKnittingState(state: KnittingPersistedState): void {
@@ -403,22 +432,27 @@ function syncKnittingStateToHost(force = false): void {
   notifyHostKnittingState(clean);
 }
 
+function getActiveKnittingUnlockBubbleKind(): 'hat' | 'scarf' | null {
+  if (currentPrivacyMode || treatActive || fishingSnapshot.active) return null;
+  if (knittingState.santaHatUnlocked && !knittingState.santaHatBubbleDismissed) return 'hat';
+  if (knittingState.christmasScarfUnlocked && !knittingState.christmasScarfBubbleDismissed) {
+    return 'scarf';
+  }
+  return null;
+}
+
 function syncSantaHatBubbleUI(): void {
   if (!santaHatBubbleEl) return;
+  const kind = getActiveKnittingUnlockBubbleKind();
   if (santaHatBubbleTextEl) {
-    santaHatBubbleTextEl.textContent = t('knitting.unlock_bubble');
+    santaHatBubbleTextEl.textContent =
+      kind === 'scarf' ? t('knitting.scarf_unlock_bubble') : t('knitting.unlock_bubble');
   }
   if (btnSantaHatBubbleCloseEl) {
     btnSantaHatBubbleCloseEl.setAttribute('aria-label', t('knitting.close_title'));
     btnSantaHatBubbleCloseEl.title = t('knitting.close_title');
   }
-  const show = Boolean(
-    knittingState.santaHatUnlocked &&
-      !knittingState.santaHatBubbleDismissed &&
-      !currentPrivacyMode &&
-      !treatActive &&
-      !fishingSnapshot.active,
-  );
+  const show = kind !== null;
   const wasHidden = santaHatBubbleEl.classList.contains('hidden');
   santaHatBubbleEl.classList.toggle('hidden', !show);
   if (show !== !wasHidden) {
@@ -431,6 +465,18 @@ function syncSantaHatBubbleUI(): void {
 }
 
 function dismissSantaHatBubble(): void {
+  const kind = getActiveKnittingUnlockBubbleKind();
+  if (kind === 'scarf') {
+    if (knittingState.christmasScarfBubbleDismissed) {
+      syncSantaHatBubbleUI();
+      return;
+    }
+    knittingState = { ...knittingState, christmasScarfBubbleDismissed: true };
+    engine3d?.setKnittingState({ christmasScarfBubbleDismissed: true });
+    syncKnittingStateToHost(true);
+    syncSantaHatBubbleUI();
+    return;
+  }
   if (knittingState.santaHatBubbleDismissed) {
     syncSantaHatBubbleUI();
     return;
@@ -450,6 +496,7 @@ function applySantaHatVisibilityToEngines(animate = false): void {
     }
   }
   engine?.setSantaHatVisible(isSantaHatActive());
+  engine?.setChristmasScarfVisible(isChristmasScarfActive());
   syncSantaHatBubbleUI();
 }
 
@@ -461,8 +508,13 @@ function mergeExternalKnittingState(raw: Partial<KnittingPersistedState> | null 
   knittingState = next;
   knittingHydrated = true;
   saveKnittingPersisted(next);
-  if (next.wearSantaHat && next.santaHatUnlocked && fishingSnapshot.wearCrown) {
+  if (
+    next.wearSantaHat &&
+    next.santaHatUnlocked &&
+    (fishingSnapshot.wearCrown || fishingSnapshot.wearDiamondCrown)
+  ) {
     fishingSnapshot.wearCrown = false;
+    fishingSnapshot.wearDiamondCrown = false;
     applyCrownVisibilityToEngines();
     fishingController?.applySnapshotFromStore(fishingSnapshot);
     syncFishingSnapshotToHost(true);
@@ -490,6 +542,8 @@ function mergeExternalFishingSnapshot(raw: Partial<FishingSnapshot> | null | und
     'caughtCount' in raw ||
     'crownUnlocked' in raw ||
     'goldRodUnlocked' in raw ||
+    'diamondCrownUnlocked' in raw ||
+    'diamondRodUnlocked' in raw ||
     'treatBag' in raw ||
     'typingTotalKeys' in raw;
   const incoming = hasFullProgressFields
@@ -517,8 +571,8 @@ function mergeExternalFishingSnapshot(raw: Partial<FishingSnapshot> | null | und
   saveFishingSnapshot(fishingSnapshot);
   if (
     knittingHydrated &&
-    fishingSnapshot.crownUnlocked &&
-    fishingSnapshot.wearCrown &&
+    ((fishingSnapshot.crownUnlocked && fishingSnapshot.wearCrown) ||
+      (fishingSnapshot.diamondCrownUnlocked && fishingSnapshot.wearDiamondCrown)) &&
     knittingState.wearSantaHat
   ) {
     knittingState = { ...knittingState, wearSantaHat: false };
@@ -547,6 +601,104 @@ function stopTreatEnginesSilently(): void {
   } finally {
     suppressTreatEndSync = false;
   }
+}
+
+function getNextNightLamp1800Ts(nowMs = Date.now()): number {
+  const next = new Date(nowMs);
+  next.setHours(18, 0, 0, 0);
+  if (next.getTime() <= nowMs) {
+    next.setDate(next.getDate() + 1);
+  }
+  return next.getTime();
+}
+
+function isNightLampDismissedToday(): boolean {
+  try {
+    const raw = localStorage.getItem(NIGHT_LAMP_DISMISSED_UNTIL_KEY);
+    if (!raw) return false;
+    const until = Number(raw);
+    if (!Number.isFinite(until) || until <= Date.now()) {
+      localStorage.removeItem(NIGHT_LAMP_DISMISSED_UNTIL_KEY);
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function shouldShowAndroidNightLamp(): boolean {
+  if (!currentCompanionNightLamp) return false;
+  if (
+    currentPrivacyMode ||
+    treatActive ||
+    fishingSnapshot.active ||
+    fishingController?.isActive()
+  ) {
+    return false;
+  }
+  if (isNonCatBreedId(currentSkin.id)) return false;
+  const hour = new Date().getHours();
+  if (hour < 18 && hour >= 6) return false;
+  if (isNightLampDismissedToday()) return false;
+  return true;
+}
+
+function positionAndroidNightLampClosePill(): boolean {
+  if (!companionLampCloseEl || !petStageEl || !androidNightLampLit) return false;
+  const activeEngine = getActiveEngine();
+  if (!activeEngine) return false;
+  const pt = activeEngine.getNightLampTopClientPoint();
+  if (!pt) return false;
+  const stageRect = petStageEl.getBoundingClientRect();
+  if (stageRect.width < 10 || stageRect.height < 10) return false;
+  const relX = Math.max(42, Math.min(stageRect.width - 42, pt.x - stageRect.left));
+  const relY = Math.max(28, Math.min(stageRect.height - 6, pt.y - stageRect.top - 6));
+  companionLampCloseEl.style.left = `${Math.round(relX)}px`;
+  companionLampCloseEl.style.top = `${Math.round(relY)}px`;
+  const offLabel = t('menu.nightLampOff');
+  companionLampCloseEl.textContent =
+    offLabel && offLabel !== 'menu.nightLampOff' ? `× ${offLabel}` : '× 关灯';
+  return true;
+}
+
+function syncAndroidNightLamp(animate = false): void {
+  const next = shouldShowAndroidNightLamp();
+  const changed = next !== androidNightLampLit;
+  androidNightLampLit = next;
+  engine?.setNightLampActive(next, animate && changed && !active3d);
+  engine3d?.setNightLampActive(next, animate && changed && active3d);
+  if (!next) {
+    companionLampCloseEl?.classList.add('hidden');
+  } else if (positionAndroidNightLampClosePill()) {
+    companionLampCloseEl?.classList.remove('hidden');
+  }
+}
+
+function dismissAndroidNightLampUntilTomorrow(): void {
+  try {
+    localStorage.setItem(NIGHT_LAMP_DISMISSED_UNTIL_KEY, String(getNextNightLamp1800Ts()));
+  } catch {
+    // ignore storage failures
+  }
+  companionLampCloseEl?.classList.add('hidden');
+  syncAndroidNightLamp(true);
+}
+
+if (companionLampCloseEl) {
+  const onLampOff = (ev: Event) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    dismissAndroidNightLampUntilTomorrow();
+  };
+  companionLampCloseEl.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+  companionLampCloseEl.addEventListener('click', onLampOff);
+}
+
+if (typeof window !== 'undefined') {
+  window.setInterval(() => {
+    syncAndroidNightLamp(true);
+  }, 30_000);
 }
 
 function handleTreatUpdate(source: '2d' | '3d', st: TreatStatusSnapshot): void {
@@ -594,6 +746,19 @@ function buildFishingCallbacks(): DesktopFishingCallbacks {
     onWearCrownChange(wear) {
       const visible = Boolean(fishingSnapshot.crownUnlocked && wear);
       fishingSnapshot.wearCrown = visible;
+      if (visible) fishingSnapshot.wearDiamondCrown = false;
+      if (visible && knittingState.wearSantaHat) {
+        knittingState = { ...knittingState, wearSantaHat: false };
+        syncKnittingStateToHost(true);
+        applySantaHatVisibilityToEngines(false);
+      }
+      applyCrownVisibilityToEngines();
+      syncFishingSnapshotToHost(true);
+    },
+    onWearDiamondCrownChange(wear) {
+      const visible = Boolean(fishingSnapshot.diamondCrownUnlocked && wear);
+      fishingSnapshot.wearDiamondCrown = visible;
+      if (visible) fishingSnapshot.wearCrown = false;
       if (visible && knittingState.wearSantaHat) {
         knittingState = { ...knittingState, wearSantaHat: false };
         syncKnittingStateToHost(true);
@@ -789,6 +954,7 @@ async function startFishingAndroid(): Promise<void> {
     ctrl.start();
     fishingSnapshot = cloneFishingSnapshot(ctrl.getSnapshot());
     fishingSnapshot.active = true;
+    syncAndroidNightLamp(false);
     syncFishingSnapshotToHost(true);
     syncSantaHatBubbleUI();
     return;
@@ -826,6 +992,7 @@ async function startFishingAndroid(): Promise<void> {
   ctrl2d.start();
   fishingSnapshot = cloneFishingSnapshot(ctrl2d.getSnapshot());
   fishingSnapshot.active = true;
+  syncAndroidNightLamp(false);
   syncFishingSnapshotToHost(true);
   syncSantaHatBubbleUI();
 }
@@ -987,8 +1154,9 @@ function syncEngine2DState(): void {
   engine.syncPrivacyLabel();
   engine.setCatAppearance(currentSkin.id, currentSkin);
   engine.setNameTag(buildCurrentNameTagConfig());
-  engine.setCrownVisible(Boolean(fishingSnapshot.crownUnlocked && fishingSnapshot.wearCrown));
+  applyCrownVisibilityToEngines();
   engine.setSantaHatVisible(isSantaHatActive());
+  engine.setChristmasScarfVisible(isChristmasScarfActive());
   engine.setKeyboardConfig(lastLayout ?? '65', lastOrient ?? 'cat');
   engine.showKeyBubbles = currentShowBubbles;
   engine.setPrivacyMode(currentPrivacyMode);
@@ -996,9 +1164,17 @@ function syncEngine2DState(): void {
   engine.setTabletActive(currentTabletOn && !isNonCatBreedId(currentSkin.id));
   engine.setGamepadActive(shouldUseGamepadNow());
   engine.setTailKeyConfig(currentTailKeyMode, DEFAULT_TAIL_KEY_IDS);
-  engine.setFpsCap(currentFpsCap === 30 ? 30 : 0);
+  engine.setFpsCap(
+    currentFpsCap === 30 ? 30 : currentFpsCap === 60 ? 60 : currentFpsCap === 999 ? 999 : 0,
+  );
   engine.setMouseVisible(currentShowMouse);
   engine.setDisplaySleeping(displaySleeping);
+  engine.onNightLampReady = () => {
+    if (androidNightLampLit && positionAndroidNightLampClosePill()) {
+      companionLampCloseEl?.classList.remove('hidden');
+    }
+  };
+  syncAndroidNightLamp(false);
   engine.resize();
 }
 
@@ -1047,7 +1223,7 @@ function syncEngine3DState(prevSkinForHandover?: typeof currentSkin): void {
   }
   engine3d.setCollar(isNonCatBreedId(currentSkin.id) ? 'none' : currentCollar);
   engine3d.setNameTag(buildCurrentNameTagConfig());
-  engine3d.setCrownVisible(Boolean(fishingSnapshot.crownUnlocked && fishingSnapshot.wearCrown));
+  applyCrownVisibilityToEngines();
   engine3d.setKnittingState(knittingState);
   engine3d.setKeyboardConfig(lastLayout ?? '65', lastOrient ?? 'cat', false);
   engine3d.showKeyBubbles = currentShowBubbles;
@@ -1056,7 +1232,9 @@ function syncEngine3DState(prevSkinForHandover?: typeof currentSkin): void {
   engine3d.setTabletActive(currentTabletOn && !isNonCatBreedId(currentSkin.id));
   engine3d.setGamepadActive(shouldUseGamepadNow());
   engine3d.setTailKeyConfig(currentTailKeyMode, DEFAULT_TAIL_KEY_IDS);
-  engine3d.setFpsCap(currentFpsCap === 30 ? 30 : 0);
+  engine3d.setFpsCap(
+    currentFpsCap === 30 ? 30 : currentFpsCap === 60 ? 60 : currentFpsCap === 999 ? 999 : 0,
+  );
   engine3d.setDisplaySleeping(displaySleeping);
   engine3d.resize();
 }
@@ -1097,6 +1275,11 @@ function activateRenderEngine(prevSkinForHandover?: typeof currentSkin): void {
               engine3d.setRenderScale(1.0);
               engine3d.setDisplaySleeping(displaySleeping);
               engine3d.onTreatUpdate = (st) => handleTreatUpdate('3d', st);
+              engine3d.onNightLampReady = () => {
+                if (androidNightLampLit && positionAndroidNightLampClosePill()) {
+                  companionLampCloseEl?.classList.remove('hidden');
+                }
+              };
               engine3d.onDeepSleep = () => {
                 notifyHostMemoryTrimHint();
               };
@@ -1104,14 +1287,19 @@ function activateRenderEngine(prevSkinForHandover?: typeof currentSkin): void {
               engine3d.onKnittingChange = (snap, reason) => {
                 knittingState = mergeKnittingPersisted(knittingState, snap);
                 syncKnittingStateToHost(reason !== 'progress');
-                if (reason === 'unlocked' || reason === 'hat') {
-                  if (knittingState.wearSantaHat && fishingSnapshot.wearCrown) {
+                if (reason === 'unlocked' || reason === 'hat' || reason === 'scarf') {
+                  if (
+                    knittingState.wearSantaHat &&
+                    (fishingSnapshot.wearCrown || fishingSnapshot.wearDiamondCrown)
+                  ) {
                     fishingSnapshot.wearCrown = false;
+                    fishingSnapshot.wearDiamondCrown = false;
                     applyCrownVisibilityToEngines();
                     fishingController?.applySnapshotFromStore(fishingSnapshot);
                     syncFishingSnapshotToHost(true);
                   }
                   engine?.setSantaHatVisible(isSantaHatActive());
+                  engine?.setChristmasScarfVisible(isChristmasScarfActive());
                   syncSantaHatBubbleUI();
                 }
               };
@@ -1237,6 +1425,7 @@ function activateRenderEngine(prevSkinForHandover?: typeof currentSkin): void {
       void startFishingAndroid();
     }
   }
+  syncAndroidNightLamp(false);
 }
 
 function computeKeySoundPan(vk: number): number {
@@ -1354,6 +1543,9 @@ function applySettings(payload: AndroidSettingsPayload): void {
     lastBreedId = skin.id;
     needsResize = true;
   }
+  if (typeof payload.companionNightLamp === 'boolean') {
+    currentCompanionNightLamp = payload.companionNightLamp;
+  }
 
   const nameTagCfg = buildCurrentNameTagConfig();
   engine?.setNameTag(nameTagCfg);
@@ -1413,6 +1605,7 @@ function applySettings(payload: AndroidSettingsPayload): void {
         stopFishingAndroid();
       }
     }
+    syncAndroidNightLamp(false);
     syncSantaHatBubbleUI();
   }
   if (typeof payload.headphones === 'boolean') {
@@ -1449,8 +1642,16 @@ function applySettings(payload: AndroidSettingsPayload): void {
   }
 
   if (payload.fpsCap !== undefined) {
-    currentFpsCap = payload.fpsCap === 30 ? 30 : 0;
+    currentFpsCap =
+      payload.fpsCap === 30
+        ? 30
+        : payload.fpsCap === 60
+          ? 60
+          : payload.fpsCap === 999
+            ? 999
+            : 0;
     engine?.setFpsCap(currentFpsCap);
+    engine3d?.setFpsCap(currentFpsCap);
   }
 
   if (typeof payload.showMouse === 'boolean' && payload.showMouse !== currentShowMouse) {
@@ -1573,6 +1774,7 @@ const bridge = {
     if (!fishingSnapshot.crownUnlocked) return;
     const next = Boolean(wear);
     fishingSnapshot.wearCrown = next;
+    if (next) fishingSnapshot.wearDiamondCrown = false;
     if (next && knittingState.wearSantaHat) {
       knittingState = { ...knittingState, wearSantaHat: false };
       syncKnittingStateToHost(true);
@@ -1586,18 +1788,49 @@ const bridge = {
     }
   },
 
+  setWearDiamondCrown(wear: boolean): void {
+    if (!fishingSnapshot.diamondCrownUnlocked) return;
+    const next = Boolean(wear);
+    fishingSnapshot.wearDiamondCrown = next;
+    if (next) fishingSnapshot.wearCrown = false;
+    if (next && knittingState.wearSantaHat) {
+      knittingState = { ...knittingState, wearSantaHat: false };
+      syncKnittingStateToHost(true);
+      applySantaHatVisibilityToEngines(false);
+    }
+    applyCrownVisibilityToEngines();
+    if (fishingController?.setWearDiamondCrown) {
+      fishingController.setWearDiamondCrown(next);
+    } else {
+      syncFishingSnapshotToHost(true);
+    }
+  },
+
   setWearSantaHat(wear: boolean): void {
     if (!knittingState.santaHatUnlocked) return;
     const next = Boolean(wear);
     knittingState = { ...knittingState, wearSantaHat: next };
-    if (next && fishingSnapshot.wearCrown) {
+    if (next && (fishingSnapshot.wearCrown || fishingSnapshot.wearDiamondCrown)) {
       fishingSnapshot.wearCrown = false;
+      fishingSnapshot.wearDiamondCrown = false;
       applyCrownVisibilityToEngines();
       fishingController?.applySnapshotFromStore(fishingSnapshot);
       syncFishingSnapshotToHost(true);
     }
     syncKnittingStateToHost(true);
     applySantaHatVisibilityToEngines(true);
+  },
+
+  setWearChristmasScarf(wear: boolean): void {
+    if (!knittingState.christmasScarfUnlocked) return;
+    const next = Boolean(wear);
+    knittingState = { ...knittingState, wearChristmasScarf: next };
+    syncKnittingStateToHost(true);
+    if (engine3d) {
+      engine3d.setChristmasScarfVisible(isChristmasScarfActive(), true);
+    }
+    engine?.setChristmasScarfVisible(isChristmasScarfActive());
+    syncSantaHatBubbleUI();
   },
 
   syncKnittingState(payloadOrJson: Partial<KnittingPersistedState> | string): void {
@@ -1624,7 +1857,17 @@ const bridge = {
     if (!fishingSnapshot.goldRodUnlocked) return;
     const next = Boolean(use);
     fishingSnapshot.useGoldRod = next;
+    if (next) fishingSnapshot.useDiamondRod = false;
     fishingController?.setUseGoldRod(next);
+    syncFishingSnapshotToHost(true);
+  },
+
+  setUseDiamondRod(use: boolean): void {
+    if (!fishingSnapshot.diamondRodUnlocked) return;
+    const next = Boolean(use);
+    fishingSnapshot.useDiamondRod = next;
+    if (next) fishingSnapshot.useGoldRod = false;
+    fishingController?.setUseDiamondRod?.(next);
     syncFishingSnapshotToHost(true);
   },
 
@@ -1949,6 +2192,7 @@ const bridge = {
         stopFishingAndroid();
       }
     }
+    syncAndroidNightLamp(false);
     syncSantaHatBubbleUI();
   },
 
@@ -1985,6 +2229,12 @@ const bridge = {
         dismissSantaHatBubble();
         return;
       }
+    }
+
+    // Tapping the Vintage Night Lamp or its × pill dismisses the lamp until tomorrow 18:00
+    if (androidNightLampLit && activeEngine.hitTestNightLampAtClientPoint(clientX, clientY)) {
+      dismissAndroidNightLampUntilTomorrow();
+      return;
     }
 
     // Tapping the fish name tag calls the cat by name (same as desktop)
@@ -2046,6 +2296,9 @@ const bridge = {
   resize(): void {
     if (active3d && engine3d) engine3d.resize();
     else engine?.resize();
+    if (androidNightLampLit && positionAndroidNightLampClosePill()) {
+      companionLampCloseEl?.classList.remove('hidden');
+    }
   },
 };
 
@@ -2060,6 +2313,9 @@ const bridge = {
 const ro = new ResizeObserver(() => {
   if (active3d && engine3d) engine3d.resize();
   else engine?.resize();
+  if (androidNightLampLit && positionAndroidNightLampClosePill()) {
+    companionLampCloseEl?.classList.remove('hidden');
+  }
 });
 ro.observe(document.documentElement);
 

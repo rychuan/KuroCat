@@ -8,8 +8,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(any(not(windows), test))]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
+#[cfg(not(windows))]
 use std::time::Duration;
 #[cfg(any(windows, test))]
 use std::time::UNIX_EPOCH;
@@ -30,6 +33,7 @@ const MAX_MARKER_TO_BRACE_GAP: usize = 64;
 
 static FISHING_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static KNITTING_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+#[cfg(not(windows))]
 static NEXT_WRITE_ID: AtomicUsize = AtomicUsize::new(0);
 #[cfg(windows)]
 static FISHING_LEGACY_CHECKED: AtomicBool = AtomicBool::new(false);
@@ -58,6 +62,7 @@ fn backup_path_for(path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+#[cfg(not(windows))]
 fn temp_path_for(path: &Path, write_id: usize) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(format!(".{}.{write_id}.tmp", std::process::id()));
@@ -133,6 +138,8 @@ fn is_valid_knitting_json(val: &Value) -> bool {
     obj.contains_key("totalSeconds")
         || obj.contains_key("progressSeconds")
         || obj.contains_key("santaHatUnlocked")
+        || obj.contains_key("scarfSeconds")
+        || obj.contains_key("christmasScarfUnlocked")
         || obj.contains_key("sessionsCount")
 }
 
@@ -143,6 +150,8 @@ fn has_fishing_progress_obj(obj: &Map<String, Value>) -> bool {
         || json_u64(obj, "typingProgress") > 0
         || json_bool(obj, "crownUnlocked").unwrap_or(false)
         || json_bool(obj, "goldRodUnlocked").unwrap_or(false)
+        || json_bool(obj, "diamondCrownUnlocked").unwrap_or(false)
+        || json_bool(obj, "diamondRodUnlocked").unwrap_or(false)
     {
         return true;
     }
@@ -159,7 +168,7 @@ fn merge_dex_counts(
     new_obj: Option<&Map<String, Value>>,
 ) -> Map<String, Value> {
     let mut merged: Map<String, Value> = Map::new();
-    for key in ["drumstick", "salmon", "lobster", "crown"] {
+    for key in ["drumstick", "salmon", "lobster", "crown", "diamond_crown"] {
         merged.insert(key.to_string(), Value::Number(Number::from(0u64)));
     }
     for source in [old_obj, new_obj].into_iter().flatten() {
@@ -222,6 +231,10 @@ pub fn merge_fishing_json(existing: Option<&Value>, incoming: &Value) -> Value {
 
     let dex_counts = merge_dex_counts(old_obj, new_obj);
     let dex_crown = dex_counts.get("crown").map(value_to_u64).unwrap_or(0);
+    let dex_diamond_crown = dex_counts
+        .get("diamond_crown")
+        .map(value_to_u64)
+        .unwrap_or(0);
 
     let caught_count = old_obj
         .map(|o| json_u64(o, "caughtCount"))
@@ -288,6 +301,63 @@ pub fn merge_fishing_json(existing: Option<&Value>, incoming: &Value) -> Value {
         true
     };
 
+    let old_diamond_crown_explicit = old_obj
+        .and_then(|o| json_bool(o, "diamondCrownUnlocked"))
+        .unwrap_or(false);
+    let new_diamond_crown_explicit = new_obj
+        .and_then(|o| json_bool(o, "diamondCrownUnlocked"))
+        .unwrap_or(false);
+    let diamond_crown_unlocked =
+        old_diamond_crown_explicit || new_diamond_crown_explicit || dex_diamond_crown > 0;
+
+    let old_diamond_rod_explicit = old_obj
+        .and_then(|o| json_bool(o, "diamondRodUnlocked"))
+        .unwrap_or(false)
+        || old_diamond_crown_explicit;
+    let new_diamond_rod_explicit = new_obj
+        .and_then(|o| json_bool(o, "diamondRodUnlocked"))
+        .unwrap_or(false)
+        || new_diamond_crown_explicit;
+    let diamond_rod_unlocked =
+        old_diamond_rod_explicit || new_diamond_rod_explicit || diamond_crown_unlocked;
+
+    let old_wear_diamond_crown = old_obj.and_then(|o| json_bool(o, "wearDiamondCrown"));
+    let new_wear_diamond_crown = new_obj.and_then(|o| json_bool(o, "wearDiamondCrown"));
+    let wear_diamond_crown = if !diamond_crown_unlocked {
+        false
+    } else if prefer_existing_mutable {
+        old_wear_diamond_crown.unwrap_or(false)
+    } else if new_diamond_crown_explicit {
+        new_wear_diamond_crown.unwrap_or_else(|| old_wear_diamond_crown.unwrap_or(false))
+    } else if old_diamond_crown_explicit {
+        old_wear_diamond_crown.unwrap_or(false)
+    } else {
+        new_wear_diamond_crown
+            .or(old_wear_diamond_crown)
+            .unwrap_or(false)
+    };
+
+    let old_use_diamond = old_obj.and_then(|o| json_bool(o, "useDiamondRod"));
+    let new_use_diamond = new_obj.and_then(|o| json_bool(o, "useDiamondRod"));
+    let use_diamond_rod = if !diamond_rod_unlocked {
+        false
+    } else if prefer_existing_mutable {
+        if old_diamond_rod_explicit {
+            old_use_diamond.unwrap_or(true)
+        } else {
+            true
+        }
+    } else if new_diamond_rod_explicit {
+        new_use_diamond.unwrap_or(true)
+    } else if old_diamond_rod_explicit {
+        old_use_diamond.unwrap_or(true)
+    } else {
+        true
+    };
+
+    let wear_crown = wear_crown && !wear_diamond_crown;
+    let use_gold_rod = use_gold_rod && !use_diamond_rod;
+
     let auth_obj = if prefer_existing_mutable {
         old_obj.or(new_obj)
     } else {
@@ -337,6 +407,19 @@ pub fn merge_fishing_json(existing: Option<&Value>, incoming: &Value) -> Value {
     out.insert("wearCrown".to_string(), Value::Bool(wear_crown));
     out.insert("goldRodUnlocked".to_string(), Value::Bool(gold_rod_unlocked));
     out.insert("useGoldRod".to_string(), Value::Bool(use_gold_rod));
+    out.insert(
+        "diamondCrownUnlocked".to_string(),
+        Value::Bool(diamond_crown_unlocked),
+    );
+    out.insert(
+        "wearDiamondCrown".to_string(),
+        Value::Bool(wear_diamond_crown),
+    );
+    out.insert(
+        "diamondRodUnlocked".to_string(),
+        Value::Bool(diamond_rod_unlocked),
+    );
+    out.insert("useDiamondRod".to_string(), Value::Bool(use_diamond_rod));
     out.insert("dexCounts".to_string(), Value::Object(dex_counts));
 
     Value::Object(out)
@@ -354,10 +437,19 @@ fn extract_knitting_seconds(obj: &Map<String, Value>) -> f64 {
     total.max(progress).clamp(0.0, KNITTING_MAX_TOTAL_SECONDS)
 }
 
+fn extract_scarf_seconds(obj: &Map<String, Value>) -> f64 {
+    obj.get("scarfSeconds")
+        .map(value_to_nonneg_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, KNITTING_MAX_TOTAL_SECONDS)
+}
+
 /// Monotonically merges an incoming knitting state against any existing on-disk state.
 ///
 /// Canonical frontend schema uses `totalSeconds` (unlocking Santa Hat at >= 5400s,
-/// allowing post-unlock fun-knitting up to `5400 * 99` seconds). Also transparently accepts
+/// allowing post-unlock fun-knitting up to `5400 * 99` seconds) and `scarfSeconds`
+/// (unlocking Red Christmas Scarf at >= 5400s independently without retroactively
+/// unlocking from legacy post-hat fun-knitting seconds). Also transparently accepts
 /// `progressSeconds` as an alias when present (clamping `progressSeconds` at `5400`).
 pub fn merge_knitting_json(existing: Option<&Value>, incoming: &Value) -> Value {
     let old_obj = existing.and_then(Value::as_object);
@@ -366,6 +458,12 @@ pub fn merge_knitting_json(existing: Option<&Value>, incoming: &Value) -> Value 
     let old_sec = old_obj.map(extract_knitting_seconds).unwrap_or(0.0);
     let new_sec = new_obj.map(extract_knitting_seconds).unwrap_or(0.0);
     let merged_sec = old_sec.max(new_sec).clamp(0.0, KNITTING_MAX_TOTAL_SECONDS);
+
+    let old_scarf_sec = old_obj.map(extract_scarf_seconds).unwrap_or(0.0);
+    let new_scarf_sec = new_obj.map(extract_scarf_seconds).unwrap_or(0.0);
+    let merged_scarf_sec = old_scarf_sec
+        .max(new_scarf_sec)
+        .clamp(0.0, KNITTING_MAX_TOTAL_SECONDS);
 
     let old_sessions = old_obj.map(|o| json_u64(o, "sessionsCount")).unwrap_or(0);
     let new_sessions = new_obj.map(|o| json_u64(o, "sessionsCount")).unwrap_or(0);
@@ -389,7 +487,31 @@ pub fn merge_knitting_json(existing: Option<&Value>, incoming: &Value) -> Value 
         .unwrap_or(false);
     let santa_hat_bubble_dismissed = santa_hat_unlocked && (old_dismissed || new_dismissed);
 
-    let existing_has_progress = old_sec > 0.0 || old_unlocked || old_sessions > 0;
+    let old_scarf_unlocked = old_obj
+        .and_then(|o| json_bool(o, "christmasScarfUnlocked"))
+        .unwrap_or(false)
+        || old_scarf_sec >= KNITTING_TARGET_SECONDS;
+    let new_scarf_unlocked = new_obj
+        .and_then(|o| json_bool(o, "christmasScarfUnlocked"))
+        .unwrap_or(false)
+        || new_scarf_sec >= KNITTING_TARGET_SECONDS;
+    let christmas_scarf_unlocked =
+        old_scarf_unlocked || new_scarf_unlocked || merged_scarf_sec >= KNITTING_TARGET_SECONDS;
+
+    let old_scarf_dismissed = old_obj
+        .and_then(|o| json_bool(o, "christmasScarfBubbleDismissed"))
+        .unwrap_or(false);
+    let new_scarf_dismissed = new_obj
+        .and_then(|o| json_bool(o, "christmasScarfBubbleDismissed"))
+        .unwrap_or(false);
+    let christmas_scarf_bubble_dismissed =
+        christmas_scarf_unlocked && (old_scarf_dismissed || new_scarf_dismissed);
+
+    let existing_has_progress = old_sec > 0.0
+        || old_unlocked
+        || old_scarf_sec > 0.0
+        || old_scarf_unlocked
+        || old_sessions > 0;
     let incoming_is_unhydrated_default = match new_obj {
         None => true,
         Some(inc) => {
@@ -397,13 +519,19 @@ pub fn merge_knitting_json(existing: Option<&Value>, incoming: &Value) -> Value 
                 || inc.contains_key("totalSeconds")
                 || inc.contains_key("progressSeconds")
                 || inc.contains_key("santaHatUnlocked")
+                || inc.contains_key("scarfSeconds")
+                || inc.contains_key("christmasScarfUnlocked")
                 || inc.contains_key("sessionsCount");
             has_progress_keys
                 && new_sec == 0.0
                 && !new_unlocked
+                && new_scarf_sec == 0.0
+                && !new_scarf_unlocked
                 && new_sessions == 0
                 && json_bool(inc, "wearSantaHat") != Some(true)
                 && json_bool(inc, "santaHatBubbleDismissed") != Some(true)
+                && json_bool(inc, "wearChristmasScarf") != Some(true)
+                && json_bool(inc, "christmasScarfBubbleDismissed") != Some(true)
                 && json_bool(inc, "enabled") != Some(false)
         }
     };
@@ -435,6 +563,22 @@ pub fn merge_knitting_json(existing: Option<&Value>, incoming: &Value) -> Value 
         old_wear.unwrap_or(false)
     } else {
         new_wear.or(old_wear).unwrap_or(false)
+    };
+
+    let old_wear_scarf = old_obj.and_then(|o| json_bool(o, "wearChristmasScarf"));
+    let new_wear_scarf = new_obj.and_then(|o| json_bool(o, "wearChristmasScarf"));
+    let new_scarf_explicitly_locked = new_obj.and_then(|o| json_bool(o, "christmasScarfUnlocked"))
+        == Some(false)
+        && !new_scarf_unlocked;
+    let wear_christmas_scarf = if !christmas_scarf_unlocked {
+        false
+    } else if prefer_existing_mutable {
+        old_wear_scarf.unwrap_or(false)
+    } else if new_scarf_explicitly_locked && old_scarf_unlocked {
+        // Incoming snapshot came from a profile that had not unlocked the Christmas Scarf yet.
+        old_wear_scarf.unwrap_or(false)
+    } else {
+        new_wear_scarf.or(old_wear_scarf).unwrap_or(false)
     };
 
     let enabled = if prefer_existing_mutable {
@@ -471,6 +615,22 @@ pub fn merge_knitting_json(existing: Option<&Value>, incoming: &Value) -> Value 
         Value::Bool(santa_hat_bubble_dismissed),
     );
     out.insert(
+        "scarfSeconds".to_string(),
+        f64_to_json_number(merged_scarf_sec),
+    );
+    out.insert(
+        "christmasScarfUnlocked".to_string(),
+        Value::Bool(christmas_scarf_unlocked),
+    );
+    out.insert(
+        "wearChristmasScarf".to_string(),
+        Value::Bool(wear_christmas_scarf),
+    );
+    out.insert(
+        "christmasScarfBubbleDismissed".to_string(),
+        Value::Bool(christmas_scarf_bubble_dismissed),
+    );
+    out.insert(
         "sessionsCount".to_string(),
         Value::Number(Number::from(merged_sessions)),
     );
@@ -501,6 +661,24 @@ fn load_json_with_backup(path: &Path, validator: fn(&Value) -> bool) -> Option<V
     read_valid_json_file(&bak, validator)
 }
 
+fn write_bytes_in_place(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+    }
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    f.write_all(bytes)
+        .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+    let _ = f.sync_all();
+    Ok(())
+}
+
+#[cfg(not(windows))]
 fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -533,8 +711,8 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
         }
     }
 
-    // Fallback (Windows antivirus/indexer transient rename lock): write directly and clean temp.
-    let direct_res = fs::write(path, bytes);
+    // Fallback (antivirus/indexer transient rename lock): write directly and clean temp.
+    let direct_res = write_bytes_in_place(path, bytes);
     let _ = fs::remove_file(&tmp);
     match direct_res {
         Ok(()) => Ok(()),
@@ -560,17 +738,24 @@ fn save_json_atomic(
 
     let bak = backup_path_for(path);
     // Only back up `path` if it currently parses as valid progress JSON (never overwrite a good `.bak` with corrupt bytes).
+    // Write `.bak` in-place while primary is still intact so `.bak` never creates `.tmp` / rename churn (#295).
     if let Some(_valid_prev) = read_valid_json_file(path, validator) {
         if let Ok(prev_bytes) = fs::read(path) {
-            let _ = atomic_write_bytes(&bak, &prev_bytes);
+            let _ = write_bytes_in_place(&bak, &prev_bytes);
         }
     }
 
+    // On Windows (#295), overwrite primary in-place once `.bak` is synced on disk: avoids creating
+    // `.tmp` files and `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` that third-party recycle-bin /
+    // anti-delete minifilters divert into `$Recycle.Bin`.
+    #[cfg(windows)]
+    write_bytes_in_place(path, json.as_bytes())?;
+    #[cfg(not(windows))]
     atomic_write_bytes(path, json.as_bytes())?;
 
     // Ensure `.bak` exists even after the very first save so a crash/corruption before save #2 is still recoverable.
     if read_valid_json_file(&bak, validator).is_none() {
-        let _ = atomic_write_bytes(&bak, json.as_bytes());
+        let _ = write_bytes_in_place(&bak, json.as_bytes());
     }
     Ok(())
 }
@@ -1255,6 +1440,11 @@ fn save_fishing_state_at(
     let _ = allow_legacy_recovery;
 
     let merged = merge_fishing_json(existing.as_ref(), incoming);
+    if read_valid_json_file(path, is_valid_fishing_json).as_ref() == Some(&merged)
+        && backup_path_for(path).exists()
+    {
+        return Ok(merged);
+    }
     save_json_atomic(path, &merged, is_valid_fishing_json)?;
     Ok(merged)
 }
@@ -1305,6 +1495,11 @@ fn save_knitting_state_at(
     let _ = allow_legacy_recovery;
 
     let merged = merge_knitting_json(existing.as_ref(), incoming);
+    if read_valid_json_file(path, is_valid_knitting_json).as_ref() == Some(&merged)
+        && backup_path_for(path).exists()
+    {
+        return Ok(merged);
+    }
     save_json_atomic(path, &merged, is_valid_knitting_json)?;
     Ok(merged)
 }
@@ -1781,5 +1976,70 @@ mod tests {
         assert_eq!(rescued["dexCounts"]["crown"].as_u64(), Some(1));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_knitting_json_tracks_independent_1_5h_christmas_scarf_monotonically() {
+        // Legacy profile with >10800s post-hat fun knitting must NOT auto-unlock scarf
+        let legacy_hat = json!({
+            "enabled": true,
+            "totalSeconds": 12000,
+            "santaHatUnlocked": true,
+            "wearSantaHat": true,
+            "santaHatBubbleDismissed": true,
+            "sessionsCount": 9
+        });
+        let merged_legacy = merge_knitting_json(None, &legacy_hat);
+        assert_eq!(merged_legacy["santaHatUnlocked"].as_bool(), Some(true));
+        assert_eq!(merged_legacy["scarfSeconds"].as_u64(), Some(0));
+        assert_eq!(merged_legacy["christmasScarfUnlocked"].as_bool(), Some(false));
+        assert_eq!(merged_legacy["wearChristmasScarf"].as_bool(), Some(false));
+
+        // Scarf unlocks cleanly at 5400s (1.5h) while preserving Santa Hat combo wear
+        let scarf_unlocked = merge_knitting_json(
+            Some(&merged_legacy),
+            &json!({
+                "totalSeconds": 12000,
+                "scarfSeconds": 5400,
+                "christmasScarfUnlocked": true,
+                "wearChristmasScarf": true,
+                "christmasScarfBubbleDismissed": false,
+                "sessionsCount": 12
+            }),
+        );
+        assert_eq!(scarf_unlocked["christmasScarfUnlocked"].as_bool(), Some(true));
+        assert_eq!(scarf_unlocked["wearChristmasScarf"].as_bool(), Some(true));
+        assert_eq!(scarf_unlocked["wearSantaHat"].as_bool(), Some(true));
+        assert_eq!(scarf_unlocked["christmasScarfBubbleDismissed"].as_bool(), Some(false));
+
+        // Unhydrated zero-progress default cannot wipe unlocked scarf or regress scarfSeconds
+        let after_blank = merge_knitting_json(
+            Some(&scarf_unlocked),
+            &json!({
+                "enabled": true,
+                "totalSeconds": 0,
+                "santaHatUnlocked": false,
+                "wearSantaHat": false,
+                "scarfSeconds": 0,
+                "christmasScarfUnlocked": false,
+                "wearChristmasScarf": false,
+                "sessionsCount": 0
+            }),
+        );
+        assert_eq!(after_blank["scarfSeconds"].as_u64(), Some(5400));
+        assert_eq!(after_blank["christmasScarfUnlocked"].as_bool(), Some(true));
+        assert_eq!(after_blank["wearChristmasScarf"].as_bool(), Some(true));
+
+        // Explicit user toggle-off & sticky bubble dismiss are respected
+        let after_toggle = merge_knitting_json(
+            Some(&after_blank),
+            &json!({
+                "christmasScarfUnlocked": true,
+                "wearChristmasScarf": false,
+                "christmasScarfBubbleDismissed": true
+            }),
+        );
+        assert_eq!(after_toggle["wearChristmasScarf"].as_bool(), Some(false));
+        assert_eq!(after_toggle["christmasScarfBubbleDismissed"].as_bool(), Some(true));
     }
 }

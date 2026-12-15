@@ -6,7 +6,6 @@ use tauri::{AppHandle, Emitter};
 
 const OFFICIAL_API_LATEST: &str = "https://kurocat.org/releases/latest.json";
 const CNB_API_LATEST: &str = "https://cnb.cool/kurocat/KuroCat/-/git/raw/main/latest.json";
-const QIANYI_API_LATEST: &str = "https://qianyi.one/kurocat/releases/latest.json";
 const REPO_API_LATEST: &str = "https://api.github.com/repos/qianyiai/KuroCat/releases/latest";
 const REPO_RELEASES_PAGE: &str = "https://github.com/qianyiai/KuroCat/releases/latest";
 const OFFICIAL_RELEASES_BASE: &str = "https://kurocat.org/releases";
@@ -808,7 +807,7 @@ fn collect_install_download_candidates(info: &UpdateInfo) -> Vec<String> {
 fn describe_mirror_label(url: &str) -> &'static str {
     if url.starts_with("https://cnb.cool/") {
         "国内加速镜像 (CNB)"
-    } else if url.starts_with("https://kurocat.org/") || url.starts_with("https://qianyi.one/") {
+    } else if url.starts_with("https://kurocat.org/") {
         "官方主线路"
     } else if url.starts_with("https://github.com/") {
         "GitHub 备用源"
@@ -1576,8 +1575,7 @@ pub(crate) fn post_json_fire_and_forget(url: &str, json_body: &str) {
 fn fetch_latest_release_json(background: bool) -> Result<String, String> {
     // 1. Official kurocat.org (Cloudflare free + exact DAU + ?first=1 tracking)
     // 2. CNB China mainland mirror (Tencent Cloud direct, zero-auth raw latest.json)
-    // 3. Legacy qianyi.one mirror
-    // 4. GitHub Releases API fallback
+    // 3. GitHub Releases API fallback
     let is_first = has_pending_first_run();
     let mirror_hdrs = if is_first {
         Some("Accept: application/json\r\nCache-Control: no-cache\r\nX-KuroCat-First-Run: 1\r\n")
@@ -1632,29 +1630,7 @@ fn fetch_latest_release_json(background: bool) -> Result<String, String> {
         Err(e) => errors.push(format!("CNB: {}", e)),
     }
 
-    // Hop 3: qianyi.one mirror
-    let qianyi_url = build_mirror_latest_url(QIANYI_API_LATEST, is_first);
-    match fetch_json_from_url(
-        &qianyi_url,
-        mirror_hdrs,
-        winhttp_client::Timeouts {
-            resolve_ms: primary_conn,
-            connect_ms: primary_conn,
-            send_ms: 5_000,
-            receive_ms: primary_recv,
-        },
-    ) {
-        Ok(text) if serde_json::from_str::<GhRelease>(&text).is_ok() => {
-            if is_first {
-                consume_first_run_flag();
-            }
-            return Ok(text);
-        }
-        Ok(_) => errors.push("备用镜像返回格式异常".to_string()),
-        Err(e) => errors.push(format!("备用: {}", e)),
-    }
-
-    // Hop 4: GitHub Releases API
+    // Hop 3: GitHub Releases API
     match fetch_json_from_url(
         REPO_API_LATEST,
         Some("Accept: application/vnd.github+json\r\n"),
@@ -1818,8 +1794,7 @@ pub(crate) fn post_json_fire_and_forget(url: &str, json_body: &str) {
 fn fetch_latest_release_json(background: bool) -> Result<String, String> {
     // 1. Official kurocat.org (Cloudflare free + exact DAU + ?first=1 tracking)
     // 2. CNB China mainland mirror (Tencent Cloud direct)
-    // 3. Legacy qianyi.one mirror
-    // 4. GitHub Releases API fallback
+    // 3. GitHub Releases API fallback
     let is_first = has_pending_first_run();
     let (primary_conn, primary_max, cnb_conn, cnb_max, gh_conn, gh_max) = if background {
         ("5", "8", "4", "6", "5", "10")
@@ -1851,22 +1826,6 @@ fn fetch_latest_release_json(background: bool) -> Result<String, String> {
         false,
     ) {
         if serde_json::from_str::<GhRelease>(&text).is_ok() {
-            return Ok(text);
-        }
-    }
-
-    let qianyi_url = build_mirror_latest_url(QIANYI_API_LATEST, is_first);
-    if let Ok(text) = fetch_json_from_url(
-        &qianyi_url,
-        "Accept: application/json",
-        primary_conn,
-        primary_max,
-        is_first,
-    ) {
-        if serde_json::from_str::<GhRelease>(&text).is_ok() {
-            if is_first {
-                consume_first_run_flag();
-            }
             return Ok(text);
         }
     }
@@ -2530,21 +2489,21 @@ mod tests {
     }
 
     #[test]
-    fn qianyi_mirror_latest_json_parses_assets_and_digest() {
+    fn official_mirror_latest_json_parses_assets_and_digest() {
         let sample = r#"{
             "tag_name": "v9.9.9",
-            "html_url": "https://qianyi.one/kurocat/",
+            "html_url": "https://kurocat.org/",
             "body": "Performance & UX update",
             "assets": [
                 {
                     "name": "KuroCat-9.9.9-x64-setup.exe",
-                    "browser_download_url": "https://qianyi.one/kurocat/releases/v9.9.9/KuroCat-9.9.9-x64-setup.exe",
+                    "browser_download_url": "https://kurocat.org/releases/v9.9.9/KuroCat-9.9.9-x64-setup.exe",
                     "size": 2250000,
                     "digest": "sha256:05c1be2c444f5303770f6d59e216bc0ed7b69321fc44368e4ec231405570f950"
                 },
                 {
                     "name": "KuroCat-9.9.9-macos-universal.app.tar.gz",
-                    "browser_download_url": "https://qianyi.one/kurocat/releases/v9.9.9/KuroCat-9.9.9-macos-universal.app.tar.gz",
+                    "browser_download_url": "https://kurocat.org/releases/v9.9.9/KuroCat-9.9.9-macos-universal.app.tar.gz",
                     "size": 3100000,
                     "digest": "sha256:05c1be2c444f5303770f6d59e216bc0ed7b69321fc44368e4ec231405570f950"
                 }
@@ -2553,7 +2512,7 @@ mod tests {
         let rel: GhRelease = serde_json::from_str(sample).expect("parse mirror json");
         assert!(is_newer_version(&rel.tag_name, CURRENT_VERSION));
         let win_asset = select_asset(&rel.assets, "windows-nsis").expect("select win nsis");
-        assert!(win_asset.browser_download_url.starts_with("https://qianyi.one/"));
+        assert!(win_asset.browser_download_url.starts_with("https://kurocat.org/"));
         assert_eq!(
             extract_sha256(&win_asset.digest).as_deref(),
             Some("05c1be2c444f5303770f6d59e216bc0ed7b69321fc44368e4ec231405570f950")

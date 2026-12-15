@@ -1,5 +1,24 @@
 import * as THREE from 'three';
+import {
+  AQUARIUM_SPECIES_MAP,
+  drawCrabSignText,
+  isLiveAquariumSpeciesId,
+  type AquariumSpeciesId,
+} from './aquariumTypes';
+import { getActiveLocale } from './i18n';
 import type { FishingCatchId } from './fishingTypes';
+
+const MINI_SPRITE_CACHE = new Map<AquariumSpeciesId, HTMLImageElement>();
+function getMiniSpeciesImage(id: AquariumSpeciesId): HTMLImageElement {
+  let img = MINI_SPRITE_CACHE.get(id);
+  if (!img) {
+    img = new Image();
+    img.decoding = 'async';
+    img.src = AQUARIUM_SPECIES_MAP[id].spriteUrl;
+    MINI_SPRITE_CACHE.set(id, img);
+  }
+  return img;
+}
 
 export const WEARABLE_CROWN_CALIBRATION = {
   scale: 1.26,
@@ -9,9 +28,13 @@ export const WEARABLE_CROWN_CALIBRATION = {
 
 export interface CatchModelsBundle {
   root: THREE.Group;
-  models: Record<FishingCatchId, THREE.Group>;
-  /** Wearable 3D golden crown calibrated to perch cleanly on KuroCat's headMount between the ears. */
+  models: Partial<Record<FishingCatchId, THREE.Group>>;
+  /** Wearable 3D golden crown mount calibrated to perch cleanly on KuroCat's headMount between the ears (populated lazily). */
   wearableCrown: THREE.Group;
+  /** Wearable 3D diamond crown mount (0.2% ultra-rare catch) calibrated for KuroCat's headMount (populated lazily). */
+  wearableDiamondCrown: THREE.Group;
+  /** Lazily build & toggle fallback wearable crown visibility without blocking Fishing entry. */
+  setFallbackCrownVisible(visible: boolean, variant?: 'gold' | 'diamond'): void;
   setActive(id: FishingCatchId): void;
   /**
    * Step 3D animation for the showcased caught item.
@@ -1017,44 +1040,87 @@ function createCrownSpireGeo(): THREE.ExtrudeGeometry {
   return geo;
 }
 
-function buildRoyalCrown3DInternal(scale: number): CrownBuildResult {
+function buildRoyalCrown3DInternal(
+  scale: number,
+  variant: 'gold' | 'diamond' = 'gold',
+): CrownBuildResult {
+  const isDiamond = variant === 'diamond';
   const group = new THREE.Group();
 
-  // Polished royal gold circlet material (self-lit studio gold — gleams with or without Three.js scene lights)
-  const goldMat = createCrownStudioMat({
-    color: '#f5b82e',
-    rim: '#fef08a',
-    spec: 0.68,
-    specPow: 34,
-    rimAmt: 0.42,
-    ambientLift: 0.62,
-    glowColor: '#92400e',
-    glowIntensity: 0.12,
-  });
+  // Polished royal gold OR gleaming platinum-crystal circlet material
+  const goldMat = createCrownStudioMat(
+    isDiamond
+      ? {
+          color: '#7dd3fc',
+          rim: '#ffffff',
+          spec: 0.96,
+          specPow: 52,
+          rimAmt: 0.62,
+          ambientLift: 0.72,
+          glowColor: '#0284c7',
+          glowIntensity: 0.22,
+        }
+      : {
+          color: '#f5b82e',
+          rim: '#fef08a',
+          spec: 0.68,
+          specPow: 34,
+          rimAmt: 0.42,
+          ambientLift: 0.62,
+          glowColor: '#92400e',
+          glowIntensity: 0.12,
+        },
+  );
 
-  // Bright champagne-gold accent pearls & embossed trim
-  const pearlGoldMat = createCrownStudioMat({
-    color: '#fde067',
-    rim: '#fffbeb',
-    spec: 0.82,
-    specPow: 44,
-    rimAmt: 0.48,
-    ambientLift: 0.68,
-    glowColor: '#b45309',
-    glowIntensity: 0.12,
-  });
+  // Accent finials & embossed trim
+  const pearlGoldMat = createCrownStudioMat(
+    isDiamond
+      ? {
+          color: '#f0f9ff',
+          rim: '#ffffff',
+          spec: 1.0,
+          specPow: 64,
+          rimAmt: 0.65,
+          ambientLift: 0.82,
+          glowColor: '#38bdf8',
+          glowIntensity: 0.28,
+        }
+      : {
+          color: '#fde067',
+          rim: '#fffbeb',
+          spec: 0.82,
+          specPow: 44,
+          rimAmt: 0.48,
+          ambientLift: 0.68,
+          glowColor: '#b45309',
+          glowIntensity: 0.12,
+        },
+  );
 
-  // Deep royal crimson velvet inner cushion dome
-  const velvetMat = createCrownStudioMat({
-    color: '#991b1b',
-    rim: '#f87171',
-    spec: 0.12,
-    specPow: 10,
-    rimAmt: 0.24,
-    ambientLift: 0.54,
-    glowColor: '#450a0a',
-    glowIntensity: 0.1,
-  });
+  // Deep royal crimson (gold) OR midnight-sapphire (diamond) velvet inner cushion dome
+  const velvetMat = createCrownStudioMat(
+    isDiamond
+      ? {
+          color: '#1e3a8a',
+          rim: '#93c5fd',
+          spec: 0.18,
+          specPow: 12,
+          rimAmt: 0.30,
+          ambientLift: 0.56,
+          glowColor: '#172554',
+          glowIntensity: 0.14,
+        }
+      : {
+          color: '#991b1b',
+          rim: '#f87171',
+          spec: 0.12,
+          specPow: 10,
+          rimAmt: 0.24,
+          ambientLift: 0.54,
+          glowColor: '#450a0a',
+          glowIntensity: 0.1,
+        },
+  );
 
   // Solid-walled flared golden base circlet
   const bandProfile: THREE.Vector2[] = [
@@ -1088,14 +1154,19 @@ function buildRoyalCrown3DInternal(scale: number): CrownBuildResult {
   velvetDome.position.y = 0.022;
   group.add(velvetDome);
 
-  // Regal gold top button orb crowning the velvet dome
-  const topFinial = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 10), pearlGoldMat);
-  topFinial.position.y = 0.155;
+  // Regal top button orb (or faceted crystal diamond) crowning the velvet dome
+  const topFinial = new THREE.Mesh(
+    isDiamond ? new THREE.OctahedronGeometry(0.028, 0) : new THREE.SphereGeometry(0.022, 12, 10),
+    pearlGoldMat,
+  );
+  topFinial.position.y = isDiamond ? 0.162 : 0.155;
   group.add(topFinial);
 
-  // 5 sculpted golden crown spires around the rim (spire #0 centered straight front at +Z)
+  // 5 sculpted crown spires around the rim (spire #0 centered straight front at +Z)
   const spireGeo = createCrownSpireGeo();
-  const pearlOrbGeo = new THREE.SphereGeometry(0.022, 14, 12);
+  const pearlOrbGeo = isDiamond
+    ? new THREE.OctahedronGeometry(0.026, 0)
+    : new THREE.SphereGeometry(0.022, 14, 12);
   const spireCount = 5;
 
   for (let i = 0; i < spireCount; i++) {
@@ -1118,13 +1189,20 @@ function buildRoyalCrown3DInternal(scale: number): CrownBuildResult {
     group.add(spirePivot);
   }
 
-  // Alternating glowing faceted royal gems set around the golden circlet band
-  const gemPalette: ReadonlyArray<{ color: string; rim: string; glow: string }> = [
-    { color: '#ef4444', rim: '#fecaca', glow: '#b91c1c' }, // Ruby (front centerpiece)
-    { color: '#3b82f6', rim: '#bfdbfe', glow: '#1d4ed8' }, // Sapphire
-    { color: '#10b981', rim: '#a7f3d0', glow: '#047857' }, // Emerald
-    { color: '#fde047', rim: '#fef9c3', glow: '#ca8a04' }, // Royal Gold Topaz
-  ];
+  // Alternating glowing faceted royal gems set around the circlet band
+  const gemPalette: ReadonlyArray<{ color: string; rim: string; glow: string }> = isDiamond
+    ? [
+        { color: '#e0f2fe', rim: '#ffffff', glow: '#38bdf8' }, // Pure Ice Diamond (front centerpiece)
+        { color: '#c084fc', rim: '#f5d0fe', glow: '#7e22ce' }, // Royal Amethyst
+        { color: '#22d3ee', rim: '#cffafe', glow: '#0891b2' }, // Aqua Crystal
+        { color: '#60a5fa', rim: '#dbeafe', glow: '#1d4ed8' }, // Star Sapphire
+      ]
+    : [
+        { color: '#ef4444', rim: '#fecaca', glow: '#b91c1c' }, // Ruby (front centerpiece)
+        { color: '#3b82f6', rim: '#bfdbfe', glow: '#1d4ed8' }, // Sapphire
+        { color: '#10b981', rim: '#a7f3d0', glow: '#047857' }, // Emerald
+        { color: '#fde047', rim: '#fef9c3', glow: '#ca8a04' }, // Royal Gold Topaz
+      ];
   const gemMaterials = gemPalette.map((spec) =>
     createCrownStudioMat({
       color: spec.color,
@@ -1185,8 +1263,16 @@ function buildRoyalCrown3DInternal(scale: number): CrownBuildResult {
  * Reusable by `KuroCatEngine3D` so KuroCat can permanently wear the 1% Golden Crown
  * on `headMount` even outside fishing mode.
  */
-export function buildRoyalCrown3D(scale = WEARABLE_CROWN_CALIBRATION.scale): THREE.Group {
-  return buildRoyalCrown3DInternal(scale).group;
+export function buildRoyalCrown3D(
+  scale: number = WEARABLE_CROWN_CALIBRATION.scale,
+): THREE.Group {
+  return buildRoyalCrown3DInternal(scale, 'gold').group;
+}
+
+export function buildDiamondCrown3D(
+  scale: number = WEARABLE_CROWN_CALIBRATION.scale,
+): THREE.Group {
+  return buildRoyalCrown3DInternal(scale, 'diamond').group;
 }
 
 interface CrownShowcaseRig {
@@ -1198,30 +1284,31 @@ interface CrownShowcaseRig {
   gemMaterials: THREE.ShaderMaterial[];
 }
 
-function buildShowcaseCrown3D(): CrownShowcaseRig {
+function buildShowcaseCrown3D(variant: 'gold' | 'diamond' = 'gold'): CrownShowcaseRig {
+  const isDiamond = variant === 'diamond';
   const group = new THREE.Group();
-  const built = buildRoyalCrown3DInternal(1.0);
+  const built = buildRoyalCrown3DInternal(1.0, variant);
   const inner = built.group;
   inner.position.y = -0.075;
   group.add(inner);
 
-  // Subtle golden shimmer halo ring orbiting the showcase crown
+  // Subtle shimmer halo ring orbiting the showcase crown
   const haloMat = new THREE.MeshBasicMaterial({
-    color: '#fde047',
+    color: isDiamond ? '#38bdf8' : '#fde047',
     transparent: true,
-    opacity: 0.56,
+    opacity: isDiamond ? 0.64 : 0.56,
   });
   const halo = new THREE.Mesh(new THREE.TorusGeometry(0.228, 0.0075, 10, 40), haloMat);
   halo.rotation.set(Math.PI * 0.45, 0.15, 0);
   halo.position.y = 0.005;
   group.add(halo);
 
-  // 4 gleaming golden diamond sparkles floating around the crown
+  // 4 gleaming diamond sparkles floating around the crown
   const sparkleGeo = new THREE.OctahedronGeometry(0.018, 0);
   const sparkleMat = new THREE.MeshBasicMaterial({
-    color: '#fef9c3',
+    color: isDiamond ? '#e0f2fe' : '#fef9c3',
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.92,
   });
   const sparkles: THREE.Mesh[] = [];
   for (let i = 0; i < 4; i++) {
@@ -1251,22 +1338,106 @@ function buildShowcaseCrown3D(): CrownShowcaseRig {
 export function createCatchModelsBundle(): CatchModelsBundle {
   const root = new THREE.Group();
 
-  const drumstick = buildDrumstick3D();
-  const salmon = buildSalmon3D();
-  const lobster = buildLobster3D();
-  const crown = buildShowcaseCrown3D();
+  // Lazily construct heavy procedural 3D catch models (Lathe/Extrude geometries, CanvasTextures,
+  // gem ShaderMaterials) on first catch instead of stalling Fishing entry on frame 0!
+  let drumstick: ReturnType<typeof buildDrumstick3D> | null = null;
+  let salmon: ReturnType<typeof buildSalmon3D> | null = null;
+  let lobster: ReturnType<typeof buildLobster3D> | null = null;
+  let crown: ReturnType<typeof buildShowcaseCrown3D> | null = null;
+  let diamondCrown: ReturnType<typeof buildShowcaseCrown3D> | null = null;
 
-  root.add(drumstick.group, salmon.group, lobster.group, crown.group);
+  const models: Partial<Record<FishingCatchId, THREE.Group>> = {};
 
-  const models: Record<FishingCatchId, THREE.Group> = {
-    drumstick: drumstick.group,
-    salmon: salmon.group,
-    lobster: lobster.group,
-    crown: crown.group,
+  const ensureDrumstick = (): ReturnType<typeof buildDrumstick3D> => {
+    if (!drumstick) {
+      drumstick = buildDrumstick3D();
+      root.add(drumstick.group);
+      models.drumstick = drumstick.group;
+    }
+    return drumstick;
+  };
+  const ensureSalmon = (): ReturnType<typeof buildSalmon3D> => {
+    if (!salmon) {
+      salmon = buildSalmon3D();
+      root.add(salmon.group);
+      models.salmon = salmon.group;
+    }
+    return salmon;
+  };
+  const ensureLobster = (): ReturnType<typeof buildLobster3D> => {
+    if (!lobster) {
+      lobster = buildLobster3D();
+      root.add(lobster.group);
+      models.lobster = lobster.group;
+    }
+    return lobster;
+  };
+  const ensureCrown = (): ReturnType<typeof buildShowcaseCrown3D> => {
+    if (!crown) {
+      crown = buildShowcaseCrown3D('gold');
+      root.add(crown.group);
+      models.crown = crown.group;
+    }
+    return crown;
+  };
+  const ensureDiamondCrown = (): ReturnType<typeof buildShowcaseCrown3D> => {
+    if (!diamondCrown) {
+      diamondCrown = buildShowcaseCrown3D('diamond');
+      root.add(diamondCrown.group);
+      models.diamond_crown = diamondCrown.group;
+    }
+    return diamondCrown;
   };
 
-  // Pre-calibrated wearable crown for KuroCat's headMount (perches cleanly between the two ears)
-  const wearableCrown = buildRoyalCrown3D(WEARABLE_CROWN_CALIBRATION.scale);
+  // Illustrated WebP showcase billboard for the 10 new aquatic species (crisp storybook look in KuroCat's 3D paws!)
+  const illustratedGroup = new THREE.Group();
+  illustratedGroup.visible = false;
+  const illustratedMat = new THREE.MeshBasicMaterial({
+    transparent: true,
+    alphaTest: 0.04,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const illustratedGeo = new THREE.PlaneGeometry(0.62, 0.44);
+  const illustratedMesh = new THREE.Mesh(illustratedGeo, illustratedMat);
+  illustratedGroup.add(illustratedMesh);
+
+  const textureLoader = new THREE.TextureLoader();
+  const speciesTextures = new Map<AquariumSpeciesId, THREE.Texture>();
+  let crabCanvasTex: THREE.CanvasTexture | null = null;
+  let crabCanvasEl: HTMLCanvasElement | null = null;
+  let crabCanvasLocale = '';
+
+  const renderLocalizedCrabTexture = (img: HTMLImageElement, locale: string): THREE.CanvasTexture => {
+    const w = img.naturalWidth || 400;
+    const h = img.naturalHeight || 371;
+    if (!crabCanvasEl) {
+      crabCanvasEl = document.createElement('canvas');
+      crabCanvasEl.width = w;
+      crabCanvasEl.height = h;
+    }
+    const cctx = crabCanvasEl.getContext('2d');
+    if (cctx) {
+      cctx.clearRect(0, 0, crabCanvasEl.width, crabCanvasEl.height);
+      cctx.save();
+      cctx.translate(crabCanvasEl.width * 0.5, crabCanvasEl.height * 0.5);
+      cctx.drawImage(img, -crabCanvasEl.width * 0.5, -crabCanvasEl.height * 0.5, crabCanvasEl.width, crabCanvasEl.height);
+      drawCrabSignText(cctx, crabCanvasEl.width, crabCanvasEl.height, locale);
+      cctx.restore();
+    }
+    if (!crabCanvasTex) {
+      crabCanvasTex = new THREE.CanvasTexture(crabCanvasEl);
+      crabCanvasTex.colorSpace = THREE.SRGBColorSpace;
+    }
+    crabCanvasTex.needsUpdate = true;
+    crabCanvasLocale = locale;
+    return crabCanvasTex;
+  };
+
+  root.add(illustratedGroup);
+
+  // Pre-calibrated lightweight mounts for fallback wearable crowns (actual crown geometry built lazily only if worn)
+  const wearableCrown = new THREE.Group();
   wearableCrown.position.set(
     WEARABLE_CROWN_CALIBRATION.position[0],
     WEARABLE_CROWN_CALIBRATION.position[1],
@@ -1278,6 +1449,35 @@ export function createCatchModelsBundle(): CatchModelsBundle {
     WEARABLE_CROWN_CALIBRATION.rotation[2],
   );
   wearableCrown.visible = false;
+  let wearableCrownBuilt = false;
+
+  const wearableDiamondCrown = new THREE.Group();
+  wearableDiamondCrown.position.set(
+    WEARABLE_CROWN_CALIBRATION.position[0],
+    WEARABLE_CROWN_CALIBRATION.position[1],
+    WEARABLE_CROWN_CALIBRATION.position[2],
+  );
+  wearableDiamondCrown.rotation.set(
+    WEARABLE_CROWN_CALIBRATION.rotation[0],
+    WEARABLE_CROWN_CALIBRATION.rotation[1],
+    WEARABLE_CROWN_CALIBRATION.rotation[2],
+  );
+  wearableDiamondCrown.visible = false;
+  let wearableDiamondCrownBuilt = false;
+
+  const setFallbackCrownVisible = (visible: boolean, variant: 'gold' | 'diamond' = 'gold'): void => {
+    if (disposed) return;
+    if (visible && variant === 'gold' && !wearableCrownBuilt) {
+      wearableCrownBuilt = true;
+      wearableCrown.add(buildRoyalCrown3D(WEARABLE_CROWN_CALIBRATION.scale));
+    }
+    if (visible && variant === 'diamond' && !wearableDiamondCrownBuilt) {
+      wearableDiamondCrownBuilt = true;
+      wearableDiamondCrown.add(buildDiamondCrown3D(WEARABLE_CROWN_CALIBRATION.scale));
+    }
+    wearableCrown.visible = visible && variant === 'gold';
+    wearableDiamondCrown.visible = visible && variant === 'diamond';
+  };
 
   // Strictly incremental phase accumulators (ZERO `Math.sin(t * dynamicFreq)`!)
   let drumBobPhase = 0;
@@ -1304,13 +1504,94 @@ export function createCatchModelsBundle(): CatchModelsBundle {
   let crownFloatPhase = 0;
   let crownSparklePhase = 0;
 
+  let illustratedFlopPhase = 0;
+  let illustratedBobPhase = 0;
+  let illustratedSplashCooldown = 0;
+
+  let disposed = false;
+  let pendingCrabLoadCleanup: (() => void) | null = null;
+
+  const clearPendingCrabLoad = () => {
+    if (pendingCrabLoadCleanup) {
+      pendingCrabLoadCleanup();
+      pendingCrabLoadCleanup = null;
+    }
+  };
+
   const setActive = (id: FishingCatchId): void => {
-    models.drumstick.visible = id === 'drumstick';
-    models.salmon.visible = id === 'salmon';
-    models.lobster.visible = id === 'lobster';
-    models.crown.visible = id === 'crown';
+    if (disposed) return;
+    clearPendingCrabLoad();
+    if (id === 'drumstick') ensureDrumstick();
+    else if (id === 'salmon') ensureSalmon();
+    else if (id === 'lobster') ensureLobster();
+    else if (id === 'crown') ensureCrown();
+    else if (id === 'diamond_crown') ensureDiamondCrown();
+
+    if (drumstick) drumstick.group.visible = id === 'drumstick';
+    if (salmon) salmon.group.visible = id === 'salmon';
+    if (lobster) lobster.group.visible = id === 'lobster';
+    if (crown) crown.group.visible = id === 'crown';
+    if (diamondCrown) diamondCrown.group.visible = id === 'diamond_crown';
+
+    const useIllustrated =
+      id !== 'drumstick' &&
+      id !== 'salmon' &&
+      id !== 'lobster' &&
+      id !== 'crown' &&
+      id !== 'diamond_crown' &&
+      isLiveAquariumSpeciesId(id);
+    illustratedGroup.visible = useIllustrated;
+
+    if (useIllustrated && isLiveAquariumSpeciesId(id)) {
+      const spec = AQUARIUM_SPECIES_MAP[id];
+      if (id === 'crab') {
+        const locale = getActiveLocale();
+        const img = getMiniSpeciesImage('crab');
+        const applyCrab = () => {
+          pendingCrabLoadCleanup = null;
+          if (disposed) return;
+          const aspect = (img.naturalHeight || 371) / (img.naturalWidth || 400);
+          illustratedMesh.scale.set(1, Math.max(0.45, Math.min(1.25, aspect / (0.44 / 0.62))), 1);
+          const tex =
+            crabCanvasTex && crabCanvasLocale === locale
+              ? crabCanvasTex
+              : renderLocalizedCrabTexture(img, locale);
+          illustratedMat.map = tex;
+          illustratedMat.needsUpdate = true;
+        };
+        if (img.complete && img.naturalWidth > 0) {
+          applyCrab();
+        } else {
+          img.addEventListener('load', applyCrab, { once: true });
+          pendingCrabLoadCleanup = () => img.removeEventListener('load', applyCrab);
+        }
+      } else {
+        let tex = speciesTextures.get(id);
+        if (!tex) {
+          tex = textureLoader.load(spec.spriteUrl, (loaded) => {
+            const img = loaded.image as { width?: number; height?: number } | undefined;
+            if (img?.width && img?.height) {
+              const aspect = img.height / img.width;
+              illustratedMesh.scale.set(1, Math.max(0.45, Math.min(1.25, aspect / (0.44 / 0.62))), 1);
+            }
+          });
+          tex.colorSpace = THREE.SRGBColorSpace;
+          speciesTextures.set(id, tex);
+        } else {
+          const img = tex.image as { width?: number; height?: number } | undefined;
+          if (img?.width && img?.height) {
+            const aspect = img.height / img.width;
+            illustratedMesh.scale.set(1, Math.max(0.45, Math.min(1.25, aspect / (0.44 / 0.62))), 1);
+          }
+        }
+        illustratedMat.map = tex;
+        illustratedMat.needsUpdate = true;
+      }
+    }
+
     salmonSplashCooldown = 0.08;
     lobsterSplashCooldown = 0.08;
+    illustratedSplashCooldown = 0.1;
   };
 
   const animate = (
@@ -1320,19 +1601,21 @@ export function createCatchModelsBundle(): CatchModelsBundle {
     const safeDt = Math.min(Math.max(dt, 0), 0.1);
 
     if (id === 'drumstick') {
+      const model = ensureDrumstick();
       // Gentle appetizing bob & slow rotation ONLY — NOT alive, no thrashing
       drumBobPhase = (drumBobPhase + safeDt * 2.4) % TAU;
       drumSwayPhase = (drumSwayPhase + safeDt * 1.35) % TAU;
       drumSpinPhase = (drumSpinPhase + safeDt * 0.95) % TAU;
 
-      drumstick.inner.position.y = Math.sin(drumBobPhase) * 0.026;
-      drumstick.inner.rotation.z = -0.61 + Math.sin(drumSwayPhase) * 0.06;
-      drumstick.spinGroup.rotation.y = drumSpinPhase;
+      model.inner.position.y = Math.sin(drumBobPhase) * 0.026;
+      model.inner.rotation.z = -0.61 + Math.sin(drumSwayPhase) * 0.06;
+      model.spinGroup.rotation.y = drumSpinPhase;
 
       return { splashBurst: false, splashColor: '#fef3c7' };
     }
 
     if (id === 'salmon') {
+      const model = ensureSalmon();
       // Live vigorously struggling articulated Atlantic salmon (strict incremental phases)
       salmonBurstPhase = (salmonBurstPhase + safeDt * 2.15) % TAU;
       const burst = 0.34 + 0.66 * Math.pow(0.5 + 0.5 * Math.sin(salmonBurstPhase), 1.5);
@@ -1344,21 +1627,21 @@ export function createCatchModelsBundle(): CatchModelsBundle {
       salmonJawPhase = (salmonJawPhase + safeDt * (7.2 + burst * 5.4)) % TAU;
 
       const tailWave = Math.sin(salmonPhase - 1.72);
-      salmon.headGroup.rotation.y = Math.sin(salmonPhase) * (0.16 + 0.18 * burst);
-      salmon.midPivot.rotation.y = Math.sin(salmonPhase - 0.84) * (0.28 + 0.3 * burst);
-      salmon.tailPivot.rotation.y = tailWave * (0.44 + 0.42 * burst);
+      model.headGroup.rotation.y = Math.sin(salmonPhase) * (0.16 + 0.18 * burst);
+      model.midPivot.rotation.y = Math.sin(salmonPhase - 0.84) * (0.28 + 0.3 * burst);
+      model.tailPivot.rotation.y = tailWave * (0.44 + 0.42 * burst);
 
-      salmon.whole.rotation.z = Math.sin(salmonArchPhase) * (0.12 + 0.15 * burst);
-      salmon.whole.rotation.x = Math.cos(salmonPhase - 0.35) * (0.15 + 0.19 * burst);
-      salmon.whole.position.y = Math.abs(Math.sin(salmonArchPhase)) * (0.022 + 0.032 * burst);
+      model.whole.rotation.z = Math.sin(salmonArchPhase) * (0.12 + 0.15 * burst);
+      model.whole.rotation.x = Math.cos(salmonPhase - 0.35) * (0.15 + 0.19 * burst);
+      model.whole.position.y = Math.abs(Math.sin(salmonArchPhase)) * (0.022 + 0.032 * burst);
 
       const finAmp = 0.42 + 0.34 * burst;
-      salmon.finL.rotation.z = -0.22 + Math.sin(salmonFinPhase) * finAmp;
-      salmon.finL.rotation.y = 0.24 + Math.cos(salmonFinPhase) * 0.36;
-      salmon.finR.rotation.z = -0.22 + Math.sin(salmonFinPhase + 0.7) * finAmp;
-      salmon.finR.rotation.y = -0.24 - Math.cos(salmonFinPhase + 0.7) * 0.36;
+      model.finL.rotation.z = -0.22 + Math.sin(salmonFinPhase) * finAmp;
+      model.finL.rotation.y = 0.24 + Math.cos(salmonFinPhase) * 0.36;
+      model.finR.rotation.z = -0.22 + Math.sin(salmonFinPhase + 0.7) * finAmp;
+      model.finR.rotation.y = -0.24 - Math.cos(salmonFinPhase + 0.7) * 0.36;
 
-      salmon.jawPivot.rotation.z = 0.12 + (0.5 + 0.5 * Math.sin(salmonJawPhase)) * 0.28;
+      model.jawPivot.rotation.z = 0.12 + (0.5 + 0.5 * Math.sin(salmonJawPhase)) * 0.28;
 
       salmonSplashCooldown = Math.max(0, salmonSplashCooldown - safeDt);
       let splashBurst = false;
@@ -1371,6 +1654,7 @@ export function createCatchModelsBundle(): CatchModelsBundle {
     }
 
     if (id === 'lobster') {
+      const model = ensureLobster();
       // Live wildly struggling royal crimson king lobster (strict incremental phases)
       lobsterBurstPhase = (lobsterBurstPhase + safeDt * 1.95) % TAU;
       const burst = 0.36 + 0.64 * Math.pow(0.5 + 0.5 * Math.sin(lobsterBurstPhase), 1.4);
@@ -1384,41 +1668,41 @@ export function createCatchModelsBundle(): CatchModelsBundle {
 
       const snapL = Math.pow(0.5 + 0.5 * Math.sin(lobsterClawPhase), 2.1);
       const snapR = Math.pow(0.5 + 0.5 * Math.sin(lobsterClawAltPhase + 1.25), 2.1);
-      lobster.thumbL.rotation.z = -snapL * 0.68;
-      lobster.thumbR.rotation.z = snapR * 0.68;
+      model.thumbL.rotation.z = -snapL * 0.68;
+      model.thumbR.rotation.z = snapR * 0.68;
 
-      lobster.clawArmL.rotation.z = 0.1 + Math.sin(lobsterClawPhase) * (0.14 + 0.12 * burst);
-      lobster.clawArmL.rotation.x = Math.cos(lobsterClawPhase) * 0.18;
-      lobster.clawArmR.rotation.z =
+      model.clawArmL.rotation.z = 0.1 + Math.sin(lobsterClawPhase) * (0.14 + 0.12 * burst);
+      model.clawArmL.rotation.x = Math.cos(lobsterClawPhase) * 0.18;
+      model.clawArmR.rotation.z =
         -0.1 - Math.sin(lobsterClawAltPhase + 1.25) * (0.14 + 0.12 * burst);
-      lobster.clawArmR.rotation.x = Math.cos(lobsterClawAltPhase + 1.25) * 0.18;
+      model.clawArmR.rotation.x = Math.cos(lobsterClawAltPhase + 1.25) * 0.18;
 
       const antAmp = 0.24 + 0.22 * burst;
-      lobster.antennaL.rotation.z = 0.16 + Math.sin(lobsterAntPhase) * antAmp;
-      lobster.antennaL.rotation.x = Math.cos(lobsterAntPhase) * 0.25;
-      lobster.antennaR.rotation.z = -0.16 - Math.sin(lobsterAntPhase + Math.PI) * antAmp;
-      lobster.antennaR.rotation.x = Math.cos(lobsterAntPhase + Math.PI) * 0.25;
+      model.antennaL.rotation.z = 0.16 + Math.sin(lobsterAntPhase) * antAmp;
+      model.antennaL.rotation.x = Math.cos(lobsterAntPhase) * 0.25;
+      model.antennaR.rotation.z = -0.16 - Math.sin(lobsterAntPhase + Math.PI) * antAmp;
+      model.antennaR.rotation.x = Math.cos(lobsterAntPhase + Math.PI) * 0.25;
 
       const legAmp = 0.28 + 0.24 * burst;
-      for (let i = 0; i < lobster.legsL.length; i++) {
+      for (let i = 0; i < model.legsL.length; i++) {
         const waveL = Math.sin(lobsterLegPhase + i * 0.85);
         const waveR = Math.sin(lobsterLegPhase + i * 0.85 + Math.PI * 0.65);
-        lobster.legsL[i].rotation.z = waveL * legAmp;
-        lobster.legsL[i].rotation.y = Math.cos(lobsterLegPhase + i * 0.85) * 0.22;
-        lobster.legsR[i].rotation.z = -waveR * legAmp;
-        lobster.legsR[i].rotation.y = -Math.cos(lobsterLegPhase + i * 0.85 + Math.PI * 0.65) * 0.22;
+        model.legsL[i].rotation.z = waveL * legAmp;
+        model.legsL[i].rotation.y = Math.cos(lobsterLegPhase + i * 0.85) * 0.22;
+        model.legsR[i].rotation.z = -waveR * legAmp;
+        model.legsR[i].rotation.y = -Math.cos(lobsterLegPhase + i * 0.85 + Math.PI * 0.65) * 0.22;
       }
 
       const tailWave1 = 0.5 + 0.5 * Math.sin(lobsterTailPhase);
       const tailWave2 = 0.5 + 0.5 * Math.sin(lobsterTailPhase - 0.55);
       const tailWave3 = 0.5 + 0.5 * Math.sin(lobsterTailPhase - 1.1);
-      lobster.tailSeg1.rotation.x = -(0.1 + tailWave1 * (0.44 + 0.22 * burst));
-      lobster.tailSeg2.rotation.x = -(0.14 + tailWave2 * (0.5 + 0.24 * burst));
-      lobster.tailFan.rotation.x = -(0.12 + tailWave3 * (0.54 + 0.26 * burst));
+      model.tailSeg1.rotation.x = -(0.1 + tailWave1 * (0.44 + 0.22 * burst));
+      model.tailSeg2.rotation.x = -(0.14 + tailWave2 * (0.5 + 0.24 * burst));
+      model.tailFan.rotation.x = -(0.12 + tailWave3 * (0.54 + 0.26 * burst));
 
-      lobster.whole.rotation.z = Math.sin(lobsterBodyPhase) * (0.11 + 0.1 * burst);
-      lobster.whole.rotation.y = Math.cos(lobsterBodyPhase) * (0.14 + 0.1 * burst);
-      lobster.whole.position.y = Math.sin(lobsterTailPhase) * 0.022;
+      model.whole.rotation.z = Math.sin(lobsterBodyPhase) * (0.11 + 0.1 * burst);
+      model.whole.rotation.y = Math.cos(lobsterBodyPhase) * (0.14 + 0.1 * burst);
+      model.whole.position.y = Math.sin(lobsterTailPhase) * 0.022;
 
       lobsterSplashCooldown = Math.max(0, lobsterSplashCooldown - safeDt);
       let splashBurst = false;
@@ -1430,45 +1714,76 @@ export function createCatchModelsBundle(): CatchModelsBundle {
       return { splashBurst, splashColor: '#fecdd3' };
     }
 
-    // Crown: smooth majestic regal spin + gentle float + sparkle pulse
+    if (id !== 'crown' && id !== 'diamond_crown' && isLiveAquariumSpeciesId(id)) {
+      const spec = AQUARIUM_SPECIES_MAP[id];
+      illustratedFlopPhase = (illustratedFlopPhase + safeDt * 11.2) % TAU;
+      illustratedBobPhase = (illustratedBobPhase + safeDt * 3.1) % TAU;
+      illustratedGroup.position.y = Math.sin(illustratedBobPhase) * 0.03;
+      illustratedGroup.rotation.z = Math.sin(illustratedFlopPhase) * 0.14;
+      illustratedGroup.rotation.y = Math.sin(illustratedFlopPhase * 0.5) * 0.22;
+
+      illustratedSplashCooldown -= safeDt;
+      let splashBurst = false;
+      if (illustratedSplashCooldown <= 0 && Math.sin(illustratedFlopPhase) > 0.92) {
+        splashBurst = true;
+        illustratedSplashCooldown = 0.38;
+      }
+      return { splashBurst, splashColor: spec.bubbleColor };
+    }
+
+    // Golden or Diamond Crown: smooth majestic regal spin + gentle float + sparkle pulse
+    const activeCrown = id === 'diamond_crown' ? ensureDiamondCrown() : ensureCrown();
     crownSpinPhase = (crownSpinPhase + safeDt * 1.15) % TAU;
     crownFloatPhase = (crownFloatPhase + safeDt * 2.15) % TAU;
     crownSparklePhase = (crownSparklePhase + safeDt * 3.8) % TAU;
 
-    crown.inner.rotation.y = crownSpinPhase;
-    crown.inner.position.y = -0.075 + Math.sin(crownFloatPhase) * 0.024;
-    crown.inner.rotation.z = Math.sin(crownFloatPhase) * 0.045;
+    activeCrown.inner.rotation.y = crownSpinPhase;
+    activeCrown.inner.position.y = -0.075 + Math.sin(crownFloatPhase) * 0.024;
+    activeCrown.inner.rotation.z = Math.sin(crownFloatPhase) * 0.045;
 
-    crown.halo.rotation.z = -crownSpinPhase;
+    activeCrown.halo.rotation.z = -crownSpinPhase;
     const pulse = 0.5 + 0.5 * Math.sin(crownSparklePhase);
-    crown.haloMat.opacity = 0.38 + pulse * 0.36;
-    crown.halo.scale.setScalar(0.95 + pulse * 0.08);
+    activeCrown.haloMat.opacity = 0.38 + pulse * 0.36;
+    activeCrown.halo.scale.setScalar(0.95 + pulse * 0.08);
 
-    for (let i = 0; i < crown.sparkles.length; i++) {
-      const sp = crown.sparkles[i];
+    for (let i = 0; i < activeCrown.sparkles.length; i++) {
+      const sp = activeCrown.sparkles[i];
       const twinkle = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(crownSparklePhase + i * 1.57));
       sp.scale.set(0.62 * twinkle, 1.45 * twinkle, 0.62 * twinkle);
       sp.rotation.y = crownSpinPhase * 2;
     }
-    for (let i = 0; i < crown.gemMaterials.length; i++) {
-      crown.gemMaterials[i].uniforms.uGlowAmt.value =
+    for (let i = 0; i < activeCrown.gemMaterials.length; i++) {
+      activeCrown.gemMaterials[i].uniforms.uGlowAmt.value =
         0.24 + 0.36 * (0.5 + 0.5 * Math.sin(crownSparklePhase + i * 1.2));
     }
 
-    return { splashBurst: false, splashColor: '#fde047' };
+    return { splashBurst: false, splashColor: id === 'diamond_crown' ? '#38bdf8' : '#fde047' };
   };
 
   const dispose = (): void => {
+    disposed = true;
+    clearPendingCrabLoad();
+    for (const tex of speciesTextures.values()) {
+      tex.dispose();
+    }
+    speciesTextures.clear();
+    crabCanvasTex?.dispose();
+    crabCanvasTex = null;
+    crabCanvasEl = null;
     wearableCrown.parent?.remove(wearableCrown);
+    wearableDiamondCrown.parent?.remove(wearableDiamondCrown);
     root.parent?.remove(root);
     disposeObject3DResources(root);
     disposeObject3DResources(wearableCrown);
+    disposeObject3DResources(wearableDiamondCrown);
   };
 
   return {
     root,
     models,
     wearableCrown,
+    wearableDiamondCrown,
+    setFallbackCrownVisible,
     setActive,
     animate,
     dispose,
@@ -1491,14 +1806,38 @@ export function drawCatchMiniIcon(
 
   if (glow) {
     c.shadowColor =
-      id === 'crown'
-        ? 'rgba(253, 224, 71, 0.95)'
-        : id === 'lobster'
-          ? 'rgba(252, 165, 165, 0.90)'
-          : id === 'salmon'
-            ? 'rgba(186, 230, 253, 0.90)'
+      id === 'diamond_crown'
+        ? 'rgba(56, 189, 248, 0.96)'
+        : id === 'crown'
+          ? 'rgba(253, 224, 71, 0.95)'
+          : isLiveAquariumSpeciesId(id)
+            ? AQUARIUM_SPECIES_MAP[id].rarityColor
             : 'rgba(251, 191, 36, 0.85)';
     c.shadowBlur = 9;
+  }
+
+  if (
+    id !== 'drumstick' &&
+    id !== 'salmon' &&
+    id !== 'lobster' &&
+    id !== 'crown' &&
+    id !== 'diamond_crown' &&
+    isLiveAquariumSpeciesId(id)
+  ) {
+    const spec = AQUARIUM_SPECIES_MAP[id];
+    const img = getMiniSpeciesImage(id);
+    if (img.complete && img.naturalWidth > 0) {
+      const targetW = 30;
+      const targetH = Math.min(24, targetW * (img.naturalHeight / img.naturalWidth));
+      c.drawImage(img, -targetW * 0.5, -targetH * 0.5, targetW, targetH);
+    } else {
+      c.font = '18px "Segoe UI Emoji", "Apple Color Emoji", sans-serif';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(spec.emoji, 0, 1);
+    }
+    c.restore();
+    return;
   }
 
   if (id === 'drumstick') {
@@ -1755,9 +2094,10 @@ export function drawCatchMiniIcon(
       c.fill();
     }
   } else {
-    // 👑 Lost Royal Golden Crown with crimson velvet cushion & jewels
-    c.fillStyle = '#991b1b';
-    c.strokeStyle = '#451a03';
+    // 👑 Golden Crown (1%) OR 💎 Diamond Crown (0.5%)
+    const isDiamond = id === 'diamond_crown';
+    c.fillStyle = isDiamond ? '#1e3a8a' : '#991b1b';
+    c.strokeStyle = isDiamond ? '#0c4a6e' : '#451a03';
     c.lineWidth = 1.2;
     c.beginPath();
     c.arc(0, 3.5, 9.4, Math.PI * 1.05, Math.PI * 1.95);
@@ -1765,12 +2105,18 @@ export function drawCatchMiniIcon(
     c.fill();
     c.stroke();
 
-    const goldGrad = c.createLinearGradient(-11, -10, 11, 10);
-    goldGrad.addColorStop(0, '#fef08a');
-    goldGrad.addColorStop(0.45, '#fbbf24');
-    goldGrad.addColorStop(1, '#d97706');
-    c.fillStyle = goldGrad;
-    c.strokeStyle = '#451a03';
+    const bodyGrad = c.createLinearGradient(-11, -10, 11, 10);
+    if (isDiamond) {
+      bodyGrad.addColorStop(0, '#f8fafc');
+      bodyGrad.addColorStop(0.45, '#7dd3fc');
+      bodyGrad.addColorStop(1, '#0284c7');
+    } else {
+      bodyGrad.addColorStop(0, '#fef08a');
+      bodyGrad.addColorStop(0.45, '#fbbf24');
+      bodyGrad.addColorStop(1, '#d97706');
+    }
+    c.fillStyle = bodyGrad;
+    c.strokeStyle = isDiamond ? '#0c4a6e' : '#451a03';
     c.lineWidth = 1.45;
     c.lineJoin = 'round';
     c.beginPath();
@@ -1785,14 +2131,14 @@ export function drawCatchMiniIcon(
     c.fill();
     c.stroke();
 
-    c.fillStyle = '#f59e0b';
+    c.fillStyle = isDiamond ? '#bae6fd' : '#f59e0b';
     c.beginPath();
     c.rect(-9.6, 5.2, 19.2, 3.6);
     c.fill();
     c.stroke();
 
-    c.fillStyle = '#fef08a';
-    c.strokeStyle = '#78350f';
+    c.fillStyle = isDiamond ? '#f0f9ff' : '#fef08a';
+    c.strokeStyle = isDiamond ? '#0369a1' : '#78350f';
     c.lineWidth = 1.1;
     for (const [px, py, pr] of [
       [-12.0, -5.4, 2.2],
@@ -1800,19 +2146,33 @@ export function drawCatchMiniIcon(
       [12.0, -5.4, 2.2],
     ] as const) {
       c.beginPath();
-      c.arc(px, py, pr, 0, TAU);
+      if (isDiamond) {
+        c.moveTo(px, py - pr * 1.15);
+        c.lineTo(px + pr * 0.9, py);
+        c.lineTo(px, py + pr * 1.15);
+        c.lineTo(px - pr * 0.9, py);
+        c.closePath();
+      } else {
+        c.arc(px, py, pr, 0, TAU);
+      }
       c.fill();
       c.stroke();
     }
 
-    const gems: ReadonlyArray<{ x: number; col: string; r: number }> = [
-      { x: -5.6, col: '#3b82f6', r: 1.9 },
-      { x: 0, col: '#ef4444', r: 2.4 },
-      { x: 5.6, col: '#10b981', r: 1.9 },
-    ];
+    const gems: ReadonlyArray<{ x: number; col: string; r: number }> = isDiamond
+      ? [
+          { x: -5.6, col: '#c084fc', r: 1.9 },
+          { x: 0, col: '#e0f2fe', r: 2.5 },
+          { x: 5.6, col: '#22d3ee', r: 1.9 },
+        ]
+      : [
+          { x: -5.6, col: '#3b82f6', r: 1.9 },
+          { x: 0, col: '#ef4444', r: 2.4 },
+          { x: 5.6, col: '#10b981', r: 1.9 },
+        ];
     for (const gem of gems) {
       c.fillStyle = gem.col;
-      c.strokeStyle = '#451a03';
+      c.strokeStyle = isDiamond ? '#0c4a6e' : '#451a03';
       c.lineWidth = 0.9;
       c.beginPath();
       c.arc(gem.x, 6.8, gem.r, 0, TAU);

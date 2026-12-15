@@ -114,6 +114,7 @@ globalThis.window = {
   },
   clearTimeout: (handle) => globalThis.clearTimeout(handle),
 };
+globalThis.HTMLElement = globalThis.HTMLElement ?? class {};
 globalThis.document = { createElement: (tag) => new FakeEl(tag) };
 
 const vite = await createServer({

@@ -75,6 +75,10 @@ enum RawHookMsg {
     PauseHotkeyStatus(&'static str),
     #[cfg(windows)]
     TogglePauseHotkey,
+    #[cfg(windows)]
+    HudHotkeyStatus(&'static str),
+    #[cfg(windows)]
+    ToggleHudHotkey,
 }
 
 static HOOK_TX: OnceLock<mpsc::SyncSender<RawHookMsg>> = OnceLock::new();
@@ -87,6 +91,9 @@ static EXPRESSION_HOTKEYS_ENABLED: AtomicBool = AtomicBool::new(true);
 static PAUSE_HOTKEY_SPEC: OnceLock<std::sync::Mutex<String>> = OnceLock::new();
 /// 0 = disabled, 1 = active/registered, 2 = conflict/unavailable
 static PAUSE_HOTKEY_STATE: AtomicU32 = AtomicU32::new(0);
+static HUD_HOTKEY_SPEC: OnceLock<std::sync::Mutex<String>> = OnceLock::new();
+/// 0 = disabled, 1 = active/registered, 2 = conflict/unavailable
+static HUD_HOTKEY_STATE: AtomicU32 = AtomicU32::new(0);
 #[cfg(windows)]
 const PAUSE_HOTKEY_UNSET: u32 = u32::MAX;
 /// Lock-free packed Windows pause hotkey (`0` = disabled, `PAUSE_HOTKEY_UNSET` = fall back to
@@ -94,6 +101,8 @@ const PAUSE_HOTKEY_UNSET: u32 = u32::MAX;
 /// so the `WH_KEYBOARD_LL` thread NEVER blocks on a mutex when applying hotkeys.
 #[cfg(windows)]
 static WIN_PAUSE_HOTKEY_PACKED: AtomicU32 = AtomicU32::new(PAUSE_HOTKEY_UNSET);
+#[cfg(windows)]
+static WIN_HUD_HOTKEY_PACKED: AtomicU32 = AtomicU32::new(PAUSE_HOTKEY_UNSET);
 #[cfg(windows)]
 static PASSIVE_RAW_INPUT_REQUESTED: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
@@ -175,6 +184,22 @@ static WIN_DISPLAY_SLEEP_TRACKER: std::sync::Mutex<WindowsDisplaySleepTracker> =
 #[inline]
 pub(crate) fn is_windows_display_sleeping() -> bool {
     WIN_DISPLAY_SLEEPING.load(Ordering::Acquire)
+}
+
+/// Returns milliseconds elapsed since the last OS-level keyboard/mouse/touch input
+/// (`user32!GetLastInputInfo`, read-only and Win7 SP1 safe), or `None` if unavailable.
+#[cfg(windows)]
+pub(crate) fn windows_idle_ms() -> Option<u64> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut lii = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    if unsafe { GetLastInputInfo(&mut lii) } == 0 {
+        return None;
+    }
+    let now_tick = win_tick_count_u32();
+    Some(u64::from(now_tick.wrapping_sub(lii.dwTime)))
 }
 
 #[cfg(windows)]
@@ -382,10 +407,9 @@ fn pack_win_pause_hotkey(spec: &str) -> u32 {
 }
 
 #[cfg(windows)]
-fn unpack_win_pause_hotkey(packed: u32) -> Option<(bool, bool, bool, u32)> {
+fn unpack_win_hotkey_with_default(packed: u32, fallback_spec: &str) -> Option<(bool, bool, bool, u32)> {
     let effective = if packed == PAUSE_HOTKEY_UNSET {
-        let def = crate::config::default_pause_hotkey();
-        pack_win_pause_hotkey(&def)
+        pack_win_pause_hotkey(fallback_spec)
     } else {
         packed
     };
@@ -400,6 +424,18 @@ fn unpack_win_pause_hotkey(packed: u32) -> Option<(bool, bool, bool, u32)> {
     let alt = (effective & (1 << 17)) != 0;
     let shift = (effective & (1 << 18)) != 0;
     Some((ctrl, alt, shift, vk))
+}
+
+#[cfg(windows)]
+fn unpack_win_pause_hotkey(packed: u32) -> Option<(bool, bool, bool, u32)> {
+    let def = crate::config::default_pause_hotkey();
+    unpack_win_hotkey_with_default(packed, &def)
+}
+
+#[cfg(windows)]
+fn unpack_win_hud_hotkey(packed: u32) -> Option<(bool, bool, bool, u32)> {
+    let def = crate::config::default_hud_hotkey();
+    unpack_win_hotkey_with_default(packed, &def)
 }
 
 /// Switches Windows global mouse capture between normal `WH_MOUSE_LL` and zero-blocking passive
@@ -517,6 +553,52 @@ pub fn set_pause_hotkey(spec: &str) {
             0
         };
         PAUSE_HOTKEY_STATE.store(state, Ordering::SeqCst);
+    }
+}
+
+fn hud_hotkey_store() -> &'static std::sync::Mutex<String> {
+    HUD_HOTKEY_SPEC.get_or_init(|| std::sync::Mutex::new(crate::config::default_hud_hotkey()))
+}
+
+pub fn hud_hotkey_status() -> &'static str {
+    match HUD_HOTKEY_STATE.load(Ordering::SeqCst) {
+        1 => "active",
+        2 => "conflict",
+        _ => "disabled",
+    }
+}
+
+pub fn set_hud_hotkey(spec: &str) {
+    let normalized = crate::config::normalize_pause_hotkey(spec);
+    if let Ok(mut guard) = hud_hotkey_store().lock() {
+        *guard = normalized.clone();
+    }
+    #[cfg(windows)]
+    {
+        WIN_HUD_HOTKEY_PACKED.store(pack_win_pause_hotkey(&normalized), Ordering::SeqCst);
+        let tid = WIN_HOOK_TID.load(Ordering::SeqCst);
+        if tid != 0 {
+            post_windows_thread_msg(&WIN_HOOK_TID, WM_KURO_SET_HUD_HOTKEY, 0, 0);
+        } else if normalized.is_empty() {
+            HUD_HOTKEY_STATE.store(0, Ordering::SeqCst);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let pause_spec = pause_hotkey_store()
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let state = if crate::config::parse_pause_hotkey_vk(&normalized).is_some() {
+            if !pause_spec.is_empty() && pause_spec == normalized {
+                2
+            } else {
+                1
+            }
+        } else {
+            0
+        };
+        HUD_HOTKEY_STATE.store(state, Ordering::SeqCst);
     }
 }
 #[cfg(windows)]
@@ -691,7 +773,11 @@ const WM_KURO_SET_PASSIVE_RAW_INPUT: u32 = 0x8009; // WM_APP + 9
 #[cfg(windows)]
 const WM_KURO_REHOOK_KB: u32 = 0x800A; // WM_APP + 10 (wParam=1 also refreshes WH_MOUSE_LL on power/session resume)
 #[cfg(windows)]
+const WM_KURO_SET_HUD_HOTKEY: u32 = 0x800B; // WM_APP + 11
+#[cfg(windows)]
 const HOTKEY_ID_PAUSE_GUARD: i32 = 0x4B50; // 'KP'
+#[cfg(windows)]
+const HOTKEY_ID_HUD_TOGGLE: i32 = 0x4B48; // 'KH'
 
 /// Queries Windows logical primary mouse button state via `GetAsyncKeyState`, properly
 /// honoring left-handed swapped mouse buttons (`SM_SWAPBUTTON`).
@@ -1170,7 +1256,10 @@ pub fn start_global_hooks(app: AppHandle) {
         let mut last_emotion_hotkey_at = Instant::now() - Duration::from_secs(1);
         #[cfg(not(windows))]
         let mut pause_matcher = PauseHotkeyMatcher::new();
+        #[cfg(not(windows))]
+        let mut hud_matcher = PauseHotkeyMatcher::new();
         let mut last_pause_hotkey_at = Instant::now() - Duration::from_secs(1);
+        let mut last_hud_hotkey_at = Instant::now() - Duration::from_secs(1);
         let mut was_paused = false;
         let mut last_mouse_emit = Instant::now() - Duration::from_secs(1);
         let mut last_mouse_xy: Option<(i32, i32)> = None;
@@ -1350,7 +1439,9 @@ pub fn start_global_hooks(app: AppHandle) {
                 if cfg!(target_os = "macos") {
                     Duration::from_millis(66)
                 } else {
-                    Duration::from_millis(50)
+                    // Passive Raw Input (`RIDEV_INPUTSINK`) is zero-blocking on Windows, so 30 Hz
+                    // keeps eye gaze & mouse paw motion smooth without stalling foreground games.
+                    Duration::from_millis(33)
                 }
             } else if cfg!(target_os = "macos") {
                 // Spring-smoothed eye gaze & desk mouse motion look identical at 20 Hz while
@@ -1395,9 +1486,31 @@ pub fn start_global_hooks(app: AppHandle) {
                             }
                             continue;
                         }
+                        let hud_spec = hud_hotkey_store()
+                            .lock()
+                            .map(|g| g.clone())
+                            .unwrap_or_default();
+                        let hud_hit =
+                            hud_matcher.on_key_down(vk, &hud_spec, cfg!(target_os = "macos"));
+                        if hud_hit && !HOOKS_PAUSED.load(Ordering::Relaxed) {
+                            if (vk as usize) < suppressed_hotkey_vks.len() {
+                                suppressed_hotkey_vks[vk as usize] = true;
+                            }
+                            let now = Instant::now();
+                            if now.duration_since(last_hud_hotkey_at) >= Duration::from_millis(240)
+                            {
+                                last_hud_hotkey_at = now;
+                                let app_toggle = app.clone();
+                                std::thread::spawn(move || {
+                                    let _ = crate::tray::toggle_desktop_hud_hidden(&app_toggle);
+                                });
+                            }
+                            continue;
+                        }
                     }
                     RawHookMsg::KeyUp { vk, .. } => {
                         pause_matcher.on_key_up(vk);
+                        hud_matcher.on_key_up(vk);
                     }
                     _ => {}
                 }
@@ -1416,6 +1529,21 @@ pub fn start_global_hooks(app: AppHandle) {
                         let app_toggle = app.clone();
                         std::thread::spawn(move || {
                             let _ = crate::tray::toggle_pause_guard(&app_toggle);
+                        });
+                    }
+                    None
+                }
+                Some(RawHookMsg::HudHotkeyStatus(status)) => {
+                    let _ = app.emit("kuro-hud-hotkey-status", status);
+                    None
+                }
+                Some(RawHookMsg::ToggleHudHotkey) => {
+                    let now = Instant::now();
+                    if now.duration_since(last_hud_hotkey_at) >= Duration::from_millis(240) {
+                        last_hud_hotkey_at = now;
+                        let app_toggle = app.clone();
+                        std::thread::spawn(move || {
+                            let _ = crate::tray::toggle_desktop_hud_hidden(&app_toggle);
                         });
                     }
                     None
@@ -1613,7 +1741,10 @@ pub fn start_global_hooks(app: AppHandle) {
                         }
                     }
                     #[cfg(windows)]
-                    RawHookMsg::PauseHotkeyStatus(_) | RawHookMsg::TogglePauseHotkey => {}
+                    RawHookMsg::PauseHotkeyStatus(_)
+                    | RawHookMsg::TogglePauseHotkey
+                    | RawHookMsg::HudHotkeyStatus(_)
+                    | RawHookMsg::ToggleHudHotkey => {}
                 }
             }
 
@@ -1635,19 +1766,25 @@ pub fn start_global_hooks(app: AppHandle) {
 
             #[cfg(windows)]
             {
-                let now = Instant::now();
-                if now.duration_since(last_reconcile) >= Duration::from_millis(450) {
-                    last_reconcile = now;
-                    reconcile_windows_held_state(&app, &mut dedup, &mut mouse_down);
-                }
-                if now.duration_since(last_kb_watchdog) >= Duration::from_millis(900) {
-                    last_kb_watchdog = now;
-                    if check_windows_kb_hook_watchdog(
-                        &mut kb_watchdog,
-                        &mut fg_elev_cache,
-                        &dedup.logical_pressed,
-                    ) {
-                        post_windows_thread_msg(&WIN_HOOK_TID, WM_KURO_REHOOK_KB, 0, 0);
+                let sleeping_now = is_windows_display_sleeping();
+                if sleeping_now {
+                    kb_watchdog.on_paused();
+                    release_all_held(&app, &mut dedup, &mut mouse_down);
+                } else {
+                    let now = Instant::now();
+                    if now.duration_since(last_reconcile) >= Duration::from_millis(450) {
+                        last_reconcile = now;
+                        reconcile_windows_held_state(&app, &mut dedup, &mut mouse_down);
+                    }
+                    if now.duration_since(last_kb_watchdog) >= Duration::from_millis(900) {
+                        last_kb_watchdog = now;
+                        if check_windows_kb_hook_watchdog(
+                            &mut kb_watchdog,
+                            &mut fg_elev_cache,
+                            &dedup.logical_pressed,
+                        ) {
+                            post_windows_thread_msg(&WIN_HOOK_TID, WM_KURO_REHOOK_KB, 0, 0);
+                        }
                     }
                 }
             }
@@ -4143,6 +4280,11 @@ fn run_windows_hook_loop() {
                 let _ = tx.try_send(RawHookMsg::PauseHotkeyStatus(status));
             }
         };
+        let notify_hud_hotkey_status = |status: &'static str| {
+            if let Some(tx) = HOOK_TX.get() {
+                let _ = tx.try_send(RawHookMsg::HudHotkeyStatus(status));
+            }
+        };
 
         let mut hotkey_registered = false;
         let apply_pause_hotkey = |registered: &mut bool| {
@@ -4176,6 +4318,39 @@ fn run_windows_hook_loop() {
             }
         };
         apply_pause_hotkey(&mut hotkey_registered);
+
+        let mut hud_hotkey_registered = false;
+        let apply_hud_hotkey = |registered: &mut bool| {
+            if *registered {
+                let _ = UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID_HUD_TOGGLE);
+                *registered = false;
+            }
+            let packed = WIN_HUD_HOTKEY_PACKED.load(Ordering::SeqCst);
+            if let Some((ctrl, alt, shift, vk)) = unpack_win_hud_hotkey(packed) {
+                let mut mods = MOD_NOREPEAT;
+                if ctrl {
+                    mods |= MOD_CONTROL;
+                }
+                if alt {
+                    mods |= MOD_ALT;
+                }
+                if shift {
+                    mods |= MOD_SHIFT;
+                }
+                if RegisterHotKey(std::ptr::null_mut(), HOTKEY_ID_HUD_TOGGLE, mods, vk) != 0 {
+                    *registered = true;
+                    HUD_HOTKEY_STATE.store(1, Ordering::SeqCst);
+                    notify_hud_hotkey_status("active");
+                } else {
+                    HUD_HOTKEY_STATE.store(2, Ordering::SeqCst);
+                    notify_hud_hotkey_status("conflict");
+                }
+            } else {
+                HUD_HOTKEY_STATE.store(0, Ordering::SeqCst);
+                notify_hud_hotkey_status("disabled");
+            }
+        };
+        apply_hud_hotkey(&mut hud_hotkey_registered);
 
         let hmod = GetModuleHandleW(std::ptr::null());
         let mut kb_hook: HHOOK = std::ptr::null_mut();
@@ -4257,9 +4432,15 @@ fn run_windows_hook_loop() {
                 }
             } else if msg.message == WM_KURO_SET_PAUSE_HOTKEY {
                 apply_pause_hotkey(&mut hotkey_registered);
+            } else if msg.message == WM_KURO_SET_HUD_HOTKEY {
+                apply_hud_hotkey(&mut hud_hotkey_registered);
             } else if msg.message == WM_HOTKEY && msg.wParam == HOTKEY_ID_PAUSE_GUARD as usize {
                 if let Some(tx) = HOOK_TX.get() {
                     let _ = tx.try_send(RawHookMsg::TogglePauseHotkey);
+                }
+            } else if msg.message == WM_HOTKEY && msg.wParam == HOTKEY_ID_HUD_TOGGLE as usize {
+                if let Some(tx) = HOOK_TX.get() {
+                    let _ = tx.try_send(RawHookMsg::ToggleHudHotkey);
                 }
             }
         }
@@ -4267,6 +4448,9 @@ fn run_windows_hook_loop() {
         WIN_HOOK_TID.store(0, Ordering::SeqCst);
         if hotkey_registered {
             let _ = UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID_PAUSE_GUARD);
+        }
+        if hud_hotkey_registered {
+            let _ = UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID_HUD_TOGGLE);
         }
         if !kb_hook.is_null() {
             UnhookWindowsHookEx(kb_hook);

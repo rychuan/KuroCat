@@ -1,14 +1,20 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(not(windows))]
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_STORED_DAYS: usize = 120;
-const FLUSH_INTERVAL_SECS: u64 = 10;
+const FLUSH_INTERVAL_SECS: u64 = 60;
+const LIVE_WINDOW_MS: u64 = 60_000;
+const LIVE_BURST_WINDOW_MS: u64 = 10_000;
+const FOCUS_BREAK_IDLE_MS: u64 = 5 * 60 * 1000;
+const MAX_LIVE_SAMPLES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalClock {
@@ -17,6 +23,8 @@ pub struct LocalClock {
     pub day: u32,
     pub hour: usize,
     pub minute: u32,
+    /// ISO weekday: 1 = Monday .. 7 = Sunday
+    pub weekday: u8,
 }
 
 impl LocalClock {
@@ -62,12 +70,18 @@ pub fn now_local_clock() -> LocalClock {
     unsafe {
         GetLocalTime(&mut st);
     }
+    let iso_weekday = match st.day_of_week {
+        0 => 7,
+        d @ 1..=6 => d as u8,
+        _ => 1,
+    };
     LocalClock {
         year: st.year as i32,
         month: (st.month as u32).clamp(1, 12),
         day: (st.day as u32).clamp(1, 31),
         hour: (st.hour as usize).min(23),
         minute: (st.minute as u32).min(59),
+        weekday: iso_weekday,
     }
 }
 
@@ -117,14 +131,21 @@ pub fn now_local_clock() -> LocalClock {
             day: 1,
             hour: 0,
             minute: 0,
+            weekday: 4,
         };
     }
+    let iso_weekday = match tm.tm_wday {
+        0 => 7,
+        d @ 1..=6 => d as u8,
+        _ => 1,
+    };
     LocalClock {
         year: tm.tm_year + 1900,
         month: ((tm.tm_mon + 1).clamp(1, 12)) as u32,
         day: (tm.tm_mday.clamp(1, 31)) as u32,
         hour: (tm.tm_hour.clamp(0, 23)) as usize,
         minute: (tm.tm_min.clamp(0, 59)) as u32,
+        weekday: iso_weekday,
     }
 }
 
@@ -276,15 +297,126 @@ pub struct WorkdayReminderDue {
     pub total_clicks: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveActivityState {
+    pub keys_last_10s: u32,
+    pub keys_last_60s: u32,
+    pub clicks_last_60s: u32,
+    /// Desensitized typing pace (keys per minute), never includes key codes or characters.
+    pub cpm: u32,
+    /// Continuous focus streak in seconds (resets after 5 minutes of inactivity).
+    pub active_session_secs: u64,
+    /// Seconds elapsed since the last observed keyboard or mouse input.
+    pub idle_secs: u64,
+    pub today_keys: u64,
+    pub today_clicks: u64,
+    pub tracking_enabled: bool,
+}
+
+#[derive(Debug, Default)]
+struct LiveRhythmTracker {
+    key_ts_ms: VecDeque<u64>,
+    click_ts_ms: VecDeque<u64>,
+    session_start_ms: Option<u64>,
+    last_input_ms: Option<u64>,
+}
+
+impl LiveRhythmTracker {
+    fn prune(&mut self, now_ms: u64) {
+        let cutoff = now_ms.saturating_sub(LIVE_WINDOW_MS);
+        while self.key_ts_ms.front().is_some_and(|&t| t < cutoff) {
+            self.key_ts_ms.pop_front();
+        }
+        while self.click_ts_ms.front().is_some_and(|&t| t < cutoff) {
+            self.click_ts_ms.pop_front();
+        }
+        if let Some(last) = self.last_input_ms {
+            if now_ms.saturating_sub(last) >= FOCUS_BREAK_IDLE_MS {
+                self.session_start_ms = None;
+            }
+        }
+    }
+
+    fn touch_session(&mut self, now_ms: u64) {
+        match self.last_input_ms {
+            Some(last) if now_ms.saturating_sub(last) < FOCUS_BREAK_IDLE_MS => {
+                if self.session_start_ms.is_none() {
+                    self.session_start_ms = Some(last);
+                }
+            }
+            _ => {
+                self.session_start_ms = Some(now_ms);
+            }
+        }
+        self.last_input_ms = Some(now_ms);
+    }
+
+    fn record_key(&mut self, now_ms: u64) {
+        self.prune(now_ms);
+        self.touch_session(now_ms);
+        if self.key_ts_ms.len() >= MAX_LIVE_SAMPLES {
+            self.key_ts_ms.pop_front();
+        }
+        self.key_ts_ms.push_back(now_ms);
+    }
+
+    fn record_click(&mut self, now_ms: u64) {
+        self.prune(now_ms);
+        self.touch_session(now_ms);
+        if self.click_ts_ms.len() >= MAX_LIVE_SAMPLES {
+            self.click_ts_ms.pop_front();
+        }
+        self.click_ts_ms.push_back(now_ms);
+    }
+
+    fn snapshot(&mut self, now_ms: u64, today_keys: u64, today_clicks: u64) -> LiveActivityState {
+        self.prune(now_ms);
+        let burst_cutoff = now_ms.saturating_sub(LIVE_BURST_WINDOW_MS);
+        let keys_last_10s = self.key_ts_ms.iter().rev().take_while(|&&t| t >= burst_cutoff).count() as u32;
+        let keys_last_60s = self.key_ts_ms.len() as u32;
+        let clicks_last_60s = self.click_ts_ms.len() as u32;
+        let cpm = if keys_last_10s >= 4 {
+            keys_last_60s.max(keys_last_10s.saturating_mul(6))
+        } else {
+            keys_last_60s
+        };
+        let idle_secs = self
+            .last_input_ms
+            .map(|last| now_ms.saturating_sub(last) / 1000)
+            .unwrap_or(0);
+        let active_session_secs = match (self.session_start_ms, self.last_input_ms) {
+            (Some(start), Some(last)) if now_ms.saturating_sub(last) < FOCUS_BREAK_IDLE_MS => {
+                now_ms.saturating_sub(start) / 1000
+            }
+            _ => 0,
+        };
+        LiveActivityState {
+            keys_last_10s,
+            keys_last_60s,
+            clicks_last_60s,
+            cpm,
+            active_session_secs,
+            idle_secs,
+            today_keys,
+            today_clicks,
+            tracking_enabled: is_tracking_enabled(),
+        }
+    }
+}
+
 struct RuntimeState {
     data: ActivityDiskData,
     dirty: bool,
     last_flush: Instant,
+    origin: Instant,
+    rhythm: LiveRhythmTracker,
 }
 
 static TRACKING_ENABLED: AtomicBool = AtomicBool::new(false);
 static RUNTIME: OnceLock<Mutex<RuntimeState>> = OnceLock::new();
 static LAST_TICK_EMIT_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(not(windows))]
 static WRITE_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 pub fn activity_stats_path() -> PathBuf {
@@ -314,31 +446,63 @@ fn load_disk_from(path: &Path) -> ActivityDiskData {
     }
 }
 
+fn write_bytes_in_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    f.write_all(bytes)?;
+    let _ = f.sync_all();
+    Ok(())
+}
+
 fn save_disk_atomic(path: &Path, data: &ActivityDiskData) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create activity dir: {e}"))?;
     }
     let json = serde_json::to_string_pretty(data)
         .map_err(|e| format!("Failed to serialize activity stats: {e}"))?;
-    let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let mut tmp_os = path.as_os_str().to_os_string();
-    tmp_os.push(format!(".{}.{seq}.tmp", std::process::id()));
-    let tmp = PathBuf::from(tmp_os);
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| format!("Failed to create tmp: {e}"))?;
-        f.write_all(json.as_bytes())
-            .map_err(|e| format!("Failed to write tmp: {e}"))?;
-        let _ = f.sync_all();
-    }
     let bak = backup_path(path);
-    if path.exists() {
-        let _ = fs::copy(path, &bak);
+    // Persist verified `.bak` in-place BEFORE updating the primary file so crash recovery is intact.
+    if let Ok(prev_bytes) = fs::read(path) {
+        if serde_json::from_slice::<ActivityDiskData>(&prev_bytes).is_ok() {
+            let _ = write_bytes_in_place(&bak, &prev_bytes);
+        }
     }
-    if fs::rename(&tmp, path).is_err() {
-        fs::write(path, json.as_bytes()).map_err(|e| format!("Failed to write activity file: {e}"))?;
-        let _ = fs::remove_file(&tmp);
+
+    // On Windows (#295), overwrite in-place once `.bak` is synced on disk: avoids creating `.tmp`
+    // files and calling `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`, which some third-party recycle-bin
+    // / anti-delete minifilter drivers intercept and route into `$Recycle.Bin`.
+    #[cfg(windows)]
+    {
+        write_bytes_in_place(path, json.as_bytes())
+            .map_err(|e| format!("Failed to write activity file: {e}"))?;
+        if !bak.exists() {
+            let _ = write_bytes_in_place(&bak, json.as_bytes());
+        }
+        return Ok(());
     }
-    Ok(())
+
+    #[cfg(not(windows))]
+    {
+        let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut tmp_os = path.as_os_str().to_os_string();
+        tmp_os.push(format!(".{}.{seq}.tmp", std::process::id()));
+        let tmp = PathBuf::from(tmp_os);
+        {
+            let mut f = fs::File::create(&tmp).map_err(|e| format!("Failed to create tmp: {e}"))?;
+            f.write_all(json.as_bytes())
+                .map_err(|e| format!("Failed to write tmp: {e}"))?;
+            let _ = f.sync_all();
+        }
+        if fs::rename(&tmp, path).is_err() {
+            write_bytes_in_place(path, json.as_bytes())
+                .map_err(|e| format!("Failed to write activity file: {e}"))?;
+            let _ = fs::remove_file(&tmp);
+        }
+        Ok(())
+    }
 }
 
 fn prune_old_days(days: &mut BTreeMap<String, DayActivityRecord>) {
@@ -354,10 +518,13 @@ fn prune_old_days(days: &mut BTreeMap<String, DayActivityRecord>) {
 fn runtime() -> &'static Mutex<RuntimeState> {
     RUNTIME.get_or_init(|| {
         let data = load_disk_from(&activity_stats_path());
+        let now = Instant::now();
         Mutex::new(RuntimeState {
             data,
             dirty: false,
-            last_flush: Instant::now(),
+            last_flush: now,
+            origin: now,
+            rhythm: LiveRhythmTracker::default(),
         })
     })
 }
@@ -407,6 +574,8 @@ pub fn record_key_press() -> bool {
     };
     let rec = st.data.days.entry(date).or_default();
     rec.hourly_keys[clock.hour] = rec.hourly_keys[clock.hour].saturating_add(1);
+    let now_ms = st.origin.elapsed().as_millis() as u64;
+    st.rhythm.record_key(now_ms);
     prune_old_days(&mut st.data.days);
     st.dirty = true;
     let should_flush = st.last_flush.elapsed() >= Duration::from_secs(FLUSH_INTERVAL_SECS);
@@ -431,6 +600,8 @@ pub fn record_mouse_click() -> bool {
     };
     let rec = st.data.days.entry(date).or_default();
     rec.hourly_clicks[clock.hour] = rec.hourly_clicks[clock.hour].saturating_add(1);
+    let now_ms = st.origin.elapsed().as_millis() as u64;
+    st.rhythm.record_click(now_ms);
     prune_old_days(&mut st.data.days);
     st.dirty = true;
     let should_flush = st.last_flush.elapsed() >= Duration::from_secs(FLUSH_INTERVAL_SECS);
@@ -528,6 +699,31 @@ fn build_snapshot(data: &ActivityDiskData, date: &str) -> DailyActivitySnapshot 
     }
 }
 
+pub fn get_live_activity_state() -> LiveActivityState {
+    let date = now_local_clock().date_iso();
+    let Ok(mut st) = runtime().lock() else {
+        return LiveActivityState {
+            keys_last_10s: 0,
+            keys_last_60s: 0,
+            clicks_last_60s: 0,
+            cpm: 0,
+            active_session_secs: 0,
+            idle_secs: 0,
+            today_keys: 0,
+            today_clicks: 0,
+            tracking_enabled: is_tracking_enabled(),
+        };
+    };
+    let (today_keys, today_clicks) = st
+        .data
+        .days
+        .get(&date)
+        .map(|r| (r.total_keys(), r.total_clicks()))
+        .unwrap_or((0, 0));
+    let now_ms = st.origin.elapsed().as_millis() as u64;
+    st.rhythm.snapshot(now_ms, today_keys, today_clicks)
+}
+
 pub fn get_day_snapshot(date: Option<&str>) -> DailyActivitySnapshot {
     let target = date
         .map(str::trim)
@@ -558,6 +754,24 @@ pub fn get_recent_history(limit: usize) -> Vec<DailyHistorySummary> {
         })
         .collect();
     items.sort_by(|a, b| b.date.cmp(&a.date));
+    items.truncate(cap);
+    items
+}
+
+/// Returns up to `limit` most recent `(YYYY-MM-DD, DayActivityRecord)` pairs sorted newest-first
+/// for local rhythm baseline projection (e.g. Companion v1).
+pub fn get_recent_day_records(limit: usize) -> Vec<(String, DayActivityRecord)> {
+    let cap = limit.clamp(1, MAX_STORED_DAYS);
+    let Ok(st) = runtime().lock() else {
+        return Vec::new();
+    };
+    let mut items: Vec<(String, DayActivityRecord)> = st
+        .data
+        .days
+        .iter()
+        .map(|(d, r)| (d.clone(), r.clone()))
+        .collect();
+    items.sort_by(|a, b| b.0.cmp(&a.0));
     items.truncate(cap);
     items
 }
@@ -726,5 +940,35 @@ mod tests {
         assert_eq!(loaded.days.get("2026-12-09").unwrap().total_keys(), 1234);
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn live_rhythm_tracker_computes_cpm_focus_streak_and_idle_reset() {
+        let mut tracker = LiveRhythmTracker::default();
+        // 10 keys within 5 seconds -> burst CPM = 10 * 6 = 60
+        for i in 0..10u64 {
+            tracker.record_key(1_000 + i * 500);
+        }
+        tracker.record_click(5_600);
+        let s1 = tracker.snapshot(6_000, 10, 1);
+        assert_eq!(s1.keys_last_10s, 10);
+        assert_eq!(s1.keys_last_60s, 10);
+        assert_eq!(s1.clicks_last_60s, 1);
+        assert_eq!(s1.cpm, 60);
+        assert_eq!(s1.active_session_secs, 5);
+        assert_eq!(s1.idle_secs, 0);
+
+        // After 40s more with 1 key at t=46s -> still same focus session (45s)
+        tracker.record_key(46_000);
+        let s2 = tracker.snapshot(46_000, 11, 1);
+        assert_eq!(s2.active_session_secs, 45);
+        assert_eq!(s2.keys_last_10s, 1);
+        assert_eq!(s2.keys_last_60s, 11);
+
+        // After 5+ minutes of inactivity -> focus session resets cleanly to 0
+        let s3 = tracker.snapshot(46_000 + FOCUS_BREAK_IDLE_MS + 1_000, 11, 1);
+        assert_eq!(s3.active_session_secs, 0);
+        assert!(s3.idle_secs >= 301);
+        assert_eq!(s3.cpm, 0);
     }
 }

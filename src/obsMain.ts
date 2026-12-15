@@ -55,6 +55,7 @@ import {
 } from './wardrobeTypes';
 import type { PlazaCharacter3DInput } from './plazaCharacter3d';
 import {
+  KNITTING_SCARF_TARGET_SECONDS,
   KNITTING_STORAGE_KEY,
   KNITTING_TARGET_SECONDS,
   loadKnittingPersisted,
@@ -110,7 +111,16 @@ interface ObsAppSettings {
   gamepadMode?: 'auto' | 'off' | 'on';
   obsEyeAnchor?: ObsEyeAnchor;
   liveChromaColor?: LiveChromaColor;
+  companionMode?: string;
+  companionNightLamp?: boolean;
   language?: string;
+}
+
+interface ObsFishingCrownSnapshot {
+  crownUnlocked?: boolean;
+  wearCrown?: boolean;
+  diamondCrownUnlocked?: boolean;
+  wearDiamondCrown?: boolean;
 }
 
 type InputEvent =
@@ -126,6 +136,7 @@ type InputEvent =
 interface ObsStateSnapshot {
   settings?: ObsAppSettings;
   wardrobe?: WardrobeState;
+  fishing?: ObsFishingCrownSnapshot | null;
   resolvedLocale?: string;
   cats?: CatSkinConfig[];
   privacy?: boolean;
@@ -460,7 +471,7 @@ function getActiveObsPlaza3DCharacter(breedId: string): PlazaCharacter3DInput | 
 }
 
 function getActiveObsBubbleHeadwearTier(breedId: string): AgentBubbleHeadwearTier {
-  if (isObsSantaHatActive()) return 'hat';
+  if (isObsSantaHatActive() || getObsCrownState().visible) return 'hat';
   if (isObsOpenCharacter(breedId)) return 'none';
   if (isPlazaAccessorySlotSupportedForBreed(breedId, 'headTop')) {
     const lo = getEffectiveObsWardrobeLoadout(breedId);
@@ -799,6 +810,7 @@ const overrideLayout: KeyboardLayoutId | null = isKeyboardLayoutId(overrideLayou
 const overrideOrient = params.get('orient') === 'viewer' ? 'viewer' : params.get('orient') === 'cat' ? 'cat' : null;
 const overrideBubbles = params.has('bubbles') ? params.get('bubbles') !== '0' && params.get('bubbles') !== 'false' : null;
 const overrideHat = params.get('hat')?.trim().toLowerCase() === 'santa' ? 'santa' : null;
+const overrideScarf = params.get('scarf')?.trim() === '1';
 const rawScaleParam = params.get('scale');
 const overrideScale =
   rawScaleParam !== null && Number.isFinite(Number(rawScaleParam))
@@ -840,27 +852,96 @@ let currentSettings: ObsAppSettings = {
 let lastObsMouseNX: number | null = null;
 let lastObsMouseNY: number | null = null;
 
+const NIGHT_LAMP_DISMISSED_UNTIL_KEY = 'kurocat_night_lamp_dismissed_until_v1';
+let obsFishingSnapshot: ObsFishingCrownSnapshot | null = null;
+let lastObsNightLampLit: boolean | null = null;
+
+function getObsCrownState(): { visible: boolean; tier: 'gold' | 'diamond' } {
+  if (obsFishingSnapshot?.diamondCrownUnlocked && obsFishingSnapshot?.wearDiamondCrown) {
+    return { visible: true, tier: 'diamond' };
+  }
+  if (obsFishingSnapshot?.crownUnlocked && obsFishingSnapshot?.wearCrown) {
+    return { visible: true, tier: 'gold' };
+  }
+  return { visible: false, tier: 'gold' };
+}
+
+function isObsNightLampDismissedToday(): boolean {
+  try {
+    const raw = localStorage.getItem(NIGHT_LAMP_DISMISSED_UNTIL_KEY);
+    if (!raw) return false;
+    const until = Number(raw);
+    return Number.isFinite(until) && until > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function computeObsNightLampLit(): boolean {
+  if (currentSettings.companionMode === 'quiet' || currentSettings.companionNightLamp === false) {
+    return false;
+  }
+  if (privacyActive) return false;
+  const breedId = getActiveObsBreedId();
+  if (isNonCatBreedId(breedId)) return false;
+  const hour = new Date().getHours();
+  if (hour < 18 && hour >= 6) return false;
+  if (isObsNightLampDismissedToday()) return false;
+  return true;
+}
+
+function syncObsNightLamp(animate = false): void {
+  const lit = computeObsNightLampLit();
+  const changed = lastObsNightLampLit !== lit;
+  lastObsNightLampLit = lit;
+  engine.setNightLampActive(lit, animate && changed);
+  engine3d?.setNightLampActive(lit, animate && changed);
+}
+
+function applyObsFishingState(raw: ObsFishingCrownSnapshot | null | undefined): void {
+  obsFishingSnapshot = raw && typeof raw === 'object' ? { ...raw } : null;
+  const crown = getObsCrownState();
+  engine.setCrownVisible(crown.visible, crown.tier);
+  engine3d?.setCrownVisible(crown.visible, crown.tier);
+  requestAnimationFrame(syncObsAgentBubbleLayout);
+}
+
 function isObsSantaHatActive(): boolean {
   if (overrideHat === 'santa') return true;
   return Boolean(obsKnittingState.santaHatUnlocked && obsKnittingState.wearSantaHat);
 }
 
+function isObsChristmasScarfActive(): boolean {
+  if (overrideScarf) return true;
+  return Boolean(obsKnittingState.christmasScarfUnlocked && obsKnittingState.wearChristmasScarf);
+}
+
 function getEffectiveObsKnittingState(): KnittingPersistedState {
+  let out = obsKnittingState;
   if (overrideHat === 'santa') {
-    return {
-      ...obsKnittingState,
-      totalSeconds: KNITTING_TARGET_SECONDS,
+    out = {
+      ...out,
+      totalSeconds: Math.max(out.totalSeconds, KNITTING_TARGET_SECONDS),
       santaHatUnlocked: true,
       wearSantaHat: true,
     };
   }
-  return obsKnittingState;
+  if (overrideScarf) {
+    out = {
+      ...out,
+      scarfSeconds: Math.max(out.scarfSeconds, KNITTING_SCARF_TARGET_SECONDS),
+      christmasScarfUnlocked: true,
+      wearChristmasScarf: true,
+    };
+  }
+  return out;
 }
 
 function applyObsKnittingState(raw: unknown): void {
   obsKnittingState = mergeKnittingPersisted(obsKnittingState, raw);
   engine3d?.setKnittingState(getEffectiveObsKnittingState());
   engine.setSantaHatVisible(isObsSantaHatActive());
+  engine.setChristmasScarfVisible(isObsChristmasScarfActive());
   if (active3d && engine3d && wardrobeAcc3d) {
     const breedId = getActiveObsBreedId();
     const activeCat = catList.find((c) => c.id === breedId) ?? catList[0];
@@ -890,8 +971,13 @@ if (typeof window !== 'undefined') {
       try {
         applyObsKnittingState(JSON.parse(ev.newValue));
       } catch {}
+    } else if (ev.key === NIGHT_LAMP_DISMISSED_UNTIL_KEY) {
+      syncObsNightLamp(true);
     }
   });
+  window.setInterval(() => {
+    syncObsNightLamp(true);
+  }, 30_000);
 }
 
 function resolveActiveObsEyeAnchor(): ObsEyeAnchor {
@@ -1134,6 +1220,11 @@ function syncObs3D(
     engine3d.setScreenGazeAnchor(obsEyeAnchorCoords(resolveActiveObsEyeAnchor()));
     engine3d.setChromaKeyBg(getActiveChromaHex());
     engine3d.setKnittingState(getEffectiveObsKnittingState());
+    {
+      const crown = getObsCrownState();
+      engine3d.setCrownVisible(crown.visible, crown.tier);
+      engine3d.setNightLampActive(computeObsNightLampLit(), false);
+    }
     if (!active3d) {
       engine.setThinkingMode(false);
       engine.stop();
@@ -1160,6 +1251,9 @@ function syncObs3D(
         wardrobeParts3d = new parts3dMod.CustomParts3DStage(created);
         engine3d.setChromaKeyBg(getActiveChromaHex());
         engine3d.setKnittingState(getEffectiveObsKnittingState());
+        const crown = getObsCrownState();
+        engine3d.setCrownVisible(crown.visible, crown.tier);
+        engine3d.setNightLampActive(computeObsNightLampLit(), false);
         window.addEventListener('resize', () => engine3d?.resize());
         applyState();
       })
@@ -1279,6 +1373,12 @@ function applyState(): void {
       : rawHeadphonesOn && !hasParts2d;
   engine.setHeadphones(useNative2dHeadset);
   engine.setSantaHatVisible(isObsSantaHatActive());
+  engine.setChristmasScarfVisible(isObsChristmasScarfActive());
+  {
+    const crown = getObsCrownState();
+    engine.setCrownVisible(crown.visible, crown.tier);
+  }
+  syncObsNightLamp(false);
   engine.setNameTag(isOpenObs || hasPlazaNeck2d ? { enabled: false, name: '' } : nameTagCfg);
   engine.setTabletActive(computeObsTabletOn(activeCat));
   engine.setGamepadActive(computeObsGamepadOn(activeCat));
@@ -1388,6 +1488,7 @@ async function connectTauriLive(): Promise<void> {
       loadedTabletActive,
       loadedGamepadActive,
       loadedResolvedLocale,
+      loadedFishing,
     ] = await Promise.all([
       invoke<ObsAppSettings & Record<string, unknown>>('get_settings'),
       invoke<CatSkinConfig[]>('get_cats'),
@@ -1396,6 +1497,7 @@ async function connectTauriLive(): Promise<void> {
       invoke<boolean>('get_tablet_active').catch(() => false),
       invoke<boolean>('get_gamepad_active').catch(() => false),
       invoke<string>('get_resolved_locale').catch(() => null),
+      invoke<ObsFishingCrownSnapshot | null>('get_fishing_state').catch(() => null),
     ]);
 
     if (typeof loadedResolvedLocale === 'string' && loadedResolvedLocale.trim()) {
@@ -1421,13 +1523,22 @@ async function connectTauriLive(): Promise<void> {
     gameActive = Boolean(loadedGameActive);
     tabletActive = Boolean(loadedTabletActive);
     gamepadActive = Boolean(loadedGamepadActive);
+    if (loadedFishing && typeof loadedFishing === 'object') {
+      obsFishingSnapshot = loadedFishing;
+    }
     resolveTauriInit();
     applyState();
 
     await Promise.all([
-      listen<InputEvent>('kuro-input', (ev) => {
-        if (ev.payload) handleInput(ev.payload);
-      }),
+      // Scope targeted input/gamepad listeners to this Live Capture window label ("live") so
+      // Tauri v2's default EventTarget::Any never receives `app.emit_to("main", ...)` twice.
+      listen<InputEvent>(
+        'kuro-input',
+        (ev) => {
+          if (ev.payload) handleInput(ev.payload);
+        },
+        { target: currentWin.label },
+      ),
       attachAngerPlateSettings(),
       listen<ObsAppSettings & Record<string, unknown>>('kuro-settings', (ev) => {
         if (!ev.payload || typeof ev.payload !== 'object') return;
@@ -1452,11 +1563,15 @@ async function connectTauriLive(): Promise<void> {
           applyIncomingWardrobeState(ev.payload, true);
         }
       }),
+      listen<ObsFishingCrownSnapshot>('kuro-fishing-state', (ev) => {
+        applyObsFishingState(ev.payload);
+      }),
       listen<boolean>('kuro-privacy', (ev) => {
         privacyActive = Boolean(ev.payload);
         engine.setPrivacyMode(privacyActive);
         engine3d?.setPrivacyMode(privacyActive);
         obsAgentCompanion.setPrivacyMode(privacyActive);
+        syncObsNightLamp(false);
       }),
       listen<boolean | { active?: boolean; gpuEco?: boolean }>('kuro-game-active', (ev) => {
         const parsed = ev.payload;
@@ -1469,20 +1584,24 @@ async function connectTauriLive(): Promise<void> {
         tabletActive = typeof parsed === 'boolean' ? parsed : Boolean(parsed?.active);
         applyState();
       }),
-      listen<GamepadInputState>('kuro-gamepad', (ev) => {
-        const p = ev.payload;
-        if (!p) return;
-        const prev = gamepadActive;
-        gamepadActive = Boolean(p.active);
-        if (gamepadActive !== prev) applyState();
-        const breedId = overrideBreed || currentSettings.catBreed || 'black';
-        const activeCat = catList.find((c) => c.id === breedId) ?? catList[0];
-        if (computeObsGamepadOn(activeCat)) {
-          obsAgentCompanion.notifyRealUserInput();
-          if (active3d && engine3d) engine3d.onGamepadState(p);
-          else engine.onGamepadState(p);
-        }
-      }),
+      listen<GamepadInputState>(
+        'kuro-gamepad',
+        (ev) => {
+          const p = ev.payload;
+          if (!p) return;
+          const prev = gamepadActive;
+          gamepadActive = Boolean(p.active);
+          if (gamepadActive !== prev) applyState();
+          const breedId = overrideBreed || currentSettings.catBreed || 'black';
+          const activeCat = catList.find((c) => c.id === breedId) ?? catList[0];
+          if (computeObsGamepadOn(activeCat)) {
+            obsAgentCompanion.notifyRealUserInput();
+            if (active3d && engine3d) engine3d.onGamepadState(p);
+            else engine.onGamepadState(p);
+          }
+        },
+        { target: currentWin.label },
+      ),
       listen<AgentCompanionEvent>('kuro-agent-event', (ev) => {
         if (ev.payload) obsAgentCompanion.handleEvent(ev.payload);
       }),
@@ -1559,6 +1678,9 @@ function connectStream(): void {
       if (snap.wardrobe && typeof snap.wardrobe === 'object') {
         applyIncomingWardrobeState(snap.wardrobe, false);
       }
+      if (snap.fishing && typeof snap.fishing === 'object') {
+        obsFishingSnapshot = snap.fishing;
+      }
       if (typeof snap.privacy === 'boolean') {
         privacyActive = snap.privacy;
       }
@@ -1576,6 +1698,7 @@ function connectStream(): void {
         engine.setPrivacyMode(privacyActive);
         engine3d?.setPrivacyMode(privacyActive);
         obsAgentCompanion.setPrivacyMode(privacyActive);
+        syncObsNightLamp(false);
       }
     } catch {}
   });
@@ -1611,6 +1734,13 @@ function connectStream(): void {
     } catch {}
   });
 
+  es.addEventListener('fishing', (ev) => {
+    try {
+      const next = JSON.parse((ev as MessageEvent).data) as ObsFishingCrownSnapshot;
+      applyObsFishingState(next);
+    } catch {}
+  });
+
   es.addEventListener('privacy', (ev) => {
     try {
       const active = JSON.parse((ev as MessageEvent).data) === true;
@@ -1618,6 +1748,7 @@ function connectStream(): void {
       engine.setPrivacyMode(active);
       engine3d?.setPrivacyMode(active);
       obsAgentCompanion.setPrivacyMode(active);
+      syncObsNightLamp(false);
     } catch {}
   });
 

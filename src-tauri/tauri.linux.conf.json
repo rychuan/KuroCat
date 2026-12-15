@@ -10,6 +10,7 @@
         "width": 420,
         "height": 440,
         "resizable": true,
+        "maximizable": false,
         "decorations": false,
         "transparent": true,
         "shadow": false,
