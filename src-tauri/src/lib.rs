@@ -1422,6 +1422,8 @@ pub struct AppState {
     pub paused_guard: Arc<AtomicBool>,
     pub peek_edge: Arc<Mutex<String>>,
     pub peek_preview_edge: Arc<Mutex<String>>,
+    /// Round 106: the window origin captured by the first Edge-Peek snap; consumed by `set_peek_edge("none")`.
+    pub peek_return_origin: Arc<Mutex<Option<(f64, f64)>>>,
 }
 
 /// Shared Chromium / WebView2 lean runtime flags.
@@ -5603,6 +5605,8 @@ fn clear_peek_state(app: &AppHandle) {
     if let Ok(mut guard) = state.peek_edge.lock() {
         *guard = "none".to_string();
     }
+    // Round 106: memory only; app exit / reset must not move the window.
+    clear_peek_return_origin(app);
     let _ = app.emit("kuro-peek-preview", "none");
     let _ = app.emit("kuro-peek-edge", "none");
 }
@@ -5631,6 +5635,10 @@ async fn set_peek_edge(app: AppHandle, edge: String) {
             {
                 bubble_headroom::collapse(&app);
             }
+        } else if clean == "none" {
+            // Round 106: double-click-head restore. No remembered origin means this window was
+            // not snapped by us, so it must not move.
+            let _ = restore_peek_return_origin(&app);
         }
         let _ = app.emit("kuro-peek-preview", "none");
         let _ = app.emit("kuro-peek-edge", clean);
@@ -5733,12 +5741,77 @@ fn detect_linux_edge_peek_after_drag(
     "none"
 }
 
+/// Round 106: put the window back where the first peek snap found it. Consumes the memory slot.
+fn restore_peek_return_origin(app: &AppHandle) -> bool {
+    let Some((x, y)) = take_peek_return_origin(app) else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        macos_window::set_window_origin(app, x, y);
+        true
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let Some(win) = app.get_webview_window("main") else {
+            return false;
+        };
+        let (px, py) = (x.round() as i32, y.round() as i32);
+        #[cfg(windows)]
+        {
+            if win_needs_win7_ulw() {
+                win7_layered::set_position(px, py);
+                if win7_layered::is_overlay_active() {
+                    let _ = win.set_position(PhysicalPosition::new(px, py));
+                }
+                return true;
+            }
+            return win.set_position(PhysicalPosition::new(px, py)).is_ok();
+        }
+        #[cfg(not(windows))]
+        {
+            win.set_position(PhysicalPosition::new(px, py)).is_ok()
+        }
+    }
+}
+
 /// Shared post-drag Edge-Peek finalizer:
 /// - On Windows & macOS, honors the exact live WYSIWYG preview state shown right before mouse-up
 ///   and snaps flush to the active monitor's work-area edge (physical px on Windows; AppKit logical
 ///   points via `macos_window::set_window_origin` on macOS — zero Retina 2x mixup).
 /// - On Linux, evaluates `detect_linux_edge_peek_after_drag` with live cursor coordinates to handle
 ///   both unclamped and clamping X11/Wayland WMs cleanly.
+
+/// Round 106: the first successful snap remembers where the window was; later snaps keep it.
+fn remember_return_origin(slot: &Mutex<Option<(f64, f64)>>, x: f64, y: f64) {
+    if let Ok(mut guard) = slot.lock() {
+        if guard.is_none() {
+            *guard = Some((x, y));
+        }
+    }
+}
+
+fn take_return_origin(slot: &Mutex<Option<(f64, f64)>>) -> Option<(f64, f64)> {
+    slot.lock().ok().and_then(|mut guard| guard.take())
+}
+
+fn clear_return_origin(slot: &Mutex<Option<(f64, f64)>>) {
+    if let Ok(mut guard) = slot.lock() {
+        *guard = None;
+    }
+}
+
+fn remember_peek_return_origin(app: &AppHandle, x: f64, y: f64) {
+    remember_return_origin(&app.state::<AppState>().peek_return_origin, x, y);
+}
+
+fn take_peek_return_origin(app: &AppHandle) -> Option<(f64, f64)> {
+    take_return_origin(&app.state::<AppState>().peek_return_origin)
+}
+
+fn clear_peek_return_origin(app: &AppHandle) {
+    clear_return_origin(&app.state::<AppState>().peek_return_origin);
+}
 
 /// Round 105: move the main window flush to the active display's work-area left/right edge.
 /// Shared by the post-drag finalizer and the direct `set_peek_edge` command (belly double-click /
@@ -5761,6 +5834,7 @@ fn snap_window_to_peek_edge(app: &AppHandle, edge: &str) -> bool {
                 if let Some((sx, sy)) =
                     macos_peek_snap_origin(edge, snap.origin_y, snap.width, snap.height, vis)
                 {
+                    remember_peek_return_origin(app, snap.origin_x, snap.origin_y);
                     macos_window::set_window_origin(app, sx, sy);
                     return true;
                 }
@@ -5848,18 +5922,27 @@ fn snap_window_to_peek_edge(app: &AppHandle, edge: &str) -> bool {
         };
         #[cfg(windows)]
         if win_needs_win7_ulw() {
+            remember_peek_return_origin(app, f64::from(pos_x), f64::from(pos_y));
             win7_layered::set_position(sx_pet, sy_pet);
             if win7_layered::is_overlay_active() {
                 let _ = win.set_position(PhysicalPosition::new(sx_pet, sy_pet));
             }
+            true
+        } else if win.set_position(PhysicalPosition::new(sx_pet, sy_pet)).is_ok() {
+            remember_peek_return_origin(app, f64::from(pos_x), f64::from(pos_y));
+            true
         } else {
-            let _ = win.set_position(PhysicalPosition::new(sx_pet, sy_pet));
+            false
         }
         #[cfg(not(windows))]
         {
-            let _ = win.set_position(PhysicalPosition::new(sx_pet, sy_pet));
+            if win.set_position(PhysicalPosition::new(sx_pet, sy_pet)).is_ok() {
+                remember_peek_return_origin(app, f64::from(pos_x), f64::from(pos_y));
+                true
+            } else {
+                false
+            }
         }
-        true
     }
 }
 
@@ -5995,6 +6078,10 @@ fn finalize_peek_edge_for_app(app: &AppHandle) -> String {
         detected
     };
 
+    if detected == "none" {
+        // Round 106: dragging out of peek owns the drag position; never restore a stale origin.
+        clear_peek_return_origin(app);
+    }
     if let Ok(mut guard) = state.peek_edge.lock() {
         *guard = detected.clone();
     }
@@ -12162,6 +12249,7 @@ pub fn run() {
             paused_guard,
             peek_edge: Arc::new(Mutex::new("none".to_string())),
             peek_preview_edge: Arc::new(Mutex::new("none".to_string())),
+            peek_return_origin: Arc::new(Mutex::new(None)),
         })
         .setup(move |app| {
             handover_stage::init_main_thread();
@@ -15031,5 +15119,28 @@ mod side_menu_layout_tests {
         // Compile-time guarantee that `tauri::WebviewWindow` can live in a `static OnceLock` on macOS (#161).
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<tauri::WebviewWindow>();
+    }
+}
+
+#[cfg(test)]
+mod peek_return_origin_tests {
+    use super::{clear_return_origin, remember_return_origin, take_return_origin};
+
+    #[test]
+    fn first_snap_remembers_and_none_consumes_once() {
+        let slot = std::sync::Mutex::new(None);
+        remember_return_origin(&slot, 10.0, 20.0);
+        remember_return_origin(&slot, 99.0, 88.0);
+        assert_eq!(take_return_origin(&slot), Some((10.0, 20.0)));
+        assert_eq!(take_return_origin(&slot), None);
+    }
+
+    #[test]
+    fn no_history_stays_put_and_clear_drops_a_pending_origin() {
+        let slot = std::sync::Mutex::new(None);
+        assert_eq!(take_return_origin(&slot), None);
+        remember_return_origin(&slot, 1.0, 2.0);
+        clear_return_origin(&slot);
+        assert_eq!(take_return_origin(&slot), None);
     }
 }

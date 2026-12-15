@@ -179,3 +179,56 @@ test('round 105: both peek routes call the one shared Rust snap function', () =>
   assert.ok(!/belly/i.test(lib), 'Rust 侧为双击新增了 command/名称');
 });
 
+
+test('round 106: peek none restores the remembered origin once; drag-out clears it', () => {
+  const lib = strip(read('src-tauri/src/lib.rs'));
+  // Saved by the first successful snap on both platforms, never overwritten.
+  assert.match(lib, /remember_peek_return_origin\(app, snap\.origin_x, snap\.origin_y\);/, 'macOS snap 没有记原点');
+  assert.match(
+    lib,
+    /remember_peek_return_origin\(app, f64::from\(pos_x\), f64::from\(pos_y\)\)/,
+    'Windows/Linux snap 没有记原点',
+  );
+  assert.match(lib, /fn remember_return_origin[\s\S]*?if guard\.is_none\(\)/, '连续 snap 会覆盖原点');
+  assert.match(lib, /fn take_return_origin[\s\S]*?guard\.take\(\)/, '恢复不是一次性的');
+
+  const setStart = lib.indexOf('async fn set_peek_edge(');
+  const setBody = lib.slice(setStart, lib.indexOf('\n}', setStart));
+  const noneRestore = setBody.indexOf('restore_peek_return_origin(&app)');
+  const noneEmit = setBody.indexOf('app.emit("kuro-peek-edge", clean)');
+  assert.ok(noneRestore >= 0, 'set_peek_edge(none) 没有恢复原点');
+  assert.ok(noneEmit >= 0 && noneRestore < noneEmit, '恢复发生在 emit none 之后');
+  assert.match(setBody, /else if clean == "none" \{\s*let _ = restore_peek_return_origin\(&app\);/, 'none 分支没有恢复');
+
+  // Pulled from the edge clears the memory and never restores.
+  assert.match(
+    lib,
+    /if detected == "none" \{\s*clear_peek_return_origin\(app\);/,
+    '拖出收边没有清除 returnOrigin',
+  );
+  const clearStart = lib.indexOf('fn clear_peek_state(');
+  const clearBody = lib.slice(clearStart, lib.indexOf('\n}', clearStart));
+  assert.ok(clearBody.includes('clear_peek_return_origin(app)'), 'clear_peek_state 没有清内存');
+  assert.ok(!clearBody.includes('set_window_origin'), 'clear_peek_state 移动了窗口');
+  assert.ok(!clearBody.includes('set_position'), 'clear_peek_state 移动了窗口');
+
+  // Platform restore reuses the 105-round snap functions.
+  const restoreStart = lib.indexOf('fn restore_peek_return_origin(');
+  const restoreBody = lib.slice(restoreStart, lib.indexOf('\n}', restoreStart));
+  for (const token of [
+    'macos_window::set_window_origin',
+    'win7_layered::set_position',
+    'win7_layered::is_overlay_active()',
+    'win.set_position(PhysicalPosition::new',
+  ]) {
+    assert.ok(restoreBody.includes(token), `平台恢复缺少 ${token}`);
+  }
+
+  // The frontend gesture is untouched: the head double-click path is exactly the old one.
+  const main = read('src/main.ts');
+  const dblStart = main.indexOf('const handleCanvasDblClick = () => {');
+  const dbl = main.slice(dblStart, main.indexOf('canvas3dDblClickListener = handleCanvasDblClick;', dblStart));
+  assert.ok(dbl.includes("setAllPeekEdge('none')"), '双击头部没有恢复视觉');
+  assert.ok(dbl.includes("invoke('set_peek_edge', { edge: 'none' })"), '双击头部没有调用 none');
+  assert.ok(!/returnOrigin|restorePeek|remember/i.test(dbl), '双击头部被改动');
+});
