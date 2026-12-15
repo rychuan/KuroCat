@@ -112,7 +112,7 @@ const {
   arcBurstInto,
 } = await import('../src/local/angerPlateFxArc.ts');
 const angerContent = await import('../src/local/angerPlateContent.ts');
-const { isMashingBurst } = await import('../src/local/grumpy.ts');
+const { isMashingBurst, outburstOver, grumpyParams } = await import('../src/local/grumpy.ts');
 const levelModule = await import('../src/local/angerLevel.ts');
 const {
   ANGER_LEVEL,
@@ -887,7 +887,7 @@ test('anger level: the engine really passes the live level into stepAngerPlate',
 
 /** Round 83: the engine's per-frame plate facts (one object, mutated in place). */
 function makePlateRun(typing = false) {
-  return { typing, silentSec: 0, available: false, active: false, ended: false };
+  return { typing, silentSec: 0, available: false, active: false, ended: false, peekSuppressed: false };
 }
 
 test('anger level: one second of continuous typing starts the outburst — mashing does not', () => {
@@ -8251,3 +8251,254 @@ test('round 103 lock 9: main.ts and catEngine.ts still keep CRLF after the motio
   }
 });
 
+
+// ------------------------------------------------------------------------------------------------
+// Round 104: Edge-Peek (and its drag preview) hides the whole plate component.
+// ------------------------------------------------------------------------------------------------
+
+function overlayBlits(mount, from) {
+  const calls = mount.overlay.getContext('2d').calls;
+  const added = calls.slice(from);
+  return {
+    added,
+    blits: added.filter((c) => c[0] === 'drawImage').length,
+    fills: added.filter((c) => c[0] === 'fill').length,
+    next: calls.length,
+  };
+}
+
+function peekStep(THREE, stage, cross, run, level = 2, dt = 1 / 60) {
+  return stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, cross, dt, TEXT, level, run);
+}
+
+test('round 104: peek suppression hides plate + badge + arcs with no bake and no new overlay', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateLevelBadge: true });
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    const run = makePlateRun();
+    peekStep(THREE, stage, -100, run, 1); // prime calm
+    peekStep(THREE, stage, 3.5, run, 2); // start
+    for (let i = 0; i < 12; i += 1) peekStep(THREE, stage, 3.5, run, 2);
+    assert.equal(mount().visible, true, '前提：字牌没有先显示出来');
+    const overlay = mount().overlay;
+    const created = dom.created();
+    const bakes = mount().bakes;
+    const pool = mount().pool.size;
+    const from = overlay.getContext('2d').calls.length;
+
+    run.peekSuppressed = true;
+    const ret = peekStep(THREE, stage, 3.5, run, 2);
+    const frame = overlayBlits(mount(), from);
+    assert.equal(ret, 0, '收边帧返回了非 0');
+    assert.equal(mount().visible, false, '收边帧主牌仍 visible');
+    assert.equal(mount().overlay, overlay, '收边重建了 overlay');
+    assert.equal(overlay.width, 0, '收边没有释放 overlay 宽度');
+    assert.equal(overlay.height, 0, '收边没有释放 overlay 高度');
+    assert.equal(frame.blits, 0, `收边帧仍有 ${frame.blits} 次 drawImage（主牌/badge）`);
+    assert.equal(frame.fills, 0, `收边帧仍有 ${frame.fills} 次电弧 fill`);
+    assert.equal(dom.created(), created, '收边帧新建了 canvas');
+    assert.equal(mount().bakes, bakes, '收边帧又烘焙了');
+    assert.equal(mount().pool.size, pool, '收边帧改了文案池');
+    assert.equal(run.plateSec, 0, '收边帧 plateSec 不是 0');
+
+    // The three engine intents all collapse into this one boolean: preview, a non-none edge, and
+    // the drag preview (`peekPreviewEdge`) — while scruffing is explicitly exempted.
+    const engine = read('src/catEngine3d.ts')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+    assert.match(
+      engine,
+      /this\.plateRun\.peekSuppressed = previewWanted \|\| \(this\.peekEdge !== 'none' && !scruffWanted\);/,
+      'peekSuppressed 判定式不是 previewWanted || (peekEdge !== none && !scruffWanted)',
+    );
+    const writeAt = engine.indexOf('this.plateRun.peekSuppressed =');
+    const stepAt = engine.indexOf('stepAngerPlate(THREE,');
+    assert.ok(writeAt >= 0 && writeAt < stepAt, 'peekSuppressed 没有在 stepAngerPlate 之前写入');
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('round 104: suppression before the first run creates no mount and no canvas', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings(null);
+  try {
+    const stage = plateStage(THREE);
+    const run = makePlateRun();
+    run.peekSuppressed = true;
+    const ret = peekStep(THREE, stage, 3.5, run, 2);
+    assert.equal(ret, 0);
+    assert.equal(angerPlateMount(stage.camera), undefined, '收边无 mount 时仍创建了 mount');
+    assert.equal(dom.created(), 0, '收边无 mount 时创建了 canvas');
+    assert.equal(run.plateSec, 0);
+    assert.equal(run.available, true, '收边应报告字牌“可用但关闭”');
+
+    // Returning to normal does not replay the shout that was running during the peek: the first
+    // call only primes the clock with the current crossSince.
+    run.peekSuppressed = false;
+    assert.equal(peekStep(THREE, stage, 3.5, run, 2), 0);
+    assert.equal(angerPlateMount(stage.camera).visible, false, '返回时补播了收边期间的生气');
+    // A genuinely new shout does draw.
+    for (let i = 0; i < 4; i += 1) peekStep(THREE, stage, 9.5, run, 2);
+    assert.equal(angerPlateMount(stage.camera).visible, true, '新生气没有恢复字牌');
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('round 104: entering peek hides on the same frame and does not clear level or isCross', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateLevelBadge: false });
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    const run = makePlateRun();
+    peekStep(THREE, stage, -100, run, 1);
+    peekStep(THREE, stage, 3.5, run, 2);
+    for (let i = 0; i < 12; i += 1) peekStep(THREE, stage, 3.5, run, 2);
+    assert.equal(mount().visible, true);
+
+    // The plate's own level source (rawLevel) is presentation state; the shared anger state is not
+    // touched by this branch at all.
+    const state = createAngerLevel(0);
+    angerLevelOnRealKey(state, 0);
+    state.level = 2;
+    state.points = 50;
+    const before = { ...state };
+    const from = mount().overlay.getContext('2d').calls.length;
+    run.peekSuppressed = true;
+    assert.equal(peekStep(THREE, stage, 3.5, run, 2), 0);
+    assert.equal(mount().visible, false, '同帧没有隐藏');
+    assert.equal(overlayBlits(mount(), from).blits, 0, '同帧还有绘制');
+    assert.deepEqual({ ...state }, before, '收边动作改了等级状态');
+    const plate = read('src/local/angerPlate.ts')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+    const start = plate.indexOf('if (run?.peekSuppressed) {');
+    const end = plate.indexOf('if (!settings.enabled) {', start);
+    const branch = plate.slice(start, end);
+    for (const forbidden of ['angerLevel', 'isCross', 'level =', 'rawLevel =']) {
+      assert.ok(!branch.includes(forbidden), `收边分支碰了 ${forbidden}`);
+    }
+    assert.ok(branch.includes('hideMount(existing)'), '收边分支没有用现有的 hideMount');
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('round 104: a shout started during peek is invisible, plateSec=0, and closes on cap/early', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings(null);
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    const run = makePlateRun();
+    run.peekSuppressed = true;
+    // A brand-new shout while peeking: no plate, no invented duration.
+    peekStep(THREE, stage, 12.5, run, 2);
+    peekStep(THREE, stage, 12.5, run, 2);
+    assert.equal(mount(), undefined, '收边期间新生气创建了 mount');
+    assert.equal(run.plateSec, 0, '收边期间新生气返回了字牌时长');
+    assert.equal(run.ended, false);
+    const grumpy = grumpyParams();
+    assert.equal(grumpy.outburstCapSec, 3.5, '前提：cap 不是 3.5s');
+    assert.equal(outburstOver(grumpy.outburstCapSec + 0.1, 1, grumpy, 0), true, 'plateSec=0 没有走 cap');
+    assert.equal(outburstOver(grumpy.outburstCapSec - 0.1, 1, grumpy, 0), false, 'cap 之前提前结束');
+    assert.equal(
+      outburstOver(grumpy.outburstCapSec + 0.1, 1, grumpy, 5),
+      false,
+      '误把正常字牌时长交给 outburstOver 也能收尾（测试前提失效）',
+    );
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('round 104: returning from peek does not replay the current shout; a new crossSince does', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateLevelBadge: false });
+  try {
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    const run = makePlateRun();
+    peekStep(THREE, stage, -100, run, 1);
+    peekStep(THREE, stage, 3.5, run, 2);
+    for (let i = 0; i < 8; i += 1) peekStep(THREE, stage, 3.5, run, 2);
+    assert.equal(mount().visible, true);
+
+    // The peek covers a new shout; the clock must follow it so returning does not replay it.
+    run.peekSuppressed = true;
+    peekStep(THREE, stage, 9.5, run, 2);
+    run.peekSuppressed = false;
+    assert.equal(peekStep(THREE, stage, 9.5, run, 2), 0, '返回帧返回了非 0');
+    assert.equal(mount().advance.started, false, '返回时补播了 advance.started');
+    assert.equal(mount().visible, false, '返回时补播了字牌');
+    assert.equal(run.plateSec, 0, '返回帧返回了虚构时长');
+
+    // Only a genuinely new crossSince starts again.
+    const from = mount().overlay.getContext('2d').calls.length;
+    peekStep(THREE, stage, 9.5, run, 2);
+    assert.equal(overlayBlits(mount(), from).blits, 0, '同一个 crossSince 又画了一次');
+    peekStep(THREE, stage, 15.5, run, 2);
+    assert.equal(mount().advance.started, true, '新的 crossSince 没有 started');
+    assert.equal(mount().visible, true, '新的 crossSince 没有恢复字牌');
+    for (let i = 0; i < 3; i += 1) peekStep(THREE, stage, 15.5, run, 2);
+    assert.ok(overlayBlits(mount(), from).blits > 0, '新的 crossSince 没有绘制');
+  } finally {
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('round 104: peek does not reset levels, rebuild the pool, or rebake on the next shout', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom();
+  setAngerPlateSettings({ angerPlateLevelBadge: false });
+  setAngerPlateTextSource(() => [TEXT]);
+  try {
+    // Level rules are untouched: 2 s without a key clears even while suppressed, and continuous
+    // input keeps charging.
+    const calm = createAngerLevel(0);
+    angerLevelOnRealKey(calm, 0);
+    calm.level = 2;
+    calm.points = 50;
+    const facts = makePlateRun();
+    facts.peekSuppressed = true;
+    angerLevelTick(calm, 1.9, 1 / 60, facts);
+    assert.equal(calm.level, 2, '收边期间等级被提前清零');
+    angerLevelTick(calm, 2.0, 1 / 60, facts);
+    assert.equal(calm.level, 0, '收边期间 2 秒归零失效');
+
+    const stage = plateStage(THREE);
+    const mount = () => angerPlateMount(stage.camera);
+    const run = makePlateRun();
+    peekStep(THREE, stage, -100, run, 1);
+    peekStep(THREE, stage, 3.5, run, 2);
+    for (let i = 0; i < 10; i += 1) peekStep(THREE, stage, 3.5, run, 2);
+    const bakes = mount().bakes;
+    const pool = mount().pool.size;
+    run.peekSuppressed = true;
+    peekStep(THREE, stage, 3.5, run, 2);
+    assert.equal(mount().bakes, bakes, '收边时重新烘焙了');
+    assert.equal(mount().pool.size, pool, '收边时重建了 pool');
+    run.peekSuppressed = false;
+    for (let i = 0; i < 6; i += 1) peekStep(THREE, stage, 21.5, run, 2);
+    assert.equal(mount().visible, true, '下一次生气没有恢复');
+    assert.equal(mount().bakes, bakes, '下一次生气额外重烘了');
+  } finally {
+    setAngerPlateTextSource(null);
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});

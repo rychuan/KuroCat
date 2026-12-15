@@ -123,6 +123,13 @@ export interface AngerPlateRunFacts {
   available: boolean;
   active: boolean;
   ended: boolean;
+  /**
+   * Round 104: Edge-Peek (or its drag preview) wants the whole plate component hidden this frame.
+   * The engine writes the intent; `stepAngerPlate` ends an on-screen run before creating a mount,
+   * keeps the run's clock in step and reports `plateSec = 0`, so the shout closes on the no-plate
+   * cap/early rules and nothing is replayed on return.
+   */
+  peekSuppressed: boolean;
 }
 
 /** True while the last real key is close enough to count as continuous typing. */

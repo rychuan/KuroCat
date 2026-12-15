@@ -3997,6 +3997,23 @@ export function stepAngerPlate(
   // Round 41: first pool reader — a new generation is applied before anything reads `mount.pool`.
   // A visible plate is exempt inside `syncContentRevision` (its row is locked until it hides).
   if (existing) syncContentRevision(existing);
+  // Round 104: Edge-Peek (and its drag preview) hides the whole plate component. An existing run
+  // ends on this very frame — `hideMount` clears the overlay and FX — and with no mount nothing is
+  // created or baked. While suppressed the clock follows `crossSince`, so a shout that starts (or
+  // churns) during the peek is not replayed on return: only a genuinely new crossSince after the
+  // return starts a plate. `plateSec` stays 0, so `outburstOver` uses its no-plate cap/early rules.
+  if (run?.peekSuppressed) {
+    if (existing) {
+      if (existing.visible) hideMount(existing);
+      existing.clock.seen = crossSince;
+      existing.clock.primed = true;
+      // No new run started on this frame; a test (or any reader) must not see the last visible
+      // frame's `started` flag and mistake the suppression for a replay.
+      existing.advance.started = false;
+    }
+    run.available = true;
+    return 0;
+  }
   if (!settings.enabled) {
     if (existing && existing.visible) hideMount(existing);
     // `0` = "the plate has no say": `outburstOver` runs its own cap/early rules, which are exactly the

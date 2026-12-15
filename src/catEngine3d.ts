@@ -1779,7 +1779,7 @@ export class KuroCatEngine3D {
   /** Round 78: the plate's anger level, charged by real keys and independent of `annoy`/isCross. */
   private plateLevel = createAngerLevel();
   /** Round 83: the plate facts for this frame — mutated in place, never re-created. */
-  private plateRun: AngerPlateRunFacts = { typing: false, silentSec: 0, plateSec: 0, available: false, active: false, ended: false };
+  private plateRun: AngerPlateRunFacts = { typing: false, silentSec: 0, plateSec: 0, available: false, active: false, ended: false, peekSuppressed: false };
   /** Round 87: last frame's raw level, so only a **rise** to LV1 starts an outburst. */
   private plateLevelPrev = 0;
   /** Round 88: every third tail click raises one level; the counter follows the level's lifetime. */
@@ -8803,6 +8803,9 @@ export class KuroCatEngine3D {
     // back to the 2 s clock instead of reusing stale facts.
     this.plateRun.typing = this.plateLevel ? angerLevelTyping(this.plateLevel, t) : false;
     this.plateRun.silentSec = this.plateLevel ? Math.max(0, t - this.plateLevel.lastRealKeyAt) : 0;
+    // Round 104: hide the whole plate component on the Edge-Peek intent (including drag preview),
+    // not on a displacement threshold, so the 0→1 animation never shows a half-visible plate.
+    this.plateRun.peekSuppressed = previewWanted || (this.peekEdge !== 'none' && !scruffWanted);
     this.plateRun.available = false;
     this.plateRun.active = false;
     this.plateRun.ended = false;
