@@ -155,45 +155,43 @@ test('round 105: main routes the gesture through set_peek_edge and setAllPeekEdg
 
 test('round 105: both peek routes call the one shared Rust snap function', () => {
   const lib = strip(read('src-tauri/src/lib.rs'));
-  const helper = lib.indexOf('fn snap_window_to_peek_edge(');
+  const module = strip(read('src-tauri/src/local/peek_return.rs'));
+  const helper = module.indexOf('fn snap_window_to_peek_edge(');
   assert.ok(helper >= 0, '没有抽出共享 snap 函数');
-  const helperEnd = lib.indexOf('\n}', helper);
-  const helperBody = lib.slice(helper, helperEnd);
+  const helperBody = module.slice(helper, module.indexOf('\n}', helper));
   assert.ok(helperBody.includes('macos_peek_snap_origin('), 'macOS 侧没有用现有 snap');
   assert.ok(helperBody.includes('compute_edge_peek_snap_pos('), '其它平台没有用现有 snap');
 
-  const setStart = lib.indexOf('async fn set_peek_edge(');
-  const setEnd = lib.indexOf('\n}', setStart);
-  assert.ok(
-    lib.slice(setStart, setEnd).includes('snap_window_to_peek_edge(&app, &clean)'),
-    'set_peek_edge 没有调用共享 snap',
-  );
+  const setStart = module.indexOf('pub async fn set_peek_edge(');
+  const setBody = module.slice(setStart, module.indexOf('\n}', setStart));
+  assert.ok(setBody.includes('snap_window_to_peek_edge(&app, &clean)'), 'set_peek_edge 没有调用共享 snap');
 
-  const finStart = lib.indexOf('fn finalize_peek_edge_for_app(');
-  const finEnd = lib.indexOf('\n}', finStart);
+  const applyStart = module.indexOf('pub(crate) fn apply_detected_peek_edge(');
+  const applyBody = module.slice(applyStart, module.indexOf('\n}', applyStart));
+  assert.ok(applyBody.includes('snap_window_to_peek_edge(app, edge)'), 'finalize 路径没有调用共享 snap');
   assert.ok(
-    lib.slice(finStart, finEnd).includes('snap_window_to_peek_edge(app, &detected)'),
+    lib.includes('local::peek_return::apply_detected_peek_edge(app, &detected)'),
     '拖拽 finalizer 没有调用共享 snap',
   );
   // No new Tauri command was registered for the gesture.
-  assert.ok(!/belly/i.test(lib), 'Rust 侧为双击新增了 command/名称');
+  assert.ok(!/belly/i.test(lib + module), 'Rust 侧为双击新增了 command/名称');
 });
-
 
 test('round 106: peek none restores the remembered origin once; drag-out clears it', () => {
   const lib = strip(read('src-tauri/src/lib.rs'));
+  const module = strip(read('src-tauri/src/local/peek_return.rs'));
   // Saved by the first successful snap on both platforms, never overwritten.
-  assert.match(lib, /remember_peek_return_origin\(app, snap\.origin_x, snap\.origin_y\);/, 'macOS snap 没有记原点');
+  assert.match(module, /remember_peek_return_origin\(app, snap\.origin_x, snap\.origin_y\);/, 'macOS snap 没有记原点');
   assert.match(
-    lib,
+    module,
     /remember_peek_return_origin\(app, f64::from\(pos_x\), f64::from\(pos_y\)\)/,
     'Windows/Linux snap 没有记原点',
   );
-  assert.match(lib, /fn remember_return_origin[\s\S]*?if guard\.is_none\(\)/, '连续 snap 会覆盖原点');
-  assert.match(lib, /fn take_return_origin[\s\S]*?guard\.take\(\)/, '恢复不是一次性的');
+  assert.match(module, /fn remember_return_origin[\s\S]*?if guard\.is_none\(\)/, '连续 snap 会覆盖原点');
+  assert.match(module, /fn take_return_origin[\s\S]*?guard\.take\(\)/, '恢复不是一次性的');
 
-  const setStart = lib.indexOf('async fn set_peek_edge(');
-  const setBody = lib.slice(setStart, lib.indexOf('\n}', setStart));
+  const setStart = module.indexOf('pub async fn set_peek_edge(');
+  const setBody = module.slice(setStart, module.indexOf('\n}', setStart));
   const noneRestore = setBody.indexOf('restore_peek_return_origin(&app)');
   const noneEmit = setBody.indexOf('app.emit("kuro-peek-edge", clean)');
   assert.ok(noneRestore >= 0, 'set_peek_edge(none) 没有恢复原点');
@@ -201,25 +199,25 @@ test('round 106: peek none restores the remembered origin once; drag-out clears 
   assert.match(setBody, /else if clean == "none" \{\s*let _ = restore_peek_return_origin\(&app\);/, 'none 分支没有恢复');
 
   // Pulled from the edge clears the memory and never restores.
-  assert.match(
-    lib,
-    /if detected == "none" \{\s*clear_peek_return_origin\(app\);/,
-    '拖出收边没有清除 returnOrigin',
-  );
+  const applyStart = module.indexOf('pub(crate) fn apply_detected_peek_edge(');
+  const applyBody = module.slice(applyStart, module.indexOf('\n}', applyStart));
+  assert.match(applyBody, /if edge == "none" \{\s*clear_peek_return_origin\(app\);\s*return false;/, '拖出收边没有清除 returnOrigin');
+  assert.ok(!applyBody.includes('restore_peek_return_origin'), '拖出收边恢复了旧原点');
+
   const clearStart = lib.indexOf('fn clear_peek_state(');
   const clearBody = lib.slice(clearStart, lib.indexOf('\n}', clearStart));
-  assert.ok(clearBody.includes('clear_peek_return_origin(app)'), 'clear_peek_state 没有清内存');
+  assert.ok(clearBody.includes('local::peek_return::clear_peek_return_origin(app)'), 'clear_peek_state 没有清内存');
   assert.ok(!clearBody.includes('set_window_origin'), 'clear_peek_state 移动了窗口');
   assert.ok(!clearBody.includes('set_position'), 'clear_peek_state 移动了窗口');
 
   // Platform restore reuses the 105-round snap functions.
-  const restoreStart = lib.indexOf('fn restore_peek_return_origin(');
-  const restoreBody = lib.slice(restoreStart, lib.indexOf('\n}', restoreStart));
+  const restoreStart = module.indexOf('fn restore_peek_return_origin(');
+  const restoreBody = module.slice(restoreStart, module.indexOf('\n}', restoreStart));
   for (const token of [
-    'macos_window::set_window_origin',
-    'win7_layered::set_position',
-    'win7_layered::is_overlay_active()',
-    'win.set_position(PhysicalPosition::new',
+    'crate::macos_window::set_window_origin',
+    'crate::win7_layered::set_position',
+    'crate::win7_layered::is_overlay_active()',
+    'win.set_position(tauri::PhysicalPosition::new',
   ]) {
     assert.ok(restoreBody.includes(token), `平台恢复缺少 ${token}`);
   }
@@ -231,4 +229,33 @@ test('round 106: peek none restores the remembered origin once; drag-out clears 
   assert.ok(dbl.includes("setAllPeekEdge('none')"), '双击头部没有恢复视觉');
   assert.ok(dbl.includes("invoke('set_peek_edge', { edge: 'none' })"), '双击头部没有调用 none');
   assert.ok(!/returnOrigin|restorePeek|remember/i.test(dbl), '双击头部被改动');
+});
+
+test('round 107: Edge-Peek Rust implementation lives only in local/peek_return.rs', () => {
+  const lib = strip(read('src-tauri/src/lib.rs'));
+  const module = strip(read('src-tauri/src/local/peek_return.rs'));
+  for (const name of [
+    'fn snap_window_to_peek_edge',
+    'fn restore_peek_return_origin',
+    'fn remember_peek_return_origin',
+    'pub peek_return_origin',
+    'mod peek_return_origin_tests',
+  ]) {
+    assert.ok(!lib.includes(name), `lib.rs 仍定义 ${name}`);
+  }
+  for (const name of ['fn snap_window_to_peek_edge', 'fn restore_peek_return_origin', 'fn remember_peek_return_origin']) {
+    assert.ok(module.includes(name), `local/peek_return.rs 缺少 ${name}`);
+  }
+  assert.ok(module.includes('static PEEK_RETURN_ORIGIN: OnceLock<Mutex<Option<(f64, f64)>>>'), '状态没有换成 OnceLock static');
+  assert.ok(module.includes('#[tauri::command]'), 'command 没有搬进模块');
+  assert.ok(module.includes('pub async fn set_peek_edge'), 'set_peek_edge 不在模块里');
+  assert.ok(module.includes('pub(crate) fn clear_peek_return_origin'), 'clear 包装不在模块里');
+  assert.ok(module.includes('pub(crate) fn apply_detected_peek_edge'), 'finalize 包装不在模块里');
+  assert.ok(read('src-tauri/src/local/mod.rs').includes('pub mod peek_return;'), 'local/mod.rs 没有挂模块');
+
+  const calls = lib.match(/local::peek_return::/g) ?? [];
+  assert.equal(calls.length, 3, `lib.rs 的 local::peek_return 调用是 ${calls.length} 处，应为 3`);
+  assert.ok(lib.includes('local::peek_return::set_peek_edge,'), 'invoke 注册没改');
+  assert.ok(lib.includes('local::peek_return::clear_peek_return_origin(app)'), 'clear_peek_state 没改');
+  assert.ok(lib.includes('local::peek_return::apply_detected_peek_edge(app, &detected)'), 'finalize 没改');
 });
