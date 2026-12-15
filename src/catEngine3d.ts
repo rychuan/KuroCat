@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, type AngerPlateRunFacts } from './local'
+import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BELLY_TAP, BellyTapTracker, bellyPeekEdge, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -1877,6 +1877,11 @@ export class KuroCatEngine3D {
   private peekAmt = 0;
   private peekHover = 0;
   private peekHoveredNow = false;
+  /** Round 105: belly double-tap state (scalars only) and the quick-peek spring restore. */
+  private readonly bellyTap = new BellyTapTracker();
+  private bellyPeekTimer: number | null = null;
+  /** Set by main: rebuild both engines' peek state and ask Rust to snap the window now. */
+  public onBellyPeekRequest: ((edge: 'left' | 'right') => void) | null = null;
 
   private readonly tmpV1 = new THREE.Vector3();
   private readonly tmpV2 = new THREE.Vector3();
@@ -6161,6 +6166,7 @@ export class KuroCatEngine3D {
   }
 
   public setDragging(dragging: boolean, velX = 0): void {
+    if (dragging) this.bellyTap.cancel();
     if (this.currentSkin?.id === 'naiwa') {
       // Naiwa moves steadily with the window — never scruff-dangle, swing, or thud-land!
       this.isDragging = Boolean(dragging);
@@ -6342,6 +6348,7 @@ export class KuroCatEngine3D {
 
   public triggerBoopDemo(): void {
     if (this.privacyMode || this.currentSkin?.id === 'naiwa') return;
+    this.bellyTap.cancel();
     this.wake('gentle');
     this.wakeAt = -100;
     this.isCross = false;
@@ -6449,6 +6456,7 @@ export class KuroCatEngine3D {
 
   public triggerTailPokeDemo(): void {
     if (this.privacyMode || this.currentSkin?.id === 'naiwa') return;
+    this.bellyTap.cancel();
     this.wake('gentle');
     this.wakeAt = -100;
     this.idleAct = null;
@@ -6587,8 +6595,44 @@ export class KuroCatEngine3D {
     if (this.treatActive || this.externalRenderHook) return null;
     const zone = this.hitTestCatZoneAtClientPoint(clientX, clientY);
     if (!zone || this.privacyMode) return zone;
+    // Round 105: the first body tap keeps its immediate feedback; only the second qualifying tap
+    // in the pair turns into a peek. Already peeking keeps the existing tap behaviour (no unfold,
+    // no side switch), and every other pose owns the gesture instead.
+    const eligible =
+      !this.privacyMode &&
+      !this.asleep &&
+      !this.treatActive &&
+      !this.externalRenderHook &&
+      !this.desk.isGamepadActive() &&
+      !this.isDragging &&
+      this.currentSkin?.id !== 'naiwa' &&
+      this.peekEdge === 'none' &&
+      this.boopAmt <= 0.01 &&
+      this.tailRecoil <= 0.02 &&
+      this.scruffAmt <= 0.01;
+    if (this.bellyTap.tap(this.elapsed, clientX, clientY, zone, eligible)) {
+      this.triggerBellyPeek(clientX);
+      return zone;
+    }
     this.applyRemoteTap(zone);
     return zone;
+  }
+
+  /** Round 105: snap to the clicked half at the quick spring rate, then restore the drag feel. */
+  private triggerBellyPeek(clientX: number): void {
+    const width = typeof window === 'undefined' ? 1 : Math.max(1, window.innerWidth);
+    const edge = bellyPeekEdge(clientX, width);
+    this.sPeek.hz = BELLY_TAP.quickHz;
+    this.setPeekEdge(edge);
+    if (typeof window !== 'undefined') {
+      if (this.bellyPeekTimer !== null) window.clearTimeout(this.bellyPeekTimer);
+      this.bellyPeekTimer = window.setTimeout(() => {
+        this.bellyPeekTimer = null;
+        this.sPeek.hz = BELLY_TAP.normalHz;
+        this.wakeRendering();
+      }, BELLY_TAP.quickRestoreMs);
+    }
+    this.onBellyPeekRequest?.(edge);
   }
 
   public applyRemoteTap(zone: PetTapZone): void {

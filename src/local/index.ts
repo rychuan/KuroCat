@@ -167,6 +167,10 @@ export {
   petPunchEligible,
 } from './levelUpPunch';
 
+// Round 105: double-click the belly to Edge-Peek.
+export { BELLY_TAP, BellyTapTracker, bellyPeekEdge } from './bellyTap';
+export type { BellyTapZone } from './bellyTap';
+
 // Wiring: the few aggregate hooks the upstream hot files keep as call sites.
 export { localAfterBubbleShown, localGuardEvent } from './companionWiring';
 export type { LocalBubbleEntry, LocalBubbleShownHost } from './companionWiring';

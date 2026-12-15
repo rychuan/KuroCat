@@ -2410,6 +2410,12 @@ function attachEngine3DAfterRender(target: KuroCatEngine3D): void {
   target.onAfterRender = () => {
     win7AfterRenderHook?.(true);
   };
+  // Round 105: a belly double-click moves the native window through the same `set_peek_edge`
+  // command the menu uses; the engine has already updated both engines' visual state.
+  target.onBellyPeekRequest = (edge) => {
+    setAllPeekEdge(edge);
+    void invoke('set_peek_edge', { edge }).catch(() => {});
+  };
 }
 
 function setAllPeekEdge(edge: PeekEdge): void {

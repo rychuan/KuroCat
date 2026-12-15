@@ -5622,6 +5622,16 @@ async fn set_peek_edge(app: AppHandle, edge: String) {
         if let Ok(mut guard) = state.peek_edge.lock() {
             *guard = clean.clone();
         }
+        if clean == "left" || clean == "right" {
+            // Round 105: the belly double-click and the menu both land here; snap immediately
+            // through the same function the post-drag finalizer uses.
+            let _ = snap_window_to_peek_edge(&app, &clean);
+            if bubble_headroom::insets_phys(&app).is_active()
+                || bubble_headroom::insets_log(&app).is_active()
+            {
+                bubble_headroom::collapse(&app);
+            }
+        }
         let _ = app.emit("kuro-peek-preview", "none");
         let _ = app.emit("kuro-peek-edge", clean);
     })
@@ -5729,6 +5739,130 @@ fn detect_linux_edge_peek_after_drag(
 ///   points via `macos_window::set_window_origin` on macOS — zero Retina 2x mixup).
 /// - On Linux, evaluates `detect_linux_edge_peek_after_drag` with live cursor coordinates to handle
 ///   both unclamped and clamping X11/Wayland WMs cleanly.
+
+/// Round 105: move the main window flush to the active display's work-area left/right edge.
+/// Shared by the post-drag finalizer and the direct `set_peek_edge` command (belly double-click /
+/// menu), so both routes use exactly the same platform snap. Returns true when a position was set.
+fn snap_window_to_peek_edge(app: &AppHandle, edge: &str) -> bool {
+    if edge != "left" && edge != "right" {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(snap) = macos_window::drag_snapshot(app) {
+            let screen_pairs: Vec<((f64, f64, f64, f64), (f64, f64, f64, f64))> = snap
+                .screens
+                .iter()
+                .map(|s| (s.frame, s.visible_frame))
+                .collect();
+            let win_cx = snap.origin_x + snap.width * 0.5;
+            let win_cy = snap.origin_y + snap.height * 0.5;
+            if let Some(vis) = macos_active_visible_frame(&screen_pairs, win_cx, win_cy) {
+                if let Some((sx, sy)) =
+                    macos_peek_snap_origin(edge, snap.origin_y, snap.width, snap.height, vis)
+                {
+                    macos_window::set_window_origin(app, sx, sy);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let Some(win) = app.get_webview_window("main") else {
+            return false;
+        };
+        #[cfg(windows)]
+        let pet_rect = if win_needs_win7_ulw() {
+            win7_layered::get_rect()
+        } else {
+            match (win.outer_position().ok(), win.outer_size().ok()) {
+                (Some(p), Some(s)) => Some((p.x, p.y, s.width as i32, s.height as i32)),
+                _ => None,
+            }
+        };
+        #[cfg(target_os = "linux")]
+        let pet_rect = linux_window_client_rect(&win).map(|(x, y, w, h)| (x, y, w as i32, h as i32));
+        #[cfg(all(not(windows), not(target_os = "linux")))]
+        let pet_rect = match (win.outer_position().ok(), win.outer_size().ok()) {
+            (Some(p), Some(s)) => Some((p.x, p.y, s.width as i32, s.height as i32)),
+            _ => None,
+        };
+        let Some((raw_x, raw_y, raw_w, raw_h)) = pet_rect else {
+            return false;
+        };
+        let ins = bubble_headroom::sanitize_insets_for_window(
+            bubble_headroom::insets_phys(app),
+            f64::from(raw_w),
+            f64::from(raw_h),
+        );
+        let (pos_x, pos_y, win_w, win_h) = (
+            raw_x + ins.left,
+            raw_y + ins.top,
+            (raw_w - ins.left - ins.right).max(1),
+            (raw_h - ins.top).max(1),
+        );
+        let cx = pos_x + win_w / 2;
+        let cy = pos_y + win_h / 2;
+        let sf = win.scale_factor().unwrap_or(1.0);
+        let (probe_x, probe_y) = get_cursor_pos(sf).unwrap_or((cx, cy));
+        let monitors = win.available_monitors().ok().unwrap_or_default();
+        let find_mon = |px: i32, py: i32| {
+            monitors
+                .iter()
+                .find(|m| {
+                    let mp = m.position();
+                    let ms = m.size();
+                    px >= mp.x
+                        && px < mp.x + ms.width as i32
+                        && py >= mp.y
+                        && py < mp.y + ms.height as i32
+                })
+                .cloned()
+        };
+        let monitor = find_mon(probe_x, probe_y)
+            .or_else(|| find_mon(cx, cy))
+            .or_else(|| win.current_monitor().ok().flatten())
+            .or_else(|| win.primary_monitor().ok().flatten());
+        let Some(mon) = monitor else {
+            return false;
+        };
+        let work = mon.work_area();
+        let (wx, wy, ww, wh) = if work.size.width > 0 && work.size.height > 0 {
+            (
+                work.position.x,
+                work.position.y,
+                work.size.width as i32,
+                work.size.height as i32,
+            )
+        } else {
+            let mp = mon.position();
+            let ms = mon.size();
+            (mp.x, mp.y, ms.width as i32, ms.height as i32)
+        };
+        let Some((sx_pet, sy_pet)) =
+            compute_edge_peek_snap_pos(edge, pos_y, win_w, win_h, wx, wy, ww, wh)
+        else {
+            return false;
+        };
+        #[cfg(windows)]
+        if win_needs_win7_ulw() {
+            win7_layered::set_position(sx_pet, sy_pet);
+            if win7_layered::is_overlay_active() {
+                let _ = win.set_position(PhysicalPosition::new(sx_pet, sy_pet));
+            }
+        } else {
+            let _ = win.set_position(PhysicalPosition::new(sx_pet, sy_pet));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = win.set_position(PhysicalPosition::new(sx_pet, sy_pet));
+        }
+        true
+    }
+}
+
 fn finalize_peek_edge_for_app(app: &AppHandle) -> String {
     let state = app.state::<AppState>();
     let previewed = state
@@ -5755,31 +5889,7 @@ fn finalize_peek_edge_for_app(app: &AppHandle) -> String {
     let detected = {
         let detected = previewed;
         if detected == "left" || detected == "right" {
-            if bubble_headroom::insets_phys(app).is_active()
-                || bubble_headroom::insets_log(app).is_active()
-            {
-                bubble_headroom::collapse(app);
-            }
-            if let Some(snap) = macos_window::drag_snapshot(app) {
-                let screen_pairs: Vec<((f64, f64, f64, f64), (f64, f64, f64, f64))> = snap
-                    .screens
-                    .iter()
-                    .map(|s| (s.frame, s.visible_frame))
-                    .collect();
-                let win_cx = snap.origin_x + snap.width * 0.5;
-                let win_cy = snap.origin_y + snap.height * 0.5;
-                if let Some(vis) = macos_active_visible_frame(&screen_pairs, win_cx, win_cy) {
-                    if let Some((sx, sy)) = macos_peek_snap_origin(
-                        &detected,
-                        snap.origin_y,
-                        snap.width,
-                        snap.height,
-                        vis,
-                    ) {
-                        macos_window::set_window_origin(app, sx, sy);
-                    }
-                }
-            }
+            let _ = snap_window_to_peek_edge(app, &detected);
         }
         detected
     };
@@ -5878,38 +5988,7 @@ fn finalize_peek_edge_for_app(app: &AppHandle) -> String {
                         .to_string();
                     }
 
-                    let snap_pos = compute_edge_peek_snap_pos(
-                        detected.as_str(),
-                        pos_y,
-                        win_w,
-                        win_h,
-                        wx,
-                        wy,
-                        ww,
-                        wh,
-                    );
-
-                    if detected == "left" || detected == "right" {
-                        if ins.is_active() || bubble_headroom::insets_log(app).is_active() {
-                            bubble_headroom::collapse(app);
-                        }
-                    }
-
-                    if let Some((sx_pet, sy_pet)) = snap_pos {
-                        #[cfg(windows)]
-                        if win_needs_win7_ulw() {
-                            win7_layered::set_position(sx_pet, sy_pet);
-                            if win7_layered::is_overlay_active() {
-                                let _ = win.set_position(PhysicalPosition::new(sx_pet, sy_pet));
-                            }
-                        } else {
-                            let _ = win.set_position(PhysicalPosition::new(sx_pet, sy_pet));
-                        }
-                        #[cfg(not(windows))]
-                        {
-                            let _ = win.set_position(PhysicalPosition::new(sx_pet, sy_pet));
-                        }
-                    }
+                    let _ = snap_window_to_peek_edge(app, &detected);
                 }
             }
         }
