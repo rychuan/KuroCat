@@ -195,6 +195,12 @@ function cloneKeyMaterial(
 ): THREE.Material {
   const clone = source.clone();
   const mat = clone as THREE.MeshStandardMaterial;
+  // The share's keycap GLBs carry a dark baked base-colour map that hides `surface.fill.color`;
+  // drop it (keeping the normal map) so the Alice theme's own fill is what the owner sees.
+  if (mat.map) {
+    mat.map = null;
+    mat.needsUpdate = true;
+  }
   if (mat.color) mat.color.set(placement.fill);
   if ('metalness' in mat) mat.metalness = placement.metalness;
   if ('roughness' in mat) mat.roughness = placement.roughness;
@@ -225,6 +231,16 @@ export async function createKeycraftKeyboard(boardGroup: THREE.Object3D): Promis
   group.name = 'keycraft-alice68';
   const keys: BuiltKey[] = [];
   const hitMeshes: THREE.Mesh[] = [];
+  // A plain base plate so the floating low-poly keycaps read as one keyboard (the share has no case).
+  const baseW = center.width * KEYCRAFT_UNIT + 0.12;
+  const baseD = center.height * KEYCRAFT_UNIT + 0.12;
+  const basePlate = new THREE.Mesh(
+    new THREE.BoxGeometry(baseW, 0.06, baseD),
+    new THREE.MeshStandardMaterial({ color: 0x17171d, roughness: 0.62, metalness: 0.15 }),
+  );
+  basePlate.position.y = -0.03;
+  basePlate.name = 'keycraft-base';
+  group.add(basePlate);
   const box = new THREE.Box3();
   const size = new THREE.Vector3();
   const centerV = new THREE.Vector3();

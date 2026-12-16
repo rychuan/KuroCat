@@ -35,7 +35,7 @@ export interface KeycraftManifest {
 }
 
 /** World units per 1u key. The existing 65% board is ~15u × 0.15, so Alice stays in the same room. */
-export const KEYCRAFT_UNIT = 0.15;
+export const KEYCRAFT_UNIT = 0.12;
 
 /** Alice key label → primary VK (Windows virtual-key codes, the engine's own vocabulary). */
 export const ALICE_VK: Readonly<Record<string, number>> = {

@@ -69,6 +69,7 @@ test('round 113: the renderer clones 68 keys, shares one atlas and never uses 38
   const code = strip(read('src/local/keycraftKeyboard.ts'));
   assert.ok(code.includes('placements.length !== 68'), '没有 68 placement 守卫');
   assert.ok(code.includes('source.clone(true)'), '没有复用模型克隆');
+  assert.ok(code.includes('mat.map = null'), '没有去掉压黑键帽的底色贴图');
   assert.ok(code.includes('new Set(placements.map((p) => p.model))'), '没有按模型去重');
   assert.equal((code.match(/new THREE\.CanvasTexture\(/g) ?? []).length, 1, '字符 atlas 不是一张');
   assert.equal((code.match(/document\.createElement\('canvas'\)/g) ?? []).length, 1, 'canvas 不是一次');
@@ -123,7 +124,7 @@ test('round 113: Alice-68 fits the plate inside 280×220 and 420×440', () => {
     const board = boardNdcRect(camera, boardGroup, scratch);
     // Alice-68 is ~19.55u wide; the old 65% board (~15u) would project noticeably narrower.
     assert.ok(
-      board.right - board.left > (w <= 320 ? 0.7 : 0.9),
+      board.right - board.left > (w <= 320 ? 0.55 : 0.75),
       `${w}×${h} 键盘投影宽度 ${(board.right - board.left).toFixed(3)} 不像 Alice-68`,
     );
     const base = plateNdcRect(board, camera.aspect);
