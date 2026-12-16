@@ -70,9 +70,22 @@ export class BellyTapTracker {
   }
 }
 
-/** Left half of the window peeks left, right half peeks right (280 px → split at x = 140). */
+/**
+ * Fallback only (round 111): the Rust `peek_edge_for_cursor` command now picks the side from the
+ * cursor's screen. When that command cannot tell (`""`), this old clientX half-window rule applies.
+ */
 export function bellyPeekEdge(clientX: number, windowWidth: number): 'left' | 'right' {
   return clientX < windowWidth / 2 ? 'left' : 'right';
+}
+
+/** Prefer the cursor-screen command; `""` (or anything unexpected) falls back to the half-window. */
+export function resolveBellyPeekEdge(
+  commandEdge: string,
+  clientX: number,
+  windowWidth: number,
+): 'left' | 'right' {
+  if (commandEdge === 'left' || commandEdge === 'right') return commandEdge;
+  return bellyPeekEdge(clientX, windowWidth);
 }
 
 /** True inside the belly-tap suppression window: the synthetic `dblclick` must be ignored. */

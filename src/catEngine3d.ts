@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BELLY_TAP, BellyTapTracker, bellyPeekEdge, type AngerPlateRunFacts } from './local'
+import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BELLY_TAP, BellyTapTracker, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -1881,7 +1881,7 @@ export class KuroCatEngine3D {
   private readonly bellyTap = new BellyTapTracker();
   private bellyPeekTimer: number | null = null;
   /** Set by main: rebuild both engines' peek state and ask Rust to snap the window now. */
-  public onBellyPeekRequest: ((edge: 'left' | 'right', clientX?: number, windowW?: number) => void) | null = null;
+  public onBellyPeekRequest: ((clientX: number) => void) | null = null;
 
   private readonly tmpV1 = new THREE.Vector3();
   private readonly tmpV2 = new THREE.Vector3();
@@ -6620,10 +6620,7 @@ export class KuroCatEngine3D {
 
   /** Round 105: snap to the clicked half at the quick spring rate, then restore the drag feel. */
   private triggerBellyPeek(clientX: number): void {
-    const width = typeof window === 'undefined' ? 1 : Math.max(1, window.innerWidth);
-    const edge = bellyPeekEdge(clientX, width);
     this.sPeek.hz = BELLY_TAP.quickHz;
-    this.setPeekEdge(edge);
     if (typeof window !== 'undefined') {
       if (this.bellyPeekTimer !== null) window.clearTimeout(this.bellyPeekTimer);
       this.bellyPeekTimer = window.setTimeout(() => {
@@ -6632,7 +6629,8 @@ export class KuroCatEngine3D {
         this.wakeRendering();
       }, BELLY_TAP.quickRestoreMs);
     }
-    this.onBellyPeekRequest?.(edge, clientX, width);
+    // Round 111: main asks Rust which half of the cursor's screen to peek to, then sets the edge.
+    this.onBellyPeekRequest?.(clientX);
   }
 
   public applyRemoteTap(zone: PetTapZone): void {

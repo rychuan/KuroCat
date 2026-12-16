@@ -191,6 +191,66 @@ fn choose_peek_screen(
     Some((idx, false))
 }
 
+/// Round 111: which half of the cursor screen's visibleFrame the cursor is on. The midpoint
+/// itself belongs to the right half (the same `<` split the old clientX rule used).
+fn edge_from_cursor_on_screen(cursor_x: f64, vis_x: f64, vis_w: f64) -> &'static str {
+    if cursor_x < vis_x + vis_w * 0.5 {
+        "left"
+    } else {
+        "right"
+    }
+}
+
+/// `""` means "cannot tell"; the frontend then falls back to its clientX half-window rule.
+fn peek_edge_from_cursor(
+    cursor: Option<(f64, f64)>,
+    vis: Option<(f64, f64, f64, f64)>,
+) -> String {
+    match (cursor, vis) {
+        (Some((cx, _)), Some((vx, _, vw, _))) => {
+            edge_from_cursor_on_screen(cx, vx, vw).to_string()
+        }
+        _ => String::new(),
+    }
+}
+
+/// The belly double-click asks the cursor's current screen which side to peek to. On a platform
+/// without the AppKit cursor/screens (or with no cursor/screen) it returns `""`.
+#[tauri::command]
+pub async fn peek_edge_for_cursor(app: AppHandle) -> String {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let Some(snap) = crate::macos_window::drag_snapshot(&app) else {
+                peek_log("peek_edge_for_cursor(cursor=None, visible=None, edge=\"\")");
+                return String::new();
+            };
+            let screen_pairs: Vec<((f64, f64, f64, f64), (f64, f64, f64, f64))> = snap
+                .screens
+                .iter()
+                .map(|s| (s.frame, s.visible_frame))
+                .collect();
+            let cursor = crate::input_hook::macos_hook::cursor_pos_points()
+                .map(|(x, y)| crate::macos_quartz_to_appkit_point(x, y, snap.primary_height));
+            let vis = cursor.and_then(|(cx, cy)| {
+                crate::macos_active_visible_frame(&screen_pairs, cx, cy)
+            });
+            let edge = peek_edge_from_cursor(cursor, vis);
+            peek_log(&format!(
+                "peek_edge_for_cursor(cursor={cursor:?}, visible={vis:?}, edge={edge:?})"
+            ));
+            edge
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = app;
+            String::new()
+        }
+    })
+    .await
+    .unwrap_or_default()
+}
+
 /// Move the main window flush to the active display's work-area left/right edge.
 /// Shared by the post-drag finalizer and the direct `set_peek_edge` command (belly double-click /
 /// menu), so both routes use exactly the same platform snap. Returns true when a position was set.
@@ -467,6 +527,19 @@ mod tests {
             super::choose_peek_screen(&screens, Some((150.0, 50.0)), 50.0, 50.0),
             Some((0, false))
         );
+    }
+
+    #[test]
+    fn cursor_half_and_empty_fallback() {
+        assert_eq!(super::edge_from_cursor_on_screen(99.0, 0.0, 200.0), "left");
+        assert_eq!(super::edge_from_cursor_on_screen(100.0, 0.0, 200.0), "right");
+        assert_eq!(super::edge_from_cursor_on_screen(101.0, 0.0, 200.0), "right");
+        assert_eq!(
+            super::peek_edge_from_cursor(Some((150.0, 0.0)), Some((0.0, 0.0, 200.0, 90.0))),
+            "right"
+        );
+        assert_eq!(super::peek_edge_from_cursor(None, Some((0.0, 0.0, 200.0, 90.0))), "");
+        assert_eq!(super::peek_edge_from_cursor(Some((150.0, 0.0)), None), "");
     }
 
     #[test]

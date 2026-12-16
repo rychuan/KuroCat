@@ -168,7 +168,7 @@ export {
 } from './levelUpPunch';
 
 // Round 105: double-click the belly to Edge-Peek.
-export { BELLY_TAP, BellyTapTracker, bellyDblclickSuppressed, bellyPeekEdge } from './bellyTap';
+export { BELLY_TAP, BellyTapTracker, bellyDblclickSuppressed, bellyPeekEdge, resolveBellyPeekEdge } from './bellyTap';
 export type { BellyTapZone } from './bellyTap';
 
 // Wiring: the few aggregate hooks the upstream hot files keep as call sites.

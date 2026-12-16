@@ -12797,6 +12797,7 @@ pub fn run() {
             save_tail_picker_selection,
             set_dragging,
             local::peek_return::set_peek_edge,
+            local::peek_return::peek_edge_for_cursor,
             sync_peek_edge_after_drag,
             start_pet_drag,
             wait_linux_drag_end,

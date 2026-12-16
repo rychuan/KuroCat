@@ -16,7 +16,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
 const strip = (code) => code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
-const { BELLY_TAP, BellyTapTracker, bellyDblclickSuppressed, bellyPeekEdge } = await import('../src/local/bellyTap.ts');
+const { BELLY_TAP, BellyTapTracker, bellyDblclickSuppressed, bellyPeekEdge, resolveBellyPeekEdge } = await import('../src/local/bellyTap.ts');
 
 test('round 105: 300 ms / 16 px body double-tap boundaries', () => {
   assert.equal(BELLY_TAP.maxIntervalSec, 0.3);
@@ -105,10 +105,10 @@ test('round 105: the double-click peek is quick but does not fire a level-up pun
   const end = engine.indexOf('\n  }', start);
   const body = engine.slice(start, end);
   assert.ok(body.includes('BELLY_TAP.quickHz'), '没有切到双击专用弹簧频率');
-  assert.ok(body.includes('this.setPeekEdge(edge)'), '没有复用 setPeekEdge');
+  assert.ok(!body.includes('this.setPeekEdge('), 'engine 仍在自己设 edge');
   assert.ok(body.includes('BELLY_TAP.quickRestoreMs'), '没有恢复计时');
   assert.ok(body.includes('BELLY_TAP.normalHz'), '没有恢复拖拽频率');
-  assert.ok(body.includes('this.onBellyPeekRequest?.(edge, clientX, width)'), '没有通知主窗口去移窗');
+  assert.ok(body.includes('this.onBellyPeekRequest?.(clientX)'), '没有把点击交给主窗口');
   for (const forbidden of ['levelUpPunch', 'levelUpPunchOnRise', 'sDeskHop', 'sSquash.kick', 'isCross = true']) {
     assert.ok(!body.includes(forbidden), `双击收边触发了 ${forbidden}`);
   }
@@ -150,7 +150,7 @@ test('round 105: main routes the gesture through set_peek_edge and setAllPeekEdg
   assert.ok(start >= 0, 'main 没有接 onBellyPeekRequest');
   const block = main.slice(start, main.indexOf('};', start));
   assert.ok(block.includes('setAllPeekEdge(edge)'), '没有同步两个引擎的 peekEdge');
-  assert.ok(block.includes("invoke('set_peek_edge', { edge, clientX, windowW })"), '没有调用 set_peek_edge');
+  assert.ok(block.includes("invoke('set_peek_edge', { edge, clientX, windowW: window.innerWidth })"), '没有调用 set_peek_edge');
 });
 
 test('round 105: both peek routes call the one shared Rust snap function', () => {
@@ -258,8 +258,9 @@ test('round 107: Edge-Peek Rust implementation lives only in local/peek_return.r
   assert.ok(read('src-tauri/src/local/mod.rs').includes('pub mod peek_return;'), 'local/mod.rs 没有挂模块');
 
   const calls = lib.match(/local::peek_return::/g) ?? [];
-  assert.equal(calls.length, 3, `lib.rs 的 local::peek_return 调用是 ${calls.length} 处，应为 3`);
+  assert.equal(calls.length, 4, `lib.rs 的 local::peek_return 调用是 ${calls.length} 处，应为 4`);
   assert.ok(lib.includes('local::peek_return::set_peek_edge,'), 'invoke 注册没改');
+  assert.ok(lib.includes('local::peek_return::peek_edge_for_cursor,'), '新命令没有注册');
   assert.ok(lib.includes('local::peek_return::clear_peek_return_origin(app)'), 'clear_peek_state 没改');
   assert.ok(lib.includes('local::peek_return::apply_detected_peek_edge(app, &detected)'), 'finalize 没改');
 });
@@ -285,7 +286,7 @@ test('round 108: peek diagnostics append to /tmp and never change behaviour', ()
   const visible = (main.match(/console\.error\('\[peek\]', e\)/g) ?? []).length;
   assert.equal(visible, 3, `前端 [peek] 错误日志是 ${visible} 处，应为 3`);
   // The three visible catches are the gesture restore / drag-out / head double-click paths.
-  assert.match(main, /invoke\('set_peek_edge', \{ edge, clientX, windowW \}\)\.catch\(\(e\) => console\.error\('\[peek\]', e\)\)/);
+  assert.match(main, /invoke\('set_peek_edge', \{ edge, clientX, windowW: window\.innerWidth \}\)\.catch\(\(e\) => console\.error\('\[peek\]', e\)\)/);
   assert.equal(
     (main.match(/invoke\('set_peek_edge', \{ edge: 'none' \}\)\.catch\(\(e\) => console\.error\('\[peek\]', e\)\)/g) ?? [])
       .length,
@@ -295,7 +296,7 @@ test('round 108: peek diagnostics append to /tmp and never change behaviour', ()
 
   // Behaviour is still the old one: the command name and the three-call module boundary survive.
   const lib = strip(read('src-tauri/src/lib.rs'));
-  assert.equal((lib.match(/local::peek_return::/g) ?? []).length, 3, '诊断提交改了 lib.rs 调用点');
+  assert.equal((lib.match(/local::peek_return::/g) ?? []).length, 4, 'lib.rs 调用点数量不对');
   assert.ok(lib.includes('local::peek_return::set_peek_edge,'), '命令注册被改');
 });
 
@@ -365,12 +366,53 @@ test('round 110: peek uses the cursor screen first and logs clientX/cursor/visib
 
   const engine = strip(read('src/catEngine3d.ts'));
   assert.ok(
-    engine.includes('public onBellyPeekRequest: ((edge: \'left\' | \'right\', clientX?: number, windowW?: number) => void) | null'),
+    engine.includes('public onBellyPeekRequest: ((clientX: number) => void) | null'),
     '回调没有加可选 clientX/windowW',
   );
-  assert.ok(engine.includes('this.onBellyPeekRequest?.(edge, clientX, width);'), 'triggerBellyPeek 没有传 clientX/宽度');
+  assert.ok(engine.includes('this.onBellyPeekRequest?.(clientX);'), 'triggerBellyPeek 没有交 clientX');
 
   const main = strip(read('src/main.ts'));
-  assert.ok(main.includes("invoke('set_peek_edge', { edge, clientX, windowW })"), 'main 没有把 clientX/windowW 传给命令');
-  assert.ok(main.includes('target.onBellyPeekRequest = (edge, clientX, windowW) =>'), 'main 回调没有接可选参数');
+  assert.ok(main.includes("invoke('set_peek_edge', { edge, clientX, windowW: window.innerWidth })"), 'main 没有把 clientX/windowW 传给命令');
+  assert.ok(main.includes('target.onBellyPeekRequest = (clientX) =>'), 'main 回调没有接 clientX');
+});
+
+test('round 111: peek direction comes from the cursor screen, with clientX as fallback', () => {
+  // The Rust command wins even when clientX is on the other half.
+  assert.equal(resolveBellyPeekEdge('right', 10, 280), 'right');
+  assert.equal(resolveBellyPeekEdge('left', 200, 280), 'left');
+  // Empty/failed command falls back to the old half-window rule.
+  assert.equal(resolveBellyPeekEdge('', 10, 280), 'left');
+  assert.equal(resolveBellyPeekEdge('', 200, 280), 'right');
+  assert.equal(resolveBellyPeekEdge('garbage', 10, 280), 'left');
+
+  const module = strip(read('src-tauri/src/local/peek_return.rs'));
+  for (const token of [
+    'fn edge_from_cursor_on_screen(',
+    'fn peek_edge_from_cursor(',
+    'pub async fn peek_edge_for_cursor(',
+    'cursor_pos_points()',
+    'macos_active_visible_frame(&screen_pairs, cx, cy)',
+  ]) {
+    assert.ok(module.includes(token), `方向命令缺少 ${token}`);
+  }
+  assert.ok(module.includes('edge_from_cursor_on_screen(cx, vx, vw)'), '命令没有用屏幕可见区中点');
+  const lib = strip(read('src-tauri/src/lib.rs'));
+  assert.ok(lib.includes('local::peek_return::peek_edge_for_cursor,'), '新命令没有注册');
+
+  const engine = strip(read('src/catEngine3d.ts'));
+  const triggerStart = engine.indexOf('private triggerBellyPeek(');
+  const trigger = engine.slice(triggerStart, engine.indexOf('\n  }', triggerStart));
+  assert.ok(!trigger.includes('bellyPeekEdge'), 'triggerBellyPeek 还在用 clientX 判方向');
+  assert.ok(!trigger.includes('this.setPeekEdge('), 'triggerBellyPeek 还在自己设 edge');
+  assert.ok(trigger.includes('this.onBellyPeekRequest?.(clientX)'), '没有把 clientX 交给 main');
+
+  const main = strip(read('src/main.ts'));
+  const cbStart = main.indexOf('target.onBellyPeekRequest = (clientX) => {');
+  assert.ok(cbStart >= 0, 'main 回调没有接 clientX');
+  const cb = main.slice(cbStart, main.indexOf('\n  };', cbStart));
+  const suppressAt = cb.indexOf('bellyPeekSuppressUntil = performance.now()');
+  const invokeAt = cb.indexOf("invoke<string>('peek_edge_for_cursor')");
+  assert.ok(suppressAt >= 0 && invokeAt >= 0 && suppressAt < invokeAt, '抑制窗没有在 await 之前生效');
+  assert.ok(cb.includes('resolveBellyPeekEdge(raw, clientX, window.innerWidth)'), 'main 没有用命令结果/兜底');
+  assert.ok(cb.includes("applyEdge('')"), '命令失败没有兜底');
 });

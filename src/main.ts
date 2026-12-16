@@ -6,7 +6,7 @@ import './pet.css';
 // `.agent-bubble` rules back to upstream's pet.css. The menu window's rules live in
 // src/local/menu-overrides.css, imported by src/menuMain.ts.
 import './local/overrides.css';
-import { BELLY_TAP, attachAngerPlateSettings, attachBubbleStack, attachMediaHeadphones, bellyDblclickSuppressed, headphoneAutoLabel, orcaBridgeLabel, reportBubbleHitRect } from './local';
+import { BELLY_TAP, attachAngerPlateSettings, attachBubbleStack, attachMediaHeadphones, bellyDblclickSuppressed, headphoneAutoLabel, orcaBridgeLabel, reportBubbleHitRect, resolveBellyPeekEdge } from './local';
 import { copyTextToClipboard as copyPlainTextToClipboard } from './clipboardText';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
@@ -2414,10 +2414,16 @@ function attachEngine3DAfterRender(target: KuroCatEngine3D): void {
   };
   // Round 105: a belly double-click moves the native window through the same `set_peek_edge`
   // command the menu uses; the engine has already updated both engines' visual state.
-  target.onBellyPeekRequest = (edge, clientX, windowW) => {
+  target.onBellyPeekRequest = (clientX) => {
+    // Round 109: the suppression starts immediately; the direction waits for Rust.
     bellyPeekSuppressUntil = performance.now() + BELLY_TAP.dblclickSuppressMs;
-    setAllPeekEdge(edge);
-    void invoke('set_peek_edge', { edge, clientX, windowW }).catch((e) => console.error('[peek]', e));
+    const applyEdge = (raw: string) => {
+      // Round 111: the cursor screen's half wins; "" (or a failure) falls back to the window half.
+      const edge = resolveBellyPeekEdge(raw, clientX, window.innerWidth);
+      setAllPeekEdge(edge);
+      void invoke('set_peek_edge', { edge, clientX, windowW: window.innerWidth }).catch((e) => console.error('[peek]', e));
+    };
+    void invoke<string>('peek_edge_for_cursor').then(applyEdge).catch(() => applyEdge(''));
   };
 }
 
