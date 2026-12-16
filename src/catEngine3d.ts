@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BELLY_TAP, BellyTapTracker, type AngerPlateRunFacts } from './local'
+import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BELLY_TAP, BellyTapTracker, createKeycraftKeyboard, type KeycraftKeyboard, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -9,7 +9,7 @@ import {
 } from './catSkins';
 import type { Character3DAdapter, Character3DFrameState } from './customCharacterTypes';
 import type { PlazaCharacter3DInput } from './plazaCharacter3d';
-import { formatBubbleForVk, type KeyboardLayoutId, type KeySpec } from './keyboardLayout';
+import { formatBubbleForVk, resolveKeyByVk, type KeyboardLayoutId, type KeySpec } from './keyboardLayout';
 import type { PadPoint } from './trackpad';
 import type { CatHitZone, PeekEdge } from './catEngine';
 import { DEFAULT_TAIL_KEY_IDS, type KeyboardOrientation, type TailKeyMode } from './tailKeyTypes';
@@ -1412,6 +1412,8 @@ export class KuroCatEngine3D {
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
   private readonly desk: KeyboardAndMouse3D;
+  /** Round 113: full Alice-68 model when its assets load; null keeps the procedural keyboard. */
+  private keycraft: KeycraftKeyboard | null = null;
   private readonly nightLamp: NightLamp3D;
   private readonly furSystem = new FurShaderSystem();
 
@@ -2131,6 +2133,7 @@ export class KuroCatEngine3D {
 
     this.camera = new THREE.PerspectiveCamera(22, 1.35, 0.1, 100);
     this.desk = new KeyboardAndMouse3D(this.scene);
+    void this.attachKeycraftKeyboard();
     this.desk.setGamepadHome(this.homePos.x, this.homePos.z + 0.98);
     this.nightLamp = new NightLamp3D(this.scene);
     this.pawMat = this.furSystem.createMaterial('PAW');
@@ -4774,6 +4777,28 @@ export class KuroCatEngine3D {
       });
   }
 
+  /** Round 113: swap the procedural keycaps for the embedded Alice-68 model, or keep them on failure. */
+  private async attachKeycraftKeyboard(): Promise<void> {
+    if (this.keycraft) return;
+    try {
+      const keyboard = await createKeycraftKeyboard(this.desk.boardGroup);
+      if (!keyboard) return;
+      for (const child of [...this.desk.boardGroup.children]) {
+        if (child !== keyboard.group) child.visible = false;
+      }
+      this.desk.onKeyVisual = (id, down) => keyboard.setKeyDown(id, down);
+      this.desk.onBoardRebuilt = () => {
+        this.keycraft = null;
+        void this.attachKeycraftKeyboard();
+      };
+      this.keycraft = keyboard;
+      this.wakeRendering();
+    } catch {
+      // Any missing/corrupt model or atlas keeps the procedural keyboard visible.
+      this.keycraft = null;
+    }
+  }
+
   private computePlazaCustomSig(spec: PlazaCharacter3DInput | null): string {
     if (!spec) return '';
     if (spec.kind === 'procedural_3d') {
@@ -6548,6 +6573,10 @@ export class KuroCatEngine3D {
     if (rect.width < 4 || rect.height < 4) return null;
     const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ny = -(((clientY - rect.top) / rect.height) * 2 - 1);
+    if (this.keycraft) {
+      const vk = this.keycraft.hitTestAt(clientX, clientY, this.camera, this.canvas);
+      return vk == null ? null : resolveKeyByVk(vk, '108') ?? resolveKeyByVk(vk, '65');
+    }
     this.raycaster.setFromCamera(this.tmpVec2.set(nx, ny), this.camera);
     return this.desk.hitTestKey(this.raycaster);
   }

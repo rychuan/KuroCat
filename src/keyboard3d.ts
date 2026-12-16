@@ -772,6 +772,10 @@ function createInstancedKeyTopMaterial(atlasTex: THREE.CanvasTexture): THREE.Sha
  */
 export class KeyboardAndMouse3D {
   public readonly boardGroup = new THREE.Group();
+  /** Round 113: the local Keycraft keyboard mirrors key presses here; null keeps the procedural look. */
+  public onKeyVisual: ((id: string, down: boolean) => void) | null = null;
+  /** Round 113: reattach the Keycraft overlay after a layout rebuild clears `boardGroup`. */
+  public onBoardRebuilt: (() => void) | null = null;
   public readonly mouseGroup = new THREE.Group();
   public readonly deskGroup = new THREE.Group();
 
@@ -2448,6 +2452,7 @@ export class KeyboardAndMouse3D {
 
     this.deskGroup.updateMatrixWorld(false);
     this.boardGroup.updateMatrixWorld(false);
+    this.onBoardRebuilt?.();
   }
 
   public getLayoutId(): KeyboardLayoutId {
@@ -2526,6 +2531,7 @@ export class KeyboardAndMouse3D {
   }
 
   public setKeyDown(id: string, down: boolean): void {
+    this.onKeyVisual?.(id, down);
     const k = this.keys.get(id);
     if (!k) return;
     if (k.down !== down) {

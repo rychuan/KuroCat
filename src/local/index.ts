@@ -167,6 +167,9 @@ export {
   petPunchEligible,
 } from './levelUpPunch';
 
+// Round 113: the embedded Keycraft Alice-68 3D keyboard.
+export { KeycraftKeyboard, createKeycraftKeyboard } from './keycraftKeyboard';
+
 // Round 105: double-click the belly to Edge-Peek.
 export { BELLY_TAP, BellyTapTracker, bellyDblclickSuppressed, bellyPeekEdge, resolveBellyPeekEdge } from './bellyTap';
 export type { BellyTapZone } from './bellyTap';
