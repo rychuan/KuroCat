@@ -7,6 +7,247 @@
     "width": 19.550018373,
     "height": 5.658913386
   },
+  "chassis": {
+    "file": "chassis/chassis.glb",
+    "checksum": "641a49ce94f6adff917059ffc4c66f7752c279ae299f58902cdc72a2564f0a06",
+    "bytes": 1889324,
+    "triangles": 156558,
+    "nodeCount": 97,
+    "sourceChecksum": "808a96ec799c14b2e563297a9d7f4afbaf0aaba057afa98cf2d91d571229f73a",
+    "sourceBytes": 12115464,
+    "compression": "webp-85+meshopt-high",
+    "hiddenNodes": [
+      "carnival_alice_Upper_housing___Vintage_Grey",
+      "carnival_alice_Front___lower_wing",
+      "carnival_alice_Front___lower_wing_001",
+      "carnival_alice_Left___retaining_shoe",
+      "carnival_alice_Left___retaining_shoe_001",
+      "carnival_alice_Right___retaining_shoe",
+      "carnival_alice_Right___retaining_shoe_001",
+      "carnival_alice_Lower_tray___simplified_hidden_underside",
+      "carnival_alice_Front___swept_lower_trim",
+      "carnival_alice_Front___black_reveal",
+      "carnival_alice_Left___glass_rail",
+      "carnival_alice_Right___glass_rail",
+      "carnival_alice_Left___light_cartridge",
+      "carnival_alice_Right___light_cartridge",
+      "carnival_alice_Rear___light_end_lens",
+      "carnival_alice_Rear___light_end_lens_003",
+      "carnival_alice_Rear___light_end_lens_001",
+      "carnival_alice_Rear___light_end_lens_002",
+      "carnival_alice_Navigator___circular_jade_index",
+      "carnival_alice_Lower_dial_silver_index_wheel",
+      "carnival_alice_Left___window_well",
+      "carnival_alice_Right___window_well",
+      "carnival_alice_Rear___module_housing",
+      "carnival_alice_Rear___module_housing_001",
+      "carnival_alice_Rear___module_housing_002",
+      "carnival_alice_Rear___service_rail",
+      "carnival_alice_Right_matrix_nameplate",
+      "carnival_alice_Navigator_inset"
+    ],
+    "parts": [
+      {
+        "id": "stonewash-silver/finish-1",
+        "nodes": [
+          "carnival_alice_Upper_housing___Vintage_Grey",
+          "carnival_alice_Front___lower_wing",
+          "carnival_alice_Front___lower_wing_001",
+          "carnival_alice_Left___retaining_shoe",
+          "carnival_alice_Left___retaining_shoe_001",
+          "carnival_alice_Right___retaining_shoe",
+          "carnival_alice_Right___retaining_shoe_001",
+          "carnival_alice_Lower_tray___simplified_hidden_underside",
+          "carnival_alice_Front___swept_lower_trim",
+          "carnival_alice_Front___black_reveal",
+          "carnival_alice_Left___glass_rail",
+          "carnival_alice_Right___glass_rail",
+          "carnival_alice_Left___light_cartridge",
+          "carnival_alice_Right___light_cartridge",
+          "carnival_alice_Rear___light_end_lens",
+          "carnival_alice_Rear___light_end_lens_003",
+          "carnival_alice_Rear___light_end_lens_001",
+          "carnival_alice_Rear___light_end_lens_002",
+          "carnival_alice_Navigator___circular_jade_index",
+          "carnival_alice_Lower_dial_silver_index_wheel"
+        ],
+        "replacesGeometry": false,
+        "materials": {
+          "Carnival | steel": {
+            "linearRgb": [
+              0.36130678,
+              0.35640014,
+              0.26225066
+            ],
+            "metalness": 0.67,
+            "roughness": 0.3,
+            "sourcePolicy": "replace"
+          },
+          "RGB guide | mint": {
+            "linearRgb": [
+              0.13286832,
+              0.13843162,
+              0.14702727
+            ],
+            "metalness": 0.4,
+            "roughness": 0.34,
+            "sourcePolicy": "replace"
+          },
+          "RGB guide | salmon": {
+            "linearRgb": [
+              0.22696587,
+              0.23074005,
+              0.25415209
+            ],
+            "metalness": 0.4,
+            "roughness": 0.34,
+            "sourcePolicy": "replace"
+          },
+          "Carbon | side guard": {
+            "linearRgb": [
+              0.43965717,
+              0.45078578,
+              0.47932018
+            ],
+            "metalness": 0.5,
+            "roughness": 0.34,
+            "sourcePolicy": "replace"
+          },
+          "Carnival | turquoise": {
+            "linearRgb": [
+              0.61720656,
+              0.01444384,
+              0.02624122
+            ],
+            "metalness": 0.57,
+            "roughness": 0.3,
+            "sourcePolicy": "replace"
+          },
+          "Near black | inserts": {
+            "linearRgb": [
+              0.00856813,
+              0.00856813,
+              0.00972122
+            ],
+            "metalness": 0.32,
+            "roughness": 0.36,
+            "sourcePolicy": "replace"
+          },
+          "Graphite | lower tray": {
+            "linearRgb": [
+              0.01764195,
+              0.01850022,
+              0.02028856
+            ],
+            "metalness": 0.22,
+            "roughness": 0.4,
+            "sourcePolicy": "replace"
+          },
+          "Matrix PVD 石洗银 r1": {
+            "linearRgb": [
+              0.7835377915261935,
+              0.799102738014409,
+              0.8148465722161012
+            ],
+            "metalness": 1,
+            "roughness": 0.22,
+            "sourcePolicy": "inherit"
+          },
+          "Warm gold | side carrier": {
+            "linearRgb": [
+              0.30498731,
+              0.32314321,
+              0.34670406
+            ],
+            "metalness": 0.55,
+            "roughness": 0.33,
+            "sourcePolicy": "replace"
+          },
+          "Brushed nickel | light housings": {
+            "linearRgb": [
+              0.01599629,
+              0.01680738,
+              0.01850022
+            ],
+            "metalness": 0.24,
+            "roughness": 0.4,
+            "sourcePolicy": "replace"
+          }
+        }
+      },
+      {
+        "id": "stonewash-silver/finish-2",
+        "nodes": [
+          "carnival_alice_Left___window_well",
+          "carnival_alice_Right___window_well",
+          "carnival_alice_Rear___module_housing",
+          "carnival_alice_Rear___module_housing_001",
+          "carnival_alice_Rear___module_housing_002"
+        ],
+        "replacesGeometry": false,
+        "materials": {
+          "Near black | inserts": {
+            "linearRgb": [
+              0.18447499,
+              0.19806932,
+              0.2158605
+            ],
+            "metalness": 0.28,
+            "roughness": 0.43,
+            "sourcePolicy": "replace"
+          },
+          "Brushed nickel | light housings": {
+            "linearRgb": [
+              0.01680738,
+              0.01680738,
+              0.01850022
+            ],
+            "metalness": 0.38,
+            "roughness": 0.37,
+            "sourcePolicy": "replace"
+          }
+        }
+      },
+      {
+        "id": "stonewash-silver/finish-3",
+        "nodes": [
+          "carnival_alice_Rear___service_rail"
+        ],
+        "replacesGeometry": false,
+        "materials": {
+          "Brushed nickel | light housings": {
+            "linearRgb": [
+              0.39675523,
+              0.40724021,
+              0.41788507
+            ],
+            "metalness": 0.3,
+            "roughness": 0.39,
+            "sourcePolicy": "replace"
+          }
+        }
+      },
+      {
+        "id": "stonewash-silver/grey-deck-badges",
+        "nodes": [
+          "carnival_alice_Right_matrix_nameplate",
+          "carnival_alice_Navigator_inset"
+        ],
+        "replacesGeometry": true,
+        "materials": {}
+      }
+    ],
+    "badges": {
+      "file": "chassis/badges.glb",
+      "checksum": "be13834ff56e543f8e59a8cf54a1aa2e5ae94c1ad34da4b2146688f1b2e8c1a3",
+      "bytes": 29044,
+      "triangles": 24,
+      "nodeCount": 2,
+      "sourceChecksum": "45f05a9458f7de9845ad05bc557ab39a72bb7dafe1862aa833364351d347e52b",
+      "sourceBytes": 134140,
+      "compression": "webp-90+meshopt-high"
+    }
+  },
   "models": [
     {
       "id": "kcm_11eac90d1771d7d405c4",

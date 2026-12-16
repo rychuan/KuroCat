@@ -27,15 +27,47 @@ export interface KeycraftPlacement {
   legendTint: string | null;
 }
 
+export interface KeycraftChassisMaterial {
+  linearRgb: [number, number, number];
+  metalness: number;
+  roughness: number;
+  sourcePolicy: 'inherit' | 'replace';
+}
+
+export interface KeycraftChassisPart {
+  id: string;
+  nodes: string[];
+  replacesGeometry: boolean;
+  materials: Record<string, KeycraftChassisMaterial>;
+}
+
+export interface KeycraftChassisAsset {
+  file: string;
+  checksum: string;
+  bytes: number;
+  triangles: number;
+  nodeCount: number;
+  sourceChecksum: string;
+  sourceBytes: number;
+  compression: string;
+}
+
+export interface KeycraftChassisManifest extends KeycraftChassisAsset {
+  hiddenNodes: string[];
+  parts: KeycraftChassisPart[];
+  badges: KeycraftChassisAsset;
+}
+
 export interface KeycraftManifest {
   placements: KeycraftPlacement[];
   models: Array<{ id: string; file: string; row: string; w: number; h: number }>;
   legends: Array<{ id: string; file: string; width: number; height: number }>;
   layoutUnits: { width: number; height: number };
+  chassis: KeycraftChassisManifest;
 }
 
 /** World units per 1u key. The existing 65% board is ~15u × 0.15, so Alice stays in the same room. */
-// Alice is scaled to the old 65% board width (15u × 0.15) so plate size stays within 10%.
+// Alice is scaled to the old 65% board width (15u × 0.15) so plate size stays within 5%.
 export const KEYCRAFT_UNIT = (15 * 0.15) / 19.550018;
 
 /** Alice key label → primary VK (Windows virtual-key codes, the engine's own vocabulary). */

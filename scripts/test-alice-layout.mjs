@@ -226,11 +226,21 @@ test('round 115: local CSS/2D drawing and lazy 3D wiring stay at their call site
 
   const threeD = read('src/local/keycraftKeyboard.ts');
   assert.ok(threeD.includes('new THREE.InstancedMesh('));
-  assert.ok(threeD.includes('boardGroup.parent.add(chassis)'));
-  assert.ok(!threeD.includes('boardGroup.add(chassis)'));
+  assert.ok(threeD.includes('createKeycapMaterial(material)'));
+  assert.ok(threeD.includes('new THREE.MeshBasicMaterial('));
+  assert.ok(threeD.includes('MeshoptDecoder'));
+  assert.ok(threeD.includes('.setMeshoptDecoder(MeshoptDecoder)'));
+  assert.ok(threeD.includes('await MeshoptDecoder.ready'));
+  assert.ok(threeD.includes('createKeycraftChassis(boardGroup, loader, boardWidth)'));
   assert.ok(threeD.includes('missingLegends'));
-  assert.ok(threeD.includes('clone.map = null'));
   assert.ok(threeD.includes('hitTestAt('));
+  const chassis = read('src/local/keycraftChassis.ts');
+  assert.ok(chassis.includes('boardGroup.parent.add(chassis)'));
+  assert.ok(!chassis.includes('boardGroup.add(chassis)'));
+  assert.ok(!chassis.includes('new THREE.BoxGeometry('));
+  assert.ok(chassis.includes('if (part?.replacesGeometry)'));
+  assert.ok(chassis.includes('prepareMaterials(main.scene, manifest.chassis.parts)'));
+  assert.ok(chassis.includes('prepareMaterials(badges.scene, [])'));
 
   const engine = strip(read('src/catEngine3d.ts'));
   assert.ok(engine.includes("if (layout !== 'alice') return;"));
@@ -306,7 +316,7 @@ test('round 115: Alice projection contains keycaps only, never hidden inner/oute
   assert.deepEqual(measure(true), measure(false));
 });
 
-test('round 115: Alice plate size stays within 10% of a real instanced 65 board', () => {
+test('round 116: Alice final plate draw differs from a real instanced 65 by at most 5%', () => {
   const scratch = createPlateScratch(THREE);
   for (const [w, h] of [[280, 220], [420, 440]]) {
     const camera = cameraFor(w, h);
@@ -329,8 +339,10 @@ test('round 115: Alice plate size stays within 10% of a real instanced 65 board'
     };
     const old65 = measure(15 * 0.15, 5 * 0.15);
     const alice = measure(ALICE_TOTAL_UNITS * KEYCRAFT_UNIT, 5.658913386 * KEYCRAFT_UNIT);
-    assert.ok(Math.abs(alice.width - old65.width) / old65.width <= 0.1);
-    assert.ok(Math.abs(alice.height - old65.height) / old65.height <= 0.1);
+    const widthDelta = Math.abs(alice.width - old65.width) / old65.width;
+    const heightDelta = Math.abs(alice.height - old65.height) / old65.height;
+    assert.ok(widthDelta <= 0.05, `${w}×${h} 字牌宽度差 ${(widthDelta * 100).toFixed(3)}%`);
+    assert.ok(heightDelta <= 0.05, `${w}×${h} 字牌高度差 ${(heightDelta * 100).toFixed(3)}%`);
   }
 });
 
@@ -433,14 +445,17 @@ test('round 115: Keycraft dispose releases chassis and atlas resources', async (
   scene.add(group, chassis);
   const atlasTexture = new THREE.CanvasTexture({ width: 1, height: 1 });
   const atlasMaterial = new THREE.MeshBasicMaterial({ map: atlasTexture });
-  const disposed = { geometry: 0, material: 0, atlasMaterial: 0, atlasTexture: 0 };
+  const chassisTexture = new THREE.Texture();
+  base.material.map = chassisTexture;
+  const disposed = { geometry: 0, material: 0, texture: 0, atlasMaterial: 0, atlasTexture: 0 };
   base.geometry.dispose = () => { disposed.geometry += 1; };
   base.material.dispose = () => { disposed.material += 1; };
+  chassisTexture.dispose = () => { disposed.texture += 1; };
   atlasMaterial.dispose = () => { disposed.atlasMaterial += 1; };
   atlasTexture.dispose = () => { disposed.atlasTexture += 1; };
   const keyboard = new KeycraftKeyboard(group, chassis, [], [], [], atlasTexture, atlasMaterial, 0, 0, 4);
   keyboard.dispose();
-  assert.deepEqual(disposed, { geometry: 1, material: 1, atlasMaterial: 1, atlasTexture: 1 });
+  assert.deepEqual(disposed, { geometry: 1, material: 1, texture: 1, atlasMaterial: 1, atlasTexture: 1 });
   assert.equal(group.parent, null);
   assert.equal(chassis.parent, null);
   const engineSource = strip(read('src/catEngine3d.ts'));
@@ -461,4 +476,52 @@ test('round 115: atlas UV region and target decal have the same aspect ratio', (
   assert.ok(source.includes('keycraftDecalSize(p)'));
   assert.ok(source.includes('new THREE.PlaneGeometry(decalSize.width, decalSize.height)'));
   assert.ok(source.includes('holder.position.set(local.x, 0, local.z)'));
+});
+
+test('round 116: keycaps are unlit, keep instance fill, and bake normal-based shading', async () => {
+  const { applyKeycapVertexShade, createKeycapMaterial } = await vite.ssrLoadModule('/src/local/keycraftKeyboard.ts');
+  const material = createKeycapMaterial(new THREE.MeshStandardMaterial({ color: 0xffffff }));
+  assert.equal(material.type, 'MeshBasicMaterial');
+  assert.equal(material.vertexColors, true);
+  assert.equal(material.toneMapped, false);
+  assert.equal(material.color.getHex(), 0xffffff, '实例色之前不能再乘黑色');
+  const geometry = new THREE.BoxGeometry();
+  applyKeycapVertexShade(geometry);
+  const normals = geometry.getAttribute('normal');
+  const colors = geometry.getAttribute('color');
+  assert.ok(colors, '没有烘焙顶点明暗');
+  for (let i = 0; i < normals.count; i += 1) {
+    const expected = 0.8 + 0.2 * Math.abs(normals.getY(i));
+    assert.ok(Math.abs(colors.getX(i) - expected) < 1e-6);
+    assert.equal(colors.getX(i), colors.getY(i));
+    assert.equal(colors.getY(i), colors.getZ(i));
+  }
+  material.dispose();
+  geometry.dispose();
+});
+
+test('round 116: chassis materials use linear RGB and configurable node mapping', async () => {
+  const { keycraftNodeKey, keycraftUnlitMaterial } = await vite.ssrLoadModule('/src/local/keycraftChassis.ts');
+  assert.equal(
+    keycraftNodeKey('Front | lower wing.001'),
+    keycraftNodeKey('carnival_alice_Front___lower_wing_001'),
+  );
+  const part = manifest.chassis.parts[0];
+  const steel = part.materials['Carnival | steel'];
+  const replaced = keycraftUnlitMaterial(new THREE.MeshStandardMaterial({ color: 0xffffff }), steel);
+  assert.equal(replaced.type, 'MeshBasicMaterial');
+  assert.equal(replaced.toneMapped, false);
+  assert.equal(replaced.map, null);
+  replaced.color.toArray().forEach((channel, index) => {
+    assert.ok(Math.abs(channel - steel.linearRgb[index]) < 1e-6);
+  });
+  const texture = new THREE.Texture();
+  const inherited = keycraftUnlitMaterial(
+    new THREE.MeshStandardMaterial({ map: texture }),
+    part.materials['Matrix PVD 石洗银 r1'],
+  );
+  assert.equal(inherited.map, texture, 'inherit 材质不能丢掉石洗贴图');
+  replaced.dispose();
+  inherited.dispose();
+  texture.dispose();
 });

@@ -1,8 +1,8 @@
 /**
  * Round 114: Keycraft Alice-68 as the 5th 3D keyboard layout.
  *
- * Only created when `settings.keyboardLayout === 'alice'`. Keycaps are InstancedMesh per GLB model
- * (so the unchanged `boardNdcRect` sees them and plate sizing stays on the old path); the light-grey
+ * Only created when `settings.keyboardLayout === 'alice'`. Keycaps are unlit InstancedMesh per GLB model,
+ * preserving each placement's fill without depending on the cat scene's lighting. The full stone-wash silver
  * chassis lives **outside** `boardGroup` so it never enters the plate projection. Legend SVG files
  * are rasterized once into a shared CanvasTexture atlas and drawn as top-face decals (the low-poly
  * keycap UVs cannot be calibrated reliably); a failed legend is recorded, never replaced with a
@@ -11,8 +11,10 @@
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import manifestJson from '../assets/keycraft/manifest.json';
 import { ALICE_KEYS } from './keycraftKeys';
+import { createKeycraftChassis } from './keycraftChassis';
 import {
   ALICE_VK,
   KEYCRAFT_UNIT,
@@ -24,7 +26,7 @@ import {
   type KeycraftPlacement,
 } from './keycraftLayout';
 
-const manifest = manifestJson as KeycraftManifest;
+const manifest = manifestJson as unknown as KeycraftManifest;
 const MODEL_URLS = import.meta.glob<string>('../assets/keycraft/models/*.glb', {
   query: '?url',
   import: 'default',
@@ -170,8 +172,11 @@ export class KeycraftKeyboard {
         if (!mesh.isMesh) return;
         mesh.geometry?.dispose?.();
         const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
-        if (Array.isArray(material)) material.forEach((m) => m.dispose());
-        else material?.dispose?.();
+        const materials = Array.isArray(material) ? material : material ? [material] : [];
+        for (const item of materials) {
+          (item as THREE.MeshBasicMaterial).map?.dispose();
+          item.dispose();
+        }
       });
     }
     this.atlasMaterial?.dispose();
@@ -180,19 +185,26 @@ export class KeycraftKeyboard {
 
 }
 
-function stripColorSources(material: THREE.Material): THREE.Material {
-  const clone = material.clone() as THREE.MeshStandardMaterial;
-  clone.map = null;
-  clone.vertexColors = false;
-  if (clone.aoMap) clone.aoMap = null;
-  if (clone.emissiveMap) clone.emissiveMap = null;
-  if (clone.emissive) clone.emissive.set(0x000000);
-  clone.color.set(0xffffff);
-  clone.metalness = 0;
-  clone.roughness = 0.4;
-  if (clone.normalMap && clone.normalScale) clone.normalScale.setScalar(1);
-  clone.needsUpdate = true;
-  return clone;
+export function applyKeycapVertexShade(geometry: THREE.BufferGeometry): void {
+  const position = geometry.getAttribute('position');
+  const normal = geometry.getAttribute('normal');
+  const colors = new Float32Array(position.count * 3);
+  for (let i = 0; i < position.count; i += 1) {
+    const shade = 0.8 + 0.2 * (normal ? Math.abs(normal.getY(i)) : 1);
+    colors[i * 3] = shade;
+    colors[i * 3 + 1] = shade;
+    colors[i * 3 + 2] = shade;
+  }
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+}
+
+export function createKeycapMaterial(source: THREE.Material): THREE.MeshBasicMaterial {
+  return new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    side: source.side,
+    toneMapped: false,
+  });
 }
 
 function firstGeometry(scene: THREE.Object3D): { geometry: THREE.BufferGeometry; material: THREE.Material } {
@@ -204,6 +216,7 @@ function firstGeometry(scene: THREE.Object3D): { geometry: THREE.BufferGeometry;
     if (!mesh.isMesh) return;
     const geometry = mesh.geometry.clone();
     geometry.applyMatrix4(mesh.matrixWorld);
+    applyKeycapVertexShade(geometry);
     const material = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
     found = { geometry, material };
   });
@@ -288,7 +301,8 @@ export async function createKeycraftKeyboard(boardGroup: THREE.Object3D): Promis
   if (placements.length !== 68) throw new Error(`keycraft placements ${placements.length} != 68`);
   const center = keycraftLayoutCenter(placements);
   const missing: KeycraftMissingLegend[] = [];
-  const loader = new GLTFLoader();
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  await MeshoptDecoder.ready;
   const byModel = new Map<string, KeycraftPlacement[]>();
   for (const p of placements) {
     const list = byModel.get(p.model) ?? [];
@@ -326,7 +340,7 @@ export async function createKeycraftKeyboard(boardGroup: THREE.Object3D): Promis
     const { geometry, material } = firstGeometry(scene);
     box.setFromBufferAttribute(geometry.getAttribute('position') as THREE.BufferAttribute);
     box.getSize(size);
-    const baseMat = stripColorSources(material);
+    const baseMat = createKeycapMaterial(material);
     const mesh = new THREE.InstancedMesh(geometry, baseMat, list.length);
     mesh.frustumCulled = false;
     mesh.userData.baseMatrices = [] as THREE.Matrix4[];
@@ -391,20 +405,8 @@ export async function createKeycraftKeyboard(boardGroup: THREE.Object3D): Promis
     parts.push({ mesh, placements: list });
   }
 
-  // Light-grey chassis outside the boardGroup: never enters boardNdcRect / plate fit.
-  const chassis = new THREE.Group();
-  chassis.name = 'keycraft-chassis';
-  chassis.position.copy(boardGroup.position);
-  chassis.quaternion.copy(boardGroup.quaternion);
-  const baseW = center.width * KEYCRAFT_UNIT + 0.14;
-  const baseD = center.height * KEYCRAFT_UNIT + 0.14;
-  const base = new THREE.Mesh(
-    new THREE.BoxGeometry(baseW, 0.07, baseD),
-    new THREE.MeshStandardMaterial({ color: 0xefeeeb, roughness: 0.55, metalness: 0.05 }),
-  );
-  base.position.y = -0.035;
-  chassis.add(base);
-  if (boardGroup.parent) boardGroup.parent.add(chassis);
+  const boardWidth = center.width * KEYCRAFT_UNIT + 0.14;
+  const chassis = await createKeycraftChassis(boardGroup, loader, boardWidth);
 
   const keyboard = new KeycraftKeyboard(
     group,
@@ -416,7 +418,7 @@ export async function createKeycraftKeyboard(boardGroup: THREE.Object3D): Promis
     atlas?.material ?? null,
     center.x,
     center.y,
-    center.width * KEYCRAFT_UNIT + 0.14,
+    boardWidth,
   );
   keyboard.missingLegends.push(...missing);
   boardGroup.add(group);
