@@ -772,6 +772,8 @@ function createInstancedKeyTopMaterial(atlasTex: THREE.CanvasTexture): THREE.Sha
  */
 export class KeyboardAndMouse3D {
   public readonly boardGroup = new THREE.Group();
+  /** Round 114: Alice drives its own instance matrices through this hook. */
+  public onKeyVisual: ((id: string, down: boolean) => void) | null = null;
   public readonly mouseGroup = new THREE.Group();
   public readonly deskGroup = new THREE.Group();
 
@@ -2472,6 +2474,31 @@ export class KeyboardAndMouse3D {
     return this.keys.get(id) || null;
   }
 
+  /** Round 114: Alice entries replace the procedural key map so paw/hit/press share one placement. */
+  public setKeycraftEntries(
+    entries: Array<{ spec: KeySpec; x: number; z: number; scaleX: number; scaleZ: number; depth: number }>,
+    boardWidth: number,
+  ): void {
+    this.keys.clear();
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i];
+      this.keys.set(e.spec.id, {
+        spec: e.spec,
+        index: i,
+        x: e.x,
+        z: e.z,
+        scaleX: e.scaleX,
+        scaleY: 1,
+        scaleZ: e.scaleZ,
+        down: false,
+        depth: e.depth,
+        glow: 0,
+      });
+    }
+    this.boardWidth = boardWidth;
+    this.boardMaxPawZ = Math.max(0.2, boardWidth * 0.5);
+  }
+
   public hitTestKey(raycaster: THREE.Raycaster): KeySpec | null {
     if (
       this.gamepadActive ||
@@ -2526,6 +2553,8 @@ export class KeyboardAndMouse3D {
   }
 
   public setKeyDown(id: string, down: boolean): void {
+    this.onKeyVisual?.(id, down);
+    if (this.onKeyVisual) return;
     const k = this.keys.get(id);
     if (!k) return;
     if (k.down !== down) {
