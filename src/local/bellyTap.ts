@@ -5,7 +5,8 @@
  * - the first body tap keeps its original immediate feedback (`wake + sSquash.kick(0.55)`);
  * - a second body tap within 300 ms and 16 CSS px turns the pair into a peek, based on the click
  *   half of the window;
- * - already peeking → no new behaviour (the existing body tap / hover / drag-out logic applies).
+ * - already peeking → the second click reaches the upstream `dblclick` and restores the window
+ *   (the 350ms suppression window has already expired).
  *
  * Everything here is scalar state, so an ordinary frame allocates nothing.
  */
@@ -71,8 +72,9 @@ export class BellyTapTracker {
 }
 
 /**
- * Fallback only (round 111): the Rust `peek_edge_for_cursor` command now picks the side from the
- * cursor's screen. When that command cannot tell (`""`), this old clientX half-window rule applies.
+ * Fallback only (round 111): the Rust `peek_edge_for_cursor` command picks the side from the
+ * cursor's screen. This old clientX half-window rule is used when that command cannot tell (`""`,
+ * including non-macOS or a command failure).
  */
 export function bellyPeekEdge(clientX: number, windowWidth: number): 'left' | 'right' {
   return clientX < windowWidth / 2 ? 'left' : 'right';

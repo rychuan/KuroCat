@@ -150,7 +150,7 @@ test('round 105: main routes the gesture through set_peek_edge and setAllPeekEdg
   assert.ok(start >= 0, 'main 没有接 onBellyPeekRequest');
   const block = main.slice(start, main.indexOf('};', start));
   assert.ok(block.includes('setAllPeekEdge(edge)'), '没有同步两个引擎的 peekEdge');
-  assert.ok(block.includes("invoke('set_peek_edge', { edge, clientX, windowW: window.innerWidth })"), '没有调用 set_peek_edge');
+  assert.ok(block.includes("invoke('set_peek_edge', { edge })"), '没有调用 set_peek_edge');
 });
 
 test('round 105: both peek routes call the one shared Rust snap function', () => {
@@ -265,28 +265,25 @@ test('round 107: Edge-Peek Rust implementation lives only in local/peek_return.r
   assert.ok(lib.includes('local::peek_return::apply_detected_peek_edge(app, &detected)'), 'finalize 没改');
 });
 
-test('round 108: peek diagnostics append to /tmp and never change behaviour', () => {
-  const module = strip(read('src-tauri/src/local/peek_return.rs'));
-  for (const token of [
-    'const PEEK_LOG_PATH: &str = "/tmp/kurocat-peek.log"',
-    'fn peek_log(',
-    'fn append_peek_log(',
-    'PEEK_LOG_MAX_BYTES',
-    '.append(true)',
-    'set_peek_edge(edge=',
-    'snap(edge=',
-    'restore(origin=',
-    'apply_detected(edge=',
-    'clear_origin(had=',
+test('round 112: peek diagnostics are gone and the command params stay minimal', () => {
+  for (const rel of [
+    'src-tauri/src/local/peek_return.rs',
+    'src-tauri/src/lib.rs',
+    'src/main.ts',
+    'src/catEngine3d.ts',
+    'src/local/bellyTap.ts',
   ]) {
-    assert.ok(module.includes(token), `诊断日志缺少 ${token}`);
+    assert.ok(!read(rel).includes('peek_log'), `${rel} 仍残留 peek_log`);
   }
+  const moduleRaw = read('src-tauri/src/local/peek_return.rs');
+  assert.ok(!moduleRaw.includes('PEEK_LOG'), '日志常量还在');
+  assert.ok(!moduleRaw.includes('/tmp/kurocat-peek.log'), '日志路径还在');
 
   const main = read('src/main.ts');
   const visible = (main.match(/console\.error\('\[peek\]', e\)/g) ?? []).length;
   assert.equal(visible, 3, `前端 [peek] 错误日志是 ${visible} 处，应为 3`);
-  // The three visible catches are the gesture restore / drag-out / head double-click paths.
-  assert.match(main, /invoke\('set_peek_edge', \{ edge, clientX, windowW: window\.innerWidth \}\)\.catch\(\(e\) => console\.error\('\[peek\]', e\)\)/);
+  // Only `edge` is sent; the old clientX/windowW debug args are gone.
+  assert.match(main, /invoke\('set_peek_edge', \{ edge \}\)\.catch\(\(e\) => console\.error\('\[peek\]', e\)\)/);
   assert.equal(
     (main.match(/invoke\('set_peek_edge', \{ edge: 'none' \}\)\.catch\(\(e\) => console\.error\('\[peek\]', e\)\)/g) ?? [])
       .length,
@@ -294,10 +291,17 @@ test('round 108: peek diagnostics append to /tmp and never change behaviour', ()
     '两个 none 路径没有各自保留一条可见错误日志',
   );
 
-  // Behaviour is still the old one: the command name and the three-call module boundary survive.
+  const module = strip(moduleRaw);
+  const sigStart = module.indexOf('pub async fn set_peek_edge(');
+  const sig = module.slice(sigStart, module.indexOf('{', sigStart));
+  assert.ok(sig.includes('app: AppHandle'), 'set_peek_edge 签名缺少 app');
+  assert.ok(sig.includes('edge: String'), 'set_peek_edge 签名缺少 edge');
+  assert.ok(!sig.includes('client_x') && !sig.includes('window_w'), 'set_peek_edge 还留着调试参数');
+
   const lib = strip(read('src-tauri/src/lib.rs'));
   assert.equal((lib.match(/local::peek_return::/g) ?? []).length, 4, 'lib.rs 调用点数量不对');
-  assert.ok(lib.includes('local::peek_return::set_peek_edge,'), '命令注册被改');
+  assert.ok(lib.includes('local::peek_return::set_peek_edge,'), 'set_peek_edge 注册被改');
+  assert.ok(lib.includes('local::peek_return::peek_edge_for_cursor,'), '方向命令注册被改');
 });
 
 test('round 109: a belly double-tap suppresses the browser dblclick; peek entries serialize', () => {
@@ -337,7 +341,7 @@ test('round 109: a belly double-tap suppresses the browser dblclick; peek entrie
   assert.ok(!apply.includes('clear_peek_return_origin('), 'apply 递归拿锁会死锁');
 });
 
-test('round 110: peek uses the cursor screen first and logs clientX/cursor/visibleFrame', () => {
+test('round 110/112: peek uses the cursor screen first (logging removed)', () => {
   // Direction stays the pure half-window split; a log claiming x=141 → left would be wrong.
   assert.equal(bellyPeekEdge(139, 280), 'left');
   assert.equal(bellyPeekEdge(141, 280), 'right');
@@ -348,12 +352,6 @@ test('round 110: peek uses the cursor screen first and logs clientX/cursor/visib
     'fn screen_index_at(',
     'cursor_pos_points()',
     'macos_quartz_to_appkit_point(',
-    'chosen_visible=',
-    'screen_idx=',
-    'cursor_used=',
-    'client_x: Option<f64>',
-    'window_w: Option<f64>',
-    'set_peek_edge(edge={edge}, clientX={client_x:?}, innerW={window_w:?})',
   ]) {
     assert.ok(module.includes(token), `选屏/日志缺少 ${token}`);
   }
@@ -372,7 +370,7 @@ test('round 110: peek uses the cursor screen first and logs clientX/cursor/visib
   assert.ok(engine.includes('this.onBellyPeekRequest?.(clientX);'), 'triggerBellyPeek 没有交 clientX');
 
   const main = strip(read('src/main.ts'));
-  assert.ok(main.includes("invoke('set_peek_edge', { edge, clientX, windowW: window.innerWidth })"), 'main 没有把 clientX/windowW 传给命令');
+  assert.ok(main.includes("invoke('set_peek_edge', { edge })"), 'main 的 set_peek_edge 参数不是只有 edge');
   assert.ok(main.includes('target.onBellyPeekRequest = (clientX) =>'), 'main 回调没有接 clientX');
 });
 

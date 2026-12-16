@@ -2421,7 +2421,7 @@ function attachEngine3DAfterRender(target: KuroCatEngine3D): void {
       // Round 111: the cursor screen's half wins; "" (or a failure) falls back to the window half.
       const edge = resolveBellyPeekEdge(raw, clientX, window.innerWidth);
       setAllPeekEdge(edge);
-      void invoke('set_peek_edge', { edge, clientX, windowW: window.innerWidth }).catch((e) => console.error('[peek]', e));
+      void invoke('set_peek_edge', { edge }).catch((e) => console.error('[peek]', e));
     };
     void invoke<string>('peek_edge_for_cursor').then(applyEdge).catch(() => applyEdge(''));
   };

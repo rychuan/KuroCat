@@ -6596,8 +6596,9 @@ export class KuroCatEngine3D {
     const zone = this.hitTestCatZoneAtClientPoint(clientX, clientY);
     if (!zone || this.privacyMode) return zone;
     // Round 105: the first body tap keeps its immediate feedback; only the second qualifying tap
-    // in the pair turns into a peek. Already peeking keeps the existing tap behaviour (no unfold,
-    // no side switch), and every other pose owns the gesture instead.
+    // in the pair turns into a peek. Already peeking keeps the existing tap behaviour: the second
+    // click reaches the upstream `dblclick` and restores the window (the 350ms suppression window
+    // has already expired), and every other pose owns the gesture instead.
     const eligible =
       !this.privacyMode &&
       !this.asleep &&

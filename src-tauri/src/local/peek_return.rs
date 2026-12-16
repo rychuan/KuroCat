@@ -1,19 +1,18 @@
 //! LOCAL FORK — Edge-Peek window snapping and the peek return origin.
 //!
-//! Rounds 105–106 added the shared left/right window snap and the in-memory origin that
-//! `set_peek_edge("none")` restores (belly double-click / head double-click). Those were living in
-//! upstream's `lib.rs`, which is the file an upstream merge rewrites most often. This module now
-//! owns the whole implementation: the Tauri command, the snap, the restore and the tests.
+//! Rounds 105–111 own the whole native Edge-Peek half: the shared left/right window snap, the
+//! in-memory origin restored by `set_peek_edge("none")`, the peek lock, the cursor-screen choice
+//! and the `peek_edge_for_cursor` direction command. Keeping it here means upstream's `lib.rs`
+//! only carries its existing call sites:
 //!
-//! `lib.rs` keeps exactly three one-line call sites:
+//!   - `invoke_handler`: `set_peek_edge` and `peek_edge_for_cursor`
+//!   - `clear_peek_state`: `clear_peek_return_origin(app)`
+//!   - `finalize_peek_edge_for_app`: `apply_detected_peek_edge(app, &detected)`
 //!
-//!   - `invoke_handler`: `local::peek_return::set_peek_edge`
-//!   - `clear_peek_state`: `local::peek_return::clear_peek_return_origin(app)`
-//!   - `finalize_peek_edge_for_app`: `local::peek_return::apply_detected_peek_edge(app, &detected)`
-//!
-//! Behaviour is unchanged from round 106: the first successful snap remembers the window origin,
-//! later snaps do not overwrite it, `none` restores it once, and a drag-out (`detected == "none"`)
-//! drops it without moving the window.
+//! Behaviour: the first successful snap remembers the window origin, later snaps keep it, `none`
+//! restores it once, and a drag-out (`detected == "none"`) drops it without moving the window.
+//! Direction comes from the cursor's current screen (window-centre fallback); `main.ts` falls back
+//! to its clientX half-window rule when the command cannot tell.
 //!
 //! See LOCAL_FORK.md for the merge rules.
 
@@ -22,43 +21,6 @@ use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{bubble_headroom, handover_stage, AppState};
-
-const PEEK_LOG_PATH: &str = "/tmp/kurocat-peek.log";
-const PEEK_LOG_MAX_BYTES: u64 = 200 * 1024;
-
-/// Append one timestamped diagnostic line. Never panics and never changes the gesture: a failed
-/// write (read-only /tmp, permissions, disk full) is simply ignored.
-fn peek_log(line: &str) {
-    append_peek_log(std::path::Path::new(PEEK_LOG_PATH), line, PEEK_LOG_MAX_BYTES);
-}
-
-fn append_peek_log(path: &std::path::Path, line: &str, max_bytes: u64) {
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let text = format!("[{now_ms}] {line}\n");
-    if let Ok(meta) = std::fs::metadata(path) {
-        if meta.len() > max_bytes {
-            let _ = std::fs::write(path, "");
-        }
-    }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        use std::io::Write;
-        let _ = file.write_all(text.as_bytes());
-    }
-}
-
-fn slot_state() -> String {
-    match origin_slot().lock() {
-        Ok(guard) => format!("{:?}", *guard),
-        Err(_) => "poisoned".to_string(),
-    }
-}
 
 /// First successful snap's window origin. Single main window, so a process-wide static is enough
 /// (same pattern as `local/bubble_hit.rs`); it is never written to settings.
@@ -107,9 +69,7 @@ fn take_peek_return_origin(_app: &AppHandle) -> Option<(f64, f64)> {
 
 /// Memory only: app exit / reset must not move the window.
 fn clear_origin_locked() {
-    let had = origin_slot().lock().map(|g| g.is_some()).unwrap_or(false);
     clear_return_origin(origin_slot());
-    peek_log(&format!("clear_origin(had={had})"));
 }
 
 pub(crate) fn clear_peek_return_origin(_app: &AppHandle) {
@@ -121,7 +81,6 @@ pub(crate) fn clear_peek_return_origin(_app: &AppHandle) {
 fn restore_peek_return_origin(app: &AppHandle) -> bool {
     let origin = take_peek_return_origin(app);
     let Some((x, y)) = origin else {
-        peek_log("restore(origin=None, moved=false)");
         return false;
     };
     let moved;
@@ -158,7 +117,6 @@ fn restore_peek_return_origin(app: &AppHandle) -> bool {
             moved = false;
         }
     }
-    peek_log(&format!("restore(origin=Some(({x}, {y})), moved={moved})"));
     moved
 }
 
@@ -222,7 +180,6 @@ pub async fn peek_edge_for_cursor(app: AppHandle) -> String {
         #[cfg(target_os = "macos")]
         {
             let Some(snap) = crate::macos_window::drag_snapshot(&app) else {
-                peek_log("peek_edge_for_cursor(cursor=None, visible=None, edge=\"\")");
                 return String::new();
             };
             let screen_pairs: Vec<((f64, f64, f64, f64), (f64, f64, f64, f64))> = snap
@@ -235,11 +192,7 @@ pub async fn peek_edge_for_cursor(app: AppHandle) -> String {
             let vis = cursor.and_then(|(cx, cy)| {
                 crate::macos_active_visible_frame(&screen_pairs, cx, cy)
             });
-            let edge = peek_edge_from_cursor(cursor, vis);
-            peek_log(&format!(
-                "peek_edge_for_cursor(cursor={cursor:?}, visible={vis:?}, edge={edge:?})"
-            ));
-            edge
+            peek_edge_from_cursor(cursor, vis)
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -256,20 +209,11 @@ pub async fn peek_edge_for_cursor(app: AppHandle) -> String {
 /// menu), so both routes use exactly the same platform snap. Returns true when a position was set.
 fn snap_window_to_peek_edge(app: &AppHandle, edge: &str) -> bool {
     if edge != "left" && edge != "right" {
-        peek_log(&format!("snap(edge={edge}, snapshot=n/a, origin_before=None, set_origin=skip)"));
         return false;
     }
-    let slot_before = slot_state();
-    let log = |snapshot: &str, origin: Option<(f64, f64)>, set: &str| {
-        peek_log(&format!(
-            "snap(edge={edge}, snapshot={snapshot}, origin_before={origin:?}, set_origin={set}, slot_before={slot_before}, slot_after={})",
-            slot_state()
-        ));
-    };
     #[cfg(target_os = "macos")]
     {
         let Some(snap) = crate::macos_window::drag_snapshot(app) else {
-            log("None", None, "skip");
             return false;
         };
         let screen_pairs: Vec<((f64, f64, f64, f64), (f64, f64, f64, f64))> = snap
@@ -281,37 +225,24 @@ fn snap_window_to_peek_edge(app: &AppHandle, edge: &str) -> bool {
         let win_cy = snap.origin_y + snap.height * 0.5;
         let cursor_appkit = crate::input_hook::macos_hook::cursor_pos_points()
             .map(|(x, y)| crate::macos_quartz_to_appkit_point(x, y, snap.primary_height));
-        let Some((screen_idx, cursor_used)) =
+        let Some((screen_idx, _)) =
             choose_peek_screen(&screen_pairs, cursor_appkit, win_cx, win_cy)
         else {
-            peek_log(&format!(
-                "snap(edge={edge}, snapshot=Some, origin_before=None, set_origin=skip, cursor={cursor_appkit:?}, win_center=({win_cx}, {win_cy}), chosen_visible=None, screen_idx=None, cursor_used=false)"
-            ));
             return false;
         };
         let vis = screen_pairs[screen_idx].1;
         let Some((sx, sy)) =
             crate::macos_peek_snap_origin(edge, snap.origin_y, snap.width, snap.height, vis)
         else {
-            peek_log(&format!(
-                "snap(edge={edge}, snapshot=Some, origin_before=None, set_origin=skip, cursor={cursor_appkit:?}, win_center=({win_cx}, {win_cy}), chosen_visible=Some({vis:?}), screen_idx=Some({screen_idx}), cursor_used={cursor_used})"
-            ));
             return false;
         };
         remember_peek_return_origin(app, snap.origin_x, snap.origin_y);
         crate::macos_window::set_window_origin(app, sx, sy);
-        peek_log(&format!(
-            "snap(edge={edge}, snapshot=Some, origin_before=Some(({}, {})), set_origin=ok, slot_before={slot_before}, slot_after={}, cursor={cursor_appkit:?}, win_center=({win_cx}, {win_cy}), chosen_visible=Some({vis:?}), screen_idx=Some({screen_idx}), cursor_used={cursor_used})",
-            snap.origin_x,
-            snap.origin_y,
-            slot_state()
-        ));
         true
     }
     #[cfg(not(target_os = "macos"))]
     {
         let Some(win) = app.get_webview_window("main") else {
-            log("None", None, "skip");
             return false;
         };
         #[cfg(windows)]
@@ -332,7 +263,6 @@ fn snap_window_to_peek_edge(app: &AppHandle, edge: &str) -> bool {
             _ => None,
         };
         let Some((raw_x, raw_y, raw_w, raw_h)) = pet_rect else {
-            log("None", None, "skip");
             return false;
         };
         let ins = bubble_headroom::sanitize_insets_for_window(
@@ -369,7 +299,6 @@ fn snap_window_to_peek_edge(app: &AppHandle, edge: &str) -> bool {
             .or_else(|| win.current_monitor().ok().flatten())
             .or_else(|| win.primary_monitor().ok().flatten());
         let Some(mon) = monitor else {
-            log("Some", None, "skip");
             return false;
         };
         let work = mon.work_area();
@@ -388,7 +317,6 @@ fn snap_window_to_peek_edge(app: &AppHandle, edge: &str) -> bool {
         let Some((sx_pet, sy_pet)) =
             crate::compute_edge_peek_snap_pos(edge, pos_y, win_w, win_h, wx, wy, ww, wh)
         else {
-            log("Some", Some((f64::from(pos_x), f64::from(pos_y))), "skip");
             return false;
         };
         #[cfg(windows)]
@@ -398,17 +326,14 @@ fn snap_window_to_peek_edge(app: &AppHandle, edge: &str) -> bool {
             if crate::win7_layered::is_overlay_active() {
                 let _ = win.set_position(tauri::PhysicalPosition::new(sx_pet, sy_pet));
             }
-            log("Some", Some((f64::from(pos_x), f64::from(pos_y))), "ok");
             true
         } else if win
             .set_position(tauri::PhysicalPosition::new(sx_pet, sy_pet))
             .is_ok()
         {
             remember_peek_return_origin(app, f64::from(pos_x), f64::from(pos_y));
-            log("Some", Some((f64::from(pos_x), f64::from(pos_y))), "ok");
             true
         } else {
-            log("Some", Some((f64::from(pos_x), f64::from(pos_y))), "failed");
             false
         }
         #[cfg(not(windows))]
@@ -418,11 +343,9 @@ fn snap_window_to_peek_edge(app: &AppHandle, edge: &str) -> bool {
                 .is_ok()
             {
                 remember_peek_return_origin(app, f64::from(pos_x), f64::from(pos_y));
-                log("Some", Some((f64::from(pos_x), f64::from(pos_y))), "ok");
-                true
+                    true
             } else {
-                log("Some", Some((f64::from(pos_x), f64::from(pos_y))), "failed");
-                false
+                    false
             }
         }
     }
@@ -432,8 +355,6 @@ fn snap_window_to_peek_edge(app: &AppHandle, edge: &str) -> bool {
 /// `none` (the drag position is the user's, never the pre-peek origin).
 pub(crate) fn apply_detected_peek_edge(app: &AppHandle, edge: &str) -> bool {
     let _guard = peek_lock();
-    let has_origin = origin_slot().lock().map(|g| g.is_some()).unwrap_or(false);
-    peek_log(&format!("apply_detected(edge={edge}, has_origin={has_origin})"));
     if edge == "none" {
         clear_origin_locked();
         return false;
@@ -442,15 +363,7 @@ pub(crate) fn apply_detected_peek_edge(app: &AppHandle, edge: &str) -> bool {
 }
 
 #[tauri::command]
-pub async fn set_peek_edge(
-    app: AppHandle,
-    edge: String,
-    client_x: Option<f64>,
-    window_w: Option<f64>,
-) {
-    peek_log(&format!(
-        "set_peek_edge(edge={edge}, clientX={client_x:?}, innerW={window_w:?})"
-    ));
+pub async fn set_peek_edge(app: AppHandle, edge: String) {
     let _ = tauri::async_runtime::spawn_blocking(move || {
         let _guard = peek_lock();
         handover_stage::cancel(&app);
@@ -564,27 +477,4 @@ mod tests {
         assert_eq!(*order.lock().unwrap(), vec!["left", "none"]);
     }
 
-    #[test]
-    fn diagnostic_log_appends_truncates_and_survives_failure() {
-        let dir = std::env::temp_dir().join(format!(
-            "kurocat-peek-log-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("peek.log");
-        super::append_peek_log(&path, "first", 200);
-        super::append_peek_log(&path, "second", 200);
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("first") && text.contains("second"));
-        // Over the cap: the file is truncated before this line, so only it remains.
-        let big = "x".repeat(300);
-        super::append_peek_log(&path, &big, 1);
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("first"));
-        assert!(text.contains(&big));
-        // A directory can never be opened for append; this must be silent, not a panic.
-        super::append_peek_log(&dir, "boom", 200);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
