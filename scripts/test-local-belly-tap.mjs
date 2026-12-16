@@ -259,3 +259,38 @@ test('round 107: Edge-Peek Rust implementation lives only in local/peek_return.r
   assert.ok(lib.includes('local::peek_return::clear_peek_return_origin(app)'), 'clear_peek_state 没改');
   assert.ok(lib.includes('local::peek_return::apply_detected_peek_edge(app, &detected)'), 'finalize 没改');
 });
+
+test('round 108: peek diagnostics append to /tmp and never change behaviour', () => {
+  const module = strip(read('src-tauri/src/local/peek_return.rs'));
+  for (const token of [
+    'const PEEK_LOG_PATH: &str = "/tmp/kurocat-peek.log"',
+    'fn peek_log(',
+    'fn append_peek_log(',
+    'PEEK_LOG_MAX_BYTES',
+    '.append(true)',
+    'set_peek_edge(edge=',
+    'snap(edge=',
+    'restore(origin=',
+    'apply_detected(edge=',
+    'clear_origin(had=',
+  ]) {
+    assert.ok(module.includes(token), `诊断日志缺少 ${token}`);
+  }
+
+  const main = read('src/main.ts');
+  const visible = (main.match(/console\.error\('\[peek\]', e\)/g) ?? []).length;
+  assert.equal(visible, 3, `前端 [peek] 错误日志是 ${visible} 处，应为 3`);
+  // The three visible catches are the gesture restore / drag-out / head double-click paths.
+  assert.match(main, /invoke\('set_peek_edge', \{ edge \}\)\.catch\(\(e\) => console\.error\('\[peek\]', e\)\)/);
+  assert.equal(
+    (main.match(/invoke\('set_peek_edge', \{ edge: 'none' \}\)\.catch\(\(e\) => console\.error\('\[peek\]', e\)\)/g) ?? [])
+      .length,
+    2,
+    '两个 none 路径没有各自保留一条可见错误日志',
+  );
+
+  // Behaviour is still the old one: the command name and the three-call module boundary survive.
+  const lib = strip(read('src-tauri/src/lib.rs'));
+  assert.equal((lib.match(/local::peek_return::/g) ?? []).length, 3, '诊断提交改了 lib.rs 调用点');
+  assert.ok(lib.includes('local::peek_return::set_peek_edge,'), '命令注册被改');
+});

@@ -2414,7 +2414,7 @@ function attachEngine3DAfterRender(target: KuroCatEngine3D): void {
   // command the menu uses; the engine has already updated both engines' visual state.
   target.onBellyPeekRequest = (edge) => {
     setAllPeekEdge(edge);
-    void invoke('set_peek_edge', { edge }).catch(() => {});
+    void invoke('set_peek_edge', { edge }).catch((e) => console.error('[peek]', e));
   };
 }
 
@@ -9588,7 +9588,7 @@ async function bootstrap(): Promise<void> {
         if (!nativeHandled) {
           usedFallbackDrag = true;
           if (wasPeeking) {
-            void invoke('set_peek_edge', { edge: 'none' }).catch(() => {});
+            void invoke('set_peek_edge', { edge: 'none' }).catch((e) => console.error('[peek]', e));
           }
           void invoke('set_dragging', { dragging: true });
           await getCurrentWindow().startDragging();
@@ -9929,7 +9929,7 @@ async function bootstrap(): Promise<void> {
     if (currentPeekEdge !== 'none' || (engine?.getPeekEdge() ?? 'none') !== 'none' || (engine3d?.getPeekEdge() ?? 'none') !== 'none') {
       setAllPeekEdge('none');
       scheduleAgentBubbleLayout();
-      void invoke('set_peek_edge', { edge: 'none' }).catch(() => {});
+      void invoke('set_peek_edge', { edge: 'none' }).catch((e) => console.error('[peek]', e));
     }
   };
   canvas3dDblClickListener = handleCanvasDblClick;
