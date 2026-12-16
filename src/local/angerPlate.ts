@@ -2822,16 +2822,11 @@ export function boardNdcRect(
   const box = scratch.box.makeEmpty();
   boardGroup.updateWorldMatrix(true, true);
   for (const child of boardGroup.children) {
-    if (!child.visible) continue;
     if ((child as THREE.Object3D & { isInstancedMesh?: boolean }).isInstancedMesh) {
       box.expandByObject(child as THREE.Object3D);
     }
   }
-  // Round 113: the Keycraft keyboard is a normal mesh tree, not an InstancedMesh. Only visible
-  // children count, so hiding the procedural keycaps hands the projection to the Alice model.
-  if (box.isEmpty()) {
-    for (const child of boardGroup.children) if (child.visible) box.expandByObject(child);
-  }
+  if (box.isEmpty()) box.setFromObject(boardGroup);
 
   let left = Number.POSITIVE_INFINITY;
   let right = Number.NEGATIVE_INFINITY;
