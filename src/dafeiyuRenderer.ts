@@ -22,7 +22,7 @@ export interface DaFeiYuLayout {
   privacyMode: boolean;
   privacyTypingAt: number;
   is108: boolean;
-  keyboardLayout?: '65' | '98' | '108' | 'macbook';
+  keyboardLayout?: '65' | '98' | '108' | 'macbook' | 'alice';
   keyboardOrientation?: 'cat' | 'viewer';
   peekAmount?: number;
   thinkingAmt?: number;

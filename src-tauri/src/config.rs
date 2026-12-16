@@ -960,6 +960,7 @@ pub fn normalize_keyboard_layout(raw: &str) -> String {
         "108" => "108".to_string(),
         "98" => "98".to_string(),
         "macbook" => "macbook".to_string(),
+        "alice" => "alice".to_string(),
         _ => "65".to_string(),
     }
 }

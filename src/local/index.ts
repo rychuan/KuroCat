@@ -167,6 +167,10 @@ export {
   petPunchEligible,
 } from './levelUpPunch';
 
+// Round 114: the Keycraft Alice-68 3D layout.
+export { KeycraftKeyboard, createKeycraftKeyboard } from './keycraftKeyboard';
+export { ALICE_FILLS } from './keycraftKeys';
+
 // Round 105: double-click the belly to Edge-Peek.
 export { BELLY_TAP, BellyTapTracker, bellyDblclickSuppressed, bellyPeekEdge, resolveBellyPeekEdge } from './bellyTap';
 export type { BellyTapZone } from './bellyTap';

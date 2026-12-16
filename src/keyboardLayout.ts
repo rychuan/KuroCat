@@ -1,9 +1,10 @@
-import { MACBOOK_LAYOUT } from './macbookLayout';
+import { MACBOOK_LAYOUT } from './macbookLayout.ts';
+import { ALICE_KEYS, ALICE_TOTAL_ROWS, ALICE_TOTAL_UNITS } from './local/keycraftKeys.ts';
 
-export type KeyboardLayoutId = '65' | '98' | '108' | 'macbook';
+export type KeyboardLayoutId = '65' | '98' | '108' | 'macbook' | 'alice';
 
 export function isKeyboardLayoutId(raw: unknown): raw is KeyboardLayoutId {
-  return raw === '65' || raw === '98' || raw === '108' || raw === 'macbook';
+  return raw === '65' || raw === '98' || raw === '108' || raw === 'macbook' || raw === 'alice';
 }
 
 export function normalizeKeyboardLayout(raw: unknown): KeyboardLayoutId {
@@ -21,6 +22,10 @@ export interface KeySpec {
   uWidth: number; // width in standard 1U key units
   accent?: 'orange' | 'mod' | 'normal';
   vkCodes: number[];
+  /** Alice only: in-plane rotation from the Keycraft layout, degrees. */
+  angle?: number;
+  /** Alice only: which PCB half the placement sits on. */
+  pcb?: 'left' | 'right';
 }
 
 export interface KeyboardLayoutDef {
@@ -423,6 +428,12 @@ export const KEYBOARD_LAYOUTS: Record<KeyboardLayoutId, KeyboardLayoutDef> = {
     keys: KEYBOARD_KEYS_108,
   },
   macbook: MACBOOK_LAYOUT,
+  alice: {
+    id: 'alice',
+    totalUnits: ALICE_TOTAL_UNITS,
+    totalRows: ALICE_TOTAL_ROWS,
+    keys: ALICE_KEYS,
+  },
 };
 
 const vkLookups: Record<KeyboardLayoutId, Map<number, KeySpec>> = {
@@ -430,9 +441,10 @@ const vkLookups: Record<KeyboardLayoutId, Map<number, KeySpec>> = {
   '98': new Map<number, KeySpec>(),
   '108': new Map<number, KeySpec>(),
   macbook: new Map<number, KeySpec>(),
+  alice: new Map<number, KeySpec>(),
 };
 
-for (const layoutId of ['65', '98', '108', 'macbook'] as const) {
+for (const layoutId of ['65', '98', '108', 'macbook', 'alice'] as const) {
   for (const key of KEYBOARD_LAYOUTS[layoutId].keys) {
     for (const vk of key.vkCodes) {
       vkLookups[layoutId].set(vk, key);

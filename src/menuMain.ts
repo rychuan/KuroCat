@@ -1791,7 +1791,10 @@ function syncInteractCollapseUI(): void {
         ? 'menu.kb_108_short'
         : kbLayout === 'macbook'
           ? 'menu.kb_macbook'
-          : 'menu.kb_65_short';
+          : kbLayout === 'alice'
+            ? ''
+            : 'menu.kb_65_short';
+  const kbLabel = kbLayout === 'alice' ? 'Alice' : t(kbLabelKey);
   if (styleSummaryPillEl) {
     const extras: string[] = [];
     if (!isNonCatBreedId(settings.catBreed)) {
@@ -1824,7 +1827,7 @@ function syncInteractCollapseUI(): void {
       tailMode === 'custom'
         ? t('menu.tail_keys_count', { count: tailIds.length })
         : t(`menu.tail_${tailMode}`);
-    sysSumInputEl.textContent = `${t(kbLabelKey)} · ${tailShort}`;
+    sysSumInputEl.textContent = `${kbLabel} · ${tailShort}`;
   }
 
   if (sysSumAudioEl) {
