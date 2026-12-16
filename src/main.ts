@@ -6,7 +6,7 @@ import './pet.css';
 // `.agent-bubble` rules back to upstream's pet.css. The menu window's rules live in
 // src/local/menu-overrides.css, imported by src/menuMain.ts.
 import './local/overrides.css';
-import { attachAngerPlateSettings, attachBubbleStack, attachMediaHeadphones, headphoneAutoLabel, orcaBridgeLabel, reportBubbleHitRect } from './local';
+import { BELLY_TAP, attachAngerPlateSettings, attachBubbleStack, attachMediaHeadphones, bellyDblclickSuppressed, headphoneAutoLabel, orcaBridgeLabel, reportBubbleHitRect } from './local';
 import { copyTextToClipboard as copyPlainTextToClipboard } from './clipboardText';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
@@ -501,6 +501,8 @@ let loading2dPromise: Promise<KuroCatEngine | null> | null = null;
 let dispose2dTimer: number | null = null;
 const IDLE_2D_DISPOSE_MS = 12000;
 let currentPeekEdge: PeekEdge = 'none';
+/** Round 109: ignore the browser `dblclick` right after a belly double-tap asked for a peek. */
+let bellyPeekSuppressUntil = 0;
 let currentPeekPreviewEdge: PeekEdge = 'none';
 let pausedGuardActive = false;
 let win7AfterRenderHook: ((fromAfterRender?: boolean) => void) | null = null;
@@ -2413,6 +2415,7 @@ function attachEngine3DAfterRender(target: KuroCatEngine3D): void {
   // Round 105: a belly double-click moves the native window through the same `set_peek_edge`
   // command the menu uses; the engine has already updated both engines' visual state.
   target.onBellyPeekRequest = (edge) => {
+    bellyPeekSuppressUntil = performance.now() + BELLY_TAP.dblclickSuppressMs;
     setAllPeekEdge(edge);
     void invoke('set_peek_edge', { edge }).catch((e) => console.error('[peek]', e));
   };
@@ -9926,6 +9929,9 @@ async function bootstrap(): Promise<void> {
   cafeHudCanvasEl?.addEventListener('contextmenu', handleCanvasContextMenu);
   pianoRhythmCanvasEl?.addEventListener('contextmenu', handleCanvasContextMenu);
   const handleCanvasDblClick = () => {
+    // Round 109: a belly double-tap also fires the browser's `dblclick`; do not let it cancel the
+    // peek that tap just requested. Outside this window the old restore path is unchanged.
+    if (bellyDblclickSuppressed(performance.now(), bellyPeekSuppressUntil)) return;
     if (currentPeekEdge !== 'none' || (engine?.getPeekEdge() ?? 'none') !== 'none' || (engine3d?.getPeekEdge() ?? 'none') !== 'none') {
       setAllPeekEdge('none');
       scheduleAgentBubbleLayout();

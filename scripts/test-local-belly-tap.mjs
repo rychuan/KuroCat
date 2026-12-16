@@ -16,7 +16,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
 const strip = (code) => code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
-const { BELLY_TAP, BellyTapTracker, bellyPeekEdge } = await import('../src/local/bellyTap.ts');
+const { BELLY_TAP, BellyTapTracker, bellyDblclickSuppressed, bellyPeekEdge } = await import('../src/local/bellyTap.ts');
 
 test('round 105: 300 ms / 16 px body double-tap boundaries', () => {
   assert.equal(BELLY_TAP.maxIntervalSec, 0.3);
@@ -201,7 +201,11 @@ test('round 106: peek none restores the remembered origin once; drag-out clears 
   // Pulled from the edge clears the memory and never restores.
   const applyStart = module.indexOf('pub(crate) fn apply_detected_peek_edge(');
   const applyBody = module.slice(applyStart, module.indexOf('\n}', applyStart));
-  assert.match(applyBody, /if edge == "none" \{\s*clear_peek_return_origin\(app\);\s*return false;/, '拖出收边没有清除 returnOrigin');
+  assert.match(
+    applyBody,
+    /if edge == "none" \{\s*clear_(?:peek_return_origin\(app\)|origin_locked\(\));\s*return false;/,
+    '拖出收边没有清除 returnOrigin',
+  );
   assert.ok(!applyBody.includes('restore_peek_return_origin'), '拖出收边恢复了旧原点');
 
   const clearStart = lib.indexOf('fn clear_peek_state(');
@@ -293,4 +297,41 @@ test('round 108: peek diagnostics append to /tmp and never change behaviour', ()
   const lib = strip(read('src-tauri/src/lib.rs'));
   assert.equal((lib.match(/local::peek_return::/g) ?? []).length, 3, '诊断提交改了 lib.rs 调用点');
   assert.ok(lib.includes('local::peek_return::set_peek_edge,'), '命令注册被改');
+});
+
+test('round 109: a belly double-tap suppresses the browser dblclick; peek entries serialize', () => {
+  assert.equal(BELLY_TAP.dblclickSuppressMs, 350);
+  assert.equal(bellyDblclickSuppressed(0, 350), true);
+  assert.equal(bellyDblclickSuppressed(349.9, 350), true);
+  assert.equal(bellyDblclickSuppressed(350, 350), false, '350ms 边界应已放行');
+  assert.equal(bellyDblclickSuppressed(351, 350), false);
+
+  const main = strip(read('src/main.ts'));
+  assert.ok(
+    main.includes('bellyPeekSuppressUntil = performance.now() + BELLY_TAP.dblclickSuppressMs;'),
+    '肚子收边没有打开 350ms 抑制窗',
+  );
+  const dblStart = main.indexOf('const handleCanvasDblClick = () => {');
+  const dbl = main.slice(dblStart, main.indexOf('canvas3dDblClickListener = handleCanvasDblClick;', dblStart));
+  assert.ok(
+    dbl.includes('if (bellyDblclickSuppressed(performance.now(), bellyPeekSuppressUntil)) return;'),
+    'handleCanvasDblClick 没有抑制窗早退',
+  );
+  // The rest of the upstream restore path is untouched.
+  assert.ok(dbl.includes("setAllPeekEdge('none')"), '窗外恢复路径被改动');
+  assert.ok(dbl.includes("invoke('set_peek_edge', { edge: 'none' })"), '窗外恢复 invoke 被改动');
+
+  const module = strip(read('src-tauri/src/local/peek_return.rs'));
+  assert.ok(module.includes('static PEEK_LOCK: OnceLock<Mutex<()>>'), '没有模块级 PEEK_LOCK');
+  assert.ok(module.includes('fn peek_lock()'), '没有 peek_lock');
+  for (const fnName of ['pub async fn set_peek_edge(', 'pub(crate) fn apply_detected_peek_edge(', 'pub(crate) fn clear_peek_return_origin(']) {
+    const start = module.indexOf(fnName);
+    assert.ok(start >= 0, `缺少 ${fnName}`);
+    const body = module.slice(start, module.indexOf('\n}', start));
+    assert.ok(body.includes('let _guard = peek_lock();'), `${fnName} 没有拿 PEEK_LOCK`);
+  }
+  const applyStart = module.indexOf('pub(crate) fn apply_detected_peek_edge(');
+  const apply = module.slice(applyStart, module.indexOf('\n}', applyStart));
+  assert.ok(apply.includes('clear_origin_locked()'), 'apply 没有用内部无锁 clear');
+  assert.ok(!apply.includes('clear_peek_return_origin('), 'apply 递归拿锁会死锁');
 });

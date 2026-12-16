@@ -22,6 +22,8 @@ export const BELLY_TAP = {
   normalHz: 4.4,
   /** How long the quick rate stays on before the spring returns to the drag feel. */
   quickRestoreMs: 300,
+  /** Round 109: the browser's `dblclick` must not cancel the peek a belly double-tap just asked for. */
+  dblclickSuppressMs: 350,
 } as const;
 
 const MAX_DISTANCE_SQ = BELLY_TAP.maxDistancePx * BELLY_TAP.maxDistancePx;
@@ -71,4 +73,9 @@ export class BellyTapTracker {
 /** Left half of the window peeks left, right half peeks right (280 px → split at x = 140). */
 export function bellyPeekEdge(clientX: number, windowWidth: number): 'left' | 'right' {
   return clientX < windowWidth / 2 ? 'left' : 'right';
+}
+
+/** True inside the belly-tap suppression window: the synthetic `dblclick` must be ignored. */
+export function bellyDblclickSuppressed(nowMs: number, suppressUntilMs: number): boolean {
+  return nowMs < suppressUntilMs;
 }

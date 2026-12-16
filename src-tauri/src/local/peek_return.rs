@@ -63,6 +63,16 @@ fn slot_state() -> String {
 /// First successful snap's window origin. Single main window, so a process-wide static is enough
 /// (same pattern as `local/bubble_hit.rs`); it is never written to settings.
 static PEEK_RETURN_ORIGIN: OnceLock<Mutex<Option<(f64, f64)>>> = OnceLock::new();
+/// Round 109: one lock for the three peek-state entry points, so a `left` snap and a `none`
+/// restore from the same frame cannot interleave. Poisoning is recovered, never panicked.
+static PEEK_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn peek_lock() -> std::sync::MutexGuard<'static, ()> {
+    PEEK_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
 
 fn origin_slot() -> &'static Mutex<Option<(f64, f64)>> {
     PEEK_RETURN_ORIGIN.get_or_init(|| Mutex::new(None))
@@ -96,10 +106,15 @@ fn take_peek_return_origin(_app: &AppHandle) -> Option<(f64, f64)> {
 }
 
 /// Memory only: app exit / reset must not move the window.
-pub(crate) fn clear_peek_return_origin(_app: &AppHandle) {
+fn clear_origin_locked() {
     let had = origin_slot().lock().map(|g| g.is_some()).unwrap_or(false);
     clear_return_origin(origin_slot());
     peek_log(&format!("clear_origin(had={had})"));
+}
+
+pub(crate) fn clear_peek_return_origin(_app: &AppHandle) {
+    let _guard = peek_lock();
+    clear_origin_locked();
 }
 
 /// Put the window back where the first peek snap found it. Consumes the memory slot.
@@ -313,10 +328,11 @@ fn snap_window_to_peek_edge(app: &AppHandle, edge: &str) -> bool {
 /// Apply one post-drag / detection result: snap for left/right, or drop the stale origin on
 /// `none` (the drag position is the user's, never the pre-peek origin).
 pub(crate) fn apply_detected_peek_edge(app: &AppHandle, edge: &str) -> bool {
+    let _guard = peek_lock();
     let has_origin = origin_slot().lock().map(|g| g.is_some()).unwrap_or(false);
     peek_log(&format!("apply_detected(edge={edge}, has_origin={has_origin})"));
     if edge == "none" {
-        clear_peek_return_origin(app);
+        clear_origin_locked();
         return false;
     }
     snap_window_to_peek_edge(app, edge)
@@ -326,6 +342,7 @@ pub(crate) fn apply_detected_peek_edge(app: &AppHandle, edge: &str) -> bool {
 pub async fn set_peek_edge(app: AppHandle, edge: String) {
     peek_log(&format!("set_peek_edge(edge={edge})"));
     let _ = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = peek_lock();
         handover_stage::cancel(&app);
         let clean = match edge.as_str() {
             "left" | "right" => edge,
@@ -378,6 +395,28 @@ mod tests {
         remember_return_origin(&slot, 1.0, 2.0);
         clear_return_origin(&slot);
         assert_eq!(take_return_origin(&slot), None);
+    }
+
+    #[test]
+    fn peek_lock_serializes_critical_sections() {
+        use std::sync::Arc;
+        use std::time::Duration;
+        let order = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+        let first = order.clone();
+        let t1 = std::thread::spawn(move || {
+            let _guard = super::peek_lock();
+            std::thread::sleep(Duration::from_millis(40));
+            first.lock().unwrap().push("left");
+        });
+        std::thread::sleep(Duration::from_millis(10));
+        let second = order.clone();
+        let t2 = std::thread::spawn(move || {
+            let _guard = super::peek_lock();
+            second.lock().unwrap().push("none");
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+        assert_eq!(*order.lock().unwrap(), vec!["left", "none"]);
     }
 
     #[test]
