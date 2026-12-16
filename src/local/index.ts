@@ -170,6 +170,7 @@ export {
 // Round 114: the Keycraft Alice-68 3D layout.
 export { KeycraftKeyboard, createKeycraftKeyboard } from './keycraftKeyboard';
 export { ALICE_FILLS } from './keycraftKeys';
+export { drawAliceKeyboard2D } from './keycraft2d';
 
 // Round 105: double-click the belly to Edge-Peek.
 export { BELLY_TAP, BellyTapTracker, bellyDblclickSuppressed, bellyPeekEdge, resolveBellyPeekEdge } from './bellyTap';

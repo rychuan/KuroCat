@@ -1,4 +1,4 @@
-import { MACBOOK_LAYOUT } from './macbookLayout.ts';
+import { MACBOOK_LAYOUT } from './macbookLayout';
 import { ALICE_KEYS, ALICE_TOTAL_ROWS, ALICE_TOTAL_UNITS } from './local/keycraftKeys.ts';
 
 export type KeyboardLayoutId = '65' | '98' | '108' | 'macbook' | 'alice';

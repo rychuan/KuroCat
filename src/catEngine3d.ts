@@ -4373,6 +4373,7 @@ export class KuroCatEngine3D {
     this.plazaCustomSig = '';
     this.activeCustomAdapter = null;
     this.nameTag3d.dispose();
+    this.detachKeycraft();
     this.desk.dispose();
     this.nightLamp.dispose();
     this.scene.traverse((obj) => {
@@ -5777,6 +5778,16 @@ export class KuroCatEngine3D {
 
   /** Round 114: only Alice loads Keycraft; every other layout stays on the old procedural board. */
   private syncKeycraftLayout(layout: KeyboardLayoutId): void {
+    if (layout === 'alice' && this.keycraft) {
+      const keyboard = this.keycraft;
+      this.desk.boardGroup.add(keyboard.group);
+      for (const child of [...this.desk.boardGroup.children]) {
+        if (child !== keyboard.group) child.visible = false;
+      }
+      this.desk.onKeyVisual = (id, down) => keyboard.setKeyDown(id, down);
+      this.desk.setKeycraftEntries(keyboard.entries, keyboard.boardWidth);
+      return;
+    }
     this.detachKeycraft();
     if (layout !== 'alice') return;
     const token = this.keycraftToken;

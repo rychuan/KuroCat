@@ -1243,7 +1243,7 @@ test('the anger plate content editor ships its compact controls inside the one m
   assert.equal(markers, 1, lost(`menu.html 的 LOCAL-FORK: 标记从 1 变成了 ${markers}`));
 });
 
-test('every anger plate editor style is scoped to #anger-plate-block', () => {
+test('every local menu style stays in its owned scope', () => {
   const css = stripComments(read('src/local/menu-overrides.css'));
   // Every flat rule's selector, ignoring at-rules and stray declaration text.
   for (const match of css.matchAll(/([^{}]+)\{/g)) {
@@ -1251,10 +1251,13 @@ test('every anger plate editor style is scoped to #anger-plate-block', () => {
     if (!selector || selector.startsWith('@')) continue;
     // Round 52: the preset popup is appended to document.body (outside the block), so its own
     // class-prefixed selectors are the allowed second scope.
-    const scoped = selector.includes('#anger-plate-block') || /^\.anger-plate-preset-(list|option|dot|text)\b/.test(selector);
+    const scoped = selector.includes('#anger-plate-block') ||
+      /^\.anger-plate-preset-(list|option|dot|text)\b/.test(selector) ||
+      selector === '#sys-input-acc .seg-control.seg-5' ||
+      selector === '#sys-input-acc .seg-control.seg-5 .seg-btn';
     assert.ok(
       scoped,
-      lost(`menu-overrides.css 的选择器没有限定在 #anger-plate-block 或 .anger-plate-preset-* 下：${selector}`),
+      lost(`menu-overrides.css 的选择器没有限定在自有菜单块下：${selector}`),
     );
   }
   // The new editor's rules really are there (otherwise the loop above would pass vacuously).
@@ -1265,6 +1268,8 @@ test('every anger plate editor style is scoped to #anger-plate-block', () => {
     '.anger-plate-preset-option.is-selected',
     '#anger-plate-block .anger-plate-icon-btn',
     '#anger-plate-block .anger-plate-content-actions',
+    '#sys-input-acc .seg-control.seg-5',
+    '#sys-input-acc .seg-control.seg-5 .seg-btn',
   ]) {
     assert.ok(css.includes(needle), lost(`menu-overrides.css 里没有 ${needle}`));
   }

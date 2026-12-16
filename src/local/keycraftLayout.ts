@@ -135,19 +135,38 @@ export function keycraftLayoutCenter(placements: readonly KeycraftPlacement[]): 
   return { x: (minX + maxX) / 2, y: (minY + maxY) / 2, width: maxX - minX, height: maxY - minY };
 }
 
-/** Atlas cell UVs for item `index` in a `cols`-wide grid of `cell` px textures. */
+export function keycraftDecalSize(p: Pick<KeycraftPlacement, 'w' | 'h'>): { width: number; height: number } {
+  return {
+    width: p.w * KEYCRAFT_UNIT * 0.62,
+    height: p.h * KEYCRAFT_UNIT * 0.42,
+  };
+}
+
+/** Atlas UVs cropped to a centered region with the target decal's aspect ratio. */
 export function atlasCellUv(
   index: number,
   cols: number,
   cell: number,
   width: number,
   height: number,
+  aspect = 1,
+  pad = 0,
 ): { u0: number; v0: number; u1: number; v1: number } {
   const col = index % cols;
   const row = Math.floor(index / cols);
-  const u0 = (col * cell) / width;
-  const v1 = 1 - (row * cell) / height;
-  const u1 = ((col + 1) * cell) / width;
-  const v0 = 1 - ((row + 1) * cell) / height;
-  return { u0, v0, u1, v1 };
+  const available = Math.max(1, cell - pad * 2);
+  let regionW = available;
+  let regionH = regionW / Math.max(1e-6, aspect);
+  if (regionH > available) {
+    regionH = available;
+    regionW = regionH * aspect;
+  }
+  const x = col * cell + (cell - regionW) / 2;
+  const y = row * cell + (cell - regionH) / 2;
+  return {
+    u0: x / width,
+    v1: 1 - y / height,
+    u1: (x + regionW) / width,
+    v0: 1 - (y + regionH) / height,
+  };
 }

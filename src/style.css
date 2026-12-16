@@ -1489,18 +1489,6 @@ html.win7-ulw-mode .floating-side-menu.scheme-a-menu {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
-/* Five keyboard layouts (65/98/108/MacBook/Alice) on the 298px side menu. */
-.seg-control.seg-5 {
-  display: grid;
-  width: 100%;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-}
-
-.seg-control.seg-5 .seg-btn {
-  font-size: 10.2px;
-  padding: 4px 2px;
-}
-
 .seg-btn {
   border: none;
   border-radius: 5px;

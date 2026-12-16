@@ -7,7 +7,7 @@ import {
   formatBubbleForVk,
   resolveKeyByVk,
 } from './keyboardLayout';
-import { ALICE_FILLS, angerLevelOnRealKey, angerLevelTick, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevel, createAngerLevelTail, angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './local'
+import { drawAliceKeyboard2D, angerLevelOnRealKey, angerLevelTick, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevel, createAngerLevelTail, angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './local'
 import { macbookFinishes } from './macbookFinish';
 import { paintMacBookLegend } from './macbookLegend';
 import {
@@ -10446,58 +10446,9 @@ export class KuroCatEngine {
     ctx.restore();
   }
 
-  /** Round 114: simplified Alice-68 2D keyboard, same placements/angles/fills as the 3D one. */
-  private drawAliceKeyboard(ctx: CanvasRenderingContext2D): void {
-    const layout = getKeyboardLayout('alice');
-    const isCatFacing = this.keyboardOrientation === 'cat';
-    const padX = 7;
-    const padY = 6;
-    const innerW = this.kbWidth - padX * 2;
-    const innerH = this.kbHeight - padY * 2;
-    const rowH = innerH / layout.totalRows;
-    const unitW = innerW / layout.totalUnits;
-    const gap = 0.9;
-    const shade = (hex: string, f: number): string => {
-      const n = parseInt(hex.slice(1), 16);
-      const r = Math.max(0, Math.min(255, Math.round(((n >> 16) & 255) * f)));
-      const g = Math.max(0, Math.min(255, Math.round(((n >> 8) & 255) * f)));
-      const b = Math.max(0, Math.min(255, Math.round((n & 255) * f)));
-      return `rgb(${r},${g},${b})`;
-    };
-    ctx.save();
-    ctx.translate(this.kbCenterX, this.kbCenterY + this.kbBounce * 1.1 + this.deskHopY);
-    ctx.rotate(this.kbTiltRad);
-    for (const key of layout.keys) {
-      const screenUStart = isCatFacing ? layout.totalUnits - (key.uStart + key.uWidth) : key.uStart;
-      const row = isCatFacing ? layout.totalRows - (key.row + 1) : key.row;
-      const w = key.uWidth * unitW - gap;
-      const h = rowH - gap - 0.8;
-      const x = -innerW / 2 + screenUStart * unitW + gap * 0.5;
-      const y = -innerH / 2 + row * rowH + gap * 0.5;
-      const press = this.keyAnims.get(key.id)?.pressAmount ?? 0;
-      const fill = ALICE_FILLS[key.id] ?? '#B6ACDF';
-      ctx.save();
-      ctx.translate(x + w / 2, y + h / 2 + press * 2);
-      ctx.rotate(((isCatFacing ? -1 : 1) * (key.angle ?? 0) * Math.PI) / 180);
-      ctx.fillStyle = shade(fill, 0.62);
-      this.roundRect(ctx, -w / 2, -h / 2 + 1.2, w, h, 2.2);
-      ctx.fill();
-      ctx.fillStyle = shade(fill, 0.92);
-      this.roundRect(ctx, -w / 2, -h / 2, w, h - 0.7, 2.2);
-      ctx.fill();
-      ctx.fillStyle = 'rgba(20,18,28,0.88)';
-      ctx.font = `600 ${Math.max(4.2, Math.min(6.4, w * 0.52)).toFixed(1)}px "Hiragino Sans", sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(key.label, 0, 0.2);
-      ctx.restore();
-    }
-    ctx.restore();
-  }
-
   private drawKeyboard(ctx: CanvasRenderingContext2D): void {
     if (this.keyboardLayout === 'alice') {
-      this.drawAliceKeyboard(ctx);
+      drawAliceKeyboard2D(ctx, this.kbWidth, this.kbHeight, this.kbCenterX, this.kbCenterY, this.kbBounce, this.deskHopY, this.kbTiltRad, this.keyboardOrientation, this.keyAnims, this.roundRect);
       return;
     }
     const layout = getKeyboardLayout(this.keyboardLayout);

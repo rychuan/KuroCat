@@ -374,3 +374,14 @@
   line-height: 1;
   color: #fbbf24;
 }
+
+#sys-input-acc .seg-control.seg-5 {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+#sys-input-acc .seg-control.seg-5 .seg-btn {
+  font-size: 0.6375rem;
+  padding: 4px 2px;
+}

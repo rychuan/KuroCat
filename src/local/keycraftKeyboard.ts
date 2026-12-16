@@ -17,6 +17,7 @@ import {
   ALICE_VK,
   KEYCRAFT_UNIT,
   atlasCellUv,
+  keycraftDecalSize,
   keycraftLayoutCenter,
   keycraftPlacementLocal,
   type KeycraftManifest,
@@ -163,14 +164,16 @@ export class KeycraftKeyboard {
   public dispose(): void {
     this.group.removeFromParent();
     this.chassis.removeFromParent();
-    this.group.traverse((obj) => {
-      const mesh = obj as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      mesh.geometry?.dispose?.();
-      const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
-      if (Array.isArray(material)) material.forEach((m) => m.dispose());
-      else material?.dispose?.();
-    });
+    for (const root of [this.group, this.chassis]) {
+      root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        mesh.geometry?.dispose?.();
+        const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(material)) material.forEach((m) => m.dispose());
+        else material?.dispose?.();
+      });
+    }
     this.atlasMaterial?.dispose();
     this.atlasTexture?.dispose();
   }
@@ -244,21 +247,24 @@ async function buildLegendAtlas(
   for (const p of loaded) {
     const img = images[used.indexOf(p)];
     if (!img) continue;
-    const col = cell % ATLAS_COLS;
-    const row = Math.floor(cell / ATLAS_COLS);
     const pad = 8;
-    const box = ATLAS_CELL - pad * 2;
-    const scale = Math.min(box / Math.max(1, img.width), box / Math.max(1, img.height));
+    const decalSize = keycraftDecalSize(p);
+    const cellUv = atlasCellUv(cell, ATLAS_COLS, ATLAS_CELL, width, height, decalSize.width / decalSize.height, pad);
+    const regionX = cellUv.u0 * width;
+    const regionY = (1 - cellUv.v1) * height;
+    const regionW = (cellUv.u1 - cellUv.u0) * width;
+    const regionH = (cellUv.v1 - cellUv.v0) * height;
+    const scale = Math.min(regionW / Math.max(1, img.width), regionH / Math.max(1, img.height));
     const dw = img.width * scale;
     const dh = img.height * scale;
     ctx.drawImage(
       img,
-      col * ATLAS_CELL + (ATLAS_CELL - dw) / 2,
-      row * ATLAS_CELL + (ATLAS_CELL - dh) / 2,
+      regionX + (regionW - dw) / 2,
+      regionY + (regionH - dh) / 2,
       dw,
       dh,
     );
-    uv.set(p.id, atlasCellUv(cell, ATLAS_COLS, ATLAS_CELL, width, height));
+    uv.set(p.id, cellUv);
     cell += 1;
   }
   const texture = new THREE.CanvasTexture(canvas);
@@ -357,7 +363,8 @@ export async function createKeycraftKeyboard(boardGroup: THREE.Object3D): Promis
       if (atlas && p.legend) {
         const uv = atlas.uv.get(p.id);
         if (uv) {
-          const plane = new THREE.PlaneGeometry(p.w * KEYCRAFT_UNIT * 0.62, p.h * KEYCRAFT_UNIT * 0.42);
+          const decalSize = keycraftDecalSize(p);
+          const plane = new THREE.PlaneGeometry(decalSize.width, decalSize.height);
           const attr = plane.getAttribute('uv') as THREE.BufferAttribute;
           attr.setXY(0, uv.u0, uv.v1);
           attr.setXY(1, uv.u1, uv.v1);
@@ -369,7 +376,7 @@ export async function createKeycraftKeyboard(boardGroup: THREE.Object3D): Promis
           decal.rotation.z = 0;
           decal.position.set(local.x, (box.max.y - box.min.y) * sy + 0.0015, local.z);
           const holder = new THREE.Group();
-          holder.position.set(0, 0, 0);
+          holder.position.set(local.x, 0, local.z);
           holder.rotation.y = local.yaw;
           holder.add(decal);
           decal.position.set(0, (box.max.y - box.min.y) * sy + 0.0015, 0);
