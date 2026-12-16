@@ -197,11 +197,15 @@ function cloneKeyMaterial(
   const mat = clone as THREE.MeshStandardMaterial;
   // The share's keycap GLBs carry a dark baked base-colour map that hides `surface.fill.color`;
   // drop it (keeping the normal map) so the Alice theme's own fill is what the owner sees.
-  if (mat.map) {
-    mat.map = null;
-    mat.needsUpdate = true;
-  }
+  // The share's GLBs bake a dark base-colour map / vertex colours that hide `surface.fill.color`.
+  // Drop every colour source except the normal map so the Alice theme fill is what renders.
+  mat.map = null;
+  mat.vertexColors = false;
+  if (mat.aoMap) mat.aoMap = null;
+  if (mat.emissiveMap) mat.emissiveMap = null;
+  if (mat.emissive) mat.emissive.set(0x000000);
   if (mat.color) mat.color.set(placement.fill);
+  mat.needsUpdate = true;
   if ('metalness' in mat) mat.metalness = placement.metalness;
   if ('roughness' in mat) mat.roughness = placement.roughness;
   if (mat.normalMap && mat.normalScale) mat.normalScale.setScalar(placement.normalScale);
