@@ -162,6 +162,35 @@ fn restore_peek_return_origin(app: &AppHandle) -> bool {
     moved
 }
 
+type ScreenPairs = [((f64, f64, f64, f64), (f64, f64, f64, f64))];
+
+/// Index of the screen whose (AppKit) frame contains the point, if any.
+#[allow(dead_code)]
+fn screen_index_at(screens: &ScreenPairs, px: f64, py: f64) -> Option<usize> {
+    screens.iter().position(|&((fx, fy, fw, fh), _)| {
+        px >= fx && px < fx + fw && py >= fy && py < fy + fh
+    })
+}
+
+/// The render screen for a peek: the cursor's screen first, then the window centre (keeping the
+/// existing nearest-screen fallback). The bool says whether the cursor chose it.
+#[allow(dead_code)]
+fn choose_peek_screen(
+    screens: &ScreenPairs,
+    cursor: Option<(f64, f64)>,
+    win_cx: f64,
+    win_cy: f64,
+) -> Option<(usize, bool)> {
+    if let Some((cx, cy)) = cursor {
+        if let Some(idx) = screen_index_at(screens, cx, cy) {
+            return Some((idx, true));
+        }
+    }
+    let vis = crate::macos_active_visible_frame(screens, win_cx, win_cy)?;
+    let idx = screens.iter().position(|&(_, v)| v == vis)?;
+    Some((idx, false))
+}
+
 /// Move the main window flush to the active display's work-area left/right edge.
 /// Shared by the post-drag finalizer and the direct `set_peek_edge` command (belly double-click /
 /// menu), so both routes use exactly the same platform snap. Returns true when a position was set.
@@ -190,19 +219,33 @@ fn snap_window_to_peek_edge(app: &AppHandle, edge: &str) -> bool {
             .collect();
         let win_cx = snap.origin_x + snap.width * 0.5;
         let win_cy = snap.origin_y + snap.height * 0.5;
-        let Some(vis) = crate::macos_active_visible_frame(&screen_pairs, win_cx, win_cy) else {
-            log("Some", None, "skip");
+        let cursor_appkit = crate::input_hook::macos_hook::cursor_pos_points()
+            .map(|(x, y)| crate::macos_quartz_to_appkit_point(x, y, snap.primary_height));
+        let Some((screen_idx, cursor_used)) =
+            choose_peek_screen(&screen_pairs, cursor_appkit, win_cx, win_cy)
+        else {
+            peek_log(&format!(
+                "snap(edge={edge}, snapshot=Some, origin_before=None, set_origin=skip, cursor={cursor_appkit:?}, win_center=({win_cx}, {win_cy}), chosen_visible=None, screen_idx=None, cursor_used=false)"
+            ));
             return false;
         };
+        let vis = screen_pairs[screen_idx].1;
         let Some((sx, sy)) =
             crate::macos_peek_snap_origin(edge, snap.origin_y, snap.width, snap.height, vis)
         else {
-            log("Some", None, "skip");
+            peek_log(&format!(
+                "snap(edge={edge}, snapshot=Some, origin_before=None, set_origin=skip, cursor={cursor_appkit:?}, win_center=({win_cx}, {win_cy}), chosen_visible=Some({vis:?}), screen_idx=Some({screen_idx}), cursor_used={cursor_used})"
+            ));
             return false;
         };
         remember_peek_return_origin(app, snap.origin_x, snap.origin_y);
         crate::macos_window::set_window_origin(app, sx, sy);
-        log("Some", Some((snap.origin_x, snap.origin_y)), "ok");
+        peek_log(&format!(
+            "snap(edge={edge}, snapshot=Some, origin_before=Some(({}, {})), set_origin=ok, slot_before={slot_before}, slot_after={}, cursor={cursor_appkit:?}, win_center=({win_cx}, {win_cy}), chosen_visible=Some({vis:?}), screen_idx=Some({screen_idx}), cursor_used={cursor_used})",
+            snap.origin_x,
+            snap.origin_y,
+            slot_state()
+        ));
         true
     }
     #[cfg(not(target_os = "macos"))]
@@ -339,8 +382,15 @@ pub(crate) fn apply_detected_peek_edge(app: &AppHandle, edge: &str) -> bool {
 }
 
 #[tauri::command]
-pub async fn set_peek_edge(app: AppHandle, edge: String) {
-    peek_log(&format!("set_peek_edge(edge={edge})"));
+pub async fn set_peek_edge(
+    app: AppHandle,
+    edge: String,
+    client_x: Option<f64>,
+    window_w: Option<f64>,
+) {
+    peek_log(&format!(
+        "set_peek_edge(edge={edge}, clientX={client_x:?}, innerW={window_w:?})"
+    ));
     let _ = tauri::async_runtime::spawn_blocking(move || {
         let _guard = peek_lock();
         handover_stage::cancel(&app);
@@ -395,6 +445,28 @@ mod tests {
         remember_return_origin(&slot, 1.0, 2.0);
         clear_return_origin(&slot);
         assert_eq!(take_return_origin(&slot), None);
+    }
+
+    #[test]
+    fn cursor_screen_wins_and_window_centre_is_the_fallback() {
+        let screens = [
+            ((0.0, 0.0, 100.0, 100.0), (0.0, 0.0, 100.0, 90.0)),
+            ((200.0, 0.0, 100.0, 100.0), (200.0, 0.0, 100.0, 90.0)),
+        ];
+        // Window centre is on A, cursor is on B → B wins and its visibleFrame is chosen.
+        let (idx, used_cursor) =
+            super::choose_peek_screen(&screens, Some((250.0, 50.0)), 50.0, 50.0).unwrap();
+        assert_eq!((idx, used_cursor), (1, true));
+        assert_eq!(screens[idx].1, (200.0, 0.0, 100.0, 90.0));
+        // No cursor / cursor in the gap → window-centre fallback.
+        assert_eq!(
+            super::choose_peek_screen(&screens, None, 50.0, 50.0),
+            Some((0, false))
+        );
+        assert_eq!(
+            super::choose_peek_screen(&screens, Some((150.0, 50.0)), 50.0, 50.0),
+            Some((0, false))
+        );
     }
 
     #[test]

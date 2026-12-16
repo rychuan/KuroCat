@@ -1881,7 +1881,7 @@ export class KuroCatEngine3D {
   private readonly bellyTap = new BellyTapTracker();
   private bellyPeekTimer: number | null = null;
   /** Set by main: rebuild both engines' peek state and ask Rust to snap the window now. */
-  public onBellyPeekRequest: ((edge: 'left' | 'right') => void) | null = null;
+  public onBellyPeekRequest: ((edge: 'left' | 'right', clientX?: number, windowW?: number) => void) | null = null;
 
   private readonly tmpV1 = new THREE.Vector3();
   private readonly tmpV2 = new THREE.Vector3();
@@ -6632,7 +6632,7 @@ export class KuroCatEngine3D {
         this.wakeRendering();
       }, BELLY_TAP.quickRestoreMs);
     }
-    this.onBellyPeekRequest?.(edge);
+    this.onBellyPeekRequest?.(edge, clientX, width);
   }
 
   public applyRemoteTap(zone: PetTapZone): void {

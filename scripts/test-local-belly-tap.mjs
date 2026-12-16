@@ -108,7 +108,7 @@ test('round 105: the double-click peek is quick but does not fire a level-up pun
   assert.ok(body.includes('this.setPeekEdge(edge)'), '没有复用 setPeekEdge');
   assert.ok(body.includes('BELLY_TAP.quickRestoreMs'), '没有恢复计时');
   assert.ok(body.includes('BELLY_TAP.normalHz'), '没有恢复拖拽频率');
-  assert.ok(body.includes('this.onBellyPeekRequest?.(edge)'), '没有通知主窗口去移窗');
+  assert.ok(body.includes('this.onBellyPeekRequest?.(edge, clientX, width)'), '没有通知主窗口去移窗');
   for (const forbidden of ['levelUpPunch', 'levelUpPunchOnRise', 'sDeskHop', 'sSquash.kick', 'isCross = true']) {
     assert.ok(!body.includes(forbidden), `双击收边触发了 ${forbidden}`);
   }
@@ -150,7 +150,7 @@ test('round 105: main routes the gesture through set_peek_edge and setAllPeekEdg
   assert.ok(start >= 0, 'main 没有接 onBellyPeekRequest');
   const block = main.slice(start, main.indexOf('};', start));
   assert.ok(block.includes('setAllPeekEdge(edge)'), '没有同步两个引擎的 peekEdge');
-  assert.ok(block.includes("invoke('set_peek_edge', { edge })"), '没有调用 set_peek_edge');
+  assert.ok(block.includes("invoke('set_peek_edge', { edge, clientX, windowW })"), '没有调用 set_peek_edge');
 });
 
 test('round 105: both peek routes call the one shared Rust snap function', () => {
@@ -285,7 +285,7 @@ test('round 108: peek diagnostics append to /tmp and never change behaviour', ()
   const visible = (main.match(/console\.error\('\[peek\]', e\)/g) ?? []).length;
   assert.equal(visible, 3, `前端 [peek] 错误日志是 ${visible} 处，应为 3`);
   // The three visible catches are the gesture restore / drag-out / head double-click paths.
-  assert.match(main, /invoke\('set_peek_edge', \{ edge \}\)\.catch\(\(e\) => console\.error\('\[peek\]', e\)\)/);
+  assert.match(main, /invoke\('set_peek_edge', \{ edge, clientX, windowW \}\)\.catch\(\(e\) => console\.error\('\[peek\]', e\)\)/);
   assert.equal(
     (main.match(/invoke\('set_peek_edge', \{ edge: 'none' \}\)\.catch\(\(e\) => console\.error\('\[peek\]', e\)\)/g) ?? [])
       .length,
@@ -334,4 +334,43 @@ test('round 109: a belly double-tap suppresses the browser dblclick; peek entrie
   const apply = module.slice(applyStart, module.indexOf('\n}', applyStart));
   assert.ok(apply.includes('clear_origin_locked()'), 'apply 没有用内部无锁 clear');
   assert.ok(!apply.includes('clear_peek_return_origin('), 'apply 递归拿锁会死锁');
+});
+
+test('round 110: peek uses the cursor screen first and logs clientX/cursor/visibleFrame', () => {
+  // Direction stays the pure half-window split; a log claiming x=141 → left would be wrong.
+  assert.equal(bellyPeekEdge(139, 280), 'left');
+  assert.equal(bellyPeekEdge(141, 280), 'right');
+
+  const module = strip(read('src-tauri/src/local/peek_return.rs'));
+  for (const token of [
+    'fn choose_peek_screen(',
+    'fn screen_index_at(',
+    'cursor_pos_points()',
+    'macos_quartz_to_appkit_point(',
+    'chosen_visible=',
+    'screen_idx=',
+    'cursor_used=',
+    'client_x: Option<f64>',
+    'window_w: Option<f64>',
+    'set_peek_edge(edge={edge}, clientX={client_x:?}, innerW={window_w:?})',
+  ]) {
+    assert.ok(module.includes(token), `选屏/日志缺少 ${token}`);
+  }
+  // The cursor screen is tried first, then the old window-centre helper.
+  const chooseStart = module.indexOf('fn choose_peek_screen(');
+  const choose = module.slice(chooseStart, module.indexOf('\n}', chooseStart));
+  assert.ok(choose.indexOf('screen_index_at(screens, cx, cy)') >= 0, '没有先试光标所在屏');
+  assert.ok(choose.indexOf('macos_active_visible_frame(screens, win_cx, win_cy)') >= 0, '没有窗口中心兜底');
+  assert.ok(module.includes('macos_peek_snap_origin(edge, snap.origin_y, snap.width, snap.height, vis)'), 'snap/visibleFrame 调用被改');
+
+  const engine = strip(read('src/catEngine3d.ts'));
+  assert.ok(
+    engine.includes('public onBellyPeekRequest: ((edge: \'left\' | \'right\', clientX?: number, windowW?: number) => void) | null'),
+    '回调没有加可选 clientX/windowW',
+  );
+  assert.ok(engine.includes('this.onBellyPeekRequest?.(edge, clientX, width);'), 'triggerBellyPeek 没有传 clientX/宽度');
+
+  const main = strip(read('src/main.ts'));
+  assert.ok(main.includes("invoke('set_peek_edge', { edge, clientX, windowW })"), 'main 没有把 clientX/windowW 传给命令');
+  assert.ok(main.includes('target.onBellyPeekRequest = (edge, clientX, windowW) =>'), 'main 回调没有接可选参数');
 });

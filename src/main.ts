@@ -2414,10 +2414,10 @@ function attachEngine3DAfterRender(target: KuroCatEngine3D): void {
   };
   // Round 105: a belly double-click moves the native window through the same `set_peek_edge`
   // command the menu uses; the engine has already updated both engines' visual state.
-  target.onBellyPeekRequest = (edge) => {
+  target.onBellyPeekRequest = (edge, clientX, windowW) => {
     bellyPeekSuppressUntil = performance.now() + BELLY_TAP.dblclickSuppressMs;
     setAllPeekEdge(edge);
-    void invoke('set_peek_edge', { edge }).catch((e) => console.error('[peek]', e));
+    void invoke('set_peek_edge', { edge, clientX, windowW }).catch((e) => console.error('[peek]', e));
   };
 }
 
