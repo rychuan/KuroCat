@@ -6759,13 +6759,10 @@ export class KuroCatEngine3D {
       return;
     }
 
-    // Naiwa centers the letter keys on the body. A numpad moves the board's
-    // geometric center a long way from the gap between the two hands.
-    let splitX = 0.05;
+    // Every skin uses the current layout's f/j midpoint: a numpad moves the board's geometric
+    // centre far away from the gap between the two hands (round 121).
+    const splitX = this.desk.getPawSplitX();
     if (this.currentSkin?.id === 'naiwa') {
-      const f = this.desk.getKeyById('f');
-      const j = this.desk.getKeyById('j');
-      if (f && j) splitX = (f.x + j.x) * 0.5;
       // Let the mouse hand take its own keys immediately after a move.
       // Maintain a real drag until the button is released.
       if (k.x < splitX && !this.leftMouseDown && !this.rightMouseDown) this.lastMouse = -100;

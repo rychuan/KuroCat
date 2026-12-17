@@ -817,7 +817,13 @@ export class KeyboardAndMouse3D {
   private boardH = 0.115;
   private capH = 0.056;
   private boardWidth = 2.4;
-  private boardMaxPawZ = -0.1425;
+  private boardD = 0.89;
+  // Paw/tail reach, derived from the real key centres in rebuildBoard() (round 121).
+  private pawReachMinX = -1.2;
+  private pawReachMaxX = 1.2;
+  private pawReachMinZ = -0.445;
+  private pawReachMaxZ = 0.445;
+  private pawSplitX = 0.05;
 
   // Scratch objects (zero per-frame GC allocations)
   private readonly tmpPos = new THREE.Vector3();
@@ -2288,7 +2294,7 @@ export class KeyboardAndMouse3D {
     const W = layout.totalUnits * U + 0.14;
     const D = layout.totalRows * U + 0.14;
     this.boardWidth = W;
-    this.boardMaxPawZ = (1.55 - layout.totalRows * 0.5) * U;
+    this.boardD = D;
     this.boardH = mac ? 0.042 : 0.112;
     this.capH = mac ? 0.016 : layoutId === '108' ? 0.048 : layoutId === '98' ? 0.052 : 0.056;
 
@@ -2426,6 +2432,7 @@ export class KeyboardAndMouse3D {
       this.keys.set(spec.id, entry);
       this.keysByIndex.push(entry);
     }
+    this.updatePawReach();
 
     sideInst.instanceMatrix.needsUpdate = true;
     if (sideInst.instanceColor) sideInst.instanceColor.needsUpdate = true;
@@ -2556,20 +2563,75 @@ export class KeyboardAndMouse3D {
   }
 
   /**
-   * Clamped paw typing target within the cozy upper-2-row reachable box on the keyboard.
-   * Keys pressed beyond this box still depress & light up normally, while the cat's paw taps
-   * rhythmically at the farthest comfortable boundary so the 3D arm never over-stretches!
+   * Paw/tail reach box in board-local coordinates, derived once per layout from the real key
+   * centres. Round 121: the old hard-coded windows stopped at the back two rows and the inner
+   * half of each hand, so the paw tapped empty desk beside the outer keys.
+   */
+  private updatePawReach(): void {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const k of this.keys.values()) {
+      if (k.x < minX) minX = k.x;
+      if (k.x > maxX) maxX = k.x;
+      if (k.z < minZ) minZ = k.z;
+      if (k.z > maxZ) maxZ = k.z;
+    }
+    if (!Number.isFinite(minX)) {
+      this.pawReachMinX = -this.boardWidth * 0.5;
+      this.pawReachMaxX = this.boardWidth * 0.5;
+      this.pawReachMinZ = -this.boardD * 0.5;
+      this.pawReachMaxZ = this.boardD * 0.5;
+      this.pawSplitX = 0.05;
+      return;
+    }
+    // A small bezel past the outer key centres, never past the chassis outline.
+    const bezel = 0.02;
+    const halfW = this.boardWidth * 0.5 - 0.012;
+    const halfD = this.boardD * 0.5 - 0.012;
+    this.pawReachMinX = clamp(minX - bezel, -halfW, 0);
+    this.pawReachMaxX = clamp(maxX + bezel, 0, halfW);
+    this.pawReachMinZ = clamp(minZ - bezel, -halfD, 0);
+    this.pawReachMaxZ = clamp(maxZ + bezel, 0, halfD);
+    const f = this.keys.get('f');
+    const j = this.keys.get('j');
+    this.pawSplitX = f && j ? (f.x + j.x) * 0.5 : 0.05;
+  }
+
+  /** Hand split of the current layout (f/j midpoint); catEngine3d picks paws with this. */
+  public getPawSplitX(): number {
+    return this.pawSplitX;
+  }
+
+  public getPawReach(): { minX: number; maxX: number; minZ: number; maxZ: number } {
+    return {
+      minX: this.pawReachMinX,
+      maxX: this.pawReachMaxX,
+      minZ: this.pawReachMinZ,
+      maxZ: this.pawReachMaxZ,
+    };
+  }
+
+  /**
+   * Typing target on the key top, clamped only at the current layout's true key span so every key
+   * on both hands and every row is reachable (round 121 replaced the upper-two-row box).
+   * Keys pressed past this span still depress & light up normally; the paw then taps at the
+   * farthest reachable point instead of over-stretching.
    */
   public pawKeyTopWorld(id: string, pawSide: -1 | 1, out = new THREE.Vector3()): THREE.Vector3 {
     const k = this.keys.get(id);
     this.deskGroup.updateMatrixWorld(false);
     this.boardGroup.updateMatrixWorld(false);
-    if (!k) return out.set(pawSide * 0.26, this.boardH + this.capH, 0.90);
-    const halfSpan = Math.max(0.4, this.boardWidth * 0.5 - 0.12);
-    const minX = Math.max(-halfSpan, pawSide < 0 ? -1.10 : -0.42);
-    const maxX = Math.min(halfSpan, pawSide < 0 ? -0.06 : 0.76);
+    if (!k) {
+      const cx = clamp(pawSide * 0.26, this.pawReachMinX, this.pawReachMaxX);
+      const cz = (this.pawReachMinZ + this.pawReachMaxZ) * 0.5;
+      return out.set(cx, this.boardH + 0.008 + this.capH, cz).applyMatrix4(this.boardGroup.matrixWorld);
+    }
+    const minX = pawSide < 0 ? this.pawReachMinX : this.pawSplitX;
+    const maxX = pawSide < 0 ? this.pawSplitX : this.pawReachMaxX;
     const clampedX = clamp(k.x, minX, maxX);
-    const clampedZ = Math.min(k.z, this.boardMaxPawZ);
+    const clampedZ = clamp(k.z, this.pawReachMinZ, this.pawReachMaxZ);
     const wasClamped = Math.abs(clampedX - k.x) > 1e-4 || Math.abs(clampedZ - k.z) > 1e-4;
     const pressDrop = k.depth * (wasClamped ? 0.65 : 1.0);
     return out
@@ -2578,19 +2640,20 @@ export class KeyboardAndMouse3D {
   }
 
   /**
-   * Clamped tail typing target matching the exact same upper-2-row reachable box as front paws
-   * so the plump 3D tail never over-stretches past the bottom/outer keyboard boundaries.
+   * Tail typing target: same true key span as the paws, so right-edge / space / enter keys all
+   * land on their own key tops instead of the old upper-two-row boundary.
    */
   public tailKeyTopWorld(id: string, out = new THREE.Vector3()): THREE.Vector3 {
     const k = this.keys.get(id);
     this.deskGroup.updateMatrixWorld(false);
     this.boardGroup.updateMatrixWorld(false);
-    if (!k) return out.set(0.72, this.boardH + this.capH, 0.90);
-    const halfSpan = Math.max(0.4, this.boardWidth * 0.5 - 0.12);
-    const minX = Math.max(-halfSpan, -0.18);
-    const maxX = Math.min(halfSpan, 1.05);
-    const clampedX = clamp(k.x, minX, maxX);
-    const clampedZ = Math.min(k.z, this.boardMaxPawZ);
+    if (!k) {
+      const cx = clamp(0.72, this.pawReachMinX, this.pawReachMaxX);
+      const cz = (this.pawReachMinZ + this.pawReachMaxZ) * 0.5;
+      return out.set(cx, this.boardH + 0.008 + this.capH, cz).applyMatrix4(this.boardGroup.matrixWorld);
+    }
+    const clampedX = clamp(k.x, this.pawReachMinX, this.pawReachMaxX);
+    const clampedZ = clamp(k.z, this.pawReachMinZ, this.pawReachMaxZ);
     const wasClamped = Math.abs(clampedX - k.x) > 1e-4 || Math.abs(clampedZ - k.z) > 1e-4;
     const pressDrop = k.depth * (wasClamped ? 0.65 : 1.0);
     return out
