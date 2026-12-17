@@ -6760,7 +6760,8 @@ export class KuroCatEngine3D {
     }
 
     // Every skin uses the current layout's f/j midpoint: a numpad moves the board's geometric
-    // centre far away from the gap between the two hands (round 121).
+    // centre far away from the gap between the two hands (round 121). The split only selects the
+    // hand; a mousing right paw is still allowed to reach left-side keys (round 122).
     const splitX = this.desk.getPawSplitX();
     if (this.currentSkin?.id === 'naiwa') {
       // Let the mouse hand take its own keys immediately after a move.

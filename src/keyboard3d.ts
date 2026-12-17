@@ -2564,8 +2564,8 @@ export class KeyboardAndMouse3D {
 
   /**
    * Paw/tail reach box in board-local coordinates, derived once per layout from the real key
-   * centres. Round 121: the old hard-coded windows stopped at the back two rows and the inner
-   * half of each hand, so the paw tapped empty desk beside the outer keys.
+   * centres. Both paws share this whole-board box: the f/j split picks the hand, never the range
+   * (a mousing right paw reaches left-side keys just like 2D).
    */
   private updatePawReach(): void {
     let minX = Infinity;
@@ -2599,7 +2599,10 @@ export class KeyboardAndMouse3D {
     this.pawSplitX = f && j ? (f.x + j.x) * 0.5 : 0.05;
   }
 
-  /** Hand split of the current layout (f/j midpoint); catEngine3d picks paws with this. */
+  /**
+   * Hand split of the current layout (f/j midpoint). catEngine3d uses this only to choose which
+   * paw types a key; both paws can reach the whole board's key span.
+   */
   public getPawSplitX(): number {
     return this.pawSplitX;
   }
@@ -2615,7 +2618,10 @@ export class KeyboardAndMouse3D {
 
   /**
    * Typing target on the key top, clamped only at the current layout's true key span so every key
-   * on both hands and every row is reachable (round 121 replaced the upper-two-row box).
+   * on every row is reachable by either paw (round 121 replaced the upper-two-row box; round 122
+   * dropped the per-side half split, so a mousing right paw can cross to a left-side key exactly
+   * as the 2D engine does). The f/j split only selects which paw types — see getPawSplitX — it no
+   * longer limits where that paw can land.
    * Keys pressed past this span still depress & light up normally; the paw then taps at the
    * farthest reachable point instead of over-stretching.
    */
@@ -2628,9 +2634,7 @@ export class KeyboardAndMouse3D {
       const cz = (this.pawReachMinZ + this.pawReachMaxZ) * 0.5;
       return out.set(cx, this.boardH + 0.008 + this.capH, cz).applyMatrix4(this.boardGroup.matrixWorld);
     }
-    const minX = pawSide < 0 ? this.pawReachMinX : this.pawSplitX;
-    const maxX = pawSide < 0 ? this.pawSplitX : this.pawReachMaxX;
-    const clampedX = clamp(k.x, minX, maxX);
+    const clampedX = clamp(k.x, this.pawReachMinX, this.pawReachMaxX);
     const clampedZ = clamp(k.z, this.pawReachMinZ, this.pawReachMaxZ);
     const wasClamped = Math.abs(clampedX - k.x) > 1e-4 || Math.abs(clampedZ - k.z) > 1e-4;
     const pressDrop = k.depth * (wasClamped ? 0.65 : 1.0);

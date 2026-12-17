@@ -58,9 +58,9 @@ function installFakeDom() {
   };
 }
 
-async function loadDesk(THREE, KeyboardAndMouse3D, scene, layoutId) {
+async function loadDesk(KeyboardAndMouse3D, scene, layoutId = '65', orientation = 'cat') {
   const desk = new KeyboardAndMouse3D(scene);
-  desk.rebuildBoard(layoutId, 'cat', false);
+  desk.rebuildBoard(layoutId, orientation, false);
   scene.updateMatrixWorld(true);
   return desk;
 }
@@ -136,21 +136,83 @@ test('round 121: the tail lands on every key top too, including far right / fron
   });
   try {
     const { KeyboardAndMouse3D } = await vite.ssrLoadModule('/src/keyboard3d.ts');
-    for (const layoutId of LAYOUTS) {
-      const scene = new THREE.Scene();
-      const desk = await loadDesk(THREE, KeyboardAndMouse3D, scene, layoutId);
-      for (const k of desk.keys.values()) {
-        k.depth = 0.018;
-        const expected = desk.keyTopWorld(k.spec.id, new THREE.Vector3());
-        const got = desk.tailKeyTopWorld(k.spec.id, new THREE.Vector3());
-        const d = Math.max(
-          Math.abs(got.x - expected.x),
-          Math.abs(got.y - expected.y),
-          Math.abs(got.z - expected.z),
-        );
-        assert.ok(d <= 1e-4, `${layoutId} 尾巴 ${k.spec.id} 偏离键顶 ${d}`);
+    for (const orientation of ['viewer', 'cat']) {
+      for (const layoutId of LAYOUTS) {
+        const scene = new THREE.Scene();
+        const desk = new KeyboardAndMouse3D(scene);
+        desk.rebuildBoard(layoutId, orientation, false);
+        scene.updateMatrixWorld(true);
+        for (const k of desk.keys.values()) {
+          k.depth = 0.018;
+          const expected = desk.keyTopWorld(k.spec.id, new THREE.Vector3());
+          const got = desk.tailKeyTopWorld(k.spec.id, new THREE.Vector3());
+          const d = Math.max(
+            Math.abs(got.x - expected.x),
+            Math.abs(got.y - expected.y),
+            Math.abs(got.z - expected.z),
+          );
+          assert.ok(d <= 1e-4, `${layoutId}/${orientation} 尾巴 ${k.spec.id} 偏离键顶 ${d}`);
+        }
       }
-      desk.rebuildBoard(layoutId, 'cat', false);
+    }
+  } finally {
+    await vite.close();
+    restoreDom();
+  }
+});
+
+test('round 122: either paw can reach any key — a mousing right paw taps left-half keys', async () => {
+  const THREE = await import('three');
+  const { createServer } = await import('vite');
+  const restoreDom = installFakeDom();
+  const vite = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false },
+  });
+  try {
+    const { KeyboardAndMouse3D } = await vite.ssrLoadModule('/src/keyboard3d.ts');
+    for (const orientation of ['viewer', 'cat']) {
+      for (const layoutId of LAYOUTS) {
+        const scene = new THREE.Scene();
+        const desk = new KeyboardAndMouse3D(scene);
+        desk.rebuildBoard(layoutId, orientation, false);
+        scene.updateMatrixWorld(true);
+        const split = desk.getPawSplitX();
+        const keys = [...desk.keys.values()];
+        const leftKeys = keys.filter((k) => k.x < split);
+        const rightKeys = keys.filter((k) => k.x > split);
+        assert.ok(leftKeys.length > 0 && rightKeys.length > 0, `${layoutId}/${orientation} 半边键为空`);
+        const check = (k, side) => {
+          k.depth = 0.031;
+          const expected = desk.keyTopWorld(k.spec.id, new THREE.Vector3());
+          const got = desk.pawKeyTopWorld(k.spec.id, side, new THREE.Vector3());
+          const d = Math.max(
+            Math.abs(got.x - expected.x),
+            Math.abs(got.y - expected.y),
+            Math.abs(got.z - expected.z),
+          );
+          assert.ok(
+            d <= 1e-4,
+            `${layoutId}/${orientation} ${side > 0 ? '右' : '左'}爪按 ${k.spec.id} 偏离键顶 ${d}`,
+          );
+        };
+        for (const k of leftKeys) check(k, 1);
+        for (const k of rightKeys) check(k, -1);
+        if (orientation === 'viewer' && layoutId === '65') {
+          for (const id of ['q', 'a', 'esc']) {
+            const k = desk.getKeyById(id);
+            assert.ok(k && k.x < split, `65/${orientation} ${id} 不在左半`);
+            check(k, 1);
+          }
+        }
+        const byX = [...leftKeys].sort((a, b) => a.x - b.x);
+        check(byX[0], 1);
+        check(byX[byX.length - 1], 1);
+        const rightByX = [...rightKeys].sort((a, b) => b.x - a.x);
+        check(rightByX[0], -1);
+        check(rightByX[rightByX.length - 1], -1);
+      }
     }
   } finally {
     await vite.close();
@@ -171,7 +233,7 @@ test('round 121: unknown ids stay inside the board frame instead of floating in 
     const { KeyboardAndMouse3D } = await vite.ssrLoadModule('/src/keyboard3d.ts');
     for (const layoutId of LAYOUTS) {
       const scene = new THREE.Scene();
-      const desk = await loadDesk(THREE, KeyboardAndMouse3D, scene, layoutId);
+      const desk = await loadDesk(KeyboardAndMouse3D, scene, layoutId);
       const reach = desk.getPawReach();
       const halfW = desk.boardWidth * 0.5;
       const halfD = desk.boardD * 0.5;
@@ -201,4 +263,5 @@ test('round 121: catEngine3d picks paws through the desk split, no private 0.05'
   assert.ok(!desk.includes('boardMaxPawZ'), 'boardMaxPawZ 仍在');
   assert.ok(!desk.includes('pawSide < 0 ? -1.10 : -0.42'), '旧左右爪 X 窗口仍在');
   assert.ok(!desk.includes('Math.min(k.z, this.boardMaxPawZ)'), '旧 Z 钳制仍在');
+  assert.ok(!desk.includes('pawSide < 0 ? this.pawReachMinX : this.pawSplitX'), '右爪仍被分界线夹住');
 });
