@@ -2822,17 +2822,11 @@ export function boardNdcRect(
   const box = scratch.box.makeEmpty();
   boardGroup.updateWorldMatrix(true, true);
   for (const child of boardGroup.children) {
-    if (!child.visible) continue;
     if ((child as THREE.Object3D & { isInstancedMesh?: boolean }).isInstancedMesh) {
       box.expandByObject(child as THREE.Object3D);
     }
   }
-  // Round 114: Alice's InstancedMeshes are the only visible board children when its layout is on;
-  // hidden procedural keys must not widen the plate projection. Old four layouts are all visible,
-  // so their numbers are unchanged.
-  if (box.isEmpty()) {
-    for (const child of boardGroup.children) if (child.visible) box.expandByObject(child);
-  }
+  if (box.isEmpty()) box.setFromObject(boardGroup);
 
   let left = Number.POSITIVE_INFINITY;
   let right = Number.NEGATIVE_INFINITY;

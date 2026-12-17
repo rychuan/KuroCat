@@ -7,7 +7,7 @@ import {
   formatBubbleForVk,
   resolveKeyByVk,
 } from './keyboardLayout';
-import { drawAliceKeyboard2D, angerLevelOnRealKey, angerLevelTick, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevel, createAngerLevelTail, angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './local'
+import { angerLevelOnRealKey, angerLevelTick, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevel, createAngerLevelTail, angerPerSecond, grumpyParams, isMashingBurst, outburstOver } from './local'
 import { macbookFinishes } from './macbookFinish';
 import { paintMacBookLegend } from './macbookLegend';
 import {
@@ -10447,10 +10447,6 @@ export class KuroCatEngine {
   }
 
   private drawKeyboard(ctx: CanvasRenderingContext2D): void {
-    if (this.keyboardLayout === 'alice') {
-      drawAliceKeyboard2D(ctx, this.kbWidth, this.kbHeight, this.kbCenterX, this.kbCenterY, this.kbBounce, this.deskHopY, this.kbTiltRad, this.keyboardOrientation, this.keyAnims, this.roundRect);
-      return;
-    }
     const layout = getKeyboardLayout(this.keyboardLayout);
     const isCatFacing = this.keyboardOrientation === 'cat';
     const mac = layout.id === 'macbook';

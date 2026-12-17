@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BELLY_TAP, BellyTapTracker, createKeycraftKeyboard, type KeycraftKeyboard, type AngerPlateRunFacts } from './local'
+import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BELLY_TAP, BellyTapTracker, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -1412,9 +1412,6 @@ export class KuroCatEngine3D {
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
   private readonly desk: KeyboardAndMouse3D;
-  /** Round 114: only present while `keyboardLayout === 'alice'`. */
-  private keycraft: KeycraftKeyboard | null = null;
-  private keycraftToken = 0;
   private readonly nightLamp: NightLamp3D;
   private readonly furSystem = new FurShaderSystem();
 
@@ -4373,7 +4370,6 @@ export class KuroCatEngine3D {
     this.plazaCustomSig = '';
     this.activeCustomAdapter = null;
     this.nameTag3d.dispose();
-    this.detachKeycraft();
     this.desk.dispose();
     this.nightLamp.dispose();
     this.scene.traverse((obj) => {
@@ -5760,55 +5756,10 @@ export class KuroCatEngine3D {
 
   public setKeyboardConfig(layout: KeyboardLayoutId, orient: KeyboardOrientation, white = false): void {
     this.desk.rebuildBoard(layout, orient, white);
-    this.syncKeycraftLayout(layout);
     this.syncDeskFloorShadows();
     this.paws.L.keyId = null;
     this.paws.R.keyId = null;
     this.tailTap.keyId = null;
-  }
-
-  private detachKeycraft(): void {
-    this.keycraftToken += 1;
-    this.desk.onKeyVisual = null;
-    if (this.keycraft) {
-      this.keycraft.dispose();
-      this.keycraft = null;
-    }
-  }
-
-  /** Round 114: only Alice loads Keycraft; every other layout stays on the old procedural board. */
-  private syncKeycraftLayout(layout: KeyboardLayoutId): void {
-    if (layout === 'alice' && this.keycraft) {
-      const keyboard = this.keycraft;
-      this.desk.boardGroup.add(keyboard.group);
-      for (const child of [...this.desk.boardGroup.children]) {
-        if (child !== keyboard.group) child.visible = false;
-      }
-      this.desk.onKeyVisual = (id, down) => keyboard.setKeyDown(id, down);
-      this.desk.setKeycraftEntries(keyboard.entries, keyboard.boardWidth);
-      return;
-    }
-    this.detachKeycraft();
-    if (layout !== 'alice') return;
-    const token = this.keycraftToken;
-    void createKeycraftKeyboard(this.desk.boardGroup)
-      .then((keyboard) => {
-        if (token !== this.keycraftToken) {
-          keyboard.dispose();
-          return;
-        }
-        for (const child of [...this.desk.boardGroup.children]) {
-          if (child !== keyboard.group) child.visible = false;
-        }
-        this.desk.onKeyVisual = (id, down) => keyboard.setKeyDown(id, down);
-        this.desk.setKeycraftEntries(keyboard.entries, keyboard.boardWidth);
-        this.keycraft = keyboard;
-        this.wakeRendering();
-      })
-      .catch(() => {
-        // Missing/corrupt assets keep the procedural Alice board from `rebuildBoard`.
-        this.keycraft = null;
-      });
   }
 
   public setTrackpad(enabled: boolean): void {
@@ -6597,10 +6548,6 @@ export class KuroCatEngine3D {
     if (rect.width < 4 || rect.height < 4) return null;
     const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ny = -(((clientY - rect.top) / rect.height) * 2 - 1);
-    if (this.keycraft) {
-      const hit = this.keycraft.hitTestAt(clientX, clientY, this.camera, this.canvas);
-      return hit ? this.desk.getKeyById(hit.id)?.spec ?? null : null;
-    }
     this.raycaster.setFromCamera(this.tmpVec2.set(nx, ny), this.camera);
     return this.desk.hitTestKey(this.raycaster);
   }
