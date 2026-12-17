@@ -19,10 +19,10 @@
  *     `#7C3AED` step (`hardEdgeFactor` 0.04 × size) between fill and navy outline. Round 23's
  *     `shadowBlur` spread the edge over 1–2 CSS px and was the owner's 「模糊」; the blur path, the
  *     second dark band and their fields were removed on 2026-12-13 (owner decision).
- *   - **`canvasW` 640 and `widthFactor` 0.70.** The fit loop shrinks the type until it fits the bake
+ *   - **`canvasW` 640 and `widthVsViewportHeight` 0.53386.** The fit loop shrinks the type until it fits the bake
  *     canvas, so wider advances (overlap 0, round 62) in a 560 canvas would have shrunk the type
  *     instead of spacing it; widening the canvas keeps the fitted size at 79.30 px and the quad at
- *     0.70 of the keyboard's projected width, i.e. the glyphs land ~1.7 px taller, not smaller.
+ *     0.53386 × the window's CSS height (234.9 px at 65/100%), so the glyphs stay sharp.
  *   - **No on-screen size floor.** Round 23 grew the quad 1.678× at `settings.scale` 0.47 and the
  *     owner refused the bigger plate; round 24 set the floor to 0, and on 2026-12-13 the owner had
  *     the unreachable growth path (`plateFitScale` / `plateFitRect`, `minInkHeightCssPx`,
@@ -542,18 +542,8 @@ export function plateBakePlan(
 
 /** Where the plate hangs and how big it is, in screen terms. */
 export const ANGER_PLATE_POLICY = {
-  /**
-   * Plate width = widthFactor × the keyboard's projected width. 0.62 → **0.70** on round 22: the
-   * looser spacing makes the string ~9 % wider, and at the old outer width the extra width would
-   * have come out of the glyphs on screen. The extra width grows leftwards — the right edge is
-   * still pinned a hair past the keyboard's, and the left edge stays well inside the viewport.
-   *
-   * Round 62 kept 0.70: widening it to compensate for overlap 0 (0.737) would change the locked
-   * round-22 on-screen size and push the plate's left edge; the 640-px fit absorbs the extra 5 % by
-   * shrinking the bake type (89.186 → 84.726), so the glyphs are ~5 % smaller at the same plate
-   * width while the air between them gains the 5 %. See the round-62 report.
-   */
-  widthFactor: 0.70,
+  /** Base plate width in CSS px = widthVsViewportHeight × the window's CSS height. */
+  widthVsViewportHeight: 0.53386,
   /** The plate's TOP edge sits upFactor × the keyboard's projected width above the keyboard's top edge. */
   upFactor: 0.28,
   /** Gap past the keyboard's right edge, in NDC (≈1 px on the 420 px pet window). */
@@ -1843,22 +1833,23 @@ export interface NdcRect {
 
 /**
  * Where the plate goes, in NDC. It hangs off the keyboard's top-right corner: right edge a hair past
- * the keyboard's, top edge `upFactor` × the keyboard's width above the keyboard's top edge, width a
- * fixed fraction of the keyboard's.
+ * the keyboard's, top edge `upFactor` × the keyboard's width above the keyboard's top edge. Base size
+ * comes only from the window: `widthVsViewportHeight × viewport.height` CSS px.
  *
  * `upFactor` is applied to the plate's TOP edge rather than its centre — at 0.28 on the centre the
  * 108 %-layout corner makes the plate's top edge climb into the cat's right eye.
  */
 export function plateNdcRect(
   board: { left: number; right: number; top: number; bottom: number },
-  aspect: number,
+  viewport: { width: number; height: number },
   policy = ANGER_PLATE_POLICY,
   params: AngerPlateBakeParams = ANGER_PLATE_BAKE,
   /** Reused by the mount (a visible plate must not allocate); omitted, a fresh rect comes back. */
   out?: NdcRect,
 ): NdcRect {
   const kbWidth = Math.max(0.0001, board.right - board.left);
-  const width = kbWidth * policy.widthFactor;
+  const aspect = viewport.width / Math.max(1, viewport.height);
+  const width = (2 * policy.widthVsViewportHeight) / Math.max(0.1, aspect);
   const height = (width * Math.max(0.1, aspect) * params.canvasH) / params.canvasW;
   let right = Math.min(policy.viewportInset, board.right + policy.rightMarginNdc);
   let top = Math.min(policy.viewportInset, board.top + kbWidth * policy.upFactor);
@@ -3326,7 +3317,7 @@ function projectPlate(
 ): NdcRect {
   readViewportCss(mount.viewport);
   const board = boardNdcRect(camera, boardGroup, mount.scratch, mount.boardNdc);
-  const base = plateNdcRect(board, camera.aspect, ANGER_PLATE_POLICY, ANGER_PLATE_BAKE, mount.baseNdc);
+  const base = plateNdcRect(board, mount.viewport, ANGER_PLATE_POLICY, ANGER_PLATE_BAKE, mount.baseNdc);
   // The owner's relative multiplier — measured against the **worst frame of the entrance**, so a
   // 1.4× plate can never poke out of the window or climb into the cat's eyelid (`plateScaleFit`).
   // Round 101: the level-up punch peak and the desk hop are folded into that same worst frame.

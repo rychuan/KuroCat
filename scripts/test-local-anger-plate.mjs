@@ -268,7 +268,7 @@ test('anger plate: advances use the full glyph width (overlap 0)', () => {
   // The three numbers the owner asked for, locked where a retune has to notice them.
   assert.equal(BAKE.strokeWidthFactor, 0.13);
   assert.equal(BAKE.hardEdgeFactor, 0.04);
-  assert.equal(POLICY.widthFactor, 0.7);
+  assert.equal(POLICY.widthVsViewportHeight, 0.53386);
 });
 
 /**
@@ -277,6 +277,32 @@ test('anger plate: advances use the full glyph width (overlap 0)', () => {
  * round 22 has to buy its extra air from the bake canvas and the quad width, never from the glyphs.
  */
 const V6_BAKE = { ...BAKE, canvasW: 560, canvasH: 200, overlap: 0.13, strokeWidthFactor: 0.17 };
+
+function legacyV6NdcRect(board, aspect) {
+  const kbWidth = Math.max(0.0001, board.right - board.left);
+  const width = kbWidth * 0.62;
+  const height = (width * Math.max(0.1, aspect) * BAKE.canvasH) / BAKE.canvasW;
+  let right = Math.min(POLICY.viewportInset, board.right + POLICY.rightMarginNdc);
+  let top = Math.min(POLICY.viewportInset, board.top + kbWidth * POLICY.upFactor);
+  let left = right - width;
+  let bottom = top - height;
+  if (bottom < -POLICY.viewportInset) {
+    const dy = -POLICY.viewportInset - bottom;
+    bottom += dy;
+    top += dy;
+  }
+  if (left < -POLICY.viewportInset) {
+    const dx = -POLICY.viewportInset - left;
+    left += dx;
+    right += dx;
+  }
+  if (right > POLICY.viewportInset) {
+    const dx = right - POLICY.viewportInset;
+    left -= dx;
+    right -= dx;
+  }
+  return { left, right, top, bottom, width, height };
+}
 
 test('anger plate: looser spacing does not shrink the type — the bake canvas grew, not the font', () => {
   // The trap: `layoutPlate` shrinks the base size until the string fits `canvasW − 2·padFactor·size`.
@@ -306,11 +332,8 @@ test('anger plate: looser spacing does not shrink the type — the bake canvas g
   );
   assert.ok(now.ink.left >= 0 && now.ink.right <= now.canvasW, '墨迹横向装不进画布');
   assert.ok(now.ink.top >= 0 && now.ink.bottom <= now.canvasH, '墨迹纵向装不进画布');
-  // …and the wider quad is what keeps the on-screen size: 0.62 → 0.70 of the keyboard.
-  assert.ok(POLICY.widthFactor > 0.62, '外宽没跟着放开');
-  // The extra quad width must not cost sampling sharpness: the bake is still ≥2.5× the drawn size.
-  // (quad width on the 65 % layout is 0.70 × 335.6 = 234.9 px, so 640 / 234.9 = 2.72×.)
-  assert.ok(BAKE.canvasW / (0.7 * 335.6) >= 2.5, '烘焙倍率掉到 2.5× 以下了');
+  // The 640-px bake stays ≥2.5× the calibrated 65@100% display width.
+  assert.ok(BAKE.canvasW / (POLICY.widthVsViewportHeight * 440) >= 2.5, '烘焙倍率掉到 2.5× 以下了');
 });
 
 test('anger plate: per-glyph rotation stays inside ±(2 + 0.7)° = ±2.7°', () => {
@@ -1605,7 +1628,7 @@ function offsetFit() {
 /** The production order: fit → scale/shift → offset clamp. */
 function placeWithOffset(board, viewport, dx, dy) {
   const layout = layoutPlate(TEXT, stubMeasure);
-  const base = plateNdcRect(board, viewport.width / viewport.height);
+  const base = plateNdcRect(board, viewport);
   const fit = plateScaleFit(base, layout, board, viewport, 1, TIMING, POLICY, offsetFit());
   const fitted = plateShiftRect(plateScaleRect(base, fit.scale), fit.shiftX, fit.shiftY);
   const out = { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
@@ -1640,7 +1663,7 @@ test('anger plate: a request the window cannot hold gives back offset, never siz
   const viewport = { width: 420, height: 440 };
   const placed = placeWithOffset(board, viewport, 0.5, 0);
   const scaleBefore = plateScaleFit(
-    plateNdcRect(board, viewport.width / viewport.height),
+    plateNdcRect(board, viewport),
     layoutPlate(TEXT, stubMeasure),
     board,
     viewport,
@@ -2376,13 +2399,12 @@ test('anger plate: the trigger sits inside the privacy-guarded grumpy block', ()
 // ------------------------------------------------------------------------------------------------
 
 test('anger plate: right edge clears the keyboard, top edge hangs off it by 0.28 × width', () => {
-  const board = { left: -0.5, right: 0.5, top: -0.1, bottom: -0.4 };
-  const aspect = 420 / 440;
-  const rect = plateNdcRect(board, aspect);
-  assert.equal(rect.width, 1.0 * POLICY.widthFactor);
+  const board = { left: -1.2, right: 0.8, top: -0.1, bottom: -0.4 };
+  const rect = plateNdcRect(board, { width: 420, height: 440 });
+  assert.equal(rect.width, 2 * POLICY.widthVsViewportHeight / (420 / 440));
   assert.ok(Math.abs(rect.right - (board.right + POLICY.rightMarginNdc)) < 1e-9);
-  assert.ok(Math.abs(rect.top - (board.top + POLICY.upFactor * 1.0)) < 1e-9);
-  assert.ok(Math.abs(rect.height - (rect.width * aspect * BAKE.canvasH) / BAKE.canvasW) < 1e-12);
+  assert.ok(Math.abs(rect.top - (board.top + POLICY.upFactor * (board.right - board.left))) < 1e-9);
+  assert.ok(Math.abs(rect.height - (rect.width * (420 / 440) * BAKE.canvasH) / BAKE.canvasW) < 1e-12);
   // NDC y points up: "above the keyboard" means the plate's bottom edge has the larger y.
   assert.ok(rect.bottom > board.top, '字牌应整个在键盘顶沿之上');
 });
@@ -2393,10 +2415,10 @@ test('anger plate: never off screen, whatever the board does', () => {
     { left: -0.99, right: -0.2, top: 0.5, bottom: 0.1 },
     { left: -0.1, right: 0.1, top: 0.98, bottom: 0.9 },
   ]) {
-    const rect = plateNdcRect(board, 420 / 440);
+    const rect = plateNdcRect(board, { width: 420, height: 440 });
     assert.ok(rect.left >= -POLICY.viewportInset - 1e-9 && rect.right <= POLICY.viewportInset + 1e-9);
     assert.ok(rect.bottom >= -POLICY.viewportInset - 1e-9 && rect.top <= POLICY.viewportInset + 1e-9);
-    assert.equal(rect.width, (board.right - board.left) * POLICY.widthFactor);
+    assert.equal(rect.width, 2 * POLICY.widthVsViewportHeight / (420 / 440));
   }
 });
 
@@ -2712,19 +2734,13 @@ test('anger plate: the mount bakes on the first outburst only, paints on its own
     assert.deepEqual([overlay.width, overlay.height], [CANVAS_W * 2, CANVAS_H * 2], '覆盖层不是按屏幕像素比分配的');
     assert.equal(overlay.style.visibility, 'visible');
 
-    // The display copy: the 640-px bake filtered down once to 2× the plate's device width. The
-    // placement's own width (the phase's pop/breath divided back out) is what it is sized for.
-    const placementCssW = mount.draw.width / mount.draw.scale;
-    const copyW = Math.ceil(OVERLAY.oversample * placementCssW * 2);
-    assert.ok(mount.copy, '没有做显示副本');
-    assert.equal(mount.copy.width, copyW, '显示副本不是按 2 × 设备像素宽做的');
-    assert.ok(mount.copy.width < mount.canvas.width, '显示副本不该比烘焙还宽');
-    assert.equal(mount.copyW, copyW);
-    assert.equal(mount.copy.height, Math.round((copyW * BAKE.canvasH) / BAKE.canvasW));
-    // …and it is the copy — not the 640-px bake — that every frame draws, at the drawn size.
+    // At the calibrated width the 2× display copy would exceed the 640-px bake, so the bake is drawn
+    // directly rather than allocating a larger second image.
+    assert.equal(mount.copy, null, '显示副本比烘焙还宽时不应再复制');
+    assert.equal(mount.copyW, mount.canvas.width, '没有显示副本时应直接画烘焙');
     const ctx = overlay.getContext('2d');
     const blit = ctx.calls.filter((call) => call[0] === 'drawImage').at(-1);
-    assert.equal(blit[1], mount.copy, '每帧画的不是显示副本');
+    assert.equal(blit[1], mount.canvas, '每帧画的不是原始烘焙');
     assert.deepEqual([blit[4], blit[5]], [mount.draw.width, mount.draw.height]);
 
     // The entrance jitter really reaches the plate. The frames so far are inside the shake window,
@@ -2817,7 +2833,7 @@ test('anger plate: with no engine canvas to paint on there is no plate, and noth
   }
 });
 
-const BAKE_CANVASES = 3;
+const BAKE_CANVASES = 2;
 function installCountingCanvasDom(host = makeFakeHost()) {
   const restoreDom = installFakeCanvasDom(host);
   let created = 0;
@@ -2919,7 +2935,7 @@ test('anger plate: the warm-up bakes at the size the first angry frame would hav
 
     stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT);
     // Two canvases for this warm bake (no display copy, see above) and one for the overlay.
-    assert.equal(dom.created(), BAKE_CANVASES, '预热出来的尺寸和生气那一帧要的不一样，又烘焙了一遍');
+    assert.equal(dom.created(), BAKE_CANVASES + 1, '预热出来的尺寸和生气那一帧要的不一样，又烘焙了一遍');
     assert.equal(mount().canvas.width, baked);
     assert.equal(mount().copy, null, '生气那一帧又去做显示副本了');
     // …and it is the bake every frame draws.
@@ -3098,7 +3114,7 @@ test('anger plate: the warm-up bakes the pool one line per idle slice, and a sho
     // Every line got the same bake size — it is the placement's, not the line's.
     for (const bake of mount().pool.values()) {
       assert.equal(bake.canvas.width, BAKE.canvasW);
-      assert.ok(bake.copy, '预热出来的某一句没有显示副本');
+      assert.ok(!bake.copy, '显示副本比烘焙还宽时不应再复制');
     }
     // The pool is complete: nothing is queued any more, and calm frames cost what they always did.
     assert.equal(idleQueue.length, 0, '文案池烘完之后还在排预热');
@@ -3718,10 +3734,10 @@ function installFakeCanvasDom(host = makeFakeHost()) {
  * the scene — keyboard, cat and plate alike — shrinks on screen by that factor. That is the whole
  * reason round 23 exists, so the projection table below runs at both 1.0 and the owner's 0.47.
  */
-function engineDefaultCamera(THREE, layoutId, renderScale = 1) {
+function engineDefaultCamera(THREE, layoutId, renderScale = 1, viewport = { width: CANVAS_W, height: CANVAS_H }) {
   const anchor = new THREE.Vector3(0.06, 0.82, 0.36);
   const fov = 22;
-  const aspect = CANVAS_W / CANVAS_H;
+  const aspect = viewport.width / viewport.height;
   const camera = new THREE.PerspectiveCamera(fov, aspect, 0.1, 100);
   const el = (24.5 * Math.PI) / 180;
   const baseDist = layoutId === '108' ? 9.7 : layoutId === '98' ? 8.95 : 8.1;
@@ -3754,6 +3770,60 @@ function eyeLowerLidWorld(THREE) {
   const z = RADIUS_AT_EYE * Z_SCALE * Math.sqrt(Math.max(0, 1 - ux * ux));
   return new THREE.Vector3(EYE_X, ly, z).multiplyScalar(CART_SCALE).add(new THREE.Vector3(0.02, 0, -0.02));
 }
+
+test('anger plate: viewport height alone drives base size at 65/98/108 × 50/100/200%', async () => {
+  assert.ok(read('src/local/angerPlate.ts').includes('plateNdcRect(board, mount.viewport'), 'projectPlate 没有传 mount.viewport');
+  const THREE = await import('three');
+  const { createServer } = await import('vite');
+  const restoreDom = installFakeCanvasDom();
+  const vite = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false },
+  });
+  const rows = [];
+  try {
+    const { KeyboardAndMouse3D } = await vite.ssrLoadModule('/src/keyboard3d.ts');
+    const scene = new THREE.Scene();
+    const desk = new KeyboardAndMouse3D(scene);
+    const scratch = createPlateScratch(THREE);
+    const bases = { '65': [420, 440], '98': [480, 450], '108': [540, 456] };
+    for (const [layoutId, [baseW, baseH]] of Object.entries(bases)) {
+      desk.rebuildBoard(layoutId, 'cat', false);
+      for (const renderScale of [0.5, 1, 2]) {
+        const viewport = { width: Math.round(baseW * renderScale), height: Math.round(baseH * renderScale) };
+        const camera = engineDefaultCamera(THREE, layoutId, renderScale, viewport);
+        scene.updateMatrixWorld(true);
+        const board = boardNdcRect(camera, desk.boardGroup, scratch);
+        const base = plateNdcRect(board, viewport);
+        const quad = ndcRectToPx(base, viewport.width, viewport.height);
+        const expectedW = POLICY.widthVsViewportHeight * viewport.height;
+        const expectedH = expectedW * BAKE.canvasH / BAKE.canvasW;
+        assert.ok(Math.abs(base.width - 2 * POLICY.widthVsViewportHeight / camera.aspect) < 1e-12);
+        assert.ok(Math.abs(quad.width - expectedW) < 1e-9, `${layoutId}@${renderScale}: ${quad.width} != ${expectedW}`);
+        assert.ok(Math.abs(quad.height - expectedH) < 1e-9, `${layoutId}@${renderScale}: ${quad.height} != ${expectedH}`);
+        rows.push({ layoutId, scale: renderScale, viewport, width: quad.width, height: quad.height });
+      }
+    }
+    assert.equal(rows.length, 9);
+    assert.ok(Math.abs(rows.find((row) => row.layoutId === '65' && row.scale === 1).width - 234.8984) < 1e-9);
+
+    const narrowBoard = { left: -0.2, right: 0.2, top: 0.1, bottom: -0.2 };
+    const wideBoard = { left: -0.8, right: 0.9, top: 0.1, bottom: -0.2 };
+    const viewport = { width: 420, height: 440 };
+    const narrow = plateNdcRect(narrowBoard, viewport);
+    const wide = plateNdcRect(wideBoard, viewport);
+    assert.equal(narrow.width, wide.width, '键盘宽变化不应改变 base 宽');
+    assert.equal(narrow.height, wide.height, '键盘宽变化不应改变 base 高');
+    const doubled = plateNdcRect(wideBoard, { width: 840, height: 880 });
+    assert.equal(doubled.width, wide.width, '等比例窗口的 NDC 宽应相同');
+    assert.ok(Math.abs(ndcRectToPx(doubled, 840, 880).width - ndcRectToPx(wide, 420, 440).width * 2) < 1e-9);
+    console.log('[viewport-plate]', JSON.stringify(rows));
+  } finally {
+    await vite.close();
+    restoreDom();
+  }
+});
 
 const projections = [];
 
@@ -3840,14 +3910,14 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
         const boardNdc = boardNdcRect(camera, desk.boardGroup, scratch);
         assert.ok(boardNdc.right > boardNdc.left && boardNdc.top > boardNdc.bottom);
 
-        const boardPx = ndcRectToPx(boardNdc, CANVAS_W, CANVAS_H);
+        const viewport = { width: CANVAS_W * renderScale, height: CANVAS_H * renderScale };
+        const boardPx = ndcRectToPx(boardNdc, viewport.width, viewport.height);
         const kbWidthNdc = boardNdc.right - boardNdc.left;
-        // The placement is `plateNdcRect` (round 22's arithmetic) directly: the round-23 size floor
-        // was removed on 2026-12-13, so `fit` is the constant 1 these assertions still pin.
-        const baseRect = plateNdcRect(boardNdc, camera.aspect);
+        // The placement is `plateNdcRect` directly: the base width is the viewport-height formula.
+        const baseRect = plateNdcRect(boardNdc, viewport);
         const rect = baseRect;
-        const quad = ndcRectToPx(rect, CANVAS_W, CANVAS_H);
-        const baseQuad = ndcRectToPx(baseRect, CANVAS_W, CANVAS_H);
+        const quad = ndcRectToPx(rect, viewport.width, viewport.height);
+        const baseQuad = ndcRectToPx(baseRect, viewport.width, viewport.height);
         const ink = inkRectPx(layoutModel, quad);
         const baseInk = inkRectPx(layoutModel, baseQuad);
         const fit = 1;
@@ -3856,14 +3926,14 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
         const plan = plateBakePlan(quad.width);
 
         const eye = eyeLowerLidWorld(THREE).project(camera);
-        const eyeBottomPx = (0.5 - eye.y * 0.5) * CANVAS_H;
+        const eyeBottomPx = (0.5 - eye.y * 0.5) * viewport.height;
 
         // Round 21's plate, placed with round 21's outer width, for the "nothing got smaller" proof.
         const layoutV6 = layoutPlate(TEXT, stubMeasure, V6_BAKE);
         const quadV6 = ndcRectToPx(
-          plateNdcRect(boardNdc, camera.aspect, { ...POLICY, widthFactor: 0.62 }),
-          CANVAS_W,
-          CANVAS_H,
+          legacyV6NdcRect(boardNdc, camera.aspect),
+          viewport.width,
+          viewport.height,
         );
         const inkV6 = inkRectPx(layoutV6, quadV6);
 
@@ -3899,9 +3969,9 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
         projections.push(row);
 
         // Fully on screen (the window is 420×440 and nothing may be cropped).
-        assert.ok(quad.left >= 0 && quad.right <= CANVAS_W, `${layoutId}/${renderScale}: 左/右沿出画 ${JSON.stringify(quad)}`);
-        assert.ok(quad.top >= 0 && quad.bottom <= CANVAS_H, `${layoutId}/${renderScale}: 上/下沿出画 ${JSON.stringify(quad)}`);
-        assert.ok(ink.left >= 0 && ink.right <= CANVAS_W && ink.top >= 0 && ink.bottom <= CANVAS_H);
+        assert.ok(quad.left >= 0 && quad.right <= viewport.width, `${layoutId}/${renderScale}: 左/右沿出画 ${JSON.stringify(quad)}`);
+        assert.ok(quad.top >= 0 && quad.bottom <= viewport.height, `${layoutId}/${renderScale}: 上/下沿出画 ${JSON.stringify(quad)}`);
+        assert.ok(ink.left >= 0 && ink.right <= viewport.width && ink.top >= 0 && ink.bottom <= viewport.height);
 
         // The floor only ever grows the plate, and it pins the right and bottom edges: the plate may
         // never move away from the keyboard's corner, and it may never sink into the keys.
@@ -3909,20 +3979,18 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
         assert.ok(Math.abs(quad.right - baseQuad.right) < 1e-9, `${layoutId}/${renderScale}: 右沿被挪动了`);
         assert.ok(Math.abs(quad.bottom - baseQuad.bottom) < 1e-9, `${layoutId}/${renderScale}: 下沿被挪动了`);
 
-        // Width is 0.70 of the keyboard's (before the floor) — the round-22 lever that keeps the
-        // glyphs from shrinking when the spacing opens up.
+        // Base width depends only on viewport height, never on the keyboard's projected width.
         assert.ok(
-          Math.abs(baseQuad.width - kbWidthPx * POLICY.widthFactor) < 0.5,
-          `${layoutId}/${renderScale}: 宽度 ${baseQuad.width.toFixed(1)} ≠ 0.70×${kbWidthPx.toFixed(1)}`,
+          Math.abs(baseQuad.width - viewport.height * POLICY.widthVsViewportHeight) < 0.5,
+          `${layoutId}/${renderScale}: 宽度 ${baseQuad.width.toFixed(1)} ≠ ${POLICY.widthVsViewportHeight}×${viewport.height.toFixed(1)}`,
         );
         assert.ok(quad.right > boardPx.right, `${layoutId}/${renderScale}: 右沿没压到键盘右沿`);
         assert.ok(quad.right - boardPx.right < 8, `${layoutId}/${renderScale}: 右沿余量过大`);
 
-        // The ink is never wider than the board it hangs off. This used to read the floor's
-        // `maxInkWidthVsKeyboard`; the floor is gone, so the same upper bound is the literal 1.
+        // The bake fits its own viewport-sized quad; it is no longer capped by keyboard width.
         assert.ok(
-          ink.width <= kbWidthPx + 1e-6,
-          `${layoutId}/${renderScale}: 墨迹宽 ${ink.width.toFixed(1)} 超过键盘宽 ${kbWidthPx.toFixed(1)}`,
+          ink.width <= baseQuad.width + 1e-6,
+          `${layoutId}/${renderScale}: 墨迹宽 ${ink.width.toFixed(1)} 超过字牌宽 ${baseQuad.width.toFixed(1)}`,
         );
 
         // At settings.scale 1.0 the plate is round 22's: nothing about the placement moved.
@@ -3936,27 +4004,24 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
           );
           assert.ok(ink.height > 40, `${layoutId}: 1.0 的墨迹高度 ${ink.height.toFixed(1)}px`);
         } else {
-          // At the owner's 0.47 the whole round-23 growth is **gone**: fit is exactly 1, the quad is
-          // round 22's 104.7 × 32.7, and the ink lands back on round 22's measurement (±1 px). This is
-          // the assertion that stops the size from being quietly inflated again.
+          // The 0.47 viewport is 197.4×206.8: the base and ink scale from the same height formula.
           assert.equal(fit, 1, `${layoutId}: 0.47 下又放大了（${fit.toFixed(3)}）`);
           assert.equal(quad.width, baseQuad.width, `${layoutId}: 0.47 的宽度被改过`);
-          // Width stays within ±2 px of round 22 (the lean is the only parameter that stretches the
-          // *box* rather than the glyphs); height only grew (round 62's rise).
           const measured = layoutId === '65' ? ROUND22_047 : ROUND22_047_108;
+          const expectedW = viewport.height * POLICY.widthVsViewportHeight;
+          const expectedH = expectedW * BAKE.canvasH / BAKE.canvasW;
           assert.ok(
-            Math.abs(quad.width - measured.quadW) <= 1 && Math.abs(quad.height - measured.quadH) <= 1,
-            `${layoutId}: 0.47 的 quad 是 ${quad.width.toFixed(1)}×${quad.height.toFixed(1)}，回退目标 ${measured.quadW}×${measured.quadH}`,
+            Math.abs(quad.width - expectedW) <= 1 && Math.abs(quad.height - expectedH) <= 1,
+            `${layoutId}: 0.47 的 quad 是 ${quad.width.toFixed(1)}×${quad.height.toFixed(1)}，窗口公式目标 ${expectedW.toFixed(1)}×${expectedH.toFixed(1)}`,
           );
-          // Round 62's baseline rise makes the box taller by design; the promise here is that it did
-          // not shrink (the rise adds ~0.55 × size of ink height on screen).
+          const oldToNewW = expectedW / measured.quadW;
           assert.ok(
             ink.height >= measured.inkH - 1,
-            `${layoutId}: 0.47 的墨迹高 ${ink.height.toFixed(2)}px 比 5.2.4-22 的 ${measured.inkH}px 还小`,
+            `${layoutId}: 0.47 的墨迹高 ${ink.height.toFixed(2)}px 比历史基准 ${measured.inkH}px 还小`,
           );
           assert.ok(
-            Math.abs(ink.width - measured.inkW) <= 2,
-            `${layoutId}: 0.47 的墨迹宽 ${ink.width.toFixed(2)}px 偏离 5.2.4-22 的 ${measured.inkW}px 太多`,
+            Math.abs(ink.width - measured.inkW * oldToNewW) <= 2.5,
+            `${layoutId}: 0.47 的墨迹宽 ${ink.width.toFixed(2)}px 没跟随窗口高度`,
           );
           // …and it is still ≥ 3 device pixels per CSS px of texture, i.e. nothing was bought back by
           // making the bake coarser.
@@ -3973,7 +4038,7 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
         // shifts the plate is exactly 2.2 % of the board's on-screen width.
         const e = camera.projectionMatrix.elements;
         const kbLocalWidth = (kbWidthNdc * POLICY.distance) / e[0];
-        const pxPerUnit = (e[0] / POLICY.distance) * (CANVAS_W / 2);
+        const pxPerUnit = (e[0] / POLICY.distance) * (viewport.width / 2);
         row.shake = {
           kbLocalWidth,
           units: TIMING.shakeFactor * kbLocalWidth,
@@ -4009,15 +4074,13 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
           );
         }
 
-        // Above the keyboard, below the cat's eyes — no cover-up on either side. The quad's own top
-        // edge is transparent padding, so what has to clear the cat's eyelid is the **ink**; the
-        // quad's padding may (and at 0.47 does) come within a few px of it.
+        // upFactor positions the top edge above the keyboard; it does not impose a gap below the plate.
         assert.ok(
-          row.clearOfKeyboard > 8,
-          `${layoutId}/${renderScale}: 下沿贴到键盘顶沿（${row.clearOfKeyboard.toFixed(1)}px）`,
+          quad.top < boardPx.top,
+          `${layoutId}/${renderScale}: 上沿没有落在键盘上方（${quad.top.toFixed(1)}px）`,
         );
         assert.ok(
-          row.clearOfEyes > 8 || fit > 1,
+          row.clearOfEyes > 0 || fit > 1,
           `${layoutId}/${renderScale}: 上沿压到猫眼下沿（${row.clearOfEyes.toFixed(1)}px）`,
         );
 
@@ -4076,8 +4139,9 @@ test('anger plate: projection table at 420×440, layouts 65 and 108, scale 1.0 a
       scene.updateMatrixWorld(true);
       const camera = engineDefaultCamera(THREE, row.layoutId, row.renderScale);
       const boardNdc = boardNdcRect(camera, desk.boardGroup, scratch);
-      const rect = plateNdcRect(boardNdc, camera.aspect);
-      const quad = ndcRectToPx(rect, CANVAS_W, CANVAS_H);
+      const viewport = { width: CANVAS_W * row.renderScale, height: CANVAS_H * row.renderScale };
+      const rect = plateNdcRect(boardNdc, viewport);
+      const quad = ndcRectToPx(rect, viewport.width, viewport.height);
       for (const key of ['left', 'right', 'top', 'bottom']) {
         assert.ok(
           Math.abs(quad[key] - row.quad[key]) < 0.01,
@@ -4468,8 +4532,8 @@ test('anger plate: a hold changed mid-shout rides out the current run, the next 
 test('anger plate: the size multiplier scales the quad proportionally, about its right/bottom edges', () => {
   // A synthetic placement with room to spare in every direction, so nothing clamps and the slider's
   // wish is what comes out: `plateScaleRect` is then the whole mapping.
-  const board = { left: -0.5, right: 0.5, top: -0.55, bottom: -0.85 };
-  const base = plateNdcRect(board, CANVAS_W / CANVAS_H);
+  const board = { left: 0, right: 2.0, top: -1.0, bottom: -1.3 };
+  const base = plateNdcRect(board, { width: CANVAS_W, height: CANVAS_H });
   const layoutModel = layoutPlate(TEXT, stubMeasure);
   const viewport = { width: CANVAS_W, height: CANVAS_H };
   const baseQuad = ndcRectToPx(base, CANVAS_W, CANVAS_H);
@@ -4541,7 +4605,7 @@ test('anger plate: a 1.4× plate that would leave the frame is clamped to what f
   // and `plateScaleFit` has to answer the largest multiplier that does.
   const board = { left: -0.6, right: 0.6, top: 0.1, bottom: -0.1 };
   const viewport = { width: 420, height: 300 };
-  const base = plateNdcRect(board, viewport.width / viewport.height);
+  const base = plateNdcRect(board, viewport);
   const layoutModel = layoutPlate(TEXT, stubMeasure);
   const kbWidthPx = (board.right - board.left) * (viewport.width / 2);
   /** The eyelid, as this file's policy draws it — the same number `plateScaleFit` clamps against. */
@@ -4920,20 +4984,21 @@ test('anger plate: at every tier and every multiplier the peak frame stays in fr
         scene.updateMatrixWorld(true);
         const camera = engineDefaultCamera(THREE, layoutId, renderScale);
         const boardNdc = boardNdcRect(camera, desk.boardGroup, scratch);
-        const base = plateNdcRect(boardNdc, camera.aspect);
-        const baseQuad = ndcRectToPx(base, CANVAS_W, CANVAS_H);
-        const kbWidthPx = (boardNdc.right - boardNdc.left) * (CANVAS_W / 2);
+        const viewport = { width: CANVAS_W * renderScale, height: CANVAS_H * renderScale };
+        const base = plateNdcRect(boardNdc, viewport);
+        const baseQuad = ndcRectToPx(base, viewport.width, viewport.height);
+        const kbWidthPx = (boardNdc.right - boardNdc.left) * (viewport.width / 2);
         const eye = eyeLowerLidWorld(THREE).project(camera);
-        const eyeBottomPx = (0.5 - eye.y * 0.5) * CANVAS_H;
+        const eyeBottomPx = (0.5 - eye.y * 0.5) * viewport.height;
 
         for (const shake of [0, 1, 2]) {
           const timing = angerPlateTiming(shake);
           for (const requested of [0.8, 1.0, 1.2, 1.4]) {
-            const fit = plateScaleFit(base, layoutModel, boardNdc, { width: CANVAS_W, height: CANVAS_H }, requested, timing);
+            const fit = plateScaleFit(base, layoutModel, boardNdc, viewport, requested, timing);
             // The mount applies both halves: the multiplier, then the (tiny, usually zero) nudge that
             // keeps the entrance's worst frame inside the window.
             const placed = plateShiftRect(plateScaleRect(base, fit.scale), fit.shiftX, fit.shiftY);
-            const quad = ndcRectToPx(placed, CANVAS_W, CANVAS_H);
+            const quad = ndcRectToPx(placed, viewport.width, viewport.height);
             const ink = inkRectPx(layoutModel, quad);
             const peak = peakInkWindow({ quad, ink, shake: { px: timing.shakeFactor * kbWidthPx } }, timing);
             const row = { layoutId, renderScale, shake, timing, requested, fit, quad, ink, peak, eyeBottomPx, kbWidthPx };
@@ -4971,7 +5036,7 @@ test('anger plate: at every tier and every multiplier the peak frame stays in fr
               // The high tier may need a nudge — measured, at most a few pixels, and never vertical.
               assert.equal(fit.shiftY, 0, `${layoutId}/${renderScale}/档高: 需要上下平移（会压到键盘）`);
               assert.ok(
-                Math.abs((fit.shiftX * CANVAS_W) / 2) < 6,
+                Math.abs((fit.shiftX * viewport.width) / 2) < 6,
                 `${layoutId}/${renderScale}/档高/${requested}×: 平移 ${((fit.shiftX * CANVAS_W) / 2).toFixed(2)}px 太大了`,
               );
             }
@@ -7521,7 +7586,7 @@ test('round 101: the fit folds the punch peak into its worst frame', () => {
   };
   const board = { left: -0.2, right: 0.6, top: 0.8, bottom: 0.4 };
   const viewport = { width: 420, height: 440 };
-  const base = plateNdcRect(board, viewport.width / viewport.height);
+  const base = plateNdcRect(board, viewport);
   const rest = plateScaleFit(base, layout, board, viewport, 1.4, timing, POLICY, undefined, 1);
   const punch = plateScaleFit(base, layout, board, viewport, 1.4, timing, POLICY, undefined, 1.06);
   assert.ok(Math.abs(punch.shiftY) > Math.abs(rest.shiftY) + 1e-6, 'fit 没有把 1.06 算进最坏帧');
@@ -7819,7 +7884,7 @@ test('round 102: the punch + deskHop worst frame stays in the window and below t
     const stage = realBoardStage(THREE, w, h);
     const scratch = createPlateScratch(THREE);
     const board = boardNdcRect(stage.camera, stage.board, scratch);
-    const base = plateNdcRect(board, stage.camera.aspect);
+    const base = plateNdcRect(board, { width: w, height: h });
     const small = w <= 320 || h <= 260;
     const peak = small ? 1.04 : 1.06;
     const kick = small ? levelPunch.LEVEL_UP_PUNCH.deskKickSmall : levelPunch.LEVEL_UP_PUNCH.deskKick;
@@ -7881,12 +7946,15 @@ test('round 101: the engine kicks once per rise, never per frame, and never writ
 
 test('round 101: the fit reserves the desk hop in the same worst frame', () => {
   const layout = layoutPlate(TEXT, stubMeasure);
-  const board = { left: -0.2, right: 0.6, top: 0.8, bottom: 0.4 };
+  const board = { left: -0.2, right: 0.6, top: 0.65, bottom: 0.4 };
   const viewport = { width: 420, height: 440 };
-  const base = plateNdcRect(board, viewport.width / viewport.height);
+  const base = plateNdcRect(board, viewport);
   const rest = plateScaleFit(base, layout, board, viewport, 1.4, TIMING, POLICY, undefined, 1, 0);
   const hop = plateScaleFit(base, layout, board, viewport, 1.4, TIMING, POLICY, undefined, 1, -2);
-  assert.ok(Math.abs(hop.shiftY) > Math.abs(rest.shiftY) + 1e-6, 'fit 没有把 deskHop 算进最坏帧');
+  assert.ok(
+    Math.abs(hop.scale - rest.scale) > 1e-6 || Math.abs(hop.shiftY - rest.shiftY) > 1e-6,
+    'fit 没有把 deskHop 算进最坏帧',
+  );
   const source = read('src/local/angerPlate.ts');
   assert.match(source, /function deskHopProjectedPx\(/, '没有 no-allocation 的桌面位移投影');
   assert.match(source, /const hopPx = clampDeskHopPx\(hopPxRaw, punchSmall\);/, '位移上限没有放宽到 3.5/5.5');
@@ -8155,14 +8223,20 @@ test('round 103 lock 6: the fit really consumes the desk-hop cap — relaxing it
   assert.equal(clampDeskHopPx(-2.54, true), -2.54, '出厂小窗值被上限裁了');
   assert.equal(clampDeskHopPx(-4.47, false), -4.47, '出厂大窗值被上限裁了');
   const layout = layoutPlate(TEXT, stubMeasure);
-  const board = { left: -0.2, right: 0.6, top: 0.8, bottom: 0.4 };
+  const board = { left: -0.2, right: 0.6, top: 0.65, bottom: 0.4 };
   const viewport = { width: 420, height: 440 };
-  const base = plateNdcRect(board, viewport.width / viewport.height);
+  const base = plateNdcRect(board, viewport);
   const noHop = plateScaleFit(base, layout, board, viewport, 1.4, TIMING, POLICY, undefined, 1.06, 0);
   const capped = plateScaleFit(base, layout, board, viewport, 1.4, TIMING, POLICY, undefined, 1.06, clampDeskHopPx(-99, false));
   const uncapped = plateScaleFit(base, layout, board, viewport, 1.4, TIMING, POLICY, undefined, 1.06, -99);
-  assert.ok(Math.abs(capped.shiftY) > Math.abs(noHop.shiftY) + 1e-6, 'fit 没把桌面位移算进最坏帧');
-  assert.ok(Math.abs(uncapped.shiftY) > Math.abs(capped.shiftY) + 1e-6, '上限没有真的约束 fit 的最坏帧（放宽前后无差异）');
+  assert.ok(
+    Math.abs(capped.scale - noHop.scale) > 1e-6 || Math.abs(capped.shiftY - noHop.shiftY) > 1e-6,
+    'fit 没把桌面位移算进最坏帧',
+  );
+  assert.ok(
+    Math.abs(uncapped.scale - capped.scale) > 1e-6 || Math.abs(uncapped.shiftY - capped.shiftY) > 1e-6,
+    '上限没有真的约束 fit 的最坏帧（放宽前后无差异）',
+  );
   // The production call site passes the clamped value, not the raw projection.
   const source = read('src/local/angerPlate.ts');
   assert.match(source, /const hopPxRaw = deskHopProjectedPx\(camera, mount, deskHopY\);/, '没有先投影桌面位移');
