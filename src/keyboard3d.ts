@@ -2616,6 +2616,11 @@ export class KeyboardAndMouse3D {
     };
   }
 
+  /** Board slab extents in board-local units; `catEngine3d` projects them for the scale grip. */
+  public getBoardFrameLocal(): { width: number; depth: number; height: number } {
+    return { width: this.boardWidth, depth: this.boardD, height: this.boardH };
+  }
+
   /**
    * Typing target on the key top, clamped only at the current layout's true key span so every key
    * on every row is reachable by either paw (round 121 replaced the upper-two-row box; round 122

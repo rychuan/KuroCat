@@ -6696,6 +6696,47 @@ export class KuroCatEngine3D {
     ];
   }
 
+  /**
+   * The keyboard slab's screen-space bounding box (CSS px, window client coords), matching the 2D
+   * engine's `getKeyboardClientBounds`. The hover scale grip pins itself just outside this box.
+   */
+  public getKeyboardClientBounds(): DOMRect {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width < 4 || rect.height < 4) return new DOMRect(0, 0, 0, 0);
+    const frame = this.desk.getBoardFrameLocal();
+    this.desk.boardGroup.updateMatrixWorld(true);
+    const hw = frame.width * 0.5;
+    const hd = frame.depth * 0.5;
+    const top = frame.height + 0.02;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const x of [-hw, hw]) {
+      for (const y of [0, top]) {
+        for (const z of [-hd, hd]) {
+          const p = this.tmpV2
+            .set(x, y, z)
+            .applyMatrix4(this.desk.boardGroup.matrixWorld)
+            .project(this.camera);
+          const px = (p.x * 0.5 + 0.5) * rect.width;
+          const py = (-p.y * 0.5 + 0.5) * rect.height;
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+        }
+      }
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(minY)) return new DOMRect(0, 0, 0, 0);
+    return new DOMRect(
+      rect.left + minX,
+      rect.top + minY,
+      Math.max(0, maxX - minX),
+      Math.max(0, maxY - minY),
+    );
+  }
+
   private getSmallStageAtten(): number {
     const baseW = this.desktopStage?.geometry?.baseWidth ?? this.viewportSize?.x ?? 0;
     const scale = Number.isFinite(this.renderScale) ? this.renderScale : 1;

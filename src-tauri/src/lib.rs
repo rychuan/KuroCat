@@ -10688,6 +10688,7 @@ fn start_hit_test_loop(
                 || win_drag_armed
                 // LOCAL-FORK: the pills above the cat take the mouse, and only their own box does.
                 || local::bubble_hit::cursor_over(rx, ry)
+                || local::scale_grip::cursor_over(rx, ry)
                 || (!is_win7_ulw && (over_banner || over_headroom_banner))
                 || over_tail_picker
                 || is_treat
@@ -12661,6 +12662,8 @@ pub fn run() {
             // (see src-tauri/src/local/).
             local::bubble_hit::set_bubble_hit_rect,
             local::orca_jump::local_orca_jump,
+            local::scale_grip::resize_window_scale_top_left,
+            local::scale_grip::set_scale_grip_hit_rect,
             obs::load_local_whale_avatar,
             get_settings,
             trackpad_unavailable,

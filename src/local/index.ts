@@ -171,6 +171,18 @@ export {
 export { BELLY_TAP, BellyTapTracker, bellyDblclickSuppressed, bellyPeekEdge, resolveBellyPeekEdge } from './bellyTap';
 export type { BellyTapZone } from './bellyTap';
 
+// Round 123: the hover scale grip on the keyboard's bottom-right corner (top-left-anchored).
+export {
+  attachScaleGrip,
+  baseSumForLayout,
+  computeGripPosition,
+  gripShouldShow,
+  isScaleGripDragging,
+  SCALE_GRIP,
+  scaleFromDrag,
+} from './scaleGrip';
+export type { GripBounds, GripPoint, GripShowState, ScaleGripHandle, ScaleGripOptions } from './scaleGrip';
+
 // Wiring: the few aggregate hooks the upstream hot files keep as call sites.
 export { localAfterBubbleShown, localGuardEvent } from './companionWiring';
 export type { LocalBubbleEntry, LocalBubbleShownHost } from './companionWiring';

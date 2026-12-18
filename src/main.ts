@@ -6,7 +6,7 @@ import './pet.css';
 // `.agent-bubble` rules back to upstream's pet.css. The menu window's rules live in
 // src/local/menu-overrides.css, imported by src/menuMain.ts.
 import './local/overrides.css';
-import { BELLY_TAP, attachAngerPlateSettings, attachBubbleStack, attachMediaHeadphones, bellyDblclickSuppressed, headphoneAutoLabel, orcaBridgeLabel, reportBubbleHitRect, resolveBellyPeekEdge } from './local';
+import { BELLY_TAP, attachAngerPlateSettings, attachBubbleStack, attachMediaHeadphones, attachScaleGrip, baseSumForLayout, bellyDblclickSuppressed, headphoneAutoLabel, isScaleGripDragging, orcaBridgeLabel, reportBubbleHitRect, resolveBellyPeekEdge } from './local';
 import { copyTextToClipboard as copyPlainTextToClipboard } from './clipboardText';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
@@ -9290,6 +9290,46 @@ async function bootstrap(): Promise<void> {
     attachAngerPlateSettings(),
   ]);
 
+  // Hover scale grip on the keyboard's bottom-right corner (src/local/scaleGrip.ts).
+  attachScaleGrip({
+    getBounds: () => {
+      const target = active3d && engine3d ? engine3d : engine;
+      const b = target?.getKeyboardClientBounds?.() ?? null;
+      return b
+        ? { left: b.left, top: b.top, right: b.right, bottom: b.bottom, width: b.width, height: b.height }
+        : null;
+    },
+    getScale: () => settings.scale,
+    getBaseSum: () => baseSumForLayout(settings.keyboardLayout),
+    canShow: () =>
+      !settings.clickThroughLocked &&
+      !dragInFlight &&
+      !nativeDragActive &&
+      currentPeekEdge === 'none' &&
+      (engine?.getPeekEdge() ?? 'none') === 'none' &&
+      (engine3d?.getPeekEdge() ?? 'none') === 'none' &&
+      !fishingSnapshot.active &&
+      !cafeModeActive &&
+      !pianoModeActive &&
+      !treatModeActive &&
+      !tailPickerOpen &&
+      !privacyActive &&
+      !(menuEl && !menuEl.classList.contains('hidden')),
+    preview: (next) => {
+      engine?.setRenderScale(next);
+      engine3d?.setRenderScale(next);
+      updateScaleSliderVisual(next);
+    },
+    commit: (next) => {
+      settings.scale = next;
+      updateScaleSliderVisual(next);
+      void invoke('resize_window_scale_top_left', { scale: next }).catch(() => {});
+    },
+    reportHitRect: (rect) => {
+      void invoke('set_scale_grip_hit_rect', { rect }).catch(() => {});
+    },
+  });
+
   try {
     const [activeGame, activeGpuEco, activeTablet, activeGamepad] = await Promise.all([
       invoke<boolean>('get_game_active').catch(() => false),
@@ -9663,6 +9703,7 @@ async function bootstrap(): Promise<void> {
   };
 
   const handleCanvasMouseDown = async (e: MouseEvent) => {
+    if (isScaleGripDragging()) return;
     if (e.button !== 0) return;
     closeContextMenu();
     if (fishingSnapshot.active || cafeModeActive || pianoModeActive) return;

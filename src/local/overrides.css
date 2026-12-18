@@ -127,3 +127,90 @@
  * regression: every bubble rule above went dead). If you are here to add a menu rule, add it
  * there — this file must stay reachable from `src/main.ts` only.
  */
+
+/* ---- hover scale grip on the keyboard's bottom-right corner ------------------- */
+
+/*
+ * Round 123. A 24×24 fixed-px glass handle (never scaled with `scale`) drawn by
+ * `src/local/scaleGrip.ts`. CSS owns only looks: JS sets left/top and toggles `.is-visible`
+ * so the 600 ms hover fade can run on the opacity transition here.
+ */
+.local-scale-grip {
+  position: fixed;
+  z-index: 2147483000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 7px;
+  background: rgba(22, 22, 28, 0.52);
+  color: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  cursor: nwse-resize;
+  opacity: 0;
+  pointer-events: none;
+  touch-action: none;
+  user-select: none;
+  transition: opacity 160ms ease;
+  left: 8px;
+  top: 8px;
+}
+
+.local-scale-grip.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.local-scale-grip:hover {
+  background: rgba(34, 34, 42, 0.66);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+/* A 14 px corner-resize glyph drawn with two strokes (no image asset, no font dependency). */
+.local-scale-grip-icon {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+}
+
+.local-scale-grip-icon::before,
+.local-scale-grip-icon::after {
+  content: '';
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 9px;
+  height: 9px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  border-bottom-right-radius: 1px;
+  opacity: 0.92;
+}
+
+.local-scale-grip-icon::after {
+  right: 4px;
+  bottom: 4px;
+  width: 4px;
+  height: 4px;
+  opacity: 0.55;
+}
+
+.local-scale-grip-label {
+  position: absolute;
+  right: -1px;
+  bottom: calc(100% + 4px);
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: rgba(22, 22, 28, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.92);
+  font: 600 10px/1.1 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
