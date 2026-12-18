@@ -1,10 +1,13 @@
 /**
- * Round 123: the hover scale grip on the keyboard's bottom-right corner.
+ * Round 124 (plan-29 v2): the hover scale grip.
  *
- * Pure half (plain Node, no DOM): `src/local/scaleGrip.ts`'s position / drag / show-matrix helpers.
- * Projection half: the real `KeyboardAndMouse3D` + the anger plate's `boardNdcRect` project the
- * keyboard for all four layouts × both orientations at the real 280×220 window and 420×440, and the
- * grip box is checked to sit just outside that projection while staying inside the window.
+ * Pure half: position, drag projection, latest-wins preview queue, drag session (commit order,
+ * cancel semantics) — plain Node, no DOM/Tauri.
+ * DOM half: a tiny fake document/window drives `attachScaleGrip` through hover, hit-rect, cancel,
+ * right-click, single click and double click.
+ * Projection half: the real keyboard camera + the anger plate's `boardNdcRect` prove the grip sits
+ * outside the keyboard and that a proportional window resize keeps plate NDC anchors while CSS
+ * scales with the viewport (no camera scale, so no double zoom).
  *
  * `node --test scripts/test-local-scale-grip.mjs`
  */
@@ -20,8 +23,11 @@ const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
 
 const {
   SCALE_GRIP,
-  baseSumForLayout,
+  attachScaleGrip,
+  baseSizeForLayout,
   computeGripPosition,
+  createGripSession,
+  createLatestPreviewQueue,
   gripShouldShow,
   isScaleGripDragging,
   scaleFromDrag,
@@ -38,10 +44,9 @@ function expectedPosition(right, bottom, winW, winH) {
   };
 }
 
-test('round 123: grip position = keyboard bottom-right + 8, clamped inside the window', () => {
-  // 2D projections at the owner's 280×220 window (one representative keyboard box per layout) and
-  // the big 420×440 window. The 2D engine shrinks its keyboard with the window; these boxes are the
-  // values its `getKeyboardClientBounds()` reports around the resting pose.
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test('round 124: grip position = keyboard bottom-right + 8, clamped inside the window', () => {
   const cases = [
     { id: '2d/65/280', right: 246, bottom: 187, winW: 280, winH: 220 },
     { id: '2d/98/280', right: 258, bottom: 191, winW: 280, winH: 220 },
@@ -53,42 +58,39 @@ test('round 123: grip position = keyboard bottom-right + 8, clamped inside the w
   ];
   for (const c of cases) {
     const got = computeGripPosition({ right: c.right, bottom: c.bottom }, c.winW, c.winH);
-    const want = expectedPosition(c.right, c.bottom, c.winW, c.winH);
-    assert.deepEqual(got, want, `${c.id}: ${JSON.stringify(got)} != ${JSON.stringify(want)}`);
+    assert.deepEqual(got, expectedPosition(c.right, c.bottom, c.winW, c.winH), c.id);
     assert.ok(got.left >= MARGIN && got.top >= MARGIN, `${c.id} escaped the top/left margin`);
     assert.ok(got.left + HIT <= c.winW - MARGIN, `${c.id} escaped the right edge`);
     assert.ok(got.top + HIT <= c.winH - MARGIN, `${c.id} escaped the bottom edge`);
   }
-});
-
-test('round 123: a keyboard touching the edge pins the grip 8px inside, never outside', () => {
   const flush = computeGripPosition({ right: 280, bottom: 220 }, 280, 220);
   assert.deepEqual(flush, { left: 280 - MARGIN - HIT, top: 220 - MARGIN - HIT });
-  const tiny = computeGripPosition({ right: 60, bottom: 50 }, 100, 100);
-  assert.deepEqual(tiny, { left: 68, top: 58 });
   const corner = computeGripPosition({ right: -10, bottom: -10 }, 280, 220);
-  assert.deepEqual(corner, { left: MARGIN, top: MARGIN }, 'negative projection still stays at 8px');
+  assert.deepEqual(corner, { left: MARGIN, top: MARGIN });
 });
 
-test('round 123: drag arithmetic is 1% granular, diagonal, and clamps to 0.20–2.00', () => {
-  const sum = baseSumForLayout('65');
-  assert.equal(sum, 420 + 440);
-  assert.equal(baseSumForLayout('98'), 480 + 450);
-  assert.equal(baseSumForLayout('108'), 540 + 456);
-  assert.equal(baseSumForLayout('macbook'), 420 + 440);
+test('round 124: drag uses the window-diagonal projection, 1% steps, 0.20–2.00', () => {
+  const { width: bw, height: bh } = baseSizeForLayout('65');
+  assert.equal(bw, 420);
+  assert.equal(bh, 440);
+  assert.deepEqual(baseSizeForLayout('98'), { width: 480, height: 450 });
+  assert.deepEqual(baseSizeForLayout('108'), { width: 540, height: 456 });
+  assert.deepEqual(baseSizeForLayout('macbook'), { width: 420, height: 440 });
 
-  assert.equal(scaleFromDrag(1, 8.6, 0, sum), 1.01, '8.6px right = +1%');
-  assert.equal(scaleFromDrag(1, 0, 8.6, sum), 1.01, '8.6px down = +1% (dx+dy)');
-  assert.equal(scaleFromDrag(1, -17.2, 0, sum), 0.98, 'up = smaller');
-  assert.equal(scaleFromDrag(1, 4.3, 4.3, sum), 1.01, 'diagonal halves the travel per axis');
-  assert.equal(scaleFromDrag(1, 0.5, 0, sum), 1.0, 'sub-step movement does not jitter');
-  assert.equal(scaleFromDrag(1, 1000, 0, sum), 2.0);
-  assert.equal(scaleFromDrag(1, -1000, 0, sum), 0.2);
-  assert.equal(scaleFromDrag(0.5, 86, 0, sum), 0.6, 'startScale is the drag origin');
-  assert.equal(scaleFromDrag(2, 200, 0, sum), 2.0);
+  const denom = bw * bw + bh * bh;
+  const dx1pct = denom / 100 / bw;
+  const dy1pct = denom / 100 / bh;
+  assert.equal(scaleFromDrag(1, dx1pct, 0, bw, bh), 1.01, 'horizontal 1%');
+  assert.equal(scaleFromDrag(1, 0, dy1pct, bw, bh), 1.01, 'vertical 1%');
+  assert.equal(scaleFromDrag(1, dx1pct / 2, dy1pct / 2, bw, bh), 1.01, 'diagonal halves each axis');
+  assert.equal(scaleFromDrag(1, -dx1pct * 2, 0, bw, bh), 0.98);
+  assert.equal(scaleFromDrag(1, 0.1, 0, bw, bh), 1.0, 'sub-step does not jitter');
+  assert.equal(scaleFromDrag(1, 5000, 0, bw, bh), 2.0);
+  assert.equal(scaleFromDrag(1, -5000, 0, bw, bh), 0.2);
+  assert.equal(scaleFromDrag(0.5, dx1pct * 10, 0, bw, bh), 0.6);
 });
 
-test('round 123: every exclusive mode hides the grip; dragging always keeps it', () => {
+test('round 124: gripShouldShow never lets a drag override an exclusive mode', () => {
   const clear = {
     hovered: true,
     dragging: false,
@@ -105,7 +107,8 @@ test('round 123: every exclusive mode hides the grip; dragging always keeps it',
     contextMenu: false,
   };
   assert.equal(gripShouldShow(clear), true);
-  assert.equal(gripShouldShow({ ...clear, hovered: false }), false, 'no hover, no grip');
+  assert.equal(gripShouldShow({ ...clear, hovered: false }), false);
+  assert.equal(gripShouldShow({ ...clear, hovered: false, dragging: true }), true);
   const blockers = [
     'clickThroughLocked',
     'dragInFlight',
@@ -120,52 +123,505 @@ test('round 123: every exclusive mode hides the grip; dragging always keeps it',
     'contextMenu',
   ];
   for (const flag of blockers) {
-    assert.equal(gripShouldShow({ ...clear, [flag]: true }), false, `${flag} must hide the grip`);
-    assert.equal(gripShouldShow({ ...clear, [flag]: true, dragging: true }), true, `${flag} cannot hide an in-flight drag`);
+    assert.equal(gripShouldShow({ ...clear, [flag]: true }), false, `${flag} hides the grip`);
+    assert.equal(
+      gripShouldShow({ ...clear, [flag]: true, dragging: true }),
+      false,
+      `${flag} must also cancel an in-flight drag (v1 wrongly let dragging win)`,
+    );
   }
-  assert.equal(isScaleGripDragging(), false, 'not dragging before any pointerdown');
 });
 
-test('round 123: the canvas mousedown early-returns while the grip is dragging', () => {
+test('round 124: the preview queue is single-flight and keeps only the latest scale', async () => {
+  const frames = [];
+  const sent = [];
+  let release = null;
+  const preview = (scale) => {
+    sent.push(scale);
+    return new Promise((resolve) => {
+      release = resolve;
+    });
+  };
+  const queue = createLatestPreviewQueue(preview, (cb) => frames.push(cb));
+
+  queue.push(1.05);
+  queue.push(1.1);
+  queue.push(1.15);
+  assert.equal(frames.length, 1, 'one frame scheduled for a burst');
+  frames.shift()();
+  assert.deepEqual(sent, [1.15], 'only the latest value was sent');
+  assert.equal(queue.hasInFlight(), true);
+
+  queue.push(1.2);
+  queue.push(1.25);
+  assert.equal(frames.length, 0, 'no second frame while in flight');
+  release();
+  await tick();
+  assert.equal(frames.length, 1, 'pending value flushed after the in-flight send');
+  frames.shift()();
+  assert.deepEqual(sent, [1.15, 1.25], 'concurrency never exceeded one');
+
+  // settle drops anything still queued and sends the final value once.
+  release();
+  await tick();
+  queue.push(1.3);
+  const settling = queue.settle(1.5);
+  await tick();
+  release?.();
+  await settling;
+  assert.equal(sent[sent.length - 1], 1.5, 'final settle sent');
+  assert.equal(queue.hasPending(), false);
+  queue.dispose();
+});
+
+function makeHost(overrides = {}) {
+  const log = [];
+  const commitCalls = [];
+  let slider = false;
+  const host = {
+    canShow: () => true,
+    getScale: () => 1,
+    getBaseSize: () => ({ width: 420, height: 440 }),
+    preview: async (scale) => {
+      log.push(`preview:${scale}`);
+    },
+    commit: async (scale) => {
+      log.push(`commit:${scale}`);
+      commitCalls.push(scale);
+    },
+    setSliderDragging: (active) => {
+      slider = active;
+    },
+    schedule: (cb) => cb(),
+    ...overrides,
+  };
+  return { host, log, commitCalls, slider: () => slider };
+}
+
+test('round 124: pointerup awaits the final preview, then commits once', async () => {
+  const frames = [];
+  const sent = [];
+  const log = [];
+  const pending = [];
+  const { host, commitCalls } = makeHost({
+    preview: (scale) => {
+      sent.push(scale);
+      log.push(`preview:${scale}`);
+      return new Promise((resolve) => {
+        pending.push({ scale, resolve });
+      });
+    },
+    commit: async (scale) => {
+      log.push(`commit:${scale}`);
+    },
+    schedule: (cb) => frames.push(cb),
+  });
+  const waitFor = async (predicate) => {
+    for (let i = 0; i < 20 && !predicate(); i += 1) await tick();
+    assert.ok(predicate(), 'condition not reached');
+  };
+  const session = createGripSession(host);
+  assert.equal(session.start(), true);
+  session.move(8.81, 0);
+  session.move(26.43, 0);
+  assert.equal(frames.length, 1, 'moves coalesce into one frame');
+  frames.shift()();
+  assert.deepEqual(sent, [1.03], 'first preview goes out with the frame');
+  session.move(44.05, 0); // 1.05 pending while 1.03 is in flight
+  const finishing = session.finish();
+  await tick();
+  assert.equal(session.active(), false, 'session ends immediately on pointerup');
+  assert.equal(isScaleGripDragging(), false);
+  assert.deepEqual(commitCalls, [], 'commit must wait for the final preview');
+  pending[0].resolve();
+  await waitFor(() => sent.length === 2);
+  // Final preview (1.05) was sent before the commit, and the commit is still waiting on it.
+  assert.equal(sent[sent.length - 1], 1.05, 'final scale previewed');
+  assert.deepEqual(commitCalls, [], 'commit waits for the final preview to resolve');
+  pending[1].resolve();
+  await finishing;
+  const commits = log.filter((entry) => entry.startsWith('commit:'));
+  assert.deepEqual(commits, ['commit:1.05'], 'exactly one commit with the final scale');
+  assert.deepEqual(log.slice(-2), ['preview:1.05', 'commit:1.05'], 'final preview resolves before commit');
+  assert.deepEqual(commitCalls, [], 'the overridden commit logs instead of the default recorder');
+});
+
+test('round 124: cancel restores the start scale through previews, never commits', async () => {
+  const sent = [];
+  const { host, commitCalls, slider } = makeHost({
+    preview: async (scale) => {
+      sent.push(scale);
+    },
+  });
+  const session = createGripSession(host);
+  assert.equal(session.start(), true);
+  assert.equal(slider(), true);
+  session.move(100, 100);
+  await session.cancel();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[sent.length - 1], 1, 'cancel previews the start scale last');
+  assert.deepEqual(commitCalls, [], 'cancel never writes settings');
+  assert.equal(isScaleGripDragging(), false);
+  assert.equal(slider(), false);
+  assert.equal(session.active(), false);
+});
+
+test('round 124: a click without movement writes nothing', async () => {
+  const sent = [];
+  const { host, commitCalls } = makeHost({
+    preview: async (scale) => {
+      sent.push(scale);
+    },
+  });
+  const session = createGripSession(host);
+  session.start();
+  await session.finish();
+  assert.deepEqual(commitCalls, [], 'no commit for an unchanged scale');
+  assert.deepEqual(sent, [], 'a plain click never even starts a native preview');
+});
+
+/* ------------------------------------------------------------------ fake DOM */
+
+function makeFakeDom() {
+  const created = [];
+  const timers = new Map();
+  let timerId = 1;
+  const makeElement = (tag) => {
+    const el = {
+      tag,
+      style: {},
+      attrs: {},
+      children: [],
+      listeners: {},
+      classSet: new Set(),
+      classList: {
+        add: (c) => el.classSet.add(c),
+        remove: (c) => el.classSet.delete(c),
+        contains: (c) => el.classSet.has(c),
+        toggle: (c, on) => {
+          if (on) el.classSet.add(c);
+          else el.classSet.delete(c);
+        },
+      },
+      appendChild: (child) => el.children.push(child),
+      append: (...kids) => el.children.push(...kids),
+      setAttribute: (k, v) => {
+        el.attrs[k] = v;
+      },
+      addEventListener: (type, fn) => {
+        (el.listeners[type] ??= []).push(fn);
+      },
+      removeEventListener: (type, fn) => {
+        el.listeners[type] = (el.listeners[type] ?? []).filter((f) => f !== fn);
+      },
+      remove: () => {},
+      setPointerCapture: () => {},
+      releasePointerCapture: () => {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 420, bottom: 440, width: 420, height: 440 }),
+      dispatch: (type, event = {}) => {
+        for (const fn of el.listeners[type] ?? []) fn({ ...event, preventDefault() {}, stopPropagation() {} });
+      },
+    };
+    created.push(el);
+    return el;
+  };
+  const stage = makeElement('div');
+  const body = makeElement('body');
+  const documentElement = makeElement('html');
+  const document_ = {
+    createElement: (tag) => makeElement(tag),
+    body,
+    documentElement,
+    getElementById: (id) => (id === 'pet-stage' ? stage : null),
+  };
+  const windowListeners = {};
+  const intervals = [];
+  const window_ = {
+    innerWidth: 420,
+    innerHeight: 440,
+    addEventListener: (type, fn, opts) => {
+      const key = opts === true || opts?.capture ? `${type}:capture` : type;
+      (windowListeners[key] ??= []).push(fn);
+    },
+    removeEventListener: (type, fn, opts) => {
+      const key = opts === true || opts?.capture ? `${type}:capture` : type;
+      windowListeners[key] = (windowListeners[key] ?? []).filter((f) => f !== fn);
+    },
+    setTimeout: (fn) => {
+      const id = timerId++;
+      timers.set(id, fn);
+      return id;
+    },
+    clearTimeout: (id) => timers.delete(id),
+    setInterval: (fn) => {
+      intervals.push(fn);
+      return intervals.length;
+    },
+    clearInterval: () => {},
+    dispatch: (type, event = {}, capture = false) => {
+      const key = capture ? `${type}:capture` : type;
+      for (const fn of windowListeners[key] ?? []) fn({ ...event, preventDefault() {}, stopPropagation() {} });
+    },
+  };
+  const runTimers = () => {
+    const pending = [...timers.values()];
+    timers.clear();
+    for (const fn of pending) fn();
+  };
+  return { document: document_, window: window_, created, body, runTimers, intervals };
+}
+
+async function withFakeDom(fn) {
+  const dom = makeFakeDom();
+  const prevDocument = globalThis.document;
+  const prevWindow = globalThis.window;
+  const prevRaf = globalThis.requestAnimationFrame;
+  globalThis.document = dom.document;
+  globalThis.window = dom.window;
+  globalThis.requestAnimationFrame = (cb) => {
+    cb();
+    return 1;
+  };
+  try {
+    return await fn(dom);
+  } finally {
+    globalThis.document = prevDocument;
+    globalThis.window = prevWindow;
+    globalThis.requestAnimationFrame = prevRaf;
+  }
+}
+
+function gripOptions(overrides = {}) {
+  const reports = [];
+  const commits = [];
+  const previews = [];
+  const state = { canShow: true, scale: 1 };
+  const options = {
+    enabled: true,
+    getBounds: () => ({ left: 200, top: 280, right: 400, bottom: 380, width: 200, height: 100 }),
+    getScale: () => state.scale,
+    getBaseSize: () => ({ width: 420, height: 440 }),
+    canShow: () => state.canShow,
+    preview: async (scale) => {
+      previews.push(scale);
+    },
+    commit: async (scale) => {
+      commits.push(scale);
+    },
+    setSliderDragging: () => {},
+    reportHitRect: (rect) => reports.push(rect),
+    ...overrides,
+  };
+  return { options, reports, commits, previews, state };
+}
+
+test('round 124: non-macOS never attaches (no DOM, no listeners, no hit rect)', async () => {
+  await withFakeDom(async (dom) => {
+    const before = dom.created.length;
+    const handle = attachScaleGrip({ ...gripOptions().options, enabled: false });
+    assert.equal(dom.created.length, before, 'no elements created');
+    assert.equal(dom.body.children.length, 0);
+    assert.equal(typeof handle.dispose, 'function');
+    handle.dispose();
+  });
+  const src = read('src/main.ts');
+  assert.ok(src.includes('enabled: isMacPlatform()'), 'main must gate the grip on macOS');
+});
+
+test('round 124: hidden grip reports a null hit box; hover claims only 24×24', async () => {
+  await withFakeDom(async (dom) => {
+    const { options, reports } = gripOptions();
+    const handle = attachScaleGrip(options);
+    const root = dom.created.find((el) => el.attrs.role === 'slider');
+    assert.ok(root, 'grip element created');
+    assert.equal(reports[0], null, 'initial report is null');
+    dom.window.dispatch('pointermove', { clientX: 300, clientY: 300 }, true);
+    const claimed = reports.filter(Boolean).at(-1);
+    assert.ok(claimed, 'hover claims the box');
+    assert.ok(Math.abs(claimed[2] * 420 - 24) < 1e-9, 'claimed width is 24 CSS px');
+    dom.document.documentElement.dispatch('pointerleave');
+    dom.runTimers();
+    assert.equal(reports.at(-1), null, 'fade end releases the box');
+    handle.dispose();
+    assert.equal(reports.at(-1), null, 'dispose releases too');
+  });
+});
+
+test('round 124: cancel paths restore the start scale, write nothing, release the hit box', async () => {
+  await withFakeDom(async (dom) => {
+    const { options, reports, commits, previews, state } = gripOptions();
+    const handle = attachScaleGrip(options);
+    const root = dom.created.find((el) => el.attrs.role === 'slider');
+    const down = () => root.dispatch('pointerdown', { button: 0, pointerId: 1, clientX: 300, clientY: 300 });
+    const move = (x, y) => root.dispatch('pointermove', { pointerId: 1, clientX: x, clientY: y });
+
+    // 1) pointercancel
+    down();
+    move(330, 330);
+    assert.equal(isScaleGripDragging(), true);
+    root.dispatch('pointercancel', { pointerId: 1, clientX: 330, clientY: 330 });
+    await tick();
+    assert.deepEqual(commits, [], 'pointercancel wrote nothing');
+    assert.equal(previews.at(-1), 1, 'pointercancel restored the start scale');
+    assert.equal(isScaleGripDragging(), false);
+    assert.equal(reports.at(-1), null, 'pointercancel released the hit box');
+
+    // 2) lostpointercapture while dragging
+    down();
+    move(350, 350);
+    root.dispatch('lostpointercapture', {});
+    await tick();
+    assert.deepEqual(commits, []);
+    assert.equal(previews.at(-1), 1);
+    assert.equal(isScaleGripDragging(), false);
+    assert.equal(reports.at(-1), null);
+
+    // 3) blur
+    down();
+    move(360, 360);
+    dom.window.dispatch('blur');
+    await tick();
+    assert.deepEqual(commits, []);
+    assert.equal(previews.at(-1), 1);
+    assert.equal(isScaleGripDragging(), false);
+    assert.equal(reports.at(-1), null);
+
+    // 4) Esc
+    down();
+    move(370, 370);
+    dom.window.dispatch('keydown', { key: 'Escape' }, true);
+    await tick();
+    assert.deepEqual(commits, []);
+    assert.equal(previews.at(-1), 1);
+    assert.equal(isScaleGripDragging(), false);
+    assert.equal(reports.at(-1), null);
+
+    // exclusive mode starting mid-drag cancels instead of letting dragging win
+    down();
+    move(380, 380);
+    state.canShow = false;
+    dom.window.dispatch('resize');
+    await tick();
+    assert.deepEqual(commits, []);
+    assert.equal(previews.at(-1), 1);
+    assert.equal(isScaleGripDragging(), false);
+    assert.equal(reports.at(-1), null);
+    handle.dispose();
+  });
+});
+
+test('round 124: right-click / blocked press start nothing; click and double-click semantics', async () => {
+  await withFakeDom(async (dom) => {
+    const { options, commits, previews, state } = gripOptions();
+    const handle = attachScaleGrip(options);
+    const root = dom.created.find((el) => el.attrs.role === 'slider');
+
+    root.dispatch('pointerdown', { button: 2, pointerId: 3, clientX: 300, clientY: 300 });
+    assert.equal(isScaleGripDragging(), false, 'right-click never drags');
+
+    state.canShow = false;
+    root.dispatch('pointerdown', { button: 0, pointerId: 4, clientX: 300, clientY: 300 });
+    assert.equal(isScaleGripDragging(), false, 'blocked press never drags');
+    state.canShow = true;
+
+    // plain click, no movement: no settings write
+    root.dispatch('pointerdown', { button: 0, pointerId: 5, clientX: 300, clientY: 300 });
+    root.dispatch('pointerup', { pointerId: 5, clientX: 300, clientY: 300 });
+    await tick();
+    assert.deepEqual(commits, [], 'click writes nothing');
+
+    // double click: one preview + one commit at 100 %
+    root.dispatch('dblclick', {});
+    await tick();
+    await tick();
+    assert.equal(previews.at(-1), 1);
+    assert.deepEqual(commits, [1], 'double-click commits 100 % exactly once');
+
+    // drag then release inside: one commit with the final scale
+    root.dispatch('pointerdown', { button: 0, pointerId: 6, clientX: 300, clientY: 300 });
+    root.dispatch('pointermove', { pointerId: 6, clientX: 360, clientY: 300 });
+    root.dispatch('pointerup', { pointerId: 6, clientX: 360, clientY: 300 });
+    await tick();
+    await tick();
+    assert.equal(commits.length, 2, 'drag commit added exactly one');
+    assert.equal(commits.at(-1), previews.at(-1), 'commit equals the final preview');
+    handle.dispose();
+  });
+});
+
+test('round 124: source contracts — one commit chain, no 3D preview scale, no dedicated save', () => {
   const main = read('src/main.ts');
-  const marker = 'const handleCanvasMouseDown = async (e: MouseEvent) => {';
-  const lines = main.split('\n').map((line) => line.replace(/\r$/, ''));
-  const at = lines.findIndex((line) => line.includes(marker));
-  assert.ok(at >= 0, 'handleCanvasMouseDown missing');
-  const firstLine = lines.slice(at + 1).find((line) => line.trim() !== '')?.trim() ?? '';
-  assert.equal(firstLine, 'if (isScaleGripDragging()) return;', `first statement is "${firstLine}"`);
+  const grip = read('src/local/scaleGrip.ts');
+  const rust = read('src-tauri/src/local/scale_grip.rs');
+  const lib = read('src-tauri/src/lib.rs').replace(/\r\n/g, '\n');
+
+  // 3D camera is never driven by the grip: the preview only emits the 2D scale event.
+  assert.ok(!main.includes('engine3d?.setRenderScale('), 'main must not call engine3d.setRenderScale');
   assert.ok(
-    main.includes('attachScaleGrip({'),
-    'main.ts does not call attachScaleGrip',
+    main.includes("invoke('preview_scale', { scale: next, resizeAnchor: 'top-left', finalize })"),
+    'grip preview must use preview_scale with the top-left anchor',
   );
-  assert.equal((main.match(/attachScaleGrip\(/g) || []).length, 1, 'attachScaleGrip must be wired once');
+  const listenerAt = main.indexOf("listen<number>('kuro-scale-preview'");
+  assert.ok(listenerAt >= 0, '2D preview subscription missing');
   assert.ok(
-    main.includes("void invoke('resize_window_scale_top_left', { scale: next })"),
-    'grip commit does not call the top-left resize command',
+    main.slice(listenerAt, listenerAt + 400).includes('engine?.setRenderScale'),
+    '2D must receive the preview',
+  );
+
+  // One commit, through applySettingsPatch with the top-left anchor.
+  assert.ok(
+    main.includes("commit: (next) => applySettingsPatch({ scale: next }, { resizeAnchor: 'top-left' })"),
+    'grip commit must go through applySettingsPatch',
+  );
+  assert.equal((main.match(/applySettingsPatch\(\{ scale: next \}/g) || []).length, 1, 'commit appears once');
+  assert.ok(!main.includes('settings.scale = next'), 'grip must not assign the scale directly');
+  assert.ok(!main.includes('resize_window_scale_top_left'), 'dedicated commit command must be gone');
+  assert.ok(!grip.includes('angerPlateOffset'), 'grip must not touch plate offsets');
+
+  // Rust: no settings writes in the grip module, no dedicated save command.
+  assert.ok(!rust.includes('save_settings'), 'scale_grip.rs must not save settings');
+  assert.ok(!rust.includes('resize_window_scale_top_left'), 'dedicated command must be gone');
+  assert.ok(rust.includes('preview_top_left_resize'), 'preview helper missing');
+  assert.ok(rust.includes('resize_window_anchored_top_left'), 'commit helper missing');
+  assert.ok(rust.includes('top_left_resize_frame'), 'shared frame helper missing');
+  const preview = lib.slice(lib.indexOf('async fn preview_scale('));
+  const previewBody = preview.slice(0, preview.indexOf('\n}\n') + 3);
+  assert.ok(!previewBody.includes('save_settings'), 'preview must not save');
+  assert.ok(!previewBody.includes('kuro-settings'), 'preview must not emit kuro-settings');
+  assert.ok(previewBody.includes('resize_anchor'), 'preview must accept the anchor');
+  const update = lib.slice(lib.indexOf('async fn update_settings('));
+  assert.ok(update.slice(0, 400).includes('resize_anchor'), 'update_settings must accept the anchor');
+  assert.ok(
+    update.slice(0, 12000).includes('local::scale_grip::resize_window_anchored_top_left'),
+    'update_settings must dispatch the top-left helper',
+  );
+
+  // Native resize keeps the sidebar/bubble/hit-rect chain alive. There are several window resize
+  // listeners (piano, tail picker, …), so scan them all and require the stage one.
+  const resizeBlocks = [];
+  for (let from = 0; ; ) {
+    from = main.indexOf("window.addEventListener('resize'", from);
+    if (from < 0) break;
+    resizeBlocks.push(main.slice(from, from + 2200));
+    from += 10;
+  }
+  assert.ok(resizeBlocks.length > 0, 'window resize listener missing');
+  assert.ok(
+    resizeBlocks.some((block) => block.includes('scheduleAgentBubbleLayout')),
+    'resize must re-layout bubbles',
   );
   assert.ok(
-    main.includes("void invoke('set_scale_grip_hit_rect', { rect })"),
-    'grip never reports its click-through hit box',
+    resizeBlocks.some((block) => block.includes('refreshNightLampOverlayAndHitRect')),
+    'resize must refresh lamp hit rect',
   );
   assert.ok(
-    main.includes('if (isScaleGripDragging()) return;'),
-    'isScaleGripDragging is not imported/used',
+    resizeBlocks.some((block) => block.includes('engine3d?.resize()')),
+    'resize must resize the engines',
   );
+  assert.ok(main.includes("listen<AppSettings>('kuro-settings'"), 'settings event subscription missing');
 });
 
-test('round 123: double-click resets to 100% and commits exactly once', () => {
-  const src = read('src/local/scaleGrip.ts');
-  assert.ok(src.includes('options.preview(1)'), 'double-click does not preview 100%');
-  assert.ok(src.includes("scheduleCommit(1, 0)"), 'double-click does not commit 100%');
-  assert.ok(
-    src.includes('cancelPendingCommit();') && src.includes('pendingCommit = scale;'),
-    'debounce ledger missing (rapid drags could persist twice)',
-  );
-  const dispose = src.indexOf('dispose: () => {');
-  assert.ok(dispose > 0 && src.slice(dispose).includes('cancelPendingCommit();'), 'dispose leaks a pending commit');
-});
-
-test('round 123: the 3D keyboard projection feeds the grip on 4 layouts × 2 orientations × 2 windows', async () => {
+test('round 124: grip sits outside the real keyboard; plate NDC survives proportional resize', async () => {
   const THREE = await import('three');
   const { createServer } = await import('vite');
   const prevDocument = globalThis.document;
@@ -210,7 +666,6 @@ test('round 123: the 3D keyboard projection feeds the grip on 4 layouts × 2 ori
     optimizeDeps: { noDiscovery: true, include: [] },
     server: { middlewareMode: true, ws: false },
   });
-  const rows = [];
   try {
     const { KeyboardAndMouse3D } = await vite.ssrLoadModule('/src/keyboard3d.ts');
     const { boardNdcRect, createPlateScratch, ndcRectToPx } = await vite.ssrLoadModule(
@@ -219,38 +674,56 @@ test('round 123: the 3D keyboard projection feeds the grip on 4 layouts × 2 ori
     const scene = new THREE.Scene();
     const desk = new KeyboardAndMouse3D(scene);
     const scratch = createPlateScratch(THREE);
-    const windows = [
-      { width: 280, height: 220 },
-      { width: 420, height: 440 },
-    ];
+
+    const rows = [];
     for (const layoutId of LAYOUTS) {
       for (const orientation of ['viewer', 'cat']) {
         desk.rebuildBoard(layoutId, orientation, false);
         scene.updateMatrixWorld(true);
-        for (const viewport of windows) {
+        for (const viewport of [
+          { width: 280, height: 220 },
+          { width: 420, height: 440 },
+        ]) {
           const camera = defaultCamera(THREE, layoutId, viewport);
           const ndc = boardNdcRect(camera, desk.boardGroup, scratch);
           const px = ndcRectToPx(ndc, viewport.width, viewport.height);
-          assert.ok(px.width > 20 && px.height > 8, `${layoutId}/${orientation}/${viewport.width} empty projection`);
           const right = px.left + px.width;
           const bottom = px.top + px.height;
           const grip = computeGripPosition({ right, bottom }, viewport.width, viewport.height);
-          const want = expectedPosition(right, bottom, viewport.width, viewport.height);
-          assert.deepEqual(grip, want, `${layoutId}/${orientation}/${viewport.width}: grip math`);
-          assert.ok(grip.left >= MARGIN && grip.top >= MARGIN, `${layoutId}/${orientation} margin`);
-          assert.ok(grip.left + HIT <= viewport.width - MARGIN, `${layoutId}/${orientation} right edge`);
-          assert.ok(grip.top + HIT <= viewport.height - MARGIN, `${layoutId}/${orientation} bottom edge`);
-          rows.push({
-            layoutId,
-            orientation,
-            window: `${viewport.width}x${viewport.height}`,
-            keyboard: [right.toFixed(1), bottom.toFixed(1)],
-            grip,
-          });
+          assert.deepEqual(grip, expectedPosition(right, bottom, viewport.width, viewport.height));
+          assert.ok(grip.left + HIT <= viewport.width - MARGIN);
+          assert.ok(grip.top + HIT <= viewport.height - MARGIN);
+          rows.push({ layoutId, orientation, viewport, right, bottom });
         }
       }
     }
     assert.equal(rows.length, LAYOUTS.length * 2 * 2);
+
+    // Proportional resize (100% -> 150%) keeps the board's NDC rect and scales CSS pixels exactly
+    // 1.5×. That only holds while the camera distance is NOT multiplied by the scale — the v1
+    // double-zoom bug moved the NDC rect itself.
+    desk.rebuildBoard('65', 'cat', false);
+    scene.updateMatrixWorld(true);
+    const small = { width: 420, height: 440 };
+    const large = { width: 630, height: 660 };
+    const ndcSmall = boardNdcRect(defaultCamera(THREE, '65', small), desk.boardGroup, scratch);
+    const ndcLarge = boardNdcRect(defaultCamera(THREE, '65', large), desk.boardGroup, scratch);
+    for (const key of ['left', 'right', 'top', 'bottom']) {
+      assert.ok(
+        Math.abs(ndcSmall[key] - ndcLarge[key]) < 1e-9,
+        `${key} NDC moved: ${ndcSmall[key]} vs ${ndcLarge[key]}`,
+      );
+    }
+    const pxSmall = ndcRectToPx(ndcSmall, small.width, small.height);
+    const pxLarge = ndcRectToPx(ndcLarge, large.width, large.height);
+    assert.ok(Math.abs(pxLarge.width / pxSmall.width - 1.5) < 1e-9, 'CSS width scales 1.5×');
+    assert.ok(Math.abs(pxLarge.height / pxSmall.height - 1.5) < 1e-9, 'CSS height scales 1.5×');
+
+    // Reverse-proof the geometry test: the v1 double zoom divided the camera distance by 1.5,
+    // which moves the NDC rect (the assertion above would catch it).
+    const zoomed = defaultCamera(THREE, '65', large, 1.5);
+    const ndcZoomed = boardNdcRect(zoomed, desk.boardGroup, scratch);
+    assert.ok(Math.abs(ndcZoomed.left - ndcSmall.left) > 1e-4, 'camera zoom must move the NDC rect');
   } finally {
     await vite.close();
     globalThis.document = prevDocument;
@@ -259,7 +732,7 @@ test('round 123: the 3D keyboard projection feeds the grip on 4 layouts × 2 ori
 });
 
 /** Same camera the 3D engine builds for a resting pet (`catEngine3d.ts`). */
-function defaultCamera(THREE, layoutId, viewport) {
+function defaultCamera(THREE, layoutId, viewport, renderScale = 1) {
   const anchor = new THREE.Vector3(0.06, 0.82, 0.36);
   const fov = 22;
   const aspect = viewport.width / viewport.height;
@@ -268,7 +741,8 @@ function defaultCamera(THREE, layoutId, viewport) {
   const baseDist = layoutId === '108' ? 9.7 : layoutId === '98' ? 8.95 : 8.1;
   const reqHalfW = layoutId === '108' ? 1.98 : layoutId === '98' ? 1.79 : 1.56;
   const tanHalfFov = Math.tan((fov * Math.PI) / 360);
-  const dist = Math.max(baseDist, reqHalfW / (tanHalfFov * Math.max(0.55, aspect)));
+  const dist =
+    Math.max(baseDist, reqHalfW / (tanHalfFov * Math.max(0.55, aspect))) / Math.max(0.25, renderScale);
   camera.position.set(anchor.x, anchor.y + Math.sin(elevation) * dist, anchor.z + Math.cos(elevation) * dist);
   camera.lookAt(anchor);
   camera.updateMatrixWorld();

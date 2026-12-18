@@ -2154,7 +2154,11 @@ fn should_cancel_handover_stage_on_settings_change(
 }
 
 #[tauri::command]
-async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSettings, String> {
+async fn update_settings(
+    app: AppHandle,
+    mut patch: AppSettings,
+    resize_anchor: Option<String>,
+) -> Result<AppSettings, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         patch.scale = patch.scale.clamp(0.20, 2.00);
@@ -2287,11 +2291,19 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
         {
             set_pet_always_on_top_with_yield(&app, patch.always_on_top, patch.yield_on_fullscreen);
         }
+        local::scale_grip::end_preview_session(&app);
         if let Some(win) = app.get_webview_window("main") {
             if size_changed {
-                if let Some((nx, ny)) =
+                let resized = if resize_anchor.as_deref() == Some("top-left") {
+                    local::scale_grip::resize_window_anchored_top_left(
+                        &win,
+                        &patch.keyboard_layout,
+                        patch.scale,
+                    )
+                } else {
                     resize_window_anchored_bottom_right(&win, &patch.keyboard_layout, patch.scale)
-                {
+                };
+                if let Some((nx, ny)) = resized {
                     patch.x = Some(nx);
                     patch.y = Some(ny);
                 }
@@ -4812,10 +4824,25 @@ async fn record_treat_fed(
 }
 
 #[tauri::command]
-async fn preview_scale(app: AppHandle, scale: f64) {
+async fn preview_scale(
+    app: AppHandle,
+    scale: f64,
+    resize_anchor: Option<String>,
+    finalize: Option<bool>,
+) {
     let clamped = scale.clamp(0.20, 2.00);
     let _ = app.emit("kuro-scale-preview", clamped);
     let _ = aquarium_window::sync_if_docked(&app, Some(clamped));
+    // The top-left anchor is the hover grip's real-window preview. It only resizes: no settings
+    // write and no settings event, so the menu bubble/hit-rect sync stays on the commit path.
+    if resize_anchor.as_deref() == Some("top-left") {
+        let app = app.clone();
+        let fin = finalize.unwrap_or(false);
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            local::scale_grip::preview_top_left_resize(&app, clamped, fin);
+        })
+        .await;
+    }
 }
 
 #[tauri::command]
@@ -12662,7 +12689,6 @@ pub fn run() {
             // (see src-tauri/src/local/).
             local::bubble_hit::set_bubble_hit_rect,
             local::orca_jump::local_orca_jump,
-            local::scale_grip::resize_window_scale_top_left,
             local::scale_grip::set_scale_grip_hit_rect,
             obs::load_local_whale_avatar,
             get_settings,

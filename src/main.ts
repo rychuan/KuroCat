@@ -6,7 +6,7 @@ import './pet.css';
 // `.agent-bubble` rules back to upstream's pet.css. The menu window's rules live in
 // src/local/menu-overrides.css, imported by src/menuMain.ts.
 import './local/overrides.css';
-import { BELLY_TAP, attachAngerPlateSettings, attachBubbleStack, attachMediaHeadphones, attachScaleGrip, baseSumForLayout, bellyDblclickSuppressed, headphoneAutoLabel, isScaleGripDragging, orcaBridgeLabel, reportBubbleHitRect, resolveBellyPeekEdge } from './local';
+import { BELLY_TAP, attachAngerPlateSettings, attachBubbleStack, attachMediaHeadphones, attachScaleGrip, baseSizeForLayout, bellyDblclickSuppressed, headphoneAutoLabel, isScaleGripDragging, orcaBridgeLabel, reportBubbleHitRect, resolveBellyPeekEdge } from './local';
 import { copyTextToClipboard as copyPlainTextToClipboard } from './clipboardText';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
@@ -7129,14 +7129,20 @@ async function confirmTailPicker(): Promise<void> {
   syncMenuUI();
 }
 
-async function applySettingsPatch(patch: Partial<AppSettings>): Promise<void> {
+async function applySettingsPatch(
+  patch: Partial<AppSettings>,
+  options?: { resizeAnchor?: 'top-left' },
+): Promise<void> {
   if (patch.renderMode === '3d') {
     webgl3dUnavailable = false;
   }
   const seq = ++settingsPatchSeq;
   settings = { ...settings, ...patch };
   syncMenuUI();
-  const updated = await invoke<AppSettings>('update_settings', { patch: settings });
+  const updated = await invoke<AppSettings>('update_settings', {
+    patch: settings,
+    resizeAnchor: options?.resizeAnchor,
+  });
   if (seq !== settingsPatchSeq) return;
   settings = updated;
   syncMenuUI();
@@ -9291,7 +9297,9 @@ async function bootstrap(): Promise<void> {
   ]);
 
   // Hover scale grip on the keyboard's bottom-right corner (src/local/scaleGrip.ts).
+  // macOS only: Windows/Linux keep the original slider until their native path is equivalent.
   attachScaleGrip({
+    enabled: isMacPlatform(),
     getBounds: () => {
       const target = active3d && engine3d ? engine3d : engine;
       const b = target?.getKeyboardClientBounds?.() ?? null;
@@ -9300,7 +9308,7 @@ async function bootstrap(): Promise<void> {
         : null;
     },
     getScale: () => settings.scale,
-    getBaseSum: () => baseSumForLayout(settings.keyboardLayout),
+    getBaseSize: () => baseSizeForLayout(settings.keyboardLayout),
     canShow: () =>
       !settings.clickThroughLocked &&
       !dragInFlight &&
@@ -9315,15 +9323,15 @@ async function bootstrap(): Promise<void> {
       !tailPickerOpen &&
       !privacyActive &&
       !(menuEl && !menuEl.classList.contains('hidden')),
-    preview: (next) => {
-      engine?.setRenderScale(next);
-      engine3d?.setRenderScale(next);
+    preview: (next, finalize) => {
       updateScaleSliderVisual(next);
+      return invoke('preview_scale', { scale: next, resizeAnchor: 'top-left', finalize }).then(
+        () => undefined,
+      );
     },
-    commit: (next) => {
-      settings.scale = next;
-      updateScaleSliderVisual(next);
-      void invoke('resize_window_scale_top_left', { scale: next }).catch(() => {});
+    commit: (next) => applySettingsPatch({ scale: next }, { resizeAnchor: 'top-left' }),
+    setSliderDragging: (active) => {
+      sliderDragging = active;
     },
     reportHitRect: (rect) => {
       void invoke('set_scale_grip_hit_rect', { rect }).catch(() => {});
