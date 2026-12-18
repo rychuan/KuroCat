@@ -1,29 +1,15 @@
 /**
- * The hover scale grip: a small glass handle pinned to the keyboard's bottom-right corner that
- * resizes the pet by dragging. v2 (plan-29, owner 2026-12-18):
+ * Persistent green resize arrow embedded in the keyboard's bottom-right corner.
  *
- *   - 24×24 CSS px hit area (fixed px — it must NOT shrink with `scale`), ~14 px resize glyph;
- *   - shown only while the pointer is inside the pet window and no exclusive mode is active,
- *     fading out 600 ms after the pointer leaves; hidden during window drags / Edge-Peek /
- *     fishing / cafe / piano / treat / tail picker / privacy / context menu / click-through lock;
- *   - drag previews the REAL native window (top-left anchored) through an rAF latest-wins queue:
- *     one IPC in flight, only the newest scale kept in between — never a backlog;
- *   - release awaits the final preview, then commits once through `applySettingsPatch`
- *     (the same update_settings chain as the settings slider, only with the top-left anchor);
- *   - pointercancel / lostpointercapture / blur / Esc restore the drag's start scale via the same
- *     preview path, without writing settings; a plain click (no scale change) writes nothing;
- *   - double-click previews 100 % and commits once;
- *   - macOS only: other platforms leave the grip hidden until an equivalent native path exists.
- *
- * Pure helpers have no DOM/Tauri dependency so `scripts/test-local-scale-grip.mjs` can load them in
- * plain Node: `computeGripPosition`, `scaleFromDrag`, `gripShouldShow`, `createLatestPreviewQueue`,
- * `createGripSession`, `baseSizeForLayout`.
+ * The fixed 32×32 CSS px hit area straddles the corner and stays claimed whenever no exclusive
+ * mode is active, so native click-through never depends on a hover event it cannot receive.
+ * Dragging keeps the v2 native top-left preview queue and single settings commit; cancellation
+ * restores the start scale without saving. Other platforms do not attach the grip.
  */
 
 export const SCALE_GRIP = {
-  hitPx: 24,
-  marginPx: 8,
-  fadeMs: 600,
+  hitPx: 32,
+  arrowPx: 16,
   minScale: 0.2,
   maxScale: 2.0,
   step: 0.01,
@@ -59,22 +45,17 @@ export interface GripPoint {
   top: number;
 }
 
-/**
- * `keyboard.right + 8`, `keyboard.bottom + 8`, then clamped so the whole 24×24 hit area stays
- * inside the window with an 8 px margin on every edge.
- */
 export function computeGripPosition(
   bounds: Pick<GripBounds, 'right' | 'bottom'>,
   winW: number,
   winH: number,
   hitPx = SCALE_GRIP.hitPx,
-  marginPx = SCALE_GRIP.marginPx,
 ): GripPoint {
-  const maxLeft = Math.max(marginPx, winW - marginPx - hitPx);
-  const maxTop = Math.max(marginPx, winH - marginPx - hitPx);
+  const maxLeft = Math.max(0, winW - hitPx);
+  const maxTop = Math.max(0, winH - hitPx);
   return {
-    left: clamp(bounds.right + marginPx, marginPx, maxLeft),
-    top: clamp(bounds.bottom + marginPx, marginPx, maxTop),
+    left: clamp(bounds.right - hitPx / 2, 0, maxLeft),
+    top: clamp(bounds.bottom - hitPx / 2, 0, maxTop),
   };
 }
 
@@ -98,8 +79,6 @@ export function scaleFromDrag(
 }
 
 export interface GripShowState {
-  hovered: boolean;
-  dragging: boolean;
   clickThroughLocked: boolean;
   dragInFlight: boolean;
   nativeDragActive: boolean;
@@ -113,13 +92,8 @@ export interface GripShowState {
   contextMenu: boolean;
 }
 
-/**
- * Visibility rule (v2): an exclusive mode always wins — during a drag it cancels the session in
- * `attachScaleGrip`, so `dragging` must NOT override blockers. Visible = (hovered or dragging)
- * and every blocker clear.
- */
 export function gripShouldShow(state: GripShowState): boolean {
-  if (
+  return !(
     state.clickThroughLocked ||
     state.dragInFlight ||
     state.nativeDragActive ||
@@ -131,10 +105,7 @@ export function gripShouldShow(state: GripShowState): boolean {
     state.tailPicker ||
     state.privacy ||
     state.contextMenu
-  ) {
-    return false;
-  }
-  return state.hovered || state.dragging;
+  );
 }
 
 let draggingFlag = false;
@@ -333,7 +304,7 @@ export interface ScaleGripOptions {
   getBounds: () => GripBounds | null;
   getScale: () => number;
   getBaseSize: () => { width: number; height: number };
-  /** Every exclusive mode except hover (which this module owns). */
+  /** False while any exclusive mode owns the pointer. */
   canShow: () => boolean;
   /** Real-window preview with the top-left anchor; no settings writes. */
   preview: (scale: number, finalize?: boolean) => Promise<void>;
@@ -368,22 +339,16 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
 
   const icon = document.createElement('span');
   icon.className = 'local-scale-grip-icon';
-  const label = document.createElement('span');
-  label.className = 'local-scale-grip-label';
-  root.append(icon, label);
+  icon.setAttribute('aria-hidden', 'true');
+  root.append(icon);
   document.body.appendChild(root);
 
-  let hovered = false;
-  /** Opacity-visible: true from hover until the 600 ms fade ends (or during a drag). */
-  let shown = false;
   let activePointer: number | null = null;
   let startX = 0;
   let startY = 0;
-  let hideTimer: number | null = null;
   let heartbeat: number | null = null;
+  let stageObserver: ResizeObserver | null = null;
   let lastReported: [number, number, number, number] | null | undefined = undefined;
-
-  const percentText = (scale: number): string => `${Math.round(scale * 100)}%`;
 
   const readBounds = (): GripBounds | null => {
     let bounds: GripBounds | null = null;
@@ -431,10 +396,9 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
     report(rect);
   };
 
-  const syncLabel = (scale?: number): void => {
+  const syncAria = (scale?: number): void => {
     const raw = scale ?? session.scale() ?? options.getScale();
     const value = Number.isFinite(raw) ? raw : 1;
-    label.textContent = percentText(value);
     root.setAttribute('aria-valuenow', String(Math.round(value * 100)));
   };
 
@@ -449,9 +413,9 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
     if (!canShow && session.active()) {
       void session.cancel().then(() => scheduleRefresh());
     }
-    const visible = canShow && (shown || session.active());
+    const visible = canShow && point !== null;
     applyVisible(visible);
-    if (visible) syncLabel();
+    if (visible) syncAria();
     pushHitRect(point, visible);
   };
 
@@ -473,24 +437,6 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
     }
   };
 
-  const clearHideTimer = (): void => {
-    if (hideTimer !== null) {
-      window.clearTimeout(hideTimer);
-      hideTimer = null;
-    }
-  };
-
-  const scheduleHide = (): void => {
-    clearHideTimer();
-    hideTimer = window.setTimeout(() => {
-      hideTimer = null;
-      if (draggingFlag || session.active()) return;
-      hovered = false;
-      shown = false;
-      refresh();
-    }, SCALE_GRIP.fadeMs);
-  };
-
   const session = createGripSession({
     canShow: safeCanShow,
     getScale: options.getScale,
@@ -499,77 +445,28 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
     commit: options.commit,
     setSliderDragging: options.setSliderDragging,
     onScale: (scale) => {
-      syncLabel(scale);
-      // The native resize changes the keyboard projection; re-read it on the next frame.
+      syncAria(scale);
       scheduleRefresh();
     },
     onActive: (active) => {
       draggingFlag = active;
-      if (active) {
-        shown = true;
-        hovered = true;
-        clearHideTimer();
-      }
       refresh();
     },
   });
 
-  const enterHover = (): void => {
-    if (hovered) return;
-    hovered = true;
-    shown = true;
-    clearHideTimer();
-    refresh();
+  const cancelAndRefresh = (): void => {
+    void session.cancel().then(() => refresh());
   };
 
-  const leaveHover = (): void => {
-    if (draggingFlag) return;
-    hovered = false;
-    scheduleHide();
-  };
-
-  const onPointerMove = (): void => {
-    if (draggingFlag) return;
-    enterHover();
-    refresh();
-  };
-
-  const onPointerLeave = (): void => {
-    leaveHover();
-  };
-
-  const onWindowBlur = (): void => {
-    cancelAndHide();
-  };
-
-  const onWindowResize = (): void => {
-    if (hovered || draggingFlag) scheduleRefresh();
-  };
-
-  const onContextMenu = (): void => {
-    // Right-click never starts a drag, and an in-flight drag is cancelled.
-    hovered = false;
-    void session.cancel().then(() => {
-      shown = false;
-      refresh();
-    });
-  };
-
-  const cancelAndHide = (): void => {
-    void session.cancel().then(() => {
-      hovered = false;
-      shown = false;
-      clearHideTimer();
-      refresh();
-    });
-  };
+  const onWindowBlur = (): void => cancelAndRefresh();
+  const onWindowResize = (): void => scheduleRefresh();
+  const onContextMenu = (): void => cancelAndRefresh();
 
   const onEscape = (e: KeyboardEvent): void => {
-    if (e.key !== 'Escape') return;
-    if (!session.active()) return;
+    if (e.key !== 'Escape' || !session.active()) return;
     e.preventDefault();
     e.stopPropagation();
-    cancelAndHide();
+    cancelAndRefresh();
   };
 
   const onGripPointerDown = (e: PointerEvent): void => {
@@ -595,7 +492,7 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
     session.move(e.clientX - startX, e.clientY - startY);
   };
 
-  const endPointer = (e: PointerEvent): void => {
+  const endPointer = (): void => {
     const pointerId = activePointer;
     activePointer = null;
     if (pointerId !== null) {
@@ -605,32 +502,24 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
         // Already released / never captured.
       }
     }
-    const insideWindow =
-      e.clientX >= 0 &&
-      e.clientY >= 0 &&
-      e.clientX <= window.innerWidth &&
-      e.clientY <= window.innerHeight;
-    hovered = insideWindow;
-    shown = insideWindow;
-    if (!insideWindow) scheduleHide();
   };
 
-  const onGripPointerUp = (e: PointerEvent): void => {
+  const onGripPointerUp = (): void => {
     if (!session.active()) return;
-    endPointer(e);
+    endPointer();
     void session.finish().then(() => scheduleRefresh());
   };
 
-  const onGripPointerCancel = (e: PointerEvent): void => {
-    endPointer(e);
-    cancelAndHide();
+  const onGripPointerCancel = (): void => {
+    endPointer();
+    cancelAndRefresh();
   };
 
   const onLostPointerCapture = (): void => {
     // `pointerup`/`pointercancel` release the capture themselves after the session has ended;
     // only a genuinely lost capture while still dragging is a cancel.
     if (!session.active()) return;
-    cancelAndHide();
+    cancelAndRefresh();
   };
 
   const onGripDoubleClick = (e: MouseEvent): void => {
@@ -641,14 +530,11 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
       await options.preview(1);
       await options.commit(1);
       options.setSliderDragging(false);
-      syncLabel(1);
+      syncAria(1);
       scheduleRefresh();
     })();
   };
 
-  window.addEventListener('pointermove', onPointerMove, { capture: true, passive: true });
-  document.documentElement.addEventListener('pointerleave', onPointerLeave);
-  document.documentElement.addEventListener('mouseleave', onPointerLeave);
   window.addEventListener('blur', onWindowBlur);
   window.addEventListener('resize', onWindowResize);
   window.addEventListener('contextmenu', onContextMenu, true);
@@ -660,9 +546,12 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
   root.addEventListener('lostpointercapture', onLostPointerCapture);
   root.addEventListener('dblclick', onGripDoubleClick);
 
-  // The engine can appear after attach and modes toggle without a pointer event; a 1 s heartbeat
-  // keeps the projection and the click-through claim current. It never rewrites the label from
-  // settings while a drag session is active (`syncLabel` reads the session first).
+  const stage = document.getElementById('pet-stage');
+  if (stage && typeof ResizeObserver === 'function') {
+    stageObserver = new ResizeObserver(() => scheduleRefresh());
+    stageObserver.observe(stage);
+  }
+
   heartbeat = window.setInterval(() => refresh(), 1000);
 
   refresh();
@@ -671,10 +560,7 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
     refresh,
     dispose: () => {
       if (heartbeat !== null) window.clearInterval(heartbeat);
-      if (hideTimer !== null) window.clearTimeout(hideTimer);
-      window.removeEventListener('pointermove', onPointerMove, { capture: true });
-      document.documentElement.removeEventListener('pointerleave', onPointerLeave);
-      document.documentElement.removeEventListener('mouseleave', onPointerLeave);
+      stageObserver?.disconnect();
       window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('resize', onWindowResize);
       window.removeEventListener('contextmenu', onContextMenu, true);

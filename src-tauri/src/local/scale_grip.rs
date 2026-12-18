@@ -1,4 +1,4 @@
-//! LOCAL FORK — the hover scale grip's native half (macOS P0).
+//! LOCAL FORK — the persistent scale grip's native half (macOS P0).
 //!
 //! Owner (2026-12-18, plan-29 v2): dragging the grip on the keyboard's bottom-right corner resizes
 //! the REAL window with its top-left pinned. Previews and the final commit share this module's
@@ -6,7 +6,7 @@
 //! `kuro-settings`, tray/menu reposition and the aquarium all run exactly once on release.
 //!
 //! What lives here:
-//!   - `set_scale_grip_hit_rect` / `cursor_over`: the 24×24 click-through claim (macOS only in UI).
+//!   - `set_scale_grip_hit_rect` / `cursor_over`: the 32×32 click-through claim (macOS only in UI).
 //!   - `preview_top_left_resize`: rAF-driven native resize for the drag, no settings writes.
 //!   - `resize_window_anchored_top_left`: the commit's resize, dispatched from `update_settings`.
 //!   - `top_left_resize_frame`: the shared, unit-tested frame math.
@@ -35,9 +35,9 @@ fn grip_rect_slot() -> &'static Mutex<Option<[f64; 4]>> {
 
 /// Is the cursor (pet-stage-normalized) over the scale grip?
 ///
-/// The pet window is click-through just outside the cat/keyboard silhouette, and the grip sits
-/// 8 px past the keyboard corner. Without this claim the very first `pointerdown` would land on
-/// the desktop. A `null` report (grip hidden / engine gone) releases the box again.
+/// The pet window is click-through just outside the cat/keyboard silhouette, and half of the grip's
+/// hit box extends past the keyboard corner. Without the persistent claim the first `pointerdown`
+/// would land on the desktop. A `null` report (exclusive mode / engine gone) releases the box.
 #[allow(dead_code)] // Linux keeps a static input region, so only the shared branch calls this.
 pub(crate) fn cursor_over(rx: f64, ry: f64) -> bool {
     if !rx.is_finite() || !ry.is_finite() {

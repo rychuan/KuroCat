@@ -171,7 +171,7 @@ export {
 export { BELLY_TAP, BellyTapTracker, bellyDblclickSuppressed, bellyPeekEdge, resolveBellyPeekEdge } from './bellyTap';
 export type { BellyTapZone } from './bellyTap';
 
-// Round 124 (plan-29 v2): the hover scale grip on the keyboard's bottom-right corner.
+// Persistent scale grip on the keyboard's bottom-right corner.
 export {
   attachScaleGrip,
   baseSizeForLayout,
