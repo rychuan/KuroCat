@@ -257,10 +257,13 @@ test('the pill, not the stack, takes the mouse back from click-through', () => {
   assert.match(ui, /addEventListener\('click'/, lost('src/local/bubbleUi.ts 没有点击处理'));
   assert.match(ui, /closest\?\.\('\.agent-bubble'\)/, lost('src/local/bubbleUi.ts 不是委托式的点击处理'));
 
-  // The render loop only stamps the two attributes the UI needs.
+  // The render loop stamps the two attributes produced by the local view mapper.
   const companion = read('src/agentCompanion.ts');
-  assert.match(companion, /el\.dataset\.jumpKey = g\.sessionKey/, lost('气泡不再带跳转用的会话 key'));
-  assert.match(companion, /el\.title = tip/, lost('气泡不再设置悬停全文（title）'));
+  const render = read('src/local/bubbleRender.ts');
+  assert.match(companion, /el\.dataset\.jumpKey = view\.jumpKey/, lost('气泡不再带跳转用的会话 key'));
+  assert.match(companion, /el\.title = view\.tooltip/, lost('气泡不再设置悬停全文（title）'));
+  assert.match(render, /jumpKey: pill\.sessionKey/, lost('local 视图映射丢了会话 key'));
+  assert.match(render, /tooltip: bubbleTooltipText\(/, lost('local 视图映射丢了悬停全文'));
 });
 
 // ---------------------------------------------------------------- 2. how long this turn has run
@@ -350,6 +353,7 @@ test('a two-minute turn shows its age on the pill', () => {
 
 test('the age refresh lives in the policy module, not in the render loop', () => {
   const companion = read('src/agentCompanion.ts');
+  const render = read('src/local/bubbleRender.ts');
   const wiring = read('src/local/companionWiring.ts');
   // One hook at the render-loop side, the clock itself in our own module.
   assert.match(
@@ -362,7 +366,8 @@ test('the age refresh lives in the policy module, not in the render loop', () =>
     /host\.phaseClock\.enter\(entry\.key, entry\.status, Date\.now\(\)\)/,
     lost('不再记录状态开始时间'),
   );
-  assert.match(companion, /bubbleText\(g\.text, g\.tone, g\.startedAt \?\? 0, Date\.now\(\)\)/, lost('气泡不再显示耗时'));
+  assert.match(companion, /bubblePillView\(g, Date\.now\(\)\)/, lost('渲染入口不再读取本地耗时视图'));
+  assert.match(render, /bubbleText\(pill\.text, pill\.tone, pill\.startedAt \?\? 0, now\)/, lost('local 视图映射不再显示耗时'));
   assert.match(companion, /createPhaseTicker\(/, lost('每秒刷新耗时的 ticker 不见了'));
   assert.match(
     companion,

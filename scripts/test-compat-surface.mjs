@@ -48,8 +48,11 @@ test('agentCompanion.ts still imports every local symbol it drives the bubble st
 
   // The bubble stack is driven through exactly these; losing one silently disables a feature.
   for (const required of [
-    'bubbleText',
+    'bubbleOrderChanged',
+    'bubblePillView',
+    'collectBubblePills',
     'phaseHintText',
+    'selectBubbleEvictionKey',
     'selectVisiblePills',
     'createPhaseTicker',
     'localGuardEvent',

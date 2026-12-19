@@ -463,52 +463,32 @@ test('the anger plate is driven from a marker block in the engine, not from a bl
  */
 test('the anger plate is configurable from the menu, and the settings survive an upstream merge', () => {
   const menu = read('menu.html');
+  const markup = read('src/local/angerPlateMenu.ts');
   const config = read('src-tauri/src/config.rs');
   const menuMain = read('src/menuMain.ts');
 
-  // 1) The controls exist, in the same accordion that now owns the emotions strip, before the
-  //    expression-hotkey switch — the insertion point `LOCAL_FORK.md` picks out. Upstream v5.2.5
-  //    moved the old `data-collapse-card="emotions"` card into `sys-audio-acc`; the semantic anchor
-  //    (strip + switch together) is preserved, only its container id moved.
   const emojiCard = menu.indexOf('id="sys-audio-acc"');
-  // The anchor is the switch's `id`, not its `data-action`: the `LOCAL-FORK:` comment above the block
-  // names the attribute, and `indexOf` would find that mention first.
   const emotionGridEnd = menu.indexOf('id="sw-emotion-hotkeys"', emojiCard);
-  const plateSwitch = menu.indexOf('data-action="toggle-anger-plate"');
-  const plateScale = menu.indexOf('id="anger-plate-scale"');
-  // Round 29's 「持续」 row, below the intensity row: 2 / 3 / 5 seconds of hold.
-  const plateHold = menu.indexOf('data-angerhold="3"');
-  assert.ok(plateSwitch >= 0, lost('menu.html 里没有 data-action="toggle-anger-plate"（开关没了）'));
-  assert.ok(plateScale >= 0, lost('menu.html 里没有 id="anger-plate-scale"（尺寸滑杆没了）'));
-  assert.ok(plateHold >= 0, lost('menu.html 里没有 data-angerhold="3"（三档持续没了）'));
+  const mountAt = menu.indexOf('id="anger-plate-mount"');
+  assert.ok(mountAt > emojiCard && mountAt < emotionGridEnd, lost('字牌注入锚点不在表情卡的上游节点之间'));
+  assert.ok(menu.indexOf('.emotion-grid') < mountAt, lost('字牌注入锚点不在 .emotion-grid 之后'));
+  assert.equal((menu.match(/LOCAL-FORK:/g) ?? []).length, 1, lost('menu.html 的字牌 marker 不是 1'));
+  assert.ok(!menu.includes('id="anger-plate-block"'), lost('字牌控件仍内联在 menu.html'));
+  const plateSwitch = markup.indexOf('data-action="toggle-anger-plate"');
+  const plateScale = markup.indexOf('id="anger-plate-scale"');
+  const plateHold = markup.indexOf('data-angerhold="3"');
+  assert.ok(plateSwitch >= 0, lost('注入片段没有 data-action="toggle-anger-plate"'));
+  assert.ok(plateScale >= 0, lost('注入片段没有 id="anger-plate-scale"'));
+  assert.ok(plateHold >= 0, lost('注入片段没有 data-angerhold="3"'));
   for (const secs of ['2', '3', '5']) {
-    assert.ok(
-      menu.includes(`data-angerhold="${secs}"`),
-      lost(`menu.html 里没有持续 ${secs}s 的档位按钮（只允许 2 / 3 / 5 三档）`),
-    );
+    assert.ok(markup.includes(`data-angerhold="${secs}"`), lost(`注入片段没有持续 ${secs}s 档位`));
   }
-  assert.ok(emojiCard >= 0 && emojiCard < plateSwitch, lost('字牌控件不在「表情互动」那张卡里'));
-  assert.ok(plateSwitch < emotionGridEnd, lost('字牌控件被插到了「表情快捷键」开关后面（插入点变了）'));
-  assert.ok(plateHold < emotionGridEnd, lost('「持续」那一行被插到了「表情快捷键」开关后面'));
-  // It is the intensity row's own control, reused — no new upstream selector, and the hold row is the
-  // same `seg-control seg-3` group so `overrides.css`'s two rules cover it for free.
-  assert.match(
-    menu,
-    /class="seg-control seg-3" id="anger-plate-hold"/,
-    lost('「持续」那一行没有复用强度那套 seg-control seg-3'),
-  );
-  assert.ok(
-    menu.indexOf('.emotion-grid') < plateSwitch,
-    lost('字牌控件不在 .emotion-grid 之后'),
-  );
-  // The slider's domain is the setting's own contract: 0.8–1.4 in 0.05 steps, and it ships at 1.0.
-  assert.match(menu, /id="anger-plate-scale"\s+min="0\.8"\s+max="1\.4"\s+step="0\.05"/, lost('尺寸滑杆的范围/步长变了'));
-  // …and it is a real switch, like every other row in the menu.
-  assert.match(
-    menu,
-    /data-action="toggle-anger-plate" type="button" role="switch" aria-checked="true"/,
-    lost('字牌开关不再是 role="switch" 的行'),
-  );
+  assert.match(markup, /class="seg-control seg-3" id="anger-plate-hold"/, lost('持续行没有复用 seg-control seg-3'));
+  assert.match(markup, /id="anger-plate-scale"\s+min="0\.8"\s+max="1\.4"\s+step="0\.05"/, lost('尺寸滑杆的范围/步长变了'));
+  assert.match(markup, /data-action="toggle-anger-plate" type="button" role="switch" aria-checked="true"/, lost('字牌开关不再是 role="switch" 的行'));
+  const attachAt = markup.indexOf('mount.innerHTML = ANGER_PLATE_MENU_MARKUP');
+  const queryAt = markup.indexOf("document.getElementById('anger-plate-scale')");
+  assert.ok(attachAt >= 0 && queryAt > attachAt, lost('attach 没有先注入再查询控件'));
 
   // 2) The three settings fields, each with its own serde default so an old settings.json loads.
   //    Scale and shake also carry their own deserializer (2026-12-12 audit F4): a hand-edited
@@ -701,7 +681,7 @@ test('the anger plate menu rows keep their labels readable in the menu window', 
   );
 
   // 3) All three rows' explanations are `title`s filled from our own strings module.
-  const menu = read('menu.html');
+  const menu = read('src/local/angerPlateMenu.ts');
   for (const hint of ['scale', 'hold']) {
     assert.match(
       menu,
@@ -797,7 +777,8 @@ test('the anger plate block aligns its toggle rows with its setting rows', () =>
  * the id, but the rows are what the owner reads).
  */
 test('the anger plate label rule covers the visible rows inside #anger-plate-block', () => {
-  const menu = read('menu.html');
+  const menu = read('src/local/angerPlateMenu.ts');
+  const menuHtml = read('menu.html');
   const openAt = menu.search(/<div\b[^>]*\bid="anger-plate-block"/);
   assert.ok(openAt >= 0, lost('menu.html 里没有 id="anger-plate-block" 的元素（标签覆盖规则失去了作用域）'));
   const span = divSpan(menu, openAt);
@@ -823,8 +804,8 @@ test('the anger plate label rule covers the visible rows inside #anger-plate-blo
 
   // The block really ends before the next control: a span that swallowed the whole card would make
   // the membership checks above vacuous.
-  const hotkeysAt = menu.indexOf('id="sw-emotion-hotkeys"');
-  assert.ok(hotkeysAt >= end, lost('#anger-plate-block 的文本区间吞掉了「表情快捷键」开关（区间算错了）'));
+  assert.ok(!menu.includes('id="sw-emotion-hotkeys"'), lost('注入片段吞掉了「表情快捷键」开关'));
+  assert.ok(menuHtml.indexOf('id="anger-plate-mount"') < menuHtml.indexOf('id="sw-emotion-hotkeys"'), lost('menu.html 锚点不在表情快捷键之前'));
 });
 
 /** Every path this file names has to be spelled exactly like the tracked file. */
@@ -1118,14 +1099,15 @@ test('the built pet window loads only main CSS, and main CSS carries our 8.5px b
 });
 
 test('the anger plate content editor ships its compact controls inside the one marker block', () => {
-  const menu = read('menu.html');
+  const menu = read('src/local/angerPlateMenu.ts');
+  const menuHtml = read('menu.html');
   const editor = read('src/local/angerPlateEditor.ts');
   const editorStart = menu.indexOf('id="anger-plate-content-editor"');
-  const hotkeySwitch = menu.indexOf('id="sw-emotion-hotkeys"');
+  const hotkeySwitch = menuHtml.indexOf('id="sw-emotion-hotkeys"');
   assert.ok(editorStart >= 0, lost('menu.html 里没有字牌内容编辑器（#anger-plate-content-editor）'));
   assert.ok(
-    editorStart < hotkeySwitch,
-    lost('字牌内容编辑器被插到了「表情快捷键」开关后面（插入点变了）'),
+    menuHtml.indexOf('id="anger-plate-mount"') < hotkeySwitch,
+    lost('字牌注入锚点被插到了「表情快捷键」开关后面'),
   );
   // Round 59 (gap 10): the editor must sit INSIDE #anger-plate-block — every editor rule is
   // scoped by that id, so moving the markup out (still before hotkeys) silently kills the
@@ -1242,7 +1224,7 @@ test('the anger plate content editor ships its compact controls inside the one m
   );
 
   // Still one marker block in menu.html: the editor is an extension, not a second insertion point.
-  const markers = (menu.match(/LOCAL-FORK:/g) ?? []).length;
+  const markers = (menuHtml.match(/LOCAL-FORK:/g) ?? []).length;
   assert.equal(markers, 1, lost(`menu.html 的 LOCAL-FORK: 标记从 1 变成了 ${markers}`));
 });
 

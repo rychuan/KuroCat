@@ -42,7 +42,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
-const MENU = read('menu.html');
+const MENU = read('src/local/angerPlateMenu.ts');
 const CSS = read('src/local/menu-overrides.css');
 
 /** The `<div id="anger-plate-offset-row">…</div>` block, found by balanced `<div>` counting. */
@@ -225,6 +225,22 @@ function measureLabelAlignment(blockMarkup) {
   });`,
   );
 }
+
+test('anger plate: menu.html keeps one mount and attach injects before querying controls', () => {
+  const html = read('menu.html');
+  const source = read('src/local/angerPlateMenu.ts');
+  assert.equal((html.match(/LOCAL-FORK:/g) ?? []).length, 1);
+  assert.match(html, /<div id="anger-plate-mount" data-anger-plate-mount><\/div>/);
+  assert.ok(!html.includes('id="anger-plate-block"'), '字牌块仍内联在 menu.html');
+  assert.ok(html.indexOf('id="anger-plate-mount"') < html.indexOf('id="sw-emotion-hotkeys"'), '锚点离开表情快捷键之前的位置');
+  for (const id of ['anger-plate-block', 'anger-plate-scale', 'anger-plate-offset-row', 'anger-plate-content-editor', 'anger-plate-line-template', 'anger-plate-preset-list-template']) {
+    assert.ok(source.includes(`id="${id}"`), `注入片段缺少 #${id}`);
+  }
+  const attach = source.slice(source.indexOf('export function attachAngerPlateMenu'));
+  const injectAt = attach.indexOf('mount.innerHTML = ANGER_PLATE_MENU_MARKUP');
+  const queryAt = attach.indexOf("document.getElementById('anger-plate-scale')");
+  assert.ok(injectAt >= 0 && queryAt > injectAt, 'attach 没有先注入再查询控件');
+});
 
 test('anger plate: the position row is one line — x / y inputs and the reset button together', () => {
   // The markup contract, straight from the real menu.html. "No second row" is asserted by the reset

@@ -1,7 +1,7 @@
 import { catAudio } from './audio';
 // LOCAL-FORK: this fork's bubble policy, DOM helpers and the aggregate hooks called below all
 // live in src/local/ (see LOCAL_FORK.md).
-import { bubbleText, bubbleTonePriority, bubbleTooltipText, createCoalescer, createPhaseTicker, hasRunningStatus, isPinnedStatus, localAfterBubbleShown, localGuardEvent, MAX_PILLS_PER_WORKSPACE, phaseHintText, PhaseClock, selectVisiblePills, type BubblePill } from './local'
+import { bubbleOrderChanged, bubblePillView, collectBubblePills, createCoalescer, createPhaseTicker, hasRunningStatus, localAfterBubbleShown, localGuardEvent, MAX_PILLS_PER_WORKSPACE, phaseHintText, PhaseClock, selectBubbleEvictionKey, selectVisiblePills } from './local'
 import { formatAgentUsageMeta, localizeAgentStatusText, resolveDisplayLabel } from './agentCompanionLabel';
 import { t } from './i18n';
 
@@ -105,8 +105,6 @@ interface SessionGuard {
   doneAt: number;
 }
 
-import type { AgentBubbleAnchorResult } from './bubbleAnchor';
-
 export {
   computeAgentBubbleAnchor,
   type AgentBubbleAnchorInput,
@@ -114,62 +112,7 @@ export {
   type AgentBubbleHeadwearTier,
   type AgentBubbleSkinProfile,
 } from './bubbleAnchor';
-
-export interface AgentBubbleStackLayoutInput {
-  /** Where the bottom of the stack belongs, already lifted above the pet and its headwear. */
-  anchor: AgentBubbleAnchorResult;
-  /** Height of the whole `.agent-bubble-stack` container: every pill in the visible stack, plus 0 for an empty one. */
-  stackHeightPx: number;
-  /** True when at least one pill is on screen; an invisible stack keeps the anchor untouched. */
-  visible: boolean;
-  /** Height of the un-expanded pet stage the pet itself is drawn in. */
-  stageHeight: number;
-  /** Current window height, which already includes any bubble headroom the native window granted. */
-  windowHeight: number;
-  /** Headroom the native window has already added above the pet, in px. */
-  appliedHeadroomPx?: number;
-  /** Breathing room the top pill keeps from the window edge, in px. */
-  topMarginPx?: number;
-}
-
-export interface AgentBubbleStackLayout {
-  /** CSS `bottom` for the stack container. The pills grow upward from here, so this is the pill nearest the pet. */
-  bottomPx: number;
-  /** Transparent height the native window has to add above the pet so the *top* pill is not clipped. */
-  headroomPx: number;
-  /** True when the window could not fit the stack, which moved it down over the pet's headwear. */
-  clamped: boolean;
-}
-
-/**
- * Turns the headwear-aware anchor plus the measured stack height into the two numbers the bubble
- * stack needs.
- *
- * Deliberately written against the *container* height, not a single pill: four concurrent agents
- * stack four pills upward from the same anchor, so both the window headroom and the "does it fit"
- * clamp have to account for the tallest stack, not the tallest bubble. The anchor itself already
- * carries the headwear lift ({@link computeAgentBubbleAnchor}), so a tall hat moves the whole
- * stack, and the pills pile up above the hat from there.
- */
-export function computeAgentBubbleStackLayout(
-  input: AgentBubbleStackLayoutInput,
-): AgentBubbleStackLayout {
-  const topMargin = Math.max(0, Math.round(input.topMarginPx ?? 6));
-  const stackH = Math.max(0, input.stackHeightPx);
-  const applied = Math.max(0, Math.round(input.appliedHeadroomPx ?? 0));
-  const desired = Math.max(0, Math.round(input.anchor.desiredBottomPx));
-  // The tallest the window can be right now: the base stage plus the apron already granted. The
-  // stack must fit inside it, because `html, body { overflow: hidden }` clips anything above the
-  // window instead of letting it hang out — so a stack that is too tall moves down over the pet
-  // (`clamped`) rather than losing its top pill.
-  const effectiveWinH = Math.max(input.stageHeight, input.windowHeight, input.stageHeight + applied);
-  const maxSafeBottom = Math.max(0, Math.floor(effectiveWinH - stackH - topMargin));
-  const bottomPx = input.visible ? Math.min(desired, maxSafeBottom) : desired;
-  // `builtInHeadroomPx` can be negative (a tall hat reaches past the top of the base stage), which
-  // is exactly when the whole stack lives in the expanded apron above it.
-  const headroomPx = input.visible ? Math.max(0, Math.ceil(stackH - input.anchor.builtInHeadroomPx)) : 0;
-  return { bottomPx, headroomPx, clamped: input.visible && bottomPx < desired };
-}
+export { computeAgentBubbleStackLayout, type AgentBubbleStackLayout, type AgentBubbleStackLayoutInput } from './local';
 
 export interface AgentCompanionOptions {
   bubbleEl: HTMLDivElement | null;
@@ -699,22 +642,9 @@ export class AgentCompanionController {
   private enforceCap(keepKey: string): void {
     const max = AgentCompanionController.MAX_SESSIONS;
     while (this.bubbles.size > max) {
-      // Evict by priority first (a finished turn goes before a blocked agent), then oldest.
-      let victim: SessionBubble | null = null;
-      for (const entry of this.bubbles.values()) {
-        if (entry.key === keepKey) continue;
-        if (!victim) {
-          victim = entry;
-          continue;
-        }
-        const rank = bubbleTonePriority(entry.tone);
-        const victimRank = bubbleTonePriority(victim.tone);
-        if (rank > victimRank || (rank === victimRank && entry.seq < victim.seq)) {
-          victim = entry;
-        }
-      }
-      if (!victim) break;
-      this.removeBubble(victim.key, false);
+      const victimKey = selectBubbleEvictionKey(this.bubbles.values(), keepKey);
+      if (!victimKey) break;
+      this.removeBubble(victimKey, false);
     }
   }
 
@@ -791,44 +721,7 @@ export class AgentCompanionController {
     if (!host) return;
     const orphansPruned = this.pruneOrphans();
 
-    const groups = new Map<string, BubblePill>();
-    for (const b of this.bubbles.values()) {
-      // Group by tone/label/text/meta (meta is the cost pill upstream added in 5.2.2) while
-      // still tracking priority + seq so Orca's blocked/waiting sessions can outrank active work.
-      const groupKey = `${b.tone}\0${b.label}\0${b.text}\0${b.meta}`;
-      const priority = bubbleTonePriority(b.tone);
-      const prev = groups.get(groupKey);
-      if (prev) {
-        prev.count += 1;
-        prev.priority = Math.min(prev.priority, priority);
-        prev.seq = Math.max(prev.seq, b.seq);
-      } else {
-        groups.set(groupKey, {
-          groupKey,
-          label: b.label,
-          text: b.text,
-          meta: b.meta,
-          tone: b.tone,
-          count: 1,
-          priority,
-          seq: b.seq,
-          // What folding needs (the workspace), what outranks the cap (pinned), what a click
-          // raises (the session) and when this state began (for the age label).
-          workspace: b.label,
-          pinned: isPinnedStatus(b.status),
-          sessionKey: b.key,
-          startedAt: this.phaseClock.startedAt(b.key),
-        });
-      }
-    }
-
-    // Priority抢位: `waiting`/`blocked` outrank active work, then newest transition, and a
-    // finished turn only takes a slot nobody else wants; a busy workspace then folds to three
-    // pills plus one `+N` (selectVisiblePills - src/local/bubblePolicy.ts), and the four slots
-    // still cap the stack.
-    const ranked = Array.from(groups.values()).sort(
-      (a, b) => a.priority - b.priority || b.seq - a.seq,
-    );
+    const ranked = collectBubblePills(this.bubbles.values(), (key) => this.phaseClock.startedAt(key));
     const activeList = selectVisiblePills(ranked, MAX_PILLS_PER_WORKSPACE, AgentCompanionController.MAX_BUBBLES);
     const activeKeys = new Set(activeList.map((g) => g.groupKey));
 
@@ -898,25 +791,8 @@ export class AgentCompanionController {
         domMutated = true;
       }
 
-      const icon =
-        g.tone === 'working'
-          ? '💻'
-          : g.tone === 'thinking'
-            ? '🧠'
-            : g.tone === 'waiting'
-              ? '⏳'
-              : g.tone === 'done'
-                ? '✅'
-                : g.tone === 'error'
-                  ? '❌'
-                  : '🐾';
-      const hasLabel = Boolean(g.label && g.label !== 'AI' && g.label !== 'MCP');
-      // The age of a long turn rides on the text; the group key above stays untouched, so `2m`
-      // advancing never re-groups the pills.
-      const shownText = bubbleText(g.text, g.tone, g.startedAt ?? 0, Date.now());
-      const formatted = hasLabel
-        ? `${icon} ${g.label}${g.count > 1 ? ` ×${g.count}` : ''} · ${shownText}`
-        : `${icon} ${g.count > 1 ? `×${g.count} ` : ''}${shownText}`;
+      const view = bubblePillView(g, Date.now());
+      const formatted = view.formatted;
 
       if (el.dataset.tone !== g.tone) {
         el.dataset.tone = g.tone;
@@ -927,15 +803,8 @@ export class AgentCompanionController {
         textEl.textContent = formatted;
         contentChanged = true;
       }
-      // The tooltip is where a clipped pill can be read in full; the jump handle is what a click uses.
-      const tip = bubbleTooltipText({
-        label: g.label,
-        text: shownText,
-        meta: g.meta,
-        count: g.count,
-      });
-      if (el.title !== tip) el.title = tip;
-      if (el.dataset.jumpKey !== g.sessionKey) el.dataset.jumpKey = g.sessionKey;
+      if (el.title !== view.tooltip) el.title = view.tooltip;
+      if (el.dataset.jumpKey !== view.jumpKey) el.dataset.jumpKey = view.jumpKey;
       const hasMetaVal = g.meta ? '1' : '0';
       if (el.dataset.hasMeta !== hasMetaVal) {
         el.dataset.hasMeta = hasMetaVal;
@@ -978,18 +847,11 @@ export class AgentCompanionController {
     const orderedEls = activeList
       .map((g) => this.groupEls.get(g.groupKey))
       .filter((el): el is HTMLDivElement => Boolean(el));
-    let orderChanged = false;
     const settled = Array.from(host.children).filter(
       (el): el is HTMLDivElement =>
         !(el as HTMLElement).classList.contains('leaving'),
     );
-    for (let i = 0; i < orderedEls.length; i++) {
-      if (settled[i] !== orderedEls[i]) {
-        orderChanged = true;
-        break;
-      }
-    }
-    if (orderChanged) {
+    if (bubbleOrderChanged(orderedEls, settled)) {
       for (const el of orderedEls) host.appendChild(el);
       domMutated = true;
     }

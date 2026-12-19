@@ -34,6 +34,10 @@ export {
   withElapsed,
   type BubblePill,
 } from './bubblePolicy';
+export { computeAgentBubbleStackLayout } from './bubbleLayout';
+export type { AgentBubbleStackLayout, AgentBubbleStackLayoutInput } from './bubbleLayout';
+export { bubbleOrderChanged, bubblePillView, collectBubblePills, selectBubbleEvictionKey } from './bubbleRender';
+export type { BubblePillView, CompanionBubble } from './bubbleRender';
 
 // The DOM half: hover tooltip, click-to-jump, the native hit rect.
 export {
