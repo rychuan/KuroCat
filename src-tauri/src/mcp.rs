@@ -6,10 +6,11 @@ use crate::config::{load_settings, save_settings};
 use crate::orca::{is_orca_agent_payload, parse_orca_agent_event};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SERVER_NAME: &str = "kurocat";
@@ -17,8 +18,333 @@ const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_HTTP_HEADER_COUNT: usize = 64;
 const MAX_HTTP_LINE_BYTES: usize = 8 * 1024;
 const MAX_CONCURRENT_MCP_CONNS: usize = 64;
+const MAX_ASK_QUEUE_LEN: usize = 3;
+const DEFAULT_ASK_TIMEOUT_MS: u64 = 60_000;
+const MIN_ASK_TIMEOUT_MS: u64 = 5_000;
+const MAX_ASK_TIMEOUT_MS: u64 = 300_000;
 
 static ACTIVE_MCP_CONNS: AtomicUsize = AtomicUsize::new(0);
+static ASK_ENABLED: AtomicBool = AtomicBool::new(false);
+static ASK_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Desktop confirmation prompt pushed from loopback `POST /ask` to the pet UI (#272).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskPromptEvent {
+    pub id: u64,
+    pub question: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    pub options: [String; 2],
+    pub primary_index: usize,
+    pub timeout_ms: u64,
+    pub queue_remaining: usize,
+    pub created_at: u64,
+}
+
+/// Cancellation notification pushed to the pet UI when an active `/ask` times out or is disabled.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskCancelEvent {
+    pub id: u64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone)]
+enum AskResolution {
+    Answered { index: usize, answer: String },
+    Cancelled { reason: String },
+}
+
+struct PendingAskEntry {
+    prompt: AskPromptEvent,
+    tx: mpsc::SyncSender<AskResolution>,
+}
+
+struct AskCallbacks {
+    on_show: Arc<dyn Fn(AskPromptEvent) + Send + Sync>,
+    on_cancel: Arc<dyn Fn(AskCancelEvent) + Send + Sync>,
+}
+
+struct AskBroker {
+    queue: Mutex<VecDeque<PendingAskEntry>>,
+    callbacks: Mutex<Option<AskCallbacks>>,
+}
+
+impl AskBroker {
+    fn new() -> Self {
+        Self {
+            queue: Mutex::new(VecDeque::new()),
+            callbacks: Mutex::new(None),
+        }
+    }
+
+    fn emit_show(&self, ev: AskPromptEvent) {
+        let cb = self
+            .callbacks
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|c| c.on_show.clone()));
+        if let Some(cb) = cb {
+            cb(ev);
+        }
+    }
+
+    fn emit_cancel(&self, id: u64, reason: &str) {
+        let cb = self
+            .callbacks
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|c| c.on_cancel.clone()));
+        if let Some(cb) = cb {
+            cb(AskCancelEvent {
+                id,
+                reason: reason.to_string(),
+            });
+        }
+    }
+
+    fn has_frontend_handler(&self) -> bool {
+        self.callbacks
+            .lock()
+            .ok()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
+    }
+
+    fn enqueue(
+        &self,
+        mut prompt: AskPromptEvent,
+    ) -> Result<(u64, mpsc::Receiver<AskResolution>), &'static str> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let id = ASK_SEQ.fetch_add(1, Ordering::Relaxed);
+        prompt.id = id;
+        let to_emit = {
+            let mut q = self.queue.lock().unwrap();
+            if q.len() >= MAX_ASK_QUEUE_LEN {
+                return Err("busy");
+            }
+            let was_empty = q.is_empty();
+            prompt.queue_remaining = q.len();
+            q.push_back(PendingAskEntry { prompt, tx });
+            let remaining = q.len().saturating_sub(1);
+            if let Some(front) = q.front_mut() {
+                front.prompt.queue_remaining = remaining;
+                if was_empty || remaining > 0 {
+                    Some(front.prompt.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(ev) = to_emit {
+            self.emit_show(ev);
+        }
+        Ok((id, rx))
+    }
+
+    fn resolve(&self, id: u64, index: usize) -> bool {
+        if index > 1 {
+            return false;
+        }
+        let (resolved_tx, answer, next_prompt) = {
+            let mut q = self.queue.lock().unwrap();
+            let Some(pos) = q.iter().position(|e| e.prompt.id == id) else {
+                return false;
+            };
+            let entry = q.remove(pos).unwrap();
+            let answer = entry.prompt.options[index].clone();
+            let next = if pos == 0 {
+                let remaining = q.len().saturating_sub(1);
+                q.front_mut().map(|front| {
+                    front.prompt.queue_remaining = remaining;
+                    front.prompt.created_at = now_epoch_ms();
+                    front.prompt.clone()
+                })
+            } else {
+                let remaining = q.len().saturating_sub(1);
+                q.front_mut().map(|front| {
+                    front.prompt.queue_remaining = remaining;
+                    front.prompt.clone()
+                })
+            };
+            (entry.tx, answer, next)
+        };
+        let _ = resolved_tx.try_send(AskResolution::Answered { index, answer });
+        if let Some(next) = next_prompt {
+            self.emit_show(next);
+        }
+        true
+    }
+
+    fn expire(&self, id: u64, reason: &str) -> bool {
+        let (removed_front, next_prompt, tx_opt) = {
+            let mut q = self.queue.lock().unwrap();
+            let Some(pos) = q.iter().position(|e| e.prompt.id == id) else {
+                return false;
+            };
+            let entry = q.remove(pos).unwrap();
+            let remaining = q.len().saturating_sub(1);
+            let next = q.front_mut().map(|front| {
+                front.prompt.queue_remaining = remaining;
+                if pos == 0 {
+                    front.prompt.created_at = now_epoch_ms();
+                }
+                front.prompt.clone()
+            });
+            (pos == 0, next, Some(entry.tx))
+        };
+        if let Some(tx) = tx_opt {
+            let _ = tx.try_send(AskResolution::Cancelled {
+                reason: reason.to_string(),
+            });
+        }
+        if removed_front {
+            self.emit_cancel(id, reason);
+        }
+        if let Some(next) = next_prompt {
+            self.emit_show(next);
+        }
+        true
+    }
+
+    fn cancel_all(&self, reason: &str) {
+        let (front_id, entries) = {
+            let mut q = self.queue.lock().unwrap();
+            let fid = q.front().map(|e| e.prompt.id);
+            let drained: Vec<PendingAskEntry> = q.drain(..).collect();
+            (fid, drained)
+        };
+        for entry in entries {
+            let _ = entry.tx.try_send(AskResolution::Cancelled {
+                reason: reason.to_string(),
+            });
+        }
+        if let Some(id) = front_id {
+            self.emit_cancel(id, reason);
+        }
+    }
+}
+
+fn ask_broker() -> &'static AskBroker {
+    static BROKER: OnceLock<AskBroker> = OnceLock::new();
+    BROKER.get_or_init(AskBroker::new)
+}
+
+pub fn set_ask_enabled(enabled: bool) {
+    let prev = ASK_ENABLED.swap(enabled, Ordering::Relaxed);
+    if prev && !enabled {
+        ask_broker().cancel_all("disabled");
+    }
+}
+
+pub fn is_ask_enabled() -> bool {
+    ASK_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn register_ask_callbacks<S, C>(on_show: S, on_cancel: C)
+where
+    S: Fn(AskPromptEvent) + Send + Sync + 'static,
+    C: Fn(AskCancelEvent) + Send + Sync + 'static,
+{
+    if let Ok(mut guard) = ask_broker().callbacks.lock() {
+        *guard = Some(AskCallbacks {
+            on_show: Arc::new(on_show),
+            on_cancel: Arc::new(on_cancel),
+        });
+    }
+}
+
+pub fn resolve_ask(id: u64, index: usize) -> bool {
+    ask_broker().resolve(id, index)
+}
+
+pub fn cancel_all_asks(reason: &str) {
+    ask_broker().cancel_all(reason);
+}
+
+fn clean_ask_text(raw: &str, max_chars: usize) -> Option<String> {
+    let collapsed = raw
+        .replace(['\r', '\n', '\t'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out: String = trimmed.chars().take(max_chars).collect();
+    if trimmed.chars().count() > max_chars {
+        out.push('…');
+    }
+    Some(out)
+}
+
+fn parse_ask_request(parsed: &Value) -> Result<AskPromptEvent, &'static str> {
+    let question = parsed
+        .get("question")
+        .and_then(|v| v.as_str())
+        .and_then(|s| clean_ask_text(s, 160))
+        .ok_or("Missing non-empty 'question' string")?;
+
+    let detail = parsed
+        .get("detail")
+        .or_else(|| parsed.get("command"))
+        .and_then(|v| v.as_str())
+        .and_then(|s| clean_ask_text(s, 240));
+
+    let source = parsed
+        .get("source")
+        .and_then(|v| v.as_str())
+        .and_then(|s| clean_ask_text(s, 40));
+
+    let options: [String; 2] = match parsed.get("options") {
+        Some(Value::Array(arr)) => {
+            if arr.len() != 2 {
+                return Err("'options' must be a 2-element array of non-empty strings");
+            }
+            let a = arr[0]
+                .as_str()
+                .and_then(|s| clean_ask_text(s, 24))
+                .ok_or("options[0] must be a non-empty string")?;
+            let b = arr[1]
+                .as_str()
+                .and_then(|s| clean_ask_text(s, 24))
+                .ok_or("options[1] must be a non-empty string")?;
+            [a, b]
+        }
+        None => ["拒绝".to_string(), "允许".to_string()],
+        Some(_) => return Err("'options' must be a 2-element array"),
+    };
+
+    let primary_index = parsed
+        .get("primaryIndex")
+        .and_then(|v| v.as_u64())
+        .map(|n| if n == 0 { 0 } else { 1 })
+        .unwrap_or(1);
+
+    let timeout_ms = parsed
+        .get("timeoutMs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(DEFAULT_ASK_TIMEOUT_MS)
+        .clamp(MIN_ASK_TIMEOUT_MS, MAX_ASK_TIMEOUT_MS);
+
+    Ok(AskPromptEvent {
+        id: 0,
+        question,
+        detail,
+        source,
+        options,
+        primary_index,
+        timeout_ms,
+        queue_remaining: 0,
+        created_at: now_epoch_ms(),
+    })
+}
 
 struct McpConnGuard;
 
@@ -1629,10 +1955,23 @@ function resolveTurnUsage(endSnap, acc) {{
   return Object.keys(out).length > 0 ? out : undefined;
 }}
 
+function resolveRootCtx(ctx) {{
+  if (!ctx || typeof ctx !== 'object') return ctx;
+  try {{
+    const modern = ctx[Symbol.for('cordis.root')];
+    if (modern && typeof modern === 'object') return modern;
+  }} catch {{}}
+  try {{
+    const legacy = ctx.root;
+    if (legacy && typeof legacy === 'object') return legacy;
+  }} catch {{}}
+  return ctx;
+}}
+
 export function apply(ctx, config = {{}}) {{
   const port = resolvePort(config);
   const includeSubagents = config?.includeSubagents === true;
-  const eventCtx = ctx.root ?? ctx;
+  const eventCtx = resolveRootCtx(ctx);
   const sessions = new Map();
   let sawSessionEvent = false;
   let fallbackRunning = 0;
@@ -1909,7 +2248,7 @@ export function apply(ctx, config = {{}}) {{
   }}, HEARTBEAT_MS);
   heartbeat.unref?.();
 
-  ctx.on('dispose', () => {{
+  const cleanup = () => {{
     clearInterval(heartbeat);
     offEvent?.();
     offDisposed?.();
@@ -1920,7 +2259,15 @@ export function apply(ctx, config = {{}}) {{
       }}
     }}
     sessions.clear();
-  }});
+  }};
+
+  // Run cleanup when the plugin unloads. Cordis 4 has no 'dispose' event; `ctx.effect`
+  // (Cordis 3 and 4) calls the function we return on unload. Very old builds lack `effect`.
+  if (typeof ctx.effect === 'function') {{
+    ctx.effect(() => cleanup);
+  }} else {{
+    ctx.on('dispose', cleanup);
+  }}
 }}
 "#,
         ver = SERVER_VERSION,
@@ -2365,6 +2712,201 @@ fn in_orca_agent_environment() -> bool {
     has_orca_agent_marker(|key| std::env::var(key).ok())
 }
 
+fn post_loopback_json_with_response(
+    port: u16,
+    path: &str,
+    payload: &Value,
+    read_timeout_ms: u64,
+) -> Option<Value> {
+    let actual_port = if port == 0 { 27420 } else { port };
+    let addr = SocketAddr::from(([127, 0, 0, 1], actual_port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(read_timeout_ms.clamp(500, 310_000))));
+    let body = payload.to_string();
+    let req = format!(
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        path,
+        actual_port,
+        body.as_bytes().len(),
+        body
+    );
+    stream.write_all(req.as_bytes()).ok()?;
+    let _ = stream.flush();
+
+    let mut resp_bytes = Vec::new();
+    let _ = stream.take(64 * 1024).read_to_end(&mut resp_bytes);
+    let sep = resp_bytes
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")?;
+    let body_slice = &resp_bytes[sep + 4..];
+    serde_json::from_slice::<Value>(body_slice).ok()
+}
+
+fn summarize_hook_tool_detail(raw_payload: &Value) -> Option<String> {
+    let input = raw_payload
+        .get("tool_input")
+        .or_else(|| raw_payload.get("toolInput"))
+        .or_else(|| raw_payload.get("input"));
+    if let Some(obj) = input.and_then(|v| v.as_object()) {
+        for key in [
+            "command",
+            "cmd",
+            "file_path",
+            "filePath",
+            "path",
+            "url",
+            "pattern",
+            "query",
+            "description",
+        ] {
+            if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                if let Some(clean) = clean_ask_text(s, 220) {
+                    return Some(clean);
+                }
+            }
+        }
+    }
+    raw_payload
+        .get("message")
+        .or_else(|| raw_payload.get("command"))
+        .and_then(|v| v.as_str())
+        .and_then(|s| clean_ask_text(s, 220))
+}
+
+fn build_hook_ask_request(
+    raw_payload: &Value,
+    source_hint: Option<&str>,
+    text_hint: Option<&str>,
+    locale: &str,
+    timeout_ms: u64,
+) -> Value {
+    let chinese = locale.starts_with("zh");
+    let tool_name = raw_payload
+        .get("tool_name")
+        .or_else(|| raw_payload.get("toolName"))
+        .or_else(|| raw_payload.get("tool"))
+        .and_then(|v| v.as_str())
+        .and_then(|s| clean_ask_text(s, 32));
+    let base_source = source_hint
+        .and_then(|s| clean_ask_text(s, 24))
+        .unwrap_or_else(|| "Claude Code".to_string());
+    let source = match &tool_name {
+        Some(t) => format!("{base_source} · {t}"),
+        None => base_source,
+    };
+    let detail = summarize_hook_tool_detail(raw_payload);
+    let question = if let Some(custom) = text_hint.and_then(|s| clean_ask_text(s, 140)) {
+        custom
+    } else if let Some(ref t) = tool_name {
+        let lower = t.to_ascii_lowercase();
+        if lower.contains("bash") || lower.contains("shell") || lower.contains("command") || lower.contains("terminal") {
+            if chinese {
+                "允许执行这条命令吗？".to_string()
+            } else {
+                "Allow running this command?".to_string()
+            }
+        } else if lower.contains("edit") || lower.contains("write") {
+            if chinese {
+                format!("允许 {t} 修改文件吗？")
+            } else {
+                format!("Allow {t} to modify this file?")
+            }
+        } else if chinese {
+            format!("允许调用 {t} 吗？")
+        } else {
+            format!("Allow tool {t}?")
+        }
+    } else if chinese {
+        "AI 请求执行此操作，允许吗？".to_string()
+    } else {
+        "Allow AI to proceed with this action?".to_string()
+    };
+
+    let options = if chinese {
+        json!(["拒绝", "允许"])
+    } else {
+        json!(["Deny", "Allow"])
+    };
+
+    let mut body = json!({
+        "source": source,
+        "question": question,
+        "options": options,
+        "primaryIndex": 1,
+        "timeoutMs": timeout_ms.clamp(MIN_ASK_TIMEOUT_MS, MAX_ASK_TIMEOUT_MS),
+    });
+    if let Some(d) = detail {
+        body["detail"] = Value::String(d);
+    }
+    body
+}
+
+/// Converts a `/ask` response into host-native hook decision stdout JSON.
+/// Fail-safe guarantee: any timeout, disabled state, error, or unrecognized response ALWAYS emits
+/// `{}` so the host CLI falls back to its own native terminal prompt (never auto-allowing!).
+fn format_hook_ask_stdout(raw_payload: &Value, ask_resp: Option<&Value>) -> String {
+    let Some(resp) = ask_resp else {
+        return "{}".to_string();
+    };
+    if resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return "{}".to_string();
+    }
+    let Some(index) = resp.get("index").and_then(|v| v.as_u64()) else {
+        return "{}".to_string();
+    };
+    let allow = index == 1;
+    let event_name = raw_payload
+        .get("hook_event_name")
+        .or_else(|| raw_payload.get("hookEventName"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("PermissionRequest");
+
+    if event_name.eq_ignore_ascii_case("PreToolUse") {
+        if allow {
+            json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow"
+                }
+            })
+            .to_string()
+        } else {
+            json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": "Denied via KuroCat desktop confirmation bubble"
+                }
+            })
+            .to_string()
+        }
+    } else if allow {
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PermissionRequest",
+                "decision": {
+                    "behavior": "allow"
+                }
+            }
+        })
+        .to_string()
+    } else {
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PermissionRequest",
+                "decision": {
+                    "behavior": "deny",
+                    "message": "Denied via KuroCat desktop confirmation bubble"
+                }
+            }
+        })
+        .to_string()
+    }
+}
+
+/// CLI entrypoint for `KuroCat --hook` (status notifications) and `KuroCat --hook --ask` /
+/// `KuroCat --hook-ask` (interactive permission confirmation bubble bridge for Claude Code / local AI).
 pub fn run_hook_cli(args: &[String]) {
     let mut source_hint: Option<String> = None;
     let mut session_hint: Option<String> = None;
@@ -2372,11 +2914,22 @@ pub fn run_hook_cli(args: &[String]) {
     let mut text_hint: Option<String> = None;
     let mut port_override: Option<u16> = None;
     let mut positional_json: Option<String> = None;
+    let mut ask_mode = false;
+    let mut ask_timeout_ms: u64 = DEFAULT_ASK_TIMEOUT_MS;
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "--hook" => {}
+            "--ask" | "--hook-ask" => {
+                ask_mode = true;
+            }
+            "--timeout-ms" | "--timeout" if i + 1 < args.len() => {
+                i += 1;
+                if let Ok(ms) = args[i].parse::<u64>() {
+                    ask_timeout_ms = ms.clamp(MIN_ASK_TIMEOUT_MS, MAX_ASK_TIMEOUT_MS);
+                }
+            }
             "--source" if i + 1 < args.len() => {
                 i += 1;
                 source_hint = Some(args[i].clone());
@@ -2407,7 +2960,7 @@ pub fn run_hook_cli(args: &[String]) {
 
     let raw_payload: Value = if let Some(pos) = positional_json {
         serde_json::from_str(&pos).unwrap_or_else(|_| json!({}))
-    } else if event_hint.is_none() && !std::io::stdin().is_terminal() {
+    } else if (ask_mode || event_hint.is_none()) && !std::io::stdin().is_terminal() {
         let mut buf = Vec::new();
         let _ = std::io::stdin().take(512 * 1024).read_to_end(&mut buf);
         serde_json::from_slice(&buf).unwrap_or_else(|_| json!({}))
@@ -2419,6 +2972,33 @@ pub fn run_hook_cli(args: &[String]) {
     // Orca terminal/chat panes are covered by orca-plugin/kurocat-bridge; stay silent here so a
     // single agent never produces two bubbles. The hook contract's stdout reply is still
     // printed so Claude/Cursor hooks see the same `{}` they always did.
+    if ask_mode {
+        let reply = if settings.mcp_enabled && settings.ask_bubble_enabled {
+            let port = port_override.unwrap_or(settings.mcp_port);
+            let locale = crate::i18n::effective_locale(&settings.language);
+            let ask_req = build_hook_ask_request(
+                &raw_payload,
+                source_hint.as_deref(),
+                text_hint.as_deref(),
+                &locale,
+                ask_timeout_ms,
+            );
+            let resp = post_loopback_json_with_response(
+                port,
+                "/ask",
+                &ask_req,
+                ask_timeout_ms.saturating_add(3_000),
+            );
+            format_hook_ask_stdout(&raw_payload, resp.as_ref())
+        } else {
+            "{}".to_string()
+        };
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{reply}");
+        let _ = out.flush();
+        return;
+    }
+
     if settings.mcp_enabled && !in_orca_agent_environment() {
         let port = port_override.unwrap_or(settings.mcp_port);
         if let Some(ev) = parse_hook_payload_with_session(
@@ -2949,6 +3529,7 @@ fn execute_tool(
                 "autostartAdmin",
                 "mcpEnabled",
                 "mcpPort",
+                "askBubbleEnabled",
             ];
             let forbidden: Vec<&str> = RESTRICTED_SETTINGS
                 .iter()
@@ -3590,9 +4171,117 @@ fn handle_http_conn(
             "version": SERVER_VERSION,
             "mcpEndpoint": "/mcp",
             "hookEndpoint": "/hook",
-            "agentEventEndpoint": "/agent/event"
+            "agentEventEndpoint": "/agent/event",
+            "askEndpoint": "/ask",
+            "askEnabled": is_ask_enabled()
         })
         .to_string();
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body);
+        return;
+    }
+
+    if method == "POST" && path == "/ask" {
+        if !is_json_content_type(content_type.as_deref()) {
+            write_http_response(
+                &mut stream,
+                "415 Unsupported Media Type",
+                "application/json; charset=utf-8",
+                r#"{"ok":false,"error":"Content-Type must be application/json"}"#,
+            );
+            return;
+        }
+        if !is_ask_enabled() {
+            write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                r#"{"ok":false,"disabled":true,"error":"Desktop confirmation bubble is disabled in KuroCat settings"}"#,
+            );
+            return;
+        }
+        let buf = match read_http_body(&mut reader, content_length, is_chunked, 64 * 1024) {
+            Ok(b) => b,
+            Err("too_large") => {
+                write_http_response(
+                    &mut stream,
+                    "413 Payload Too Large",
+                    "application/json; charset=utf-8",
+                    r#"{"ok":false,"error":"Payload too large"}"#,
+                );
+                return;
+            }
+            Err(_) => return,
+        };
+        let parsed: Value = match serde_json::from_slice(&buf) {
+            Ok(v) => v,
+            Err(e) => {
+                let body = json!({ "ok": false, "error": format!("Invalid JSON: {}", e) }).to_string();
+                write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", &body);
+                return;
+            }
+        };
+        let prompt = match parse_ask_request(&parsed) {
+            Ok(p) => p,
+            Err(msg) => {
+                let body = json!({ "ok": false, "error": msg }).to_string();
+                write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", &body);
+                return;
+            }
+        };
+        let broker = ask_broker();
+        if !broker.has_frontend_handler() {
+            write_http_response(
+                &mut stream,
+                "503 Service Unavailable",
+                "application/json; charset=utf-8",
+                r#"{"ok":false,"unavailable":true,"error":"Desktop confirmation UI is not ready"}"#,
+            );
+            return;
+        }
+        let timeout_ms = prompt.timeout_ms;
+        let (ask_id, rx) = match broker.enqueue(prompt) {
+            Ok(pair) => pair,
+            Err("busy") => {
+                write_http_response(
+                    &mut stream,
+                    "429 Too Many Requests",
+                    "application/json; charset=utf-8",
+                    r#"{"ok":false,"busy":true,"error":"Too many pending confirmation bubbles (max 3)"}"#,
+                );
+                return;
+            }
+            Err(other) => {
+                let body = json!({ "ok": false, "error": other }).to_string();
+                write_http_response(&mut stream, "500 Internal Server Error", "application/json; charset=utf-8", &body);
+                return;
+            }
+        };
+
+        let body = match rx.recv_timeout(Duration::from_millis(timeout_ms)) {
+            Ok(AskResolution::Answered { index, answer }) => json!({
+                "ok": true,
+                "id": ask_id,
+                "index": index,
+                "answer": answer
+            })
+            .to_string(),
+            Ok(AskResolution::Cancelled { reason }) => {
+                if reason == "disabled" {
+                    json!({ "ok": false, "id": ask_id, "disabled": true }).to_string()
+                } else {
+                    json!({ "ok": false, "id": ask_id, "cancelled": true, "reason": reason }).to_string()
+                }
+            }
+            Err(_) => {
+                broker.expire(ask_id, "timeout");
+                json!({
+                    "ok": false,
+                    "id": ask_id,
+                    "timeout": true
+                })
+                .to_string()
+            }
+        };
         write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body);
         return;
     }
@@ -3780,7 +4469,7 @@ fn handle_http_conn(
         &mut stream,
         "404 Not Found",
         "application/json; charset=utf-8",
-        r#"{"error":"Not found. Use POST /mcp, POST /hook, POST /agent/event, or GET /health"}"#,
+        r#"{"error":"Not found. Use POST /mcp, POST /hook, POST /agent/event, POST /ask, or GET /health"}"#,
     );
 }
 
@@ -4712,9 +5401,154 @@ mod tests {
             "cacheWriteTokens",
             "inputTokens",
             "outputTokens",
+            // Cordis 4 has no 'dispose' event: cleanup must be registered via ctx.effect
+            "ctx.effect(() => cleanup)",
         ] {
             assert!(idx.contains(needle), "dsh-kurocat index.js missing {needle}");
         }
+    }
+
+    #[test]
+    fn issue_307_dsh_kurocat_cordis_42_root_symbol_compat() {
+        let plugin_dir = ensure_dsh_bridge_plugin(27420).expect("dsh-plugin should materialize");
+        let idx = std::fs::read_to_string(plugin_dir.join("index.js")).unwrap();
+        assert!(
+            idx.contains("Symbol.for('cordis.root')"),
+            "dsh-kurocat must read root context via Symbol.for('cordis.root') for Cordis 4.2 (#307)"
+        );
+        assert!(
+            idx.contains("function resolveRootCtx(ctx)"),
+            "dsh-kurocat must define guarded resolveRootCtx helper (#307)"
+        );
+        assert!(
+            idx.contains("const eventCtx = resolveRootCtx(ctx);"),
+            "dsh-kurocat apply() must resolve eventCtx via resolveRootCtx(ctx) (#307)"
+        );
+        assert!(
+            !idx.contains("const eventCtx = ctx.root ?? ctx;"),
+            "unguarded ctx.root access throws 'cannot get property \"root\" without inject' on Cordis 4.2 (#307)"
+        );
+    }
+
+    #[test]
+    fn issue_272_ask_broker_queue_timeout_and_hook_formatting() {
+        // 1) MCP update_settings must reject askBubbleEnabled (security opt-in lock)
+        let noop = || {};
+        let noop_ev = |_: AgentCompanionEvent| {};
+        let rpc = json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "update_settings",
+                "arguments": { "askBubbleEnabled": true }
+            }
+        });
+        let resp = handle_jsonrpc(&rpc, &noop, &noop_ev).unwrap();
+        assert_eq!(resp["result"]["isError"], json!(true));
+
+        // 2) Broker enqueue / queue limit (max 3) / resolve / advance / cancel
+        let broker = AskBroker::new();
+        let shown = Arc::new(Mutex::new(Vec::<AskPromptEvent>::new()));
+        let cancelled = Arc::new(Mutex::new(Vec::<AskCancelEvent>::new()));
+        let shown_c = shown.clone();
+        let cancelled_c = cancelled.clone();
+        *broker.callbacks.lock().unwrap() = Some(AskCallbacks {
+            on_show: Arc::new(move |ev| shown_c.lock().unwrap().push(ev)),
+            on_cancel: Arc::new(move |ev| cancelled_c.lock().unwrap().push(ev)),
+        });
+
+        let p1 = parse_ask_request(&json!({
+            "source": "Claude Code · Bash",
+            "question": "Allow running this command?",
+            "detail": "rm -rf ./dist",
+            "options": ["Deny", "Allow"],
+            "primaryIndex": 1,
+            "timeoutMs": 15000
+        }))
+        .unwrap();
+        let p2 = parse_ask_request(&json!({ "question": "Push to main?", "options": ["No", "Yes"] })).unwrap();
+        let p3 = parse_ask_request(&json!({ "question": "Deploy now?" })).unwrap();
+        let p4 = parse_ask_request(&json!({ "question": "Overflow 4th" })).unwrap();
+
+        let (id1, rx1) = broker.enqueue(p1).unwrap();
+        let (id2, rx2) = broker.enqueue(p2).unwrap();
+        let (id3, rx3) = broker.enqueue(p3).unwrap();
+        assert_eq!(broker.enqueue(p4).unwrap_err(), "busy");
+
+        // Resolve #1 -> Allow (index 1) and advance to #2
+        assert!(broker.resolve(id1, 1));
+        match rx1.try_recv().unwrap() {
+            AskResolution::Answered { index, answer } => {
+                assert_eq!(index, 1);
+                assert_eq!(answer, "Allow");
+            }
+            _ => panic!("expected Answered"),
+        }
+        assert_eq!(shown.lock().unwrap().last().unwrap().id, id2);
+        assert_eq!(shown.lock().unwrap().last().unwrap().queue_remaining, 1);
+
+        // Expire #2 -> timeout notification and advance to #3
+        assert!(broker.expire(id2, "timeout"));
+        assert!(matches!(
+            rx2.try_recv().unwrap(),
+            AskResolution::Cancelled { ref reason } if reason == "timeout"
+        ));
+        assert_eq!(cancelled.lock().unwrap().last().unwrap().id, id2);
+        assert_eq!(shown.lock().unwrap().last().unwrap().id, id3);
+
+        // Cancel remaining (#3) when disabled
+        broker.cancel_all("disabled");
+        assert!(matches!(
+            rx3.try_recv().unwrap(),
+            AskResolution::Cancelled { ref reason } if reason == "disabled"
+        ));
+
+        // 3) Hook CLI formatting for PermissionRequest & PreToolUse (allow / deny / fail-safe timeout)
+        let pr_in = json!({
+            "hook_event_name": "PermissionRequest",
+            "tool_name": "Bash",
+            "tool_input": { "command": "git push origin main" }
+        });
+        let req_zh = build_hook_ask_request(&pr_in, Some("Claude Code"), None, "zh-CN", 45_000);
+        assert_eq!(req_zh["source"], json!("Claude Code · Bash"));
+        assert_eq!(req_zh["detail"], json!("git push origin main"));
+        assert_eq!(req_zh["options"], json!(["拒绝", "允许"]));
+        assert_eq!(req_zh["primaryIndex"], json!(1));
+
+        let allow_out: Value = serde_json::from_str(&format_hook_ask_stdout(
+            &pr_in,
+            Some(&json!({ "ok": true, "id": 1, "index": 1, "answer": "允许" })),
+        ))
+        .unwrap();
+        assert_eq!(allow_out["hookSpecificOutput"]["hookEventName"], json!("PermissionRequest"));
+        assert_eq!(allow_out["hookSpecificOutput"]["decision"]["behavior"], json!("allow"));
+
+        let deny_out: Value = serde_json::from_str(&format_hook_ask_stdout(
+            &pr_in,
+            Some(&json!({ "ok": true, "id": 1, "index": 0, "answer": "拒绝" })),
+        ))
+        .unwrap();
+        assert_eq!(deny_out["hookSpecificOutput"]["decision"]["behavior"], json!("deny"));
+
+        // Timeout or disabled MUST emit {} (fail-safe fallback to terminal prompt)
+        assert_eq!(
+            format_hook_ask_stdout(&pr_in, Some(&json!({ "ok": false, "timeout": true }))),
+            "{}"
+        );
+        assert_eq!(
+            format_hook_ask_stdout(&pr_in, Some(&json!({ "ok": false, "disabled": true }))),
+            "{}"
+        );
+        assert_eq!(format_hook_ask_stdout(&pr_in, None), "{}");
+
+        let pre_in = json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash" });
+        let pre_deny: Value = serde_json::from_str(&format_hook_ask_stdout(
+            &pre_in,
+            Some(&json!({ "ok": true, "id": 2, "index": 0, "answer": "Deny" })),
+        ))
+        .unwrap();
+        assert_eq!(pre_deny["hookSpecificOutput"]["permissionDecision"], json!("deny"));
     }
 
     #[test]

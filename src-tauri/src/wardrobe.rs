@@ -216,16 +216,8 @@ pub fn save_thumb_data_url(key: &str, data_url: &str) -> Result<(), String> {
     let Some(path) = thumb_file_path(key) else {
         return Err("无效的缩略图 key".to_string());
     };
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed to create wardrobe-thumbs dir: {e}"))?;
-    }
-    let tmp = path.with_extension("thumb.tmp");
-    fs::write(&tmp, trimmed.as_bytes()).map_err(|e| format!("Failed to write thumb tmp: {e}"))?;
-    if fs::rename(&tmp, &path).is_err() {
-        fs::write(&path, trimmed.as_bytes()).map_err(|e| format!("Failed to write thumb: {e}"))?;
-        let _ = fs::remove_file(&tmp);
-    }
-    Ok(())
+    crate::config::write_file_safely(&path, trimmed.as_bytes())
+        .map_err(|e| format!("Failed to write thumb: {e}"))
 }
 
 pub fn load_thumb_data_url(key: &str) -> Option<String> {
@@ -1063,33 +1055,18 @@ fn dedup_imported_accessories(list: &mut Vec<WardrobeImportedAccessory>) {
 
 pub fn save_wardrobe_state(state: &WardrobeState) -> Result<(), String> {
     let path = wardrobe_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed to create wardrobe dir: {e}"))?;
-    }
     let json = serde_json::to_string_pretty(state)
         .map_err(|e| format!("Failed to serialize wardrobe: {e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, &json).map_err(|e| format!("Failed to write wardrobe tmp: {e}"))?;
-    if fs::rename(&tmp, &path).is_err() {
-        fs::write(&path, &json).map_err(|e| format!("Failed to write wardrobe: {e}"))?;
-        let _ = fs::remove_file(&tmp);
-    }
-    Ok(())
+    crate::config::write_file_safely(&path, json.as_bytes())
+        .map_err(|e| format!("Failed to write wardrobe: {e}"))
 }
 
 pub fn save_skin_assets(id: &str, assets: &serde_json::Value) -> Result<(), String> {
-    let dir = wardrobe_skins_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create wardrobe-skins dir: {e}"))?;
     let path = skin_assets_path(id);
     let json = serde_json::to_string(assets)
         .map_err(|e| format!("Failed to serialize skin assets: {e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, &json).map_err(|e| format!("Failed to write skin assets tmp: {e}"))?;
-    if fs::rename(&tmp, &path).is_err() {
-        fs::write(&path, &json).map_err(|e| format!("Failed to write skin assets: {e}"))?;
-        let _ = fs::remove_file(&tmp);
-    }
-    Ok(())
+    crate::config::write_file_safely(&path, json.as_bytes())
+        .map_err(|e| format!("Failed to write skin assets: {e}"))
 }
 
 pub fn load_skin_assets(id: &str) -> serde_json::Value {
@@ -1105,19 +1082,11 @@ pub fn delete_skin_assets(id: &str) {
 }
 
 pub fn save_accessory_spec(id: &str, spec: &serde_json::Value) -> Result<(), String> {
-    let dir = wardrobe_accessories_dir();
-    fs::create_dir_all(&dir)
-        .map_err(|e| format!("Failed to create wardrobe-accessories dir: {e}"))?;
     let path = accessory_spec_path(id);
     let json = serde_json::to_string(spec)
         .map_err(|e| format!("Failed to serialize accessory spec: {e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, &json).map_err(|e| format!("Failed to write accessory spec tmp: {e}"))?;
-    if fs::rename(&tmp, &path).is_err() {
-        fs::write(&path, &json).map_err(|e| format!("Failed to write accessory spec: {e}"))?;
-        let _ = fs::remove_file(&tmp);
-    }
-    Ok(())
+    crate::config::write_file_safely(&path, json.as_bytes())
+        .map_err(|e| format!("Failed to write accessory spec: {e}"))
 }
 
 pub fn load_accessory_spec(id: &str) -> serde_json::Value {

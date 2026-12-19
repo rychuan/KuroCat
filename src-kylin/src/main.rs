@@ -485,7 +485,7 @@ fn main() {
         return;
     }
 
-    if args.iter().any(|a| a == "--hook") {
+    if args.iter().any(|a| a == "--hook" || a == "--hook-ask") {
         mcp::run_hook_cli(&args);
         return;
     }

@@ -257,7 +257,7 @@ test('round 121: unknown ids stay inside the board frame instead of floating in 
 
 test('round 121: catEngine3d picks paws through the desk split, no private 0.05', () => {
   const engine = read('src/catEngine3d.ts');
-  assert.ok(engine.includes('const splitX = this.desk.getPawSplitX();'), '没有用 desk.getPawSplitX()');
+  assert.ok(engine.includes('const splitX = this.desk.getPawSplitX() + (this.coTypeShiftCurr || 0) - (this.coTypeBoardOffsetX || 0);'), '没有用 desk.getPawSplitX() 并叠加 co-type 偏移');
   assert.ok(!engine.includes('let splitX = 0.05;'), '还留着写死的 splitX = 0.05');
   const desk = read('src/keyboard3d.ts');
   assert.ok(!desk.includes('boardMaxPawZ'), 'boardMaxPawZ 仍在');

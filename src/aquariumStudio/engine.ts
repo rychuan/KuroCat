@@ -22,6 +22,7 @@ interface SceneOptions {
   onSelect: (spec: AquariumSpeciesSpec) => void;
   onMiss?: () => void;
   onManualControl?: () => void;
+  onDragWindow?: () => void;
   onResume?: () => void;
   onContextLost?: () => void;
 }
@@ -48,11 +49,33 @@ function disposeScene(scene: T.Scene, renderer: T.WebGLRenderer) {
 
 export function createAquarium3D(opts: SceneOptions) {
   const { canvas, labels, locale, desktop = false } = opts;
-  const events = new AbortController();
-  const { signal } = events;
-  const renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' });
+  const cleanups: Array<() => void> = [];
+  const on = <K extends keyof WindowEventMap>(
+    target: Window,
+    type: K,
+    listener: (ev: WindowEventMap[K]) => void,
+    options?: boolean | AddEventListenerOptions,
+  ) => {
+    target.addEventListener(type, listener, options);
+    cleanups.push(() => target.removeEventListener(type, listener, options));
+  };
+  const onCanvas = <K extends keyof HTMLElementEventMap>(
+    type: K,
+    listener: (ev: HTMLElementEventMap[K]) => void,
+    options?: boolean | AddEventListenerOptions,
+  ) => {
+    canvas.addEventListener(type, listener, options);
+    cleanups.push(() => canvas.removeEventListener(type, listener, options));
+  };
+  let renderer: T.WebGLRenderer;
+  try {
+    renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' });
+  } catch {
+    renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: false, powerPreference: 'low-power' });
+  }
   const scene = new T.Scene();
   const camera = new T.OrthographicCamera(-5, 5, 3, -3, 0.1, 70);
+  const windowDragMode = Boolean(opts.onDragWindow);
   const controls = new OrbitControls(camera, canvas);
   controls.enablePan = false;
   controls.enableDamping = true;
@@ -63,9 +86,19 @@ export function createAquarium3D(opts: SceneOptions) {
   controls.maxZoom = 3.6;
   controls.autoRotateSpeed = 0.72;
   controls.rotateSpeed = 0.52;
+  if (windowDragMode) {
+    // Desktop window mode: plain left-drag moves the aquarium window rather than orbiting.
+    // Right-drag, middle-drag, or Shift/Ctrl/Meta + left-drag rotates the 3D view
+    // (with enablePan = false, OrbitControls ignores plain LEFT=PAN and maps Shift+Left to ROTATE).
+    controls.mouseButtons = {
+      LEFT: T.MOUSE.PAN,
+      MIDDLE: T.MOUSE.ROTATE,
+      RIGHT: T.MOUSE.ROTATE,
+    };
+  }
   const reset = () => {
-    controls.target.set(0, -0.07, 0);
-    camera.position.set(2.65, 3.68, 19);
+    controls.target.set(0, -0.08, 0);
+    camera.position.set(0, 2.25, 19);
     camera.zoom = 1;
     camera.updateProjectionMatrix();
     controls.update();
@@ -118,8 +151,13 @@ export function createAquarium3D(opts: SceneOptions) {
     renderer.setPixelRatio(Math.min(2, window.devicePixelRatio, Math.sqrt(3100000 / (w * h))));
     renderer.setSize(w, h, false);
   };
-  const observer = new ResizeObserver(resize);
-  observer.observe(canvas);
+  let observer: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(resize);
+    observer.observe(canvas);
+  } else {
+    on(window, 'resize', resize);
+  }
   resize();
 
   let paused = false,
@@ -160,55 +198,139 @@ export function createAquarium3D(opts: SceneOptions) {
   const ray = new T.Raycaster();
   let startX = 0,
     startY = 0,
-    dragged = true;
-  canvas.addEventListener(
+    dragged = true,
+    leftDown = false,
+    activeLeftPointerId = -1,
+    windowDragStarted = false,
+    suppressedControlsDown = false,
+    orbitPointerActive = false,
+    orbitStartX = 0,
+    orbitStartY = 0;
+  onCanvas(
     'pointerdown',
     (e) => {
-      controls.autoRotate = false;
-      opts.onManualControl?.();
-      startX = e.clientX;
-      startY = e.clientY;
-      dragged = !e.isPrimary || e.button !== 0;
-    },
-    { signal },
-  );
-  canvas.addEventListener(
-    'pointermove',
-    (e) => {
-      if (Math.hypot(startX - e.clientX, startY - e.clientY) > 5) dragged = true;
-    },
-    { signal },
-  );
-  canvas.addEventListener(
-    'pointerup',
-    (e) => {
-      if (dragged || !e.isPrimary) return;
-      const rect = canvas.getBoundingClientRect();
-      ray.setFromCamera(
-        new T.Vector2((2 * (e.clientX - rect.left)) / w - 1, 1 - (2 * (e.clientY - rect.top)) / h),
-        camera,
-      );
-      const hits = ray.intersectObjects(
-        school.filter((a) => a.root.visible).map((a) => a.root),
-        true,
-      );
-      const hit = hits.find((h) => h.object instanceof T.Mesh);
-      if (!hit) {
-        opts.onMiss?.();
+      const isPlainLeft =
+        windowDragMode &&
+        e.isPrimary &&
+        e.pointerType !== 'touch' &&
+        e.button === 0 &&
+        !e.shiftKey &&
+        !e.ctrlKey &&
+        !e.metaKey;
+      if (isPlainLeft) {
+        // Prevent OrbitControls from calling setPointerCapture on plain left-button press so
+        // native window dragging never leaves stuck pointer state inside OrbitControls.
+        if (controls.enabled) {
+          controls.enabled = false;
+          suppressedControlsDown = true;
+        }
+        startX = e.clientX;
+        startY = e.clientY;
+        dragged = e.altKey;
+        leftDown = !e.altKey;
+        activeLeftPointerId = e.pointerId;
+        windowDragStarted = false;
+        orbitPointerActive = false;
         return;
       }
-      let o = hit.object;
-      while (o.parent && o.parent !== scene) o = o.parent;
-      const animal = school.find((a) => a.root === o);
-      if (!animal) return;
-      if (paused) opts.onResume?.();
-      animal.poke();
-
-      opts.onSelect(animal.spec);
+      leftDown = false;
+      activeLeftPointerId = -1;
+      windowDragStarted = false;
+      if (!windowDragMode) {
+        controls.autoRotate = false;
+        opts.onManualControl?.();
+        startX = e.clientX;
+        startY = e.clientY;
+        dragged = !e.isPrimary || e.button !== 0;
+        orbitPointerActive = false;
+      } else {
+        dragged = true;
+        orbitPointerActive = true;
+        orbitStartX = e.clientX;
+        orbitStartY = e.clientY;
+      }
     },
-    { signal },
+    true,
   );
-  canvas.addEventListener('webglcontextlost', () => opts.onContextLost?.(), { signal });
+  onCanvas('pointerdown', () => {
+    if (suppressedControlsDown) {
+      suppressedControlsDown = false;
+      controls.enabled = true;
+    }
+  });
+  on(window, 'pointermove', (e) => {
+    if (leftDown && e.pointerId === activeLeftPointerId) {
+      if ((e.buttons & 1) === 0) {
+        leftDown = false;
+        activeLeftPointerId = -1;
+        return;
+      }
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 4) {
+        dragged = true;
+        leftDown = false;
+        activeLeftPointerId = -1;
+        if (!windowDragStarted) {
+          windowDragStarted = true;
+          opts.onDragWindow?.();
+        }
+      }
+      return;
+    }
+    if (orbitPointerActive) {
+      if (Math.hypot(e.clientX - orbitStartX, e.clientY - orbitStartY) > 3) {
+        orbitPointerActive = false;
+        controls.autoRotate = false;
+        opts.onManualControl?.();
+      }
+      return;
+    }
+    if (!windowDragMode && Math.hypot(startX - e.clientX, startY - e.clientY) > 5) dragged = true;
+  });
+  onCanvas('pointerup', (e) => {
+    if (e.pointerId === activeLeftPointerId) {
+      leftDown = false;
+      activeLeftPointerId = -1;
+    }
+    orbitPointerActive = false;
+    if (dragged || windowDragStarted || !e.isPrimary || e.button !== 0) return;
+    const rect = canvas.getBoundingClientRect();
+    ray.setFromCamera(
+      new T.Vector2((2 * (e.clientX - rect.left)) / w - 1, 1 - (2 * (e.clientY - rect.top)) / h),
+      camera,
+    );
+    const hits = ray.intersectObjects(
+      school.filter((a) => a.root.visible).map((a) => a.root),
+      true,
+    );
+    const hit = hits.find((h) => h.object instanceof T.Mesh);
+    if (!hit) {
+      opts.onMiss?.();
+      return;
+    }
+    let o = hit.object;
+    while (o.parent && o.parent !== scene) o = o.parent;
+    const animal = school.find((a) => a.root === o);
+    if (!animal) return;
+    if (paused) opts.onResume?.();
+    animal.poke();
+
+    opts.onSelect(animal.spec);
+  });
+  const clearPointerState = () => {
+    leftDown = false;
+    activeLeftPointerId = -1;
+    orbitPointerActive = false;
+    if (suppressedControlsDown) {
+      suppressedControlsDown = false;
+      controls.enabled = true;
+    }
+  };
+  on(window, 'pointerup', clearPointerState);
+  on(window, 'pointercancel', clearPointerState);
+  on(window, 'blur', clearPointerState);
+  const handleContextLost = () => opts.onContextLost?.();
+  canvas.addEventListener('webglcontextlost', handleContextLost);
+  cleanups.push(() => canvas.removeEventListener('webglcontextlost', handleContextLost));
   let phase = 0,
     previous = performance.now();
   const dayLight = new T.Color(0xfff1d5),
@@ -239,7 +361,7 @@ export function createAquarium3D(opts: SceneOptions) {
     sky.color.copy(daylightSky).lerp(darkSky, night);
     sky.intensity = 1.85 - 0.66 * night - 0.4 * dusk;
     rim.intensity = 1.65 + 1.13 * night;
-    garden(phase, tick, (renderer.domElement.height * camera.zoom) / (camera.top - camera.bottom));
+    garden(phase, tick, (renderer.domElement.height * camera.zoom) / (camera.top - camera.bottom), night);
     for (const a of school) a.step(tick, full, night);
     if (showNames) labelSchool(school, camera, w, h, desktop);
     water(phase, dusk, night);
@@ -262,13 +384,16 @@ export function createAquarium3D(opts: SceneOptions) {
     if (disposed) return;
     disposed = true;
     updateVisibility();
-    events.abort();
-    observer.disconnect();
+    while (cleanups.length > 0) {
+      cleanups.pop()?.();
+    }
+    observer?.disconnect();
     controls.dispose();
-    labels.replaceChildren();
+    labels.textContent = '';
     disposeScene(scene, renderer);
   }
-  document.addEventListener('visibilitychange', updateVisibility, { signal });
+  document.addEventListener('visibilitychange', updateVisibility);
+  cleanups.push(() => document.removeEventListener('visibilitychange', updateVisibility));
   try {
     updateVisibility();
   } catch (error) {

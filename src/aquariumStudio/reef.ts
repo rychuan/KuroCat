@@ -258,14 +258,78 @@ function crab(locale: () => string): StudioAnimal {
   arms.position.y = 0.045;
   return {
     root,
-    animate(phase, bob, poke) {
+    animate(phase, bob, poke, _night, moveAmt = 1, moveDir = 1) {
       refreshSign();
-      body.position.y = 0.005 * Math.sin(bob);
-      arms.rotation.z = 0.059 + 0.025 * Math.sin(phase) + poke * 0.077 * Math.cos(phase * 3);
-      arms.position.y = 0.045 + 0.007 * Math.sin(bob) + 0.045 * poke;
+      const walk = Math.min(1, Math.max(0, moveAmt));
+      const walkMove = T.MathUtils.smoothstep(walk, 0.04, 0.14) * walk;
+      const walkLeg = T.MathUtils.smoothstep(walk, 0.04, 0.24);
+      const pokeLeg = T.MathUtils.smoothstep(poke, 0.05, 0.16) * poke;
+      const showOff = 1 - walk;
+      const idle = Math.max(0, 1 - walkLeg - pokeLeg);
+      // Strictly 1× distance-coupled `phase` & integer harmonics of `bob` so animation never snaps on TAU wrap!
+      const stepGait = phase;
+      const waddle = Math.sin(stepGait);
+      const stepHop = Math.abs(Math.sin(stepGait));
+
+      // Body: crisp weight-transfer bob & directional lean while scuttling; proud upright breathing when paused; excited hop on poke
+      body.position.y =
+        0.008 * Math.sin(bob) +
+        0.022 * stepHop * walkMove +
+        0.032 * poke * Math.abs(Math.sin(bob * 4));
+      body.rotation.z =
+        -0.075 * moveDir * walkMove +
+        0.062 * waddle * walkMove +
+        0.046 * Math.sin(bob * 2) * showOff +
+        0.105 * Math.sin(bob * 4) * poke;
+      body.rotation.x =
+        0.034 * Math.sin(bob) * showOff -
+        0.025 * walkMove -
+        0.06 * poke;
+
+      // Claws + "抓到摸鱼!" sign: crisp march sway while scuttling; proud raised left-right wave when paused; frantic shake on poke!
+      const signWave =
+        0.052 * waddle * walkMove +
+        0.155 * Math.sin(bob * 2) * showOff +
+        0.21 * Math.sin(bob * 4) * poke;
+      arms.rotation.z = 0.028 + signWave;
+      arms.rotation.x =
+        -0.05 * showOff +
+        0.062 * Math.sin(bob * 2 + 0.7) * showOff -
+        0.12 * poke;
+      arms.position.y =
+        0.045 +
+        0.015 * stepHop * walkMove +
+        (0.034 + 0.02 * Math.sin(bob * 2)) * showOff +
+        (0.062 + 0.024 * Math.abs(Math.sin(bob * 4))) * poke;
+      arms.position.x =
+        -0.01 * moveDir * walkMove +
+        0.018 * Math.sin(bob * 2) * showOff +
+        0.014 * Math.sin(bob * 4) * poke;
+
+      // 8 walking legs (4 alternating left/right pairs): true distance-driven sideways crab scuttle + planted stance + poke tap-dance
       legs.forEach((leg, i) => {
-        leg.rotation.y = 0.095 * Math.sin(phase + i * 2.6);
-        leg.position.y = -0.266 + 0.024 * Math.max(0, Math.sin(phase + i * Math.PI));
+        const sideSign = i < 2 ? -1 : 1;
+        const offset = (i % 2) * Math.PI + (i < 2 ? 0 : Math.PI * 0.5);
+        const pairPhase = stepGait + offset;
+        const swing = Math.sin(pairPhase);
+        const lift = Math.pow(Math.max(0, Math.cos(pairPhase)), 1.25);
+
+        // Superpose `bob * 4` poke tap-dance cleanly so poked crab stays lively even while paused on the sand
+        const pokePhase = bob * 4 + offset;
+        const pokeSwing = Math.sin(pokePhase);
+        const pokeLift = Math.pow(Math.max(0, Math.cos(pokePhase)), 1.25);
+
+        const totalLift = Math.min(1.15, lift * walkLeg + pokeLift * pokeLeg * 0.85);
+        const totalSwing = T.MathUtils.clamp(swing * walkLeg + pokeSwing * pokeLeg * 0.65, -1.15, 1.15);
+        const strideX = totalSwing * moveDir;
+
+        // Swing half (cos > 0): +sideSign rotation around +Z lifts knee & foot tip UP off the sand while reaching +moveDir;
+        // Stance half (cos <= 0): lift === 0, foot plants flush on sand and sweeps -moveDir to propel body sideways.
+        leg.rotation.z = sideSign * (0.30 * totalLift + 0.02 * Math.sin(bob + i) * idle);
+        leg.rotation.y = 0.20 * strideX;
+        leg.rotation.x = 0.08 * totalSwing;
+        leg.position.y = -0.266 + 0.034 * totalLift;
+        leg.position.x = sideSign * 0.17 + 0.062 * strideX;
       });
     },
   };

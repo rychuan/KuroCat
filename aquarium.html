@@ -112,6 +112,10 @@
       #aq-btn-home { font-size: 15px; }
       #aq-3d-labels {
         position: absolute;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
         inset: 0;
         overflow: hidden;
         pointer-events: none;
@@ -241,7 +245,7 @@
         cursor: nwse-resize;
       }
 
-      /* Top-left clean status badge (ONLY 鱼缸 · N / 20) */
+      /* Top-left clean status badge (ONLY 鱼缸 · N) */
       .aq-status-badge {
         position: absolute;
         top: 7px;
@@ -472,6 +476,10 @@
       /* In-Tank Frosted Management & Dex Overlay */
       .aq-drawer {
         position: absolute;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
         inset: 0;
         z-index: 30;
         display: flex;
@@ -580,6 +588,31 @@
         border-radius: 999px;
       }
 
+      .aq-summary-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 5px 8px;
+        border-radius: 8px;
+        background: rgba(56, 189, 248, 0.10);
+        border: 1px solid rgba(125, 211, 252, 0.24);
+        font-size: 10px;
+        color: #e0f2fe;
+      }
+
+      .aq-summary-meta {
+        min-width: 0;
+        flex: 1 1 auto;
+        line-height: 1.35;
+      }
+
+      .aq-summary-sub {
+        font-size: 9.5px;
+        color: var(--aq-muted);
+        margin-top: 1px;
+      }
+
       .aq-dup-banner {
         display: flex;
         align-items: center;
@@ -651,6 +684,17 @@
         border: 1px solid rgba(251, 191, 36, 0.38);
       }
 
+      .aq-coop-pill {
+        font-size: 9px;
+        font-weight: 700;
+        padding: 0.5px 4px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.20);
+        color: #7dd3fc;
+        border: 1px solid rgba(56, 189, 248, 0.36);
+        flex: 0 0 auto;
+      }
+
       .aq-fish-row-sub {
         font-size: 10px;
         color: var(--aq-muted);
@@ -684,6 +728,58 @@
         color: #ecfccb;
       }
 
+      .aq-mini-btn.danger {
+        background: rgba(239, 68, 68, 0.16);
+        border-color: rgba(248, 113, 113, 0.44);
+        color: #fecaca;
+        white-space: nowrap;
+      }
+
+      .aq-mini-btn.danger:hover {
+        background: rgba(239, 68, 68, 0.28);
+        color: #fff;
+      }
+
+      .aq-mini-btn.danger-confirm {
+        background: rgba(220, 38, 38, 0.84);
+        border-color: rgba(254, 202, 202, 0.76);
+        color: #fff;
+        white-space: nowrap;
+      }
+
+      .aq-dex-section-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        margin-top: 4px;
+        padding: 3px 7px;
+        border-radius: 7px;
+        background: rgba(255, 255, 255, 0.055);
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #e2e8f0;
+        letter-spacing: 0.01em;
+      }
+
+      .aq-dex-section-head:first-child {
+        margin-top: 0;
+      }
+
+      .aq-dex-section-head.is-coop {
+        background: rgba(56, 189, 248, 0.11);
+        border-color: rgba(125, 211, 252, 0.26);
+        color: #bae6fd;
+      }
+
+      .aq-dex-coop-hint {
+        font-size: 9.5px;
+        line-height: 1.35;
+        color: rgba(186, 230, 253, 0.72);
+        padding: 0 4px 1px;
+      }
+
       .aq-dex-grid {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -701,25 +797,35 @@
       }
 
       .aq-dex-card.locked {
-        opacity: 0.45;
+        background: rgba(15, 23, 42, 0.56);
+        border-color: rgba(148, 163, 184, 0.14);
+      }
+
+      .aq-dex-card.locked.is-coop {
+        border-color: rgba(56, 189, 248, 0.18);
       }
 
       .aq-dex-thumb {
-        width: 30px;
-        height: 22px;
+        width: 32px;
+        height: 24px;
         object-fit: contain;
         flex: 0 0 auto;
       }
 
       .aq-dex-card.locked .aq-dex-thumb {
-        filter: brightness(0.15) contrast(1.1);
+        filter: brightness(0) invert(0.38) opacity(0.84) drop-shadow(0 0 1px rgba(148, 163, 184, 0.25));
       }
 
       .aq-dex-emoji {
-        width: 30px;
+        width: 32px;
         text-align: center;
         font-size: 17px;
+        line-height: 1;
         flex: 0 0 auto;
+      }
+
+      .aq-dex-card.locked .aq-dex-emoji {
+        filter: brightness(0) invert(0.38) opacity(0.84);
       }
 
       .aq-dex-info {
@@ -735,9 +841,51 @@
         text-overflow: ellipsis;
       }
 
+      .aq-dex-card.locked .aq-dex-name {
+        opacity: 0.78;
+      }
+
       .aq-dex-count {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 3px;
         font-size: 9.5px;
         color: var(--aq-muted);
+        margin-top: 1px;
+      }
+
+      .aq-dex-card.locked .aq-dex-count {
+        color: rgba(148, 163, 184, 0.72);
+      }
+
+      .aq-dex-coop-tag {
+        display: inline-flex;
+        align-items: center;
+        font-size: 8.5px;
+        font-weight: 700;
+        line-height: 1.2;
+        padding: 1px 4px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.16);
+        color: #7dd3fc;
+        border: 1px solid rgba(56, 189, 248, 0.34);
+        white-space: nowrap;
+      }
+
+      .aq-dex-action {
+        flex: 0 0 auto;
+      }
+
+      .aq-dex-in-tank {
+        font-size: 9px;
+        font-weight: 600;
+        color: #7dd3fc;
+        padding: 2px 5px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.14);
+        border: 1px solid rgba(56, 189, 248, 0.28);
+        white-space: nowrap;
       }
 
       /* Toast Banner inside tank */
@@ -828,17 +976,42 @@
         justify-content: center;
         min-width: 14px;
         height: 14px;
-        padding: 0 3px;
+        padding: 0 5px;
         border-radius: 999px;
         background: #f59e0b;
         color: #1c1917;
         font-size: 9px;
         font-weight: 800;
         line-height: 1;
+        white-space: nowrap;
       }
 
       .hidden {
         display: none !important;
+      }
+
+      /* Standalone Web Preview (/demotest & ?demo=all): dark studio backdrop, always-accessible controls */
+      html.aq-web-demo,
+      html.aq-web-demo body {
+        background: radial-gradient(ellipse at 50% 34%, #11243d 0%, #091322 58%, #050a12 100%);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      html.aq-web-demo .aq-root {
+        width: min(100%, 1120px);
+        height: min(100%, 760px);
+        padding: 10px 14px 14px;
+        gap: 8px;
+      }
+      html.aq-web-demo #aq-btn-close-tank,
+      html.aq-web-demo #aq-btn-drag,
+      html.aq-web-demo #aq-btn-snap,
+      html.aq-web-demo .aq-rz {
+        display: none !important;
+      }
+      html.aq-web-demo .aq-view {
+        right: 9px;
       }
 
       /* Unified Desktop HUD Modes (#299): auto (hover), always, hidden */
@@ -924,6 +1097,34 @@
         color: rgba(148, 163, 184, 0.9);
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       }
+
+      /* Win7 non-transparent HWND fallback: crisp square corners with zero dark corner artifacts */
+      html.is-legacy-opaque,
+      html.is-legacy-opaque body,
+      html.win7-ulw-mode,
+      html.win7-ulw-mode body {
+        background: #081c34;
+      }
+      html.is-legacy-opaque .aq-root,
+      html.win7-ulw-mode .aq-root,
+      .is-legacy-opaque .aq-root {
+        padding: 0;
+        gap: 0;
+      }
+      html.is-legacy-opaque .aq-tank-wrap,
+      html.win7-ulw-mode .aq-tank-wrap,
+      .is-legacy-opaque .aq-tank-wrap {
+        filter: none;
+      }
+      html.is-legacy-opaque .aq-tank-shell,
+      html.win7-ulw-mode .aq-tank-shell,
+      .is-legacy-opaque .aq-tank-shell,
+      html.is-legacy-opaque .aq-plinth,
+      html.win7-ulw-mode .aq-plinth,
+      .is-legacy-opaque .aq-plinth {
+        border-radius: 0;
+        margin: 0;
+      }
     </style>
   </head>
   <body>
@@ -947,7 +1148,7 @@
 
           <div class="aq-status-badge" id="aq-status-badge">
             <span class="aq-status-dot"></span>
-            <span id="aq-status-text">鱼缸 · 0 / 20</span>
+            <span id="aq-status-text">鱼缸 · 0</span>
           </div>
 
           <button class="aq-top-close" id="aq-btn-close-tank" type="button" title="收起鱼缸">×</button>
@@ -971,7 +1172,7 @@
           <div class="aq-drawer" id="aq-drawer">
             <div class="aq-drawer-head">
               <div class="aq-tabs">
-                <button class="aq-tab active" id="aq-tab-tank" type="button">🐟 缸内 (0/20)</button>
+                <button class="aq-tab active" id="aq-tab-tank" type="button">🐟 缸内 (0)</button>
                 <button class="aq-tab" id="aq-tab-dex" type="button">📖 鱼类图鉴</button>
               </div>
               <button class="aq-inspect-close" id="aq-drawer-close" type="button">×</button>
@@ -1006,6 +1207,7 @@
         <button class="aq-pill-btn hidden" id="aq-btn-snap" type="button" title="贴靠猫咪">🧲 贴靠</button>
         <button class="aq-pill-btn active" id="aq-btn-labels" type="button">🏷️ 鱼名</button>
         <button class="aq-pill-btn hidden" id="aq-btn-crown" type="button">👑 沉宝</button>
+        <button class="aq-pill-btn hidden" id="aq-btn-demo-filter" type="button">✨ 全部 21 种</button>
         <button class="aq-pill-btn" id="aq-btn-manage" type="button">
           <span>⚙️ 管理</span>
           <span class="aq-dup-dot hidden" id="aq-dup-badge">0</span>

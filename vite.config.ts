@@ -18,6 +18,7 @@ export default defineConfig({
         skillHost: path.resolve(__dirname, 'skill-host.html'),
         aquarium: path.resolve(__dirname, 'aquarium.html'),
         pianoMenu: path.resolve(__dirname, 'piano-menu.html'),
+        visitGuest: path.resolve(__dirname, 'visit-guest.html'),
       },
     },
   },

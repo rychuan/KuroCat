@@ -1053,6 +1053,12 @@ void kuro_win_focus(void *raw) {
     gtk_window_present_with_time(GTK_WINDOW(h->window), GDK_CURRENT_TIME);
 }
 
+void kuro_win_set_accept_focus(void *raw, int32_t accept) {
+    KuroWindowHandle *h = (KuroWindowHandle *)raw;
+    if (!h || !h->window) return;
+    gtk_window_set_accept_focus(GTK_WINDOW(h->window), accept ? TRUE : FALSE);
+}
+
 void kuro_win_set_always_on_top(void *raw, int32_t on_top) {
     KuroWindowHandle *h = (KuroWindowHandle *)raw;
     if (!h || !h->window) return;

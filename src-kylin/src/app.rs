@@ -18,6 +18,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -169,12 +170,18 @@ pub struct AppState {
     pub treat_active: Arc<AtomicBool>,
     pub fishing_active: Arc<AtomicBool>,
     pub rhythm_capture_active: Arc<AtomicBool>,
+    pub visit_chat_focus_active: Arc<AtomicBool>,
     pub skill_dock_active: Arc<AtomicBool>,
     pub skill_dock_hit_rect: Arc<Mutex<Option<[f64; 4]>>>,
     pub skill_dock_dragging: Arc<AtomicBool>,
     pub night_lamp_hit_rect: Arc<Mutex<Option<[f64; 4]>>>,
     pub companion_gift_hit_rect: Arc<Mutex<Option<[f64; 4]>>>,
+    pub ask_bubble_hit_rect: Arc<Mutex<Option<[f64; 4]>>>,
+    pub visit_hit_rects: Arc<Mutex<Vec<[f64; 4]>>>,
+    pub interactive_hit_rects: Arc<Mutex<HashMap<String, Vec<[f64; 4]>>>>,
     pub fishing_snapshot: Mutex<Option<Value>>,
+    pub teaser_wand_active: Arc<AtomicBool>,
+    pub teaser_wand_snapshot: Arc<Mutex<Option<Value>>>,
     pub knitting_snapshot: Mutex<Option<Value>>,
     pub aquarium_open: Arc<AtomicBool>,
     pub aquarium_creating: Arc<AtomicBool>,
@@ -517,6 +524,59 @@ pub struct VisualHorizontalBounds {
     right: f64,
 }
 
+fn monitor_work_area_kylin(mon: &tauri::Monitor, sf: f64) -> (i32, i32, i32, i32) {
+    let w = mon.work_area();
+    if w.size.width > 0 && w.size.height > 0 {
+        (
+            w.position.x,
+            w.position.y,
+            w.size.width as i32,
+            w.size.height as i32,
+        )
+    } else {
+        let mp = mon.position();
+        let ms = mon.size();
+        let bar = (46.0 * sf).round() as i32;
+        (mp.x, mp.y, ms.width as i32, (ms.height as i32 - bar).max(320))
+    }
+}
+
+fn monitor_work_area_for_window_kylin(win: &WebviewWindow, sf: f64) -> (i32, i32, i32, i32) {
+    let mon = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten());
+    if let Some(m) = mon {
+        monitor_work_area_kylin(&m, sf)
+    } else {
+        let (sw, sh) = input_hook::linux_hook::primary_screen_size();
+        (0, 0, sw, (sh - 48).max(320))
+    }
+}
+
+fn monitor_work_area_for_point_kylin(
+    win: &WebviewWindow,
+    px: i32,
+    py: i32,
+    sf: f64,
+) -> (i32, i32, i32, i32) {
+    if let Ok(monitors) = win.available_monitors() {
+        for m in &monitors {
+            let mp = m.position();
+            let ms = m.size();
+            if px >= mp.x
+                && px < mp.x + ms.width as i32
+                && py >= mp.y
+                && py < mp.y + ms.height as i32
+            {
+                return monitor_work_area_kylin(m, m.scale_factor().max(0.5));
+            }
+        }
+    }
+    monitor_work_area_for_window_kylin(win, sf)
+}
+
 fn current_pet_rect_and_monitor_kylin(
     app: &AppHandle,
 ) -> Option<((i32, i32, i32, i32), (i32, i32, i32, i32), f64)> {
@@ -527,32 +587,37 @@ fn current_pet_rect_and_monitor_kylin(
         bubble_headroom::strip_headroom_rect(app, raw_x, raw_y, raw_w as i32, raw_h as i32);
     let pet_w = handover_stage::hit_width(app, sf, f64::from(pw)).round() as i32;
     let pet_rect = (px, py, pet_w, ph);
+    let work_area = monitor_work_area_for_window_kylin(&main_win, sf);
+    Some((pet_rect, work_area, sf))
+}
 
-    let mon = main_win
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| main_win.primary_monitor().ok().flatten());
-    let work_area = if let Some(m) = mon {
-        let w = m.work_area();
-        if w.size.width > 0 && w.size.height > 0 {
-            (
-                w.position.x,
-                w.position.y,
-                w.size.width as i32,
-                w.size.height as i32,
-            )
-        } else {
-            let mp = m.position();
-            let ms = m.size();
-            let bar = (46.0 * sf).round() as i32;
-            (mp.x, mp.y, ms.width as i32, (ms.height as i32 - bar).max(320))
-        }
+/// Returns the visual bounding rect of `"main"` for docked aquarium placement:
+/// - In normal pet mode, strips temporary overhead/side bubble headroom aprons so the tank stays snug beside the cat.
+/// - In full-window expanded exclusive scenes (Dual Fishing 540x380, Dual Cat Cafe 540x430, expanded Piano Rhythm),
+///   keeps the full headroom-expanded raw window rect so the docked aquarium never overlaps the boat or judge bar.
+fn current_pet_visual_rect_and_monitor_kylin(
+    app: &AppHandle,
+) -> Option<((i32, i32, i32, i32), (i32, i32, i32, i32), f64)> {
+    let main_win = app.get_webview_window("main")?;
+    let sf = main_win.scale_factor().unwrap_or(1.0);
+    let (raw_x, raw_y, raw_w, raw_h) = linux_window_client_rect(&main_win)?;
+    let raw_w_i = raw_w as i32;
+    let raw_h_i = raw_h as i32;
+    let ins = bubble_headroom::sanitize_insets_for_window(
+        bubble_headroom::insets_phys(app),
+        f64::from(raw_w_i),
+        f64::from(raw_h_i),
+    );
+    let exclusive_expanded =
+        app.state::<AppState>().fishing_active.load(Ordering::Relaxed) && ins.is_active();
+    let (px, py, pw, ph) = if exclusive_expanded {
+        (raw_x, raw_y, raw_w_i, raw_h_i)
     } else {
-        let (sw, sh) = input_hook::linux_hook::primary_screen_size();
-        (0, 0, sw, (sh - 48).max(320))
+        bubble_headroom::strip_headroom_rect(app, raw_x, raw_y, raw_w_i, raw_h_i)
     };
-
+    let pet_w = handover_stage::hit_width(app, sf, f64::from(pw)).round() as i32;
+    let pet_rect = (px, py, pet_w, ph);
+    let work_area = monitor_work_area_for_window_kylin(&main_win, sf);
     Some((pet_rect, work_area, sf))
 }
 
@@ -1248,7 +1313,7 @@ fn compute_aquarium_dock_pos(
 
     let right_x = (px + pw + gap).clamp(min_x, max_x);
     let left_x = (px - aw - gap).clamp(min_x, max_x);
-    let ay = (py + ph - ah).clamp(min_y, max_y);
+    let ay = (py + (ph - ah) / 2).clamp(min_y, max_y);
 
     if prefer_right {
         if space_right >= aw {
@@ -1276,11 +1341,71 @@ fn compute_aquarium_dock_pos(
     }
 }
 
-fn current_aquarium_geometry_kylin(
+fn rect_overlap_ratio(aq_rect: (i32, i32, i32, i32), pet_rect: (i32, i32, i32, i32)) -> f64 {
+    let (ax, ay, aw, ah) = aq_rect;
+    let (px, py, pw, ph) = pet_rect;
+    if aw <= 0 || ah <= 0 || pw <= 0 || ph <= 0 {
+        return 0.0;
+    }
+    let inter_w = ((ax + aw).min(px + pw) - ax.max(px)).max(0);
+    let inter_h = ((ay + ah).min(py + ph) - ay.max(py)).max(0);
+    let inter_area = f64::from(inter_w) * f64::from(inter_h);
+    let aq_area = f64::from(aw) * f64::from(ah);
+    (inter_area / aq_area).clamp(0.0, 1.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_aquarium_open_pos(
+    docked: bool,
+    free_pos: Option<(i32, i32)>,
+    pet_rect: (i32, i32, i32, i32),
+    work_area: (i32, i32, i32, i32),
+    free_monitor_work_area: Option<(i32, i32, i32, i32)>,
+    aq_size: (i32, i32),
+    gap: i32,
+    pad: i32,
+) -> (i32, i32, &'static str, bool) {
+    let (dock_x, dock_y, dock_side) =
+        compute_aquarium_dock_pos(pet_rect, work_area, aq_size, gap, pad);
+    if docked {
+        return (dock_x, dock_y, dock_side, true);
+    }
+    let (Some((fx, fy)), Some((wx, wy, ww, wh))) = (free_pos, free_monitor_work_area) else {
+        return (dock_x, dock_y, dock_side, true);
+    };
+    let (aw, ah) = aq_size;
+    let min_x = wx + pad;
+    let max_x = (wx + ww - aw - pad).max(min_x);
+    let min_y = wy + pad;
+    let max_y = (wy + wh - ah - pad).max(min_y);
+    let clamped_x = fx.clamp(min_x, max_x);
+    let clamped_y = fy.clamp(min_y, max_y);
+    if rect_overlap_ratio((clamped_x, clamped_y, aw, ah), pet_rect) > 0.08 {
+        return (dock_x, dock_y, dock_side, true);
+    }
+    (clamped_x, clamped_y, dock_side, false)
+}
+
+struct KylinAquariumLayout {
+    dock_x: i32,
+    dock_y: i32,
+    dock_side: &'static str,
+    lw: f64,
+    lh: f64,
+    aw: i32,
+    ah: i32,
+    gap: i32,
+    pad: i32,
+    sf: f64,
+    pet_rect: (i32, i32, i32, i32),
+    work_area: (i32, i32, i32, i32),
+}
+
+fn current_aquarium_layout_kylin(
     app: &AppHandle,
     override_scale: Option<f64>,
-) -> Option<(i32, i32, &'static str, f64, f64, f64)> {
-    let (pet_rect, work_area, sf) = current_pet_rect_and_monitor_kylin(app)?;
+) -> Option<KylinAquariumLayout> {
+    let (pet_rect, work_area, sf) = current_pet_visual_rect_and_monitor_kylin(app)?;
     let state = app.state::<AppState>();
     let scale = override_scale.unwrap_or_else(|| state.settings.lock().map(|s| s.scale).unwrap_or(1.0));
     let user_scale = state
@@ -1291,10 +1416,140 @@ fn current_aquarium_geometry_kylin(
     let (lw, lh) = aquarium_logical_size(scale, user_scale);
     let aw = (lw * sf).round() as i32;
     let ah = (lh * sf).round() as i32;
-    let gap = (-10.0 * sf).round() as i32;
+    let gap = (10.0 * sf).round() as i32;
     let pad = (8.0 * sf).round() as i32;
-    let (ax, ay, side) = compute_aquarium_dock_pos(pet_rect, work_area, (aw, ah), gap, pad);
-    Some((ax, ay, side, lw, lh, sf))
+    let (dock_x, dock_y, dock_side) =
+        compute_aquarium_dock_pos(pet_rect, work_area, (aw, ah), gap, pad);
+    Some(KylinAquariumLayout {
+        dock_x,
+        dock_y,
+        dock_side,
+        lw,
+        lh,
+        aw,
+        ah,
+        gap,
+        pad,
+        sf,
+        pet_rect,
+        work_area,
+    })
+}
+
+fn current_aquarium_geometry_kylin(
+    app: &AppHandle,
+    override_scale: Option<f64>,
+) -> Option<(i32, i32, &'static str, f64, f64, f64)> {
+    let layout = current_aquarium_layout_kylin(app, override_scale)?;
+    Some((
+        layout.dock_x,
+        layout.dock_y,
+        layout.dock_side,
+        layout.lw,
+        layout.lh,
+        layout.sf,
+    ))
+}
+
+fn work_area_for_free_pos_kylin(
+    app: &AppHandle,
+    fx: i32,
+    fy: i32,
+    aw: i32,
+    ah: i32,
+    fallback_work_area: (i32, i32, i32, i32),
+    pad: i32,
+) -> Option<(i32, i32, i32, i32)> {
+    let monitors = app
+        .get_webview_window("main")
+        .and_then(|w| w.available_monitors().ok())
+        .unwrap_or_default();
+    if monitors.is_empty() {
+        let (wx, wy, ww, wh) = fallback_work_area;
+        let visible = fx + aw > wx + pad
+            && fx < wx + ww - pad
+            && fy + ah > wy + pad
+            && fy < wy + wh - pad;
+        return visible.then_some(fallback_work_area);
+    }
+    let extract_work = |mon: &tauri::Monitor| {
+        let wa = mon.work_area();
+        if wa.size.width > 0 && wa.size.height > 0 {
+            (
+                wa.position.x,
+                wa.position.y,
+                wa.size.width as i32,
+                wa.size.height as i32,
+            )
+        } else {
+            let p = mon.position();
+            let s = mon.size();
+            (p.x, p.y, s.width as i32, s.height as i32)
+        }
+    };
+    let cx = fx + aw / 2;
+    let cy = fy + ah / 2;
+    for mon in &monitors {
+        let work = extract_work(mon);
+        if cx >= work.0 && cx < work.0 + work.2 && cy >= work.1 && cy < work.1 + work.3 {
+            return Some(work);
+        }
+    }
+    for mon in &monitors {
+        let work = extract_work(mon);
+        let visible = fx + aw > work.0 + pad
+            && fx < work.0 + work.2 - pad
+            && fy + ah > work.1 + pad
+            && fy < work.1 + work.3 - pad;
+        if visible {
+            return Some(work);
+        }
+    }
+    None
+}
+
+fn patch_snapshot_dock_fields(
+    snapshot: &mut Value,
+    docked: bool,
+    dock_side: Option<&str>,
+) -> bool {
+    let Some(obj) = snapshot.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    if obj.get("docked").and_then(|v| v.as_bool()) != Some(docked) {
+        obj.insert("docked".to_string(), Value::Bool(docked));
+        changed = true;
+    }
+    if let Some(side) = dock_side {
+        if obj.get("dockSide").and_then(|v| v.as_str()) != Some(side) {
+            obj.insert("dockSide".to_string(), Value::String(side.to_string()));
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn sync_aquarium_snapshot_dock_state_kylin(app: &AppHandle, docked: bool, dock_side: &str) {
+    let state = app.state::<AppState>();
+    let updated = {
+        let mut guard = state.aquarium_snapshot.lock().unwrap();
+        if guard.is_none() {
+            *guard = load_aquarium_state_kylin();
+        }
+        if let Some(ref mut snap) = *guard {
+            if patch_snapshot_dock_fields(snap, docked, Some(dock_side)) {
+                Some(snap.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(snap) = updated {
+        let _ = save_aquarium_state_kylin(&snap);
+    }
 }
 
 fn docked_aquarium_side_if_open(app: &AppHandle) -> Option<String> {
@@ -1389,9 +1644,16 @@ fn sync_aquarium_visibility(app: &AppHandle, visible: bool) {
 }
 
 fn open_aquarium_window_kylin(app: &AppHandle) -> Result<KylinAquariumDockInfo, String> {
-    let Some((ax, ay, side, lw, lh, _sf)) = current_aquarium_geometry_kylin(app, None) else {
+    let Some(layout) = current_aquarium_layout_kylin(app, None) else {
         return Err("aquarium geometry unavailable (main window not ready)".into());
     };
+    let (ax, ay, side, lw, lh) = (
+        layout.dock_x,
+        layout.dock_y,
+        layout.dock_side,
+        layout.lw,
+        layout.lh,
+    );
     let state = app.state::<AppState>();
     let on_top = state
         .settings
@@ -1431,15 +1693,36 @@ fn open_aquarium_window_kylin(app: &AppHandle) -> Result<KylinAquariumDockInfo, 
 
     state.aquarium_open.store(true, Ordering::Release);
     let docked = state.aquarium_docked.load(Ordering::Acquire);
-    let (target_x, target_y) = if docked {
-        (ax, ay)
-    } else if let Some((fx, fy)) = *state.aquarium_free_pos.lock().unwrap() {
-        (fx, fy)
-    } else {
+    let saved_free = *state.aquarium_free_pos.lock().unwrap();
+    let free_monitor_work_area = saved_free.and_then(|(fx, fy)| {
+        work_area_for_free_pos_kylin(
+            app,
+            fx,
+            fy,
+            layout.aw,
+            layout.ah,
+            layout.work_area,
+            layout.pad,
+        )
+    });
+    let (target_x, target_y, resolved_side, effective_docked) = resolve_aquarium_open_pos(
+        docked,
+        saved_free,
+        layout.pet_rect,
+        layout.work_area,
+        free_monitor_work_area,
+        (layout.aw, layout.ah),
+        layout.gap,
+        layout.pad,
+    );
+    if effective_docked {
         state.aquarium_docked.store(true, Ordering::Release);
-        (ax, ay)
-    };
-    *state.aquarium_dock_side.lock().unwrap() = side.to_string();
+        *state.aquarium_free_pos.lock().unwrap() = None;
+    } else if saved_free != Some((target_x, target_y)) {
+        *state.aquarium_free_pos.lock().unwrap() = Some((target_x, target_y));
+    }
+    *state.aquarium_dock_side.lock().unwrap() = resolved_side.to_string();
+    sync_aquarium_snapshot_dock_state_kylin(app, effective_docked, resolved_side);
 
     if let Some(aq_win) = app.get_webview_window(AQUARIUM_WINDOW_LABEL) {
         let _ = aq_win.set_logical_size(LogicalSize::new(lw, lh));
@@ -1457,7 +1740,7 @@ fn open_aquarium_window_kylin(app: &AppHandle) -> Result<KylinAquariumDockInfo, 
         }
     }
 
-    let info = build_aquarium_dock_info(app, target_x, target_y, side);
+    let info = build_aquarium_dock_info(app, target_x, target_y, resolved_side);
     let _ = app.emit("kuro-aquarium-visibility", true);
     let _ = app.emit("kuro-aquarium-dock", &info);
     Ok(info)
@@ -1478,6 +1761,7 @@ fn aquarium_snap_to_pet_kylin(app: &AppHandle) -> Option<KylinAquariumDockInfo> 
     state.aquarium_docked.store(true, Ordering::Release);
     *state.aquarium_free_pos.lock().unwrap() = None;
     let info = sync_aquarium_if_docked(app, None)?;
+    sync_aquarium_snapshot_dock_state_kylin(app, info.docked, &info.dock_side);
     let _ = app.emit("kuro-aquarium-dock", &info);
     Some(info)
 }
@@ -1502,6 +1786,7 @@ fn aquarium_finish_drag_kylin(app: &AppHandle) -> Option<KylinAquariumDockInfo> 
         *state.aquarium_dock_side.lock().unwrap() = side.to_string();
         build_aquarium_dock_info(app, cur_x, cur_y, side)
     };
+    sync_aquarium_snapshot_dock_state_kylin(app, info.docked, &info.dock_side);
     let _ = app.emit("kuro-aquarium-dock", &info);
     Some(info)
 }
@@ -1903,6 +2188,7 @@ pub fn update_settings(app: &AppHandle, mut patch: AppSettings) -> AppSettings {
     }
 
     state.mcp_enabled.store(patch.mcp_enabled, Ordering::Relaxed);
+    mcp::set_ask_enabled(patch.mcp_enabled && patch.ask_bubble_enabled);
     input_hook::set_expression_hotkeys_enabled(patch.expression_hotkeys);
     if patch.pause_hotkey != prev_pause_hotkey {
         input_hook::set_pause_hotkey(&patch.pause_hotkey);
@@ -2650,11 +2936,12 @@ fn get_mcp_config() -> String {
 
 fn get_agent_hooks_config(app: &AppHandle) -> String {
     let state = app.state::<AppState>();
-    let (port, lang) = {
+    let (port, lang, ask_enabled) = {
         let s = state.settings.lock().unwrap();
         (
             if s.mcp_port == 0 { 27420 } else { s.mcp_port },
             s.language.clone(),
+            s.ask_bubble_enabled,
         )
     };
     let exe = std::env::current_exe()
@@ -2663,6 +2950,12 @@ fn get_agent_hooks_config(app: &AppHandle) -> String {
     let exe_json =
         serde_json::to_string(&exe).unwrap_or_else(|_| "\"/usr/bin/KuroCat\"".to_string());
     let claude_cmd = format!("\"{}\" --hook --source Claude", exe);
+    let claude_ask_cmd = format!("\"{}\" --hook --ask --source \"Claude Code\"", exe);
+    let claude_perm_hook = if ask_enabled {
+        json!({ "type": "command", "command": claude_ask_cmd, "timeout": 65 })
+    } else {
+        json!({ "type": "command", "command": claude_cmd, "timeout": 3 })
+    };
     let windsurf_cmd = format!("\"{}\" --hook --source Windsurf", exe);
     let wb_cmd = format!("\"{}\" --hook --source WorkBuddy", exe);
     let codex_cmd = format!("\"{}\" --hook --source Codex", exe);
@@ -2694,6 +2987,12 @@ fn get_agent_hooks_config(app: &AppHandle) -> String {
         },
         "http_streamable_mcp_url": format!("http://127.0.0.1:{}/mcp", port),
         "http_hook_url": format!("http://127.0.0.1:{}/hook", port),
+        "http_ask_url": format!("http://127.0.0.1:{}/ask", port),
+        "desktop_approval_ask": {
+            "enabled": ask_enabled,
+            "endpoint": format!("http://127.0.0.1:{}/ask", port),
+            "claude_permission_request_command": claude_ask_cmd
+        },
         "doubao_work_setup": {
             "mode": "direct_http_and_memory (for desktop agents without local hooks config, e.g. 豆包工作版 / Trae without hooks)",
             "hook_endpoint": format!("http://127.0.0.1:{}/hook", port),
@@ -2738,7 +3037,7 @@ fn get_agent_hooks_config(app: &AppHandle) -> String {
                 "PreToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }],
                 "PostToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }],
                 "PostToolUseFailure": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }],
-                "PermissionRequest": [{ "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }],
+                "PermissionRequest": [{ "hooks": [claude_perm_hook] }],
                 "Stop": [{ "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }],
                 "SessionEnd": [{ "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }]
             }
@@ -2869,7 +3168,141 @@ fn get_agent_hooks_config(app: &AppHandle) -> String {
 
 pub fn shutdown_pet_windows() {
     APP_SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    mcp::cancel_all_asks("shutdown");
     obs::shutdown_obs_server();
+}
+
+const INTERACTIVE_HIT_MAX_OWNERS: usize = 16;
+const INTERACTIVE_HIT_MAX_RECTS_PER_OWNER: usize = 32;
+const INTERACTIVE_HIT_MAX_OWNER_LEN: usize = 64;
+const VISIT_HIT_MAX_RECTS: usize = 16;
+
+fn sanitize_interactive_hit_owner(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.len() > INTERACTIVE_HIT_MAX_OWNER_LEN {
+        return None;
+    }
+    if raw
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+    {
+        Some(raw.to_string())
+    } else {
+        None
+    }
+}
+
+fn sanitize_normalized_hit_rects(rects: Vec<[f64; 4]>, max_len: usize) -> Vec<[f64; 4]> {
+    rects
+        .into_iter()
+        .filter_map(|r| {
+            if !r.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            let x0 = r[0].clamp(0.0, 1.0);
+            let y0 = r[1].clamp(0.0, 1.0);
+            let x1 = r[2].clamp(0.0, 1.0);
+            let y1 = r[3].clamp(0.0, 1.0);
+            if x1 > x0 && y1 > y0 {
+                Some([x0, y0, x1, y1])
+            } else {
+                None
+            }
+        })
+        .take(max_len)
+        .collect()
+}
+
+fn apply_interactive_hit_rects_update(
+    map: &mut HashMap<String, Vec<[f64; 4]>>,
+    owner: String,
+    rects: Vec<[f64; 4]>,
+) {
+    if rects.is_empty() {
+        map.remove(&owner);
+    } else if map.contains_key(&owner) || map.len() < INTERACTIVE_HIT_MAX_OWNERS {
+        map.insert(owner, rects);
+    }
+}
+
+fn sync_main_window_focus_kylin(app: &AppHandle, focus_now: bool) {
+    let state = app.state::<AppState>();
+    let rhythm_flag = state.rhythm_capture_active.clone();
+    let chat_flag = state.visit_chat_focus_active.clone();
+    let win_mgr = state.win_mgr.clone();
+    let app_for_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let should_focus =
+            rhythm_flag.load(Ordering::Acquire) || chat_flag.load(Ordering::Acquire);
+        win_mgr.set_accept_focus("main", should_focus);
+        if focus_now && should_focus {
+            if let Some(win) = app_for_main.get_webview_window("main") {
+                let _ = win.set_focus();
+            }
+        }
+    });
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KylinTeaserWandScreenState {
+    cursor_x: i32,
+    cursor_y: i32,
+    win_x: i32,
+    win_y: i32,
+    win_w: i32,
+    win_h: i32,
+    monitor_left: i32,
+    monitor_top: i32,
+    monitor_right: i32,
+    monitor_bottom: i32,
+    scale_factor: f64,
+}
+
+fn get_teaser_wand_screen_state_kylin(app: &AppHandle) -> Option<KylinTeaserWandScreenState> {
+    let win = app.get_webview_window("main")?;
+    let (win_x, win_y, raw_w, raw_h) = linux_window_client_rect(&win)?;
+    let win_w = raw_w as i32;
+    let win_h = raw_h as i32;
+    let sf = win.scale_factor().unwrap_or(1.0);
+    let (cursor_x, cursor_y) = input_hook::linux_hook::cursor_pos()
+        .unwrap_or((win_x + win_w / 2, win_y + win_h / 2));
+    let (wx, wy, ww, wh) = monitor_work_area_for_point_kylin(&win, cursor_x, cursor_y, sf);
+    Some(KylinTeaserWandScreenState {
+        cursor_x,
+        cursor_y,
+        win_x,
+        win_y,
+        win_w,
+        win_h,
+        monitor_left: wx,
+        monitor_top: wy,
+        monitor_right: wx + ww,
+        monitor_bottom: wy + wh,
+        scale_factor: sf,
+    })
+}
+
+fn set_teaser_wand_window_pos_kylin(app: &AppHandle, x: i32, y: i32) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let Some((_, _, raw_w, raw_h)) = linux_window_client_rect(&win) else {
+        return;
+    };
+    let win_w = raw_w as i32;
+    let win_h = raw_h as i32;
+    let sf = win.scale_factor().unwrap_or(1.0);
+    let (wx, wy, ww, wh) =
+        monitor_work_area_for_point_kylin(&win, x + win_w / 2, y + win_h / 2, sf);
+    let ml = wx;
+    let mt = wy;
+    let mr = wx + ww;
+    let mb = wy + wh;
+    let max_x = (mr - win_w).max(ml);
+    let max_y = (mb - win_h).max(mt);
+    let clamped_x = x.clamp(ml, max_x);
+    let clamped_y = y.clamp(mt, max_y);
+    let _ = win.set_position(PhysicalPosition::new(clamped_x, clamped_y));
 }
 
 pub fn quit_app(app: &AppHandle) {
@@ -2941,6 +3374,7 @@ fn reload_and_emit_all(app: &AppHandle) {
     state
         .mcp_enabled
         .store(disk_settings.mcp_enabled, Ordering::Relaxed);
+    mcp::set_ask_enabled(disk_settings.mcp_enabled && disk_settings.ask_bubble_enabled);
     input_hook::set_expression_hotkeys_enabled(disk_settings.expression_hotkeys);
     input_hook::set_pause_hotkey(&disk_settings.pause_hotkey);
     input_hook::set_hud_hotkey(&disk_settings.hud_hotkey);
@@ -3278,6 +3712,8 @@ fn start_hit_test_loop(app: AppHandle) {
                 let is_treat = state.treat_active.load(Ordering::Acquire);
                 let is_fishing = state.fishing_active.load(Ordering::Acquire);
                 let is_rhythm_capture = state.rhythm_capture_active.load(Ordering::Acquire);
+                let is_visit_chat_focus = state.visit_chat_focus_active.load(Ordering::Acquire);
+                let is_teaser_wand = state.teaser_wand_active.load(Ordering::Acquire);
                 let picker_bounds = *state.tail_picker_bounds.lock().unwrap();
 
                 if always_on_top && !is_menu && picker_bounds.is_none() && !is_drag {
@@ -3319,6 +3755,7 @@ fn start_hit_test_loop(app: AppHandle) {
                     && !is_banner
                     && !is_treat
                     && !is_rhythm_capture
+                    && !is_visit_chat_focus
                     && picker_bounds.is_none()
                     && ctrl_pressed;
 
@@ -3407,6 +3844,44 @@ fn start_hit_test_loop(app: AppHandle) {
                             stage_log_h,
                         ))
                     });
+                let ask_bubble_rect = state
+                    .ask_bubble_hit_rect
+                    .lock()
+                    .ok()
+                    .and_then(|g| *g)
+                    .map(|r| crate::linux_webview::norm_box_to_logical_rect(r, win_log_w, win_log_h));
+                let mut visit_rects: Vec<(i32, i32, i32, i32)> = state
+                    .visit_hit_rects
+                    .lock()
+                    .map(|g| {
+                        g.iter()
+                            .map(|&r| {
+                                crate::linux_webview::norm_box_to_logical_rect(
+                                    r, win_log_w, win_log_h,
+                                )
+                            })
+                            .filter(|&(_, _, rw, rh)| rw > 0 && rh > 0)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                visit_rects.sort_unstable();
+                let has_visit_rects = !visit_rects.is_empty();
+                let mut extra_rects: Vec<(i32, i32, i32, i32)> = state
+                    .interactive_hit_rects
+                    .lock()
+                    .map(|g| {
+                        g.values()
+                            .flat_map(|rects| rects.iter())
+                            .map(|&r| {
+                                crate::linux_webview::norm_box_to_logical_rect(
+                                    r, win_log_w, win_log_h,
+                                )
+                            })
+                            .filter(|&(_, _, rw, rh)| rw > 0 && rh > 0)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                extra_rects.sort_unstable();
 
                 let spec = LinuxInputRegionSpec {
                     win_log_w,
@@ -3434,7 +3909,10 @@ fn start_hit_test_loop(app: AppHandle) {
                     skill_dock_rect,
                     night_lamp_rect,
                     companion_gift_rect,
+                    ask_bubble_rect,
                     picker_rects,
+                    visit_rects,
+                    extra_rects,
                 };
                 if last_region_spec.as_ref() != Some(&spec) {
                     let shape = build_linux_input_region_shape(&spec);
@@ -3499,6 +3977,7 @@ fn start_hit_test_loop(app: AppHandle) {
                     || over_headroom_banner
                     || is_treat
                     || is_rhythm_capture
+                    || is_visit_chat_focus
                     || is_skill_dock_dragging
                     || picker_bounds.is_some();
                 let hover_fade_active = compute_hover_fade_active(
@@ -3598,6 +4077,9 @@ fn start_hit_test_loop(app: AppHandle) {
                     || is_menu
                     || is_treat
                     || is_fishing
+                    || is_teaser_wand
+                    || is_visit_chat_focus
+                    || has_visit_rects
                     || picker_bounds.is_some()
                     || alt_override
                     || hover_fade_active
@@ -3736,6 +4218,7 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
         })),
         "trackpad_unavailable" => json_ok(json!(true)),
         "is_win7_ulw_mode" => json_ok(json!(false)),
+        "is_kylin_shell" => json_ok(json!(true)),
         "trim_idle_memory" => {
             let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
             trim_kylin_memory(force);
@@ -4548,7 +5031,58 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                 .unwrap_or(false);
             state.fishing_active.store(active, Ordering::Release);
             if active {
+                state.teaser_wand_active.store(false, Ordering::Release);
                 handover_stage::cancel(app);
+            }
+            json_ok(Value::Null)
+        }
+        "set_teaser_wand_active" => {
+            let active = args
+                .get("active")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            state.teaser_wand_active.store(active, Ordering::Release);
+            if active {
+                state.fishing_active.store(false, Ordering::Release);
+                handover_stage::cancel(app);
+            } else {
+                let updated = {
+                    let mut guard = state.teaser_wand_snapshot.lock().unwrap();
+                    if let Some(obj) = guard.as_mut().and_then(|v| v.as_object_mut()) {
+                        obj.insert("active".to_string(), Value::Bool(false));
+                        Some(Value::Object(obj.clone()))
+                    } else {
+                        None
+                    }
+                };
+                if let Some(snap) = updated {
+                    let _ = app.emit("kuro-teaser-wand-state", snap);
+                }
+            }
+            json_ok(Value::Null)
+        }
+        "sync_teaser_wand_state" => {
+            let snapshot = args.get("snapshot").cloned().unwrap_or(Value::Null);
+            *state.teaser_wand_snapshot.lock().unwrap() = Some(snapshot.clone());
+            let _ = app.emit("kuro-teaser-wand-state", snapshot.clone());
+            json_ok(snapshot)
+        }
+        "get_teaser_wand_state" => {
+            let snap = state.teaser_wand_snapshot.lock().unwrap().clone();
+            json_ok(snap)
+        }
+        "teaser_wand_command_from_menu" => {
+            let cmd_val = args.get("cmd").cloned().unwrap_or(Value::Null);
+            let _ = app.emit("kuro-teaser-wand-cmd", cmd_val);
+            json_ok(Value::Null)
+        }
+        "get_teaser_wand_screen_state" => json_ok(get_teaser_wand_screen_state_kylin(app)),
+        "set_teaser_wand_window_pos" => {
+            if let (Some(x), Some(y)) = (
+                args.get("x").and_then(|v| v.as_f64()).map(|v| v.round() as i32),
+                args.get("y").and_then(|v| v.as_f64()).map(|v| v.round() as i32),
+            ) {
+                set_teaser_wand_window_pos_kylin(app, x, y);
             }
             json_ok(Value::Null)
         }
@@ -4558,6 +5092,7 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             state.rhythm_capture_active.store(active, Ordering::Release);
+            sync_main_window_focus_kylin(app, active);
             json_ok(Value::Null)
         }
         "set_skill_dock_active" => {
@@ -4615,6 +5150,78 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
             }
             json_ok(Value::Null)
         }
+        "set_ask_bubble_hit_rect" => {
+            let parsed = args
+                .get("rect")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<Option<[f64; 4]>>(v).ok())
+                .flatten()
+                .filter(|r| r.iter().all(|v| v.is_finite()) && r[2] > r[0] && r[3] > r[1]);
+            if let Ok(mut guard) = state.ask_bubble_hit_rect.lock() {
+                *guard = parsed;
+            }
+            json_ok(Value::Null)
+        }
+        "answer_ask" => {
+            let id = args.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+            let index = args.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            json_ok(json!(mcp::resolve_ask(id, index)))
+        }
+        "set_visit_hit_rects" => {
+            let raw_rects: Vec<[f64; 4]> = args
+                .get("rects")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            let clean = sanitize_normalized_hit_rects(raw_rects, VISIT_HIT_MAX_RECTS);
+            if let Ok(mut guard) = state.visit_hit_rects.lock() {
+                *guard = clean;
+            }
+            json_ok(Value::Null)
+        }
+        "set_interactive_hit_rects" => {
+            let owner = args
+                .get("owner")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if let Some(clean_owner) = sanitize_interactive_hit_owner(owner) {
+                let raw_rects: Vec<[f64; 4]> = args
+                    .get("rects")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                let clean_rects =
+                    sanitize_normalized_hit_rects(raw_rects, INTERACTIVE_HIT_MAX_RECTS_PER_OWNER);
+                if let Ok(mut guard) = state.interactive_hit_rects.lock() {
+                    apply_interactive_hit_rects_update(&mut guard, clean_owner, clean_rects);
+                }
+            }
+            json_ok(Value::Null)
+        }
+        "set_visit_chat_focus" => {
+            let focused = args
+                .get("focused")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            state.visit_chat_focus_active.store(focused, Ordering::Release);
+            sync_main_window_focus_kylin(app, focused);
+            json_ok(Value::Null)
+        }
+        // Kylin/UOS/LoongArch64 renders visiting guest cats inline inside `main` (signaled via
+        // `window.__KURO_KYLIN_SHELL__ = true` & `is_kylin_shell`), so separate guest/co-op window
+        // IPCs cleanly succeed as safe no-ops without spawning a second transparent GTK window.
+        "open_visit_guest_window"
+        | "close_visit_guest_window"
+        | "set_visit_guest_dock_mode"
+        | "start_visit_guest_drag"
+        | "visit_guest_finish_drag"
+        | "set_visit_guest_chat_focus"
+        | "enforce_visit_guest_stack_z_order"
+        | "set_visit_main_priority_on_top"
+        | "sync_visit_guest_dock"
+        | "open_visit_coop_window"
+        | "close_visit_coop_window" => json_ok(Value::Null),
+        "get_visit_guest_near_main" => json_ok(json!(false)),
         "open_piano_menu" => match open_piano_menu_kylin(app) {
             Ok(v) => json_ok(json!(v)),
             Err(e) => IpcReply::Error(e),
@@ -4719,10 +5326,26 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
             if guard.is_none() {
                 *guard = load_aquarium_state_kylin();
             }
+            let docked = state.aquarium_docked.load(Ordering::Acquire);
+            let side = if state.aquarium_open.load(Ordering::Acquire) {
+                state.aquarium_dock_side.lock().ok().map(|s| s.clone())
+            } else {
+                None
+            };
+            if let Some(ref mut snap) = *guard {
+                patch_snapshot_dock_fields(snap, docked, side.as_deref());
+            }
             json_ok(guard.clone())
         }
         "aquarium_sync_state" => {
-            let snapshot = args.get("snapshot").cloned().unwrap_or(Value::Null);
+            let mut snapshot = args.get("snapshot").cloned().unwrap_or(Value::Null);
+            let docked = state.aquarium_docked.load(Ordering::Acquire);
+            let side = if state.aquarium_open.load(Ordering::Acquire) {
+                state.aquarium_dock_side.lock().ok().map(|s| s.clone())
+            } else {
+                None
+            };
+            patch_snapshot_dock_fields(&mut snapshot, docked, side.as_deref());
             let canonical = save_aquarium_state_kylin(&snapshot).unwrap_or(snapshot);
             let next_scale = extract_aquarium_user_scale(&Some(canonical.clone()));
             *state.aquarium_custom_scale.lock().unwrap() = next_scale;
@@ -4829,6 +5452,7 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
             if let Some(scale) = args.get("scale").and_then(|v| v.as_f64()) {
                 let clamped = scale.clamp(0.20, 2.00);
                 let _ = app.emit("kuro-scale-preview", clamped);
+                let _ = sync_aquarium_if_docked(app, Some(clamped));
             }
             json_ok(Value::Null)
         }
@@ -5074,6 +5698,7 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                 expected_epoch,
             )) {
                 Ok(insets) => {
+                    let _ = sync_aquarium_if_docked(app, None);
                     IpcReply::Json(serde_json::to_string(&insets).unwrap_or_else(|_| "{}".into()))
                 }
                 Err(e) => IpcReply::Error(e),
@@ -5256,12 +5881,18 @@ pub fn run_kylin_app() -> Result<(), String> {
         treat_active: Arc::new(AtomicBool::new(false)),
         fishing_active: Arc::new(AtomicBool::new(false)),
         rhythm_capture_active: Arc::new(AtomicBool::new(false)),
+        visit_chat_focus_active: Arc::new(AtomicBool::new(false)),
         skill_dock_active: Arc::new(AtomicBool::new(false)),
         skill_dock_hit_rect: Arc::new(Mutex::new(None)),
         skill_dock_dragging: Arc::new(AtomicBool::new(false)),
         night_lamp_hit_rect: Arc::new(Mutex::new(None)),
         companion_gift_hit_rect: Arc::new(Mutex::new(None)),
+        ask_bubble_hit_rect: Arc::new(Mutex::new(None)),
+        visit_hit_rects: Arc::new(Mutex::new(Vec::new())),
+        interactive_hit_rects: Arc::new(Mutex::new(HashMap::new())),
         fishing_snapshot: Mutex::new(crate::progress::load_fishing_state()),
+        teaser_wand_active: Arc::new(AtomicBool::new(false)),
+        teaser_wand_snapshot: Arc::new(Mutex::new(None)),
         knitting_snapshot: Mutex::new(crate::progress::load_knitting_state()),
         aquarium_open: Arc::new(AtomicBool::new(false)),
         aquarium_creating: Arc::new(AtomicBool::new(false)),
@@ -5362,6 +5993,8 @@ pub fn run_kylin_app() -> Result<(), String> {
     // Start local HTTP MCP + Hook server
     let http_handle = app.clone();
     let agent_handle = app.clone();
+    let ask_show_handle = app.clone();
+    let ask_cancel_handle = app.clone();
     let mcp_port = if initial_settings.mcp_port == 0 {
         27420
     } else {
@@ -5370,6 +6003,15 @@ pub fn run_kylin_app() -> Result<(), String> {
     if initial_settings.mcp_enabled {
         let _ = mcp::ensure_dsh_bridge_plugin(mcp_port);
     }
+    mcp::set_ask_enabled(initial_settings.mcp_enabled && initial_settings.ask_bubble_enabled);
+    mcp::register_ask_callbacks(
+        move |ev| {
+            let _ = ask_show_handle.emit_to("main", "kuro-ask", &ev);
+        },
+        move |cancel| {
+            let _ = ask_cancel_handle.emit_to("main", "kuro-ask-cancel", &cancel);
+        },
+    );
     mcp::start_http_mcp_server(
         mcp_port,
         mcp_enabled_arc,
@@ -5633,5 +6275,94 @@ mod tests {
             resolve_safe_release_url(Some("")),
             "https://github.com/qianyiai/KuroCat/releases/latest"
         );
+    }
+
+    #[test]
+    fn aquarium_dock_centers_vertically_with_clean_10px_gap_and_redocks_on_overlap() {
+        let work = (0, 0, 1920, 1030);
+        let aq = (472, 364);
+
+        // Wide Dual Fishing boat (540x380) on right half -> dead-level LEFT with 10px gap, 0 overlap
+        let boat = (1300, 620, 540, 380);
+        let (lx, ly, lside) = compute_aquarium_dock_pos(boat, work, aq, 10, 8);
+        assert_eq!(lside, "left");
+        assert_eq!(lx, 1300 - 472 - 10);
+        assert_eq!(ly, 620 + (380 - 364) / 2);
+        assert_eq!(rect_overlap_ratio((lx, ly, aq.0, aq.1), boat), 0.0);
+
+        // Saved free pos overlapping > 8% with expanded Dual Fishing boat must auto-redock
+        let slight_overlap = Some((900, 660));
+        let ratio = rect_overlap_ratio((900, 660, aq.0, aq.1), boat);
+        assert!(ratio > 0.08, "expected overlap > 8%, got {ratio}");
+        let (rx, ry, rside, redocked) =
+            resolve_aquarium_open_pos(false, slight_overlap, boat, work, Some(work), aq, 10, 8);
+        assert!(redocked);
+        assert_eq!((rx, ry, rside), (lx, ly, "left"));
+
+        // Clear free pos far from boat stays free
+        let (fx, fy, _, free_docked) =
+            resolve_aquarium_open_pos(false, Some((40, 40)), boat, work, Some(work), aq, 10, 8);
+        assert!(!free_docked);
+        assert_eq!((fx, fy), (40, 40));
+
+        // patch_snapshot_dock_fields updates docked/dockSide without touching unrelated fields
+        let mut snap = json!({ "docked": false, "dockSide": "right", "userScale": 1.1 });
+        assert!(patch_snapshot_dock_fields(&mut snap, true, Some("left")));
+        assert_eq!(snap["docked"], json!(true));
+        assert_eq!(snap["dockSide"], json!("left"));
+        assert_eq!(snap["userScale"], json!(1.1));
+        assert!(!patch_snapshot_dock_fields(&mut snap, true, Some("left")));
+    }
+
+    #[test]
+    fn interactive_and_visit_hit_rects_sanitize_owners_bounds_and_caps() {
+        assert_eq!(
+            sanitize_interactive_hit_owner("visit:pill_1-a.b"),
+            Some("visit:pill_1-a.b".to_string())
+        );
+        assert_eq!(sanitize_interactive_hit_owner(""), None);
+        assert_eq!(sanitize_interactive_hit_owner("bad space"), None);
+        assert_eq!(sanitize_interactive_hit_owner(&"a".repeat(65)), None);
+
+        let sanitized = sanitize_normalized_hit_rects(
+            vec![
+                [-0.2, 0.1, 1.4, 0.5],
+                [0.5, 0.5, 0.5, 0.9], // degenerate zero width
+                [f64::NAN, 0.1, 0.2, 0.2],
+            ],
+            INTERACTIVE_HIT_MAX_RECTS_PER_OWNER,
+        );
+        assert_eq!(sanitized, vec![[0.0, 0.1, 1.0, 0.5]]);
+
+        let capped = sanitize_normalized_hit_rects(
+            vec![[0.1, 0.1, 0.2, 0.2]; 40],
+            INTERACTIVE_HIT_MAX_RECTS_PER_OWNER,
+        );
+        assert_eq!(capped.len(), INTERACTIVE_HIT_MAX_RECTS_PER_OWNER);
+
+        let mut map: HashMap<String, Vec<[f64; 4]>> = HashMap::new();
+        for i in 0..INTERACTIVE_HIT_MAX_OWNERS {
+            apply_interactive_hit_rects_update(
+                &mut map,
+                format!("owner-{i}"),
+                vec![[0.1, 0.1, 0.2, 0.2]],
+            );
+        }
+        apply_interactive_hit_rects_update(
+            &mut map,
+            "owner-overflow".to_string(),
+            vec![[0.2, 0.2, 0.3, 0.3]],
+        );
+        assert_eq!(map.len(), INTERACTIVE_HIT_MAX_OWNERS);
+        assert!(!map.contains_key("owner-overflow"));
+
+        apply_interactive_hit_rects_update(&mut map, "owner-0".to_string(), Vec::new());
+        assert_eq!(map.len(), INTERACTIVE_HIT_MAX_OWNERS - 1);
+        apply_interactive_hit_rects_update(
+            &mut map,
+            "owner-new".to_string(),
+            vec![[0.2, 0.2, 0.3, 0.3]],
+        );
+        assert_eq!(map.len(), INTERACTIVE_HIT_MAX_OWNERS);
     }
 }

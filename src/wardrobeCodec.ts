@@ -8,7 +8,9 @@ import type {
   AccessorySubmissionMode,
   AccessoryTabSlot,
   CatDimension,
+  CatPart2DId,
   CustomCatParts2D,
+  CustomPart2DData,
   Glb3DSpec,
   PlazaAdoptPackage,
   PlazaCharacterKind,
@@ -97,7 +99,22 @@ async function fetchUrlAsDataUrl(url: string, timeoutMs = 10_000): Promise<strin
   }
 }
 
-async function hydrateOpenCharacterAssetsOffline(pkg: PlazaAdoptPackage, plazaBaseUrl: string): Promise<PlazaAdoptPackage> {
+export interface ResolveAdoptCodeOptions {
+  /** Skip downloading & Base64-inlining large GLB binaries (ideal for live Visit display so GLTFLoader streams directly via browser HTTP cache with zero JS heap bloat). */
+  skipInlineGlb?: boolean;
+  /** Skip Base64-inlining 2D sprite PNG/WebP layers (use direct HTTPS URLs for transient live previews). */
+  skipInlineSprite2d?: boolean;
+  /** Strip heavy studio editor blobs (`sourceDataUrl`, `paintDataUrl`) from `customParts3D`/`customParts2D` entries, keeping only `croppedDataUrl`, `keepDynamicFace`, `part`, `assetId`, and lightweight transforms (~67% less V8 heap during Visit). */
+  stripEditorPartBlobs?: boolean;
+  /** HTTP fetch timeout in ms for Plaza code resolution (defaults to 15_000). */
+  timeoutMs?: number;
+}
+
+async function hydrateOpenCharacterAssetsOffline(
+  pkg: PlazaAdoptPackage,
+  plazaBaseUrl: string,
+  options?: ResolveAdoptCodeOptions,
+): Promise<PlazaAdoptPackage> {
   let nextPkg: PlazaAdoptPackage = pkg;
 
   if (nextPkg.sprite2d && nextPkg.sprite2d.layers) {
@@ -107,7 +124,9 @@ async function hydrateOpenCharacterAssetsOffline(pkg: PlazaAdoptPackage, plazaBa
       entries.map(async ([k, ref]) => {
         if (!ref) return;
         const absUrl = resolvePlazaAssetUrl(ref.url, ref.assetId, plazaBaseUrl);
-        const dataUrl = ref.dataUrl || (absUrl ? await fetchUrlAsDataUrl(absUrl, 10_000) : null);
+        const dataUrl = options?.skipInlineSprite2d
+          ? ref.dataUrl || null
+          : ref.dataUrl || (absUrl ? await fetchUrlAsDataUrl(absUrl, 10_000) : null);
         hydratedLayers[k as keyof Sprite2DSpec['layers']] = {
           ...ref,
           ...(absUrl ? { url: absUrl } : {}),
@@ -126,7 +145,9 @@ async function hydrateOpenCharacterAssetsOffline(pkg: PlazaAdoptPackage, plazaBa
 
   if (nextPkg.glb3d) {
     const absUrl = resolvePlazaAssetUrl(nextPkg.glb3d.url, nextPkg.glb3d.assetId, plazaBaseUrl);
-    const dataUrl = nextPkg.glb3d.dataUrl || (absUrl ? await fetchUrlAsDataUrl(absUrl, 15_000) : null);
+    const dataUrl = options?.skipInlineGlb
+      ? nextPkg.glb3d.dataUrl || null
+      : nextPkg.glb3d.dataUrl || (absUrl ? await fetchUrlAsDataUrl(absUrl, 15_000) : null);
     nextPkg = {
       ...nextPkg,
       glb3d: {
@@ -240,6 +261,75 @@ async function hydrateOpenCharacterAssetsOffline(pkg: PlazaAdoptPackage, plazaBa
 
     if (accChanged) {
       nextPkg = { ...nextPkg, accessories: nextAcc };
+    }
+  }
+
+  // Hydrate customParts3D / customParts2D remote assetId/url refs and optionally strip heavy editor blobs
+  const hydrateCustomPartsMap = async (
+    parts: CustomCatParts2D | undefined,
+  ): Promise<CustomCatParts2D | undefined> => {
+    if (!parts || typeof parts !== 'object') return parts;
+    let changed = false;
+    const nextParts: CustomCatParts2D = { ...parts };
+    await Promise.all(
+      (Object.entries(nextParts) as Array<[CatPart2DId, CustomPart2DData | undefined]>).map(
+        async ([partId, entry]) => {
+          if (!entry || typeof entry !== 'object') return;
+          const rawRec = entry as unknown as Record<string, unknown> & {
+            croppedDataUrl?: string;
+            url?: string;
+            assetId?: string;
+            sourceDataUrl?: string;
+            paintDataUrl?: string;
+          };
+          let updated: Record<string, unknown> = rawRec;
+          let entryChanged = false;
+
+          const rawCrop = typeof rawRec.croppedDataUrl === 'string' ? rawRec.croppedDataUrl.trim() : '';
+          const hasValidCrop =
+            rawCrop.startsWith('data:') || rawCrop.startsWith('https://') || rawCrop.startsWith('http://');
+          if (!hasValidCrop && (rawRec.url || rawRec.assetId || rawCrop.startsWith('/'))) {
+            const absUrl = resolvePlazaAssetUrl(
+              typeof rawRec.url === 'string' && rawRec.url.trim() ? rawRec.url : rawCrop || undefined,
+              typeof rawRec.assetId === 'string' ? rawRec.assetId : undefined,
+              plazaBaseUrl,
+            );
+            const dataUrl = absUrl ? await fetchUrlAsDataUrl(absUrl, 12_000) : null;
+            if (dataUrl) {
+              updated = { ...updated, croppedDataUrl: dataUrl };
+              entryChanged = true;
+            }
+          }
+
+          if (options?.stripEditorPartBlobs && ('sourceDataUrl' in updated || 'paintDataUrl' in updated)) {
+            const stripped = { ...updated };
+            delete stripped.sourceDataUrl;
+            delete stripped.paintDataUrl;
+            updated = stripped;
+            entryChanged = true;
+          }
+
+          if (entryChanged) {
+            nextParts[partId] = updated as unknown as CustomPart2DData;
+            changed = true;
+          }
+        },
+      ),
+    );
+    return changed ? nextParts : parts;
+  };
+
+  if (nextPkg.customParts3D) {
+    const hydrated3d = await hydrateCustomPartsMap(nextPkg.customParts3D);
+    if (hydrated3d !== nextPkg.customParts3D) {
+      nextPkg = { ...nextPkg, customParts3D: hydrated3d };
+    }
+  }
+
+  if (nextPkg.customParts2D) {
+    const hydrated2d = await hydrateCustomPartsMap(nextPkg.customParts2D);
+    if (hydrated2d !== nextPkg.customParts2D) {
+      nextPkg = { ...nextPkg, customParts2D: hydrated2d };
     }
   }
 
@@ -459,6 +549,7 @@ export function normalizePlazaBaseUrl(raw?: string | null): string {
 export async function resolveAdoptCode(
   rawInput: string,
   plazaBaseUrl = DEFAULT_PLAZA_BASE_URL,
+  options?: ResolveAdoptCodeOptions,
 ): Promise<{ ok: true; pkg: PlazaAdoptPackage; source: 'offline' | 'plaza' | 'seed' } | { ok: false; error: string }> {
   const text = rawInput.trim();
   if (!text) return { ok: false, error: '请先粘贴导出码或领养码' };
@@ -470,23 +561,39 @@ export async function resolveAdoptCode(
 
   const code = text.toUpperCase();
   const base = normalizePlazaBaseUrl(plazaBaseUrl);
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 5000);
-    const resp = await fetch(`${base}/api/skins/code/${encodeURIComponent(code)}`, {
-      signal: ctrl.signal,
-    });
-    clearTimeout(timer);
-    if (resp.ok) {
-      const data = (await resp.json()) as { ok?: boolean; item?: unknown };
-      const parsed = data.ok ? normalizeAdoptPackage(data.item, base) : null;
-      if (parsed) {
-        const hydrated = await hydrateOpenCharacterAssetsOffline(parsed, base);
-        return { ok: true, pkg: hydrated, source: 'plaza' };
+  const timeoutMs = options?.timeoutMs ?? 15_000;
+  const endpoint = `${base}/api/skins/code/${encodeURIComponent(code)}`;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      let resp: Response;
+      try {
+        resp = await fetch(endpoint, { signal: ctrl.signal });
+      } finally {
+        clearTimeout(timer);
       }
+      if (resp.ok) {
+        const data = (await resp.json()) as { ok?: boolean; item?: unknown };
+        const parsed = data.ok ? normalizeAdoptPackage(data.item, base) : null;
+        if (parsed) {
+          const hydrated = await hydrateOpenCharacterAssetsOffline(parsed, base, options);
+          return { ok: true, pkg: hydrated, source: 'plaza' };
+        }
+        break;
+      }
+      if (resp.status >= 500 || resp.status === 429) {
+        throw new Error(`Plaza HTTP ${resp.status}`);
+      }
+      break;
+    } catch {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+      // Plaza server offline or unreachable; fall through to offline seed presets
     }
-  } catch {
-    // Plaza server offline or unreachable; fall through to offline seed presets
   }
 
   const seedHit = findOfflinePlazaPreset(code);

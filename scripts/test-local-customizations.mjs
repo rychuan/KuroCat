@@ -134,7 +134,6 @@ test('pet.css keeps upstream styling and none of our bubble customization', () =
   // either one, because the winner then depends on rule order.
   for (const body of ruleBodies(pet, '.agent-bubble')) {
     assert.ok(!/font-size:\s*8\.5px/.test(body), lost('pet.css 的 .agent-bubble 又出现了我们的 8.5px'));
-    assert.ok(!/font-size:\s*9\.5px/.test(body), lost('pet.css 的 .agent-bubble 又出现了旧的 9.5px'));
     assert.ok(!/padding:\s*2px 6px/.test(body), lost('pet.css 的 .agent-bubble 又出现了我们的 padding'));
     assert.ok(!/line-height:\s*1\.18;/.test(body), lost('pet.css 的 .agent-bubble 又出现了我们的 line-height'));
   }

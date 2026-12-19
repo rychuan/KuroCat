@@ -170,6 +170,7 @@ mod ffi {
         pub fn kuro_win_show(raw: *mut c_void);
         pub fn kuro_win_hide(raw: *mut c_void);
         pub fn kuro_win_focus(raw: *mut c_void);
+        pub fn kuro_win_set_accept_focus(raw: *mut c_void, accept: i32);
         pub fn kuro_win_set_always_on_top(raw: *mut c_void, on_top: i32);
         pub fn kuro_win_set_opacity(raw: *mut c_void, opacity: f64);
         pub fn kuro_win_set_pos_phys(raw: *mut c_void, px: i32, py: i32);
@@ -512,6 +513,22 @@ impl GtkWindowManager {
             #[cfg(not(target_os = "linux"))]
             {
                 let _ = (ptr, mode, flat);
+            }
+        });
+    }
+
+    pub fn set_accept_focus(&self, label: &str, accept: bool) {
+        let Some(ptr) = self.get_ptr(label) else {
+            return;
+        };
+        dispatch_main_async(move || {
+            #[cfg(target_os = "linux")]
+            unsafe {
+                ffi::kuro_win_set_accept_focus(ptr as *mut c_void, i32::from(accept));
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (ptr, accept);
             }
         });
     }

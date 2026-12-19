@@ -31,6 +31,7 @@ function traceRoundRectPath(
 }
 import {
   ALL_FISHING_CATCH_IDS,
+  SOLO_FISHING_CATCH_IDS,
   CASUAL_BITE_WAIT_MIN_S,
   CROWN_BONUS_CASTS,
   FISHING_TEST_PICKER_ENABLED,
@@ -737,7 +738,15 @@ function drawCatchMiniIcon2D(
       c.fill();
     }
   } else {
-    drawGoldenCrown2D(c, 0, 8, 0, 0.8, 0.56, id === 'diamond_crown' ? 'diamond' : 'gold');
+    drawGoldenCrown2D(
+      c,
+      0,
+      8,
+      0,
+      0.8,
+      0.56,
+      id === 'twin_bond_crown' ? 'twin' : id === 'diamond_crown' ? 'diamond' : 'gold',
+    );
   }
   c.restore();
 }
@@ -1045,10 +1054,15 @@ function draw2DCatchShowcase(
       c.fill();
     }
   } else {
+    const isTwin = id === 'twin_bond_crown';
     const isDiamond = id === 'diamond_crown';
     c.save();
     c.rotate(animPhase * 0.8);
-    c.fillStyle = isDiamond ? 'rgba(56, 189, 248, 0.32)' : 'rgba(253, 224, 71, 0.28)';
+    c.fillStyle = isTwin
+      ? 'rgba(253, 230, 138, 0.34)'
+      : isDiamond
+        ? 'rgba(56, 189, 248, 0.32)'
+        : 'rgba(253, 224, 71, 0.28)';
     for (let i = 0; i < 8; i++) {
       c.rotate(Math.PI / 4);
       c.beginPath();
@@ -1066,7 +1080,7 @@ function draw2DCatchShowcase(
       Math.sin(animPhase * 3.5) * 0.08,
       animPhase,
       1.05,
-      isDiamond ? 'diamond' : 'gold',
+      isTwin ? 'twin' : isDiamond ? 'diamond' : 'gold',
     );
   }
 
@@ -1719,6 +1733,10 @@ export class DesktopFishingController2D implements DesktopFishingLike {
       this.snap.wearDiamondCrown = false;
       this.callbacks.onWearDiamondCrownChange?.(false);
     }
+    if (next && this.snap.wearTwinCrown) {
+      this.snap.wearTwinCrown = false;
+      this.callbacks.onWearTwinCrownChange?.(false);
+    }
     this.crownChoicePending = false;
     this.crownChoiceEl.classList.add('hidden');
     if (next && this.active) {
@@ -1738,6 +1756,10 @@ export class DesktopFishingController2D implements DesktopFishingLike {
       this.snap.wearCrown = false;
       this.callbacks.onWearCrownChange(false);
     }
+    if (next && this.snap.wearTwinCrown) {
+      this.snap.wearTwinCrown = false;
+      this.callbacks.onWearTwinCrownChange?.(false);
+    }
     this.crownChoicePending = false;
     this.crownChoiceEl.classList.add('hidden');
     if (next && this.active) {
@@ -1745,6 +1767,29 @@ export class DesktopFishingController2D implements DesktopFishingLike {
       this.sfx.playCatch(true);
     }
     this.callbacks.onWearDiamondCrownChange?.(next);
+    this.emitSnapshot();
+  }
+
+  public setWearTwinCrown(wear: boolean): void {
+    if (!this.snap.twinCrownUnlocked) return;
+    const next = Boolean(wear);
+    if (this.snap.wearTwinCrown === next && !this.crownChoicePending) return;
+    this.snap.wearTwinCrown = next;
+    if (next && this.snap.wearCrown) {
+      this.snap.wearCrown = false;
+      this.callbacks.onWearCrownChange(false);
+    }
+    if (next && this.snap.wearDiamondCrown) {
+      this.snap.wearDiamondCrown = false;
+      this.callbacks.onWearDiamondCrownChange?.(false);
+    }
+    this.crownChoicePending = false;
+    this.crownChoiceEl.classList.add('hidden');
+    if (next && this.active) {
+      this.spawnCelebration(this.lastCatCenterX, this.lastHeadWorldY - 12, true);
+      this.sfx.playCatch(true);
+    }
+    this.callbacks.onWearTwinCrownChange?.(next);
     this.emitSnapshot();
   }
 
@@ -1835,6 +1880,11 @@ export class DesktopFishingController2D implements DesktopFishingLike {
       case 'toggle-diamond-crown':
         this.setWearDiamondCrown(
           typeof cmd.wear === 'boolean' ? cmd.wear : !this.snap.wearDiamondCrown,
+        );
+        break;
+      case 'toggle-twin-crown':
+        this.setWearTwinCrown(
+          typeof cmd.wear === 'boolean' ? cmd.wear : !this.snap.wearTwinCrown,
         );
         break;
       case 'toggle-diamond-rod':
@@ -3094,9 +3144,12 @@ export class DesktopFishingController2D implements DesktopFishingLike {
   private drawHeadOverlay2D(rc: Fishing2DRenderContext): void {
     const c = rc.ctx;
     const hasCustomHat = !rc.isDaFeiYu && Boolean(this.callbacks.hasCustomHeadAccessory?.());
-    const showDiamondCrown = this.snap.diamondCrownUnlocked && this.snap.wearDiamondCrown;
-    const showGoldCrown = !showDiamondCrown && this.snap.crownUnlocked && this.snap.wearCrown;
-    if (showDiamondCrown || showGoldCrown) {
+    const showTwinCrown = this.snap.twinCrownUnlocked && this.snap.wearTwinCrown;
+    const showDiamondCrown =
+      !showTwinCrown && this.snap.diamondCrownUnlocked && this.snap.wearDiamondCrown;
+    const showGoldCrown =
+      !showTwinCrown && !showDiamondCrown && this.snap.crownUnlocked && this.snap.wearCrown;
+    if (showTwinCrown || showDiamondCrown || showGoldCrown) {
       const crownScale = rc.isDaFeiYu ? 1.08 : 1.0;
       const crownOffY = rc.isDaFeiYu ? -6 : -9;
       drawGoldenCrown2D(
@@ -3106,7 +3159,7 @@ export class DesktopFishingController2D implements DesktopFishingLike {
         rc.headTilt,
         this.crownPhase,
         crownScale,
-        showDiamondCrown ? 'diamond' : 'gold',
+        showTwinCrown ? 'twin' : showDiamondCrown ? 'diamond' : 'gold',
       );
     } else if (rc.isAnimeChibi) {
       // Snug, slightly tilted straw sunhat resting cozily on anime chibi hair crown
@@ -4351,7 +4404,7 @@ export class DesktopFishingController2D implements DesktopFishingLike {
       const menu = document.createElement('div');
       menu.className = 'kc-fish-test-menu hidden';
 
-      const optionIds: Array<FishingCatchId | null> = [null, ...ALL_FISHING_CATCH_IDS];
+      const optionIds: Array<FishingCatchId | null> = [null, ...SOLO_FISHING_CATCH_IDS];
       for (const id of optionIds) {
         const item = document.createElement('button');
         item.type = 'button';
@@ -4419,7 +4472,8 @@ export class DesktopFishingController2D implements DesktopFishingLike {
     this.topAquariumBtnEl.classList.toggle('active', pill.enabled);
     const label = t('fishing.bar_aquarium');
     const safeLabel = label === 'fishing.bar_aquarium' ? '鱼缸' : label;
-    this.topAquariumBtnEl.textContent = `🐠 ${safeLabel} ${pill.count}/${pill.maxSlots}`;
+    this.topAquariumBtnEl.textContent =
+      pill.count > 0 ? `🐠 ${safeLabel} ${pill.count}` : `🐠 ${safeLabel}`;
   }
 
   private setTestTargetFish(id: FishingCatchId | null): void {

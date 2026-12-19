@@ -181,9 +181,24 @@ static WIN_DISPLAY_SLEEP_TRACKER: std::sync::Mutex<WindowsDisplaySleepTracker> =
     std::sync::Mutex::new(WindowsDisplaySleepTracker::new());
 
 #[cfg(windows)]
+static WIN_DISPLAY_WAKE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(windows)]
 #[inline]
 pub(crate) fn is_windows_display_sleeping() -> bool {
     WIN_DISPLAY_SLEEPING.load(Ordering::Acquire)
+}
+
+#[cfg(windows)]
+#[inline]
+pub(crate) fn windows_display_wake_seq() -> u64 {
+    WIN_DISPLAY_WAKE_SEQ.load(Ordering::Acquire)
+}
+
+#[cfg(windows)]
+#[inline]
+fn bump_windows_display_wake_seq() {
+    WIN_DISPLAY_WAKE_SEQ.fetch_add(1, Ordering::Release);
 }
 
 /// Returns milliseconds elapsed since the last OS-level keyboard/mouse/touch input
@@ -637,6 +652,7 @@ static PEN_EPOCH: OnceLock<Instant> = OnceLock::new();
 static PEN_LAST_SEEN_MS: AtomicU64 = AtomicU64::new(0);
 static MOUSE_LAST_SEEN_MS: AtomicU64 = AtomicU64::new(0);
 static FOCUS_TRIGGER_INPUT_MS: AtomicU64 = AtomicU64::new(0);
+static FOCUS_NAV_INPUT_MS: AtomicU64 = AtomicU64::new(0);
 static GLOBAL_MOUSE_EMIT_MS: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
@@ -662,11 +678,31 @@ pub(crate) fn record_focus_trigger_input() {
     FOCUS_TRIGGER_INPUT_MS.store(monotonic_ms(), Ordering::Relaxed);
 }
 
+#[inline]
+pub(crate) fn record_focus_nav_input() {
+    let now = monotonic_ms();
+    FOCUS_TRIGGER_INPUT_MS.store(now, Ordering::Relaxed);
+    FOCUS_NAV_INPUT_MS.store(now, Ordering::Relaxed);
+}
+
 /// Returns `true` when any keyboard key press or mouse button click happened within `window_ms`.
 /// Lets the background privacy watcher back off cross-process UIA queries while the user is only
 /// moving the cursor/reading, yet react instantly the moment they click or press Tab/type.
 pub fn has_recent_key_or_click(window_ms: u64) -> bool {
     let ts = FOCUS_TRIGGER_INPUT_MS.load(Ordering::Relaxed);
+    if ts == 0 {
+        return false;
+    }
+    monotonic_ms().saturating_sub(ts) <= window_ms
+}
+
+/// Returns `true` when a focus-changing interaction occurred within `window_ms` (any mouse click,
+/// `Tab`, `Enter`, `Escape`, `Win`, `F6`, or `Ctrl`/`Alt` shortcut — NOT ordinary character typing).
+/// Lets the Windows UIA privacy watcher react within 140ms when switching into a password field
+/// while avoiding 7 Hz cross-process COM/DOM storms during continuous typing in chat/OA/doc boxes.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn has_recent_focus_nav(window_ms: u64) -> bool {
+    let ts = FOCUS_NAV_INPUT_MS.load(Ordering::Relaxed);
     if ts == 0 {
         return false;
     }
@@ -1568,6 +1604,12 @@ pub fn start_global_hooks(app: AppHandle) {
                 match msg {
                     RawHookMsg::KeyDown { vk, scan, source } => {
                         record_focus_trigger_input();
+                        if matches!(vk, 0x09 | 0x0D | 0x1B | 0x5B | 0x5C | 0x75)
+                            || ALT_HELD.load(Ordering::Relaxed)
+                            || CTRL_HELD.load(Ordering::Relaxed)
+                        {
+                            record_focus_nav_input();
+                        }
                         #[cfg(windows)]
                         if matches!(vk, 0x09 | 0x0D | 0x1B | 0x5B | 0x5C) {
                             clear_windows_left_click_pos();
@@ -1676,7 +1718,7 @@ pub fn start_global_hooks(app: AppHandle) {
                         }
                     }
                     RawHookMsg::MouseDown(btn) => {
-                        record_focus_trigger_input();
+                        record_focus_nav_input();
                         #[cfg(windows)]
                         if btn == "left" {
                             record_windows_left_click_pos();
@@ -2757,8 +2799,8 @@ impl PtpScrollRecognizer {
 #[cfg(windows)]
 mod win_raw_input {
     use super::{
-        hid_cap_matches_usage, is_display_power_setting_guid, is_windows_pen_extra_info,
-        last_windows_native_wheel_ms, monotonic_ms, normalize_hid_axis,
+        bump_windows_display_wake_seq, hid_cap_matches_usage, is_display_power_setting_guid,
+        is_windows_pen_extra_info, last_windows_native_wheel_ms, monotonic_ms, normalize_hid_axis,
         notify_windows_display_sleep_transition, post_windows_thread_msg, record_pen_input,
         record_regular_mouse_input, record_windows_native_wheel, win_nonzero_tick32,
         win_tick_count_u32, PtpContact, PtpFrameAssembler, PtpScrollRecognizer, RawHookMsg,
@@ -3984,6 +4026,7 @@ mod win_raw_input {
                 PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND | PBT_APMRESUMECRITICAL
             ) {
                 reset_ptp_gestures();
+                bump_windows_display_wake_seq();
                 if let Ok(mut guard) = WIN_DISPLAY_SLEEP_TRACKER.lock() {
                     let next = guard.on_system_resume();
                     drop(guard);
@@ -3999,6 +4042,9 @@ mod win_raw_input {
                 let pbs = &*(lparam as *const PowerBroadcastSetting);
                 if is_display_power_setting_guid(&pbs.power_setting) && pbs.data_length >= 1 {
                     let monitor_off = pbs.data[0] == 0;
+                    if !monitor_off {
+                        bump_windows_display_wake_seq();
+                    }
                     if let Ok(mut guard) = WIN_DISPLAY_SLEEP_TRACKER.lock() {
                         let next = guard.on_monitor_power(monitor_off);
                         drop(guard);
@@ -4023,6 +4069,7 @@ mod win_raw_input {
                 WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT
             ) {
                 reset_ptp_gestures();
+                bump_windows_display_wake_seq();
                 if let Ok(mut guard) = WIN_DISPLAY_SLEEP_TRACKER.lock() {
                     let next = guard.on_session_unlock();
                     drop(guard);
@@ -6998,6 +7045,33 @@ pub mod linux_hook {
     type XRecordFreeContextFn = unsafe extern "C" fn(*mut c_void, c_ulong) -> c_int;
     type XRecordFreeDataFn = unsafe extern "C" fn(*mut XRecordInterceptData);
 
+    #[repr(C)]
+    struct XWindowAttributes {
+        x: c_int,
+        y: c_int,
+        width: c_int,
+        height: c_int,
+        border_width: c_int,
+        depth: c_int,
+        visual: *mut c_void,
+        root: c_ulong,
+        class: c_int,
+        bit_gravity: c_int,
+        win_gravity: c_int,
+        backing_store: c_int,
+        backing_planes: c_ulong,
+        backing_pixel: c_ulong,
+        save_under: c_int,
+        colormap: c_ulong,
+        map_installed: c_int,
+        map_state: c_int,
+        all_event_masks: c_long,
+        your_event_mask: c_long,
+        do_not_propagate_mask: c_long,
+        override_redirect: c_int,
+        screen: *mut c_void,
+    }
+
     type XInternAtomFn = unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> c_ulong;
     type XGetWindowPropertyFn = unsafe extern "C" fn(
         *mut c_void,
@@ -7013,6 +7087,17 @@ pub mod linux_hook {
         *mut c_ulong,
         *mut *mut u8,
     ) -> c_int;
+    type XGetInputFocusFn = unsafe extern "C" fn(*mut c_void, *mut c_ulong, *mut c_int) -> c_int;
+    type XQueryTreeFn = unsafe extern "C" fn(
+        *mut c_void,
+        c_ulong,
+        *mut c_ulong,
+        *mut c_ulong,
+        *mut *mut c_ulong,
+        *mut c_uint,
+    ) -> c_int;
+    type XGetWindowAttributesFn =
+        unsafe extern "C" fn(*mut c_void, c_ulong, *mut XWindowAttributes) -> c_int;
 
     struct X11Api {
         open_display: XOpenDisplayFn,
@@ -7026,6 +7111,9 @@ pub mod linux_hook {
         query_pointer: XQueryPointerFn,
         intern_atom: Option<XInternAtomFn>,
         get_window_property: Option<XGetWindowPropertyFn>,
+        get_input_focus: Option<XGetInputFocusFn>,
+        query_tree: Option<XQueryTreeFn>,
+        get_window_attributes: Option<XGetWindowAttributesFn>,
     }
 
     struct XRecordApi {
@@ -7205,6 +7293,9 @@ pub mod linux_hook {
                     query_pointer: load_sym(lib, b"XQueryPointer\0")?,
                     intern_atom: load_sym(lib, b"XInternAtom\0"),
                     get_window_property: load_sym(lib, b"XGetWindowProperty\0"),
+                    get_input_focus: load_sym(lib, b"XGetInputFocus\0"),
+                    query_tree: load_sym(lib, b"XQueryTree\0"),
+                    get_window_attributes: load_sym(lib, b"XGetWindowAttributes\0"),
                 })
             })
             .as_ref()
@@ -7270,6 +7361,7 @@ pub mod linux_hook {
         close_fn: XCloseDisplayFn,
         atoms_loaded: bool,
         atom_active: c_ulong,
+        atom_client_list_stacking: c_ulong,
         atom_wm_class: c_ulong,
         atom_wm_state: c_ulong,
         atom_fullscreen: c_ulong,
@@ -7287,6 +7379,7 @@ pub mod linux_hook {
                 close_fn,
                 atoms_loaded: false,
                 atom_active: 0,
+                atom_client_list_stacking: 0,
                 atom_wm_class: 0,
                 atom_wm_state: 0,
                 atom_fullscreen: 0,
@@ -7303,6 +7396,11 @@ pub mod linux_hook {
             }
             self.atom_active =
                 intern_atom(self.dpy, b"_NET_ACTIVE_WINDOW\0".as_ptr() as *const c_char, 1);
+            self.atom_client_list_stacking = intern_atom(
+                self.dpy,
+                b"_NET_CLIENT_LIST_STACKING\0".as_ptr() as *const c_char,
+                1,
+            );
             self.atom_wm_class =
                 intern_atom(self.dpy, b"WM_CLASS\0".as_ptr() as *const c_char, 1);
             self.atom_wm_state =
@@ -7445,12 +7543,208 @@ pub mod linux_hook {
         pub is_fullscreen: bool,
     }
 
-    /// Queries `_NET_ACTIVE_WINDOW`'s `WM_CLASS`, `_NET_WM_NAME`/`WM_NAME`, `_NET_WM_PID`,
-    /// and `_NET_WM_STATE_FULLSCREEN` on Linux X11 / XWayland with zero extra link dependencies.
-    pub fn query_active_window_info() -> Option<LinuxActiveWindowInfo> {
+    /// Candidate X11 window for password-prompt detection.
+    #[derive(Clone, Debug)]
+    pub struct LinuxPrivacyWindowCandidate {
+        pub info: LinuxActiveWindowInfo,
+        /// True when obtained from `_NET_ACTIVE_WINDOW` or `XGetInputFocus` (allows strict
+        /// standalone auth dialog title fallback); false for top-of-stack / override-redirect
+        /// mapped overlay dialogs (matched ONLY against strict dedicated polkit/pinentry agents).
+        pub is_focused: bool,
+    }
+
+    unsafe fn read_x11_window_info(
+        api: &X11Api,
+        get_prop: XGetWindowPropertyFn,
+        conn: &X11QueryConn,
+        win: c_ulong,
+    ) -> Option<LinuxActiveWindowInfo> {
         const XA_ATOM: c_ulong = 4;
         const XA_CARDINAL: c_ulong = 6;
         const XA_STRING: c_ulong = 31;
+
+        if win <= 1 || win == conn.root {
+            return None;
+        }
+        let atom_wm_class = conn.atom_wm_class;
+        let atom_wm_state = conn.atom_wm_state;
+        let atom_fullscreen = conn.atom_fullscreen;
+        let atom_wm_pid = conn.atom_wm_pid;
+        let atom_net_wm_name = conn.atom_net_wm_name;
+        let atom_wm_name = conn.atom_wm_name;
+        let atom_utf8 = conn.atom_utf8;
+        if atom_wm_class == 0 {
+            return None;
+        }
+
+        let mut actual_type: c_ulong = 0;
+        let mut bytes_after: c_ulong = 0;
+
+        let mut prop_cls: *mut u8 = std::ptr::null_mut();
+        let mut cls_nitems: c_ulong = 0;
+        let mut cls_fmt: c_int = 0;
+        let rc_cls = get_prop(
+            conn.dpy,
+            win,
+            atom_wm_class,
+            0,
+            64,
+            0,
+            XA_STRING,
+            &mut actual_type,
+            &mut cls_fmt,
+            &mut cls_nitems,
+            &mut bytes_after,
+            &mut prop_cls,
+        );
+        let wm_class = if rc_cls == 0 && !prop_cls.is_null() && cls_fmt == 8 && cls_nitems > 0 {
+            let bytes = std::slice::from_raw_parts(prop_cls, cls_nitems as usize);
+            let text: String = bytes
+                .iter()
+                .map(|&b| if b == 0 { b' ' } else { b })
+                .map(char::from)
+                .collect();
+            (api.xfree)(prop_cls as *mut c_void);
+            text.trim().to_string()
+        } else {
+            if !prop_cls.is_null() {
+                (api.xfree)(prop_cls as *mut c_void);
+            }
+            String::new()
+        };
+
+        let mut wm_name = String::new();
+        for &(name_atom, req_type) in &[
+            (atom_net_wm_name, if atom_utf8 != 0 { atom_utf8 } else { XA_STRING }),
+            (atom_wm_name, XA_STRING),
+        ] {
+            if name_atom == 0 {
+                continue;
+            }
+            let mut prop_name: *mut u8 = std::ptr::null_mut();
+            let mut name_nitems: c_ulong = 0;
+            let mut name_fmt: c_int = 0;
+            let rc_name = get_prop(
+                conn.dpy,
+                win,
+                name_atom,
+                0,
+                64,
+                0,
+                req_type,
+                &mut actual_type,
+                &mut name_fmt,
+                &mut name_nitems,
+                &mut bytes_after,
+                &mut prop_name,
+            );
+            if rc_name == 0 && !prop_name.is_null() && name_fmt == 8 && name_nitems > 0 {
+                let bytes = std::slice::from_raw_parts(prop_name, name_nitems as usize);
+                let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+                wm_name = String::from_utf8_lossy(&bytes[..end]).trim().to_string();
+                (api.xfree)(prop_name as *mut c_void);
+                if !wm_name.is_empty() {
+                    break;
+                }
+            } else if !prop_name.is_null() {
+                (api.xfree)(prop_name as *mut c_void);
+            }
+        }
+
+        let mut pid: Option<u32> = None;
+        if atom_wm_pid != 0 {
+            let mut prop_pid: *mut u8 = std::ptr::null_mut();
+            let mut pid_nitems: c_ulong = 0;
+            let mut pid_fmt: c_int = 0;
+            let rc_pid = get_prop(
+                conn.dpy,
+                win,
+                atom_wm_pid,
+                0,
+                1,
+                0,
+                XA_CARDINAL,
+                &mut actual_type,
+                &mut pid_fmt,
+                &mut pid_nitems,
+                &mut bytes_after,
+                &mut prop_pid,
+            );
+            if rc_pid == 0 && !prop_pid.is_null() && pid_fmt == 32 && pid_nitems > 0 {
+                let raw_pid = *(prop_pid as *const c_ulong) as u32;
+                if raw_pid > 0 {
+                    pid = Some(raw_pid);
+                }
+            }
+            if !prop_pid.is_null() {
+                (api.xfree)(prop_pid as *mut c_void);
+            }
+        }
+
+        let mut is_fullscreen = false;
+        if atom_wm_state != 0 && atom_fullscreen != 0 {
+            let mut prop_st: *mut u8 = std::ptr::null_mut();
+            let mut st_nitems: c_ulong = 0;
+            let mut st_fmt: c_int = 0;
+            let rc_st = get_prop(
+                conn.dpy,
+                win,
+                atom_wm_state,
+                0,
+                16,
+                0,
+                XA_ATOM,
+                &mut actual_type,
+                &mut st_fmt,
+                &mut st_nitems,
+                &mut bytes_after,
+                &mut prop_st,
+            );
+            if rc_st == 0 && !prop_st.is_null() && st_fmt == 32 && st_nitems > 0 {
+                let atoms =
+                    std::slice::from_raw_parts(prop_st as *const c_ulong, st_nitems as usize);
+                is_fullscreen = atoms.iter().any(|&a| a == atom_fullscreen);
+            }
+            if !prop_st.is_null() {
+                (api.xfree)(prop_st as *mut c_void);
+            }
+        }
+
+        if wm_class.is_empty() && wm_name.is_empty() && pid.is_none() {
+            return None;
+        }
+
+        Some(LinuxActiveWindowInfo {
+            wm_class,
+            wm_name,
+            pid,
+            is_fullscreen,
+        })
+    }
+
+    unsafe fn x11_window_is_viewable_dialog(
+        get_attrs: XGetWindowAttributesFn,
+        dpy: *mut c_void,
+        win: c_ulong,
+        require_override_redirect: bool,
+    ) -> bool {
+        const IS_VIEWABLE: c_int = 2;
+        let mut attrs: XWindowAttributes = std::mem::zeroed();
+        if get_attrs(dpy, win, &mut attrs) == 0 {
+            return false;
+        }
+        if attrs.map_state != IS_VIEWABLE || attrs.width < 100 || attrs.height < 60 {
+            return false;
+        }
+        if require_override_redirect && attrs.override_redirect == 0 {
+            return false;
+        }
+        true
+    }
+
+    /// Queries `_NET_ACTIVE_WINDOW`'s `WM_CLASS`, `_NET_WM_NAME`/`WM_NAME`, `_NET_WM_PID`,
+    /// and `_NET_WM_STATE_FULLSCREEN` on Linux X11 / XWayland with zero extra link dependencies.
+    pub fn query_active_window_info() -> Option<LinuxActiveWindowInfo> {
         const XA_WINDOW: c_ulong = 33;
 
         let api = x11_api()?;
@@ -7476,14 +7770,7 @@ pub mod linux_hook {
             unsafe {
                 conn.ensure_atoms(intern_atom);
                 let atom_active = conn.atom_active;
-                let atom_wm_class = conn.atom_wm_class;
-                let atom_wm_state = conn.atom_wm_state;
-                let atom_fullscreen = conn.atom_fullscreen;
-                let atom_wm_pid = conn.atom_wm_pid;
-                let atom_net_wm_name = conn.atom_net_wm_name;
-                let atom_wm_name = conn.atom_wm_name;
-                let atom_utf8 = conn.atom_utf8;
-                if atom_active == 0 || atom_wm_class == 0 {
+                if atom_active == 0 || conn.atom_wm_class == 0 {
                     return None;
                 }
 
@@ -7514,150 +7801,249 @@ pub mod linux_hook {
                 }
                 let active_win = *(prop as *const c_ulong);
                 (api.xfree)(prop as *mut c_void);
-                if active_win == 0 {
-                    return None;
-                }
+                read_x11_window_info(api, get_prop, conn, active_win)
+            }
+        })
+    }
 
-                let mut prop_cls: *mut u8 = std::ptr::null_mut();
-                let mut cls_nitems: c_ulong = 0;
-                let mut cls_fmt: c_int = 0;
-                let rc_cls = get_prop(
-                    conn.dpy,
-                    active_win,
-                    atom_wm_class,
-                    0,
-                    64,
-                    0,
-                    XA_STRING,
-                    &mut actual_type,
-                    &mut cls_fmt,
-                    &mut cls_nitems,
-                    &mut bytes_after,
-                    &mut prop_cls,
-                );
-                let wm_class = if rc_cls == 0 && !prop_cls.is_null() && cls_fmt == 8 && cls_nitems > 0 {
-                    let bytes = std::slice::from_raw_parts(prop_cls, cls_nitems as usize);
-                    let text: String = bytes
-                        .iter()
-                        .map(|&b| if b == 0 { b' ' } else { b })
-                        .map(char::from)
-                        .collect();
-                    (api.xfree)(prop_cls as *mut c_void);
-                    text.trim().to_string()
-                } else {
-                    if !prop_cls.is_null() {
-                        (api.xfree)(prop_cls as *mut c_void);
+    /// Queries X11 candidate windows that may currently hold an authentication / polkit password
+    /// prompt (e.g. UOS/DDE `dde-polkit-agent`, Kylin/UKUI `polkit-ukui-authentication-agent-1`,
+    /// GNOME/KDE polkit, `pinentry`):
+    /// 1. `_NET_ACTIVE_WINDOW` (WM-reported active window, focused)
+    /// 2. `XGetInputFocus` walked up to its top-level client window (catches modal/bypass-WM dialogs
+    ///    that take keyboard focus without updating `_NET_ACTIVE_WINDOW`, focused)
+    /// 3. Topmost viewable windows in `_NET_CLIENT_LIST_STACKING` + topmost viewable
+    ///    `override_redirect` root children (catches `XGrabKeyboard` + `BypassWindowManagerHint`
+    ///    polkit dialogs whose focus/active hints stay on the window behind them).
+    pub fn query_privacy_window_candidates() -> Vec<LinuxPrivacyWindowCandidate> {
+        const XA_WINDOW: c_ulong = 33;
+
+        let Some(api) = x11_api() else {
+            return Vec::new();
+        };
+        let Some(intern_atom) = api.intern_atom else {
+            return Vec::new();
+        };
+        let Some(get_prop) = api.get_window_property else {
+            return Vec::new();
+        };
+
+        QUERY_CONN.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            if borrow.is_none() {
+                let conn = unsafe {
+                    let dpy = (api.open_display)(std::ptr::null());
+                    if dpy.is_null() {
+                        None
+                    } else {
+                        let root = (api.default_root_window)(dpy);
+                        update_screen_size_from_display(api, dpy);
+                        Some(X11QueryConn::new(dpy, root, api.close_display))
                     }
-                    String::new()
                 };
+                *borrow = Some(conn);
+            }
+            let Some(conn) = borrow.as_mut().and_then(|opt| opt.as_mut()) else {
+                return Vec::new();
+            };
 
-                let mut wm_name = String::new();
-                for &(name_atom, req_type) in &[
-                    (atom_net_wm_name, if atom_utf8 != 0 { atom_utf8 } else { XA_STRING }),
-                    (atom_wm_name, XA_STRING),
-                ] {
-                    if name_atom == 0 {
-                        continue;
-                    }
-                    let mut prop_name: *mut u8 = std::ptr::null_mut();
-                    let mut name_nitems: c_ulong = 0;
-                    let mut name_fmt: c_int = 0;
-                    let rc_name = get_prop(
-                        conn.dpy,
-                        active_win,
-                        name_atom,
-                        0,
-                        64,
-                        0,
-                        req_type,
-                        &mut actual_type,
-                        &mut name_fmt,
-                        &mut name_nitems,
-                        &mut bytes_after,
-                        &mut prop_name,
-                    );
-                    if rc_name == 0 && !prop_name.is_null() && name_fmt == 8 && name_nitems > 0 {
-                        let bytes = std::slice::from_raw_parts(prop_name, name_nitems as usize);
-                        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-                        wm_name = String::from_utf8_lossy(&bytes[..end]).trim().to_string();
-                        (api.xfree)(prop_name as *mut c_void);
-                        if !wm_name.is_empty() {
-                            break;
-                        }
-                    } else if !prop_name.is_null() {
-                        (api.xfree)(prop_name as *mut c_void);
-                    }
+            unsafe {
+                conn.ensure_atoms(intern_atom);
+                if conn.atom_wm_class == 0 {
+                    return Vec::new();
                 }
 
-                let mut pid: Option<u32> = None;
-                if atom_wm_pid != 0 {
-                    let mut prop_pid: *mut u8 = std::ptr::null_mut();
-                    let mut pid_nitems: c_ulong = 0;
-                    let mut pid_fmt: c_int = 0;
-                    let rc_pid = get_prop(
+                let mut seen: Vec<c_ulong> = Vec::with_capacity(12);
+                let mut out: Vec<LinuxPrivacyWindowCandidate> = Vec::with_capacity(8);
+
+                // 1) _NET_ACTIVE_WINDOW
+                if conn.atom_active != 0 {
+                    let mut actual_type: c_ulong = 0;
+                    let mut actual_format: c_int = 0;
+                    let mut nitems: c_ulong = 0;
+                    let mut bytes_after: c_ulong = 0;
+                    let mut prop: *mut u8 = std::ptr::null_mut();
+                    let rc = get_prop(
                         conn.dpy,
-                        active_win,
-                        atom_wm_pid,
+                        conn.root,
+                        conn.atom_active,
                         0,
                         1,
                         0,
-                        XA_CARDINAL,
+                        XA_WINDOW,
                         &mut actual_type,
-                        &mut pid_fmt,
-                        &mut pid_nitems,
+                        &mut actual_format,
+                        &mut nitems,
                         &mut bytes_after,
-                        &mut prop_pid,
+                        &mut prop,
                     );
-                    if rc_pid == 0 && !prop_pid.is_null() && pid_fmt == 32 && pid_nitems > 0 {
-                        let raw_pid = *(prop_pid as *const c_ulong) as u32;
-                        if raw_pid > 0 {
-                            pid = Some(raw_pid);
+                    if rc == 0 && !prop.is_null() && actual_format == 32 && nitems > 0 {
+                        let active_win = *(prop as *const c_ulong);
+                        (api.xfree)(prop as *mut c_void);
+                        if active_win > 1 && active_win != conn.root {
+                            seen.push(active_win);
+                            if let Some(info) = read_x11_window_info(api, get_prop, conn, active_win) {
+                                out.push(LinuxPrivacyWindowCandidate {
+                                    info,
+                                    is_focused: true,
+                                });
+                            }
+                        }
+                    } else if !prop.is_null() {
+                        (api.xfree)(prop as *mut c_void);
+                    }
+                }
+
+                // 2) XGetInputFocus (walk up ancestor chain until a client window has WM_CLASS/PID)
+                if let Some(get_focus) = api.get_input_focus {
+                    let mut focus_win: c_ulong = 0;
+                    let mut revert_to: c_int = 0;
+                    let _ = get_focus(conn.dpy, &mut focus_win, &mut revert_to);
+                    if focus_win > 1 && focus_win != conn.root && !seen.contains(&focus_win) {
+                        let mut cur = focus_win;
+                        for _ in 0..8 {
+                            if cur <= 1 || cur == conn.root {
+                                break;
+                            }
+                            if !seen.contains(&cur) {
+                                if let Some(info) = read_x11_window_info(api, get_prop, conn, cur) {
+                                    seen.push(cur);
+                                    let has_ident = !info.wm_class.is_empty() || info.pid.is_some();
+                                    out.push(LinuxPrivacyWindowCandidate {
+                                        info,
+                                        is_focused: true,
+                                    });
+                                    if has_ident {
+                                        break;
+                                    }
+                                }
+                            }
+                            let Some(query_tree) = api.query_tree else {
+                                break;
+                            };
+                            let mut tree_root: c_ulong = 0;
+                            let mut parent: c_ulong = 0;
+                            let mut children: *mut c_ulong = std::ptr::null_mut();
+                            let mut nchildren: c_uint = 0;
+                            let ok = query_tree(
+                                conn.dpy,
+                                cur,
+                                &mut tree_root,
+                                &mut parent,
+                                &mut children,
+                                &mut nchildren,
+                            );
+                            if !children.is_null() {
+                                (api.xfree)(children as *mut c_void);
+                            }
+                            if ok == 0 || parent == 0 || parent == cur || parent == conn.root {
+                                break;
+                            }
+                            cur = parent;
                         }
                     }
-                    if !prop_pid.is_null() {
-                        (api.xfree)(prop_pid as *mut c_void);
+                }
+
+                // 3a) Top 6 viewable windows in _NET_CLIENT_LIST_STACKING (handles stay-on-top
+                //     WM-managed polkit agents like dde-polkit-agent / ukui-polkit when WM
+                //     _NET_ACTIVE_WINDOW lags behind XGrabKeyboard).
+                if let Some(get_attrs) = api.get_window_attributes {
+                    if conn.atom_client_list_stacking != 0 {
+                        let mut actual_type: c_ulong = 0;
+                        let mut actual_format: c_int = 0;
+                        let mut nitems: c_ulong = 0;
+                        let mut bytes_after: c_ulong = 0;
+                        let mut prop: *mut u8 = std::ptr::null_mut();
+                        let rc = get_prop(
+                            conn.dpy,
+                            conn.root,
+                            conn.atom_client_list_stacking,
+                            0,
+                            256,
+                            0,
+                            XA_WINDOW,
+                            &mut actual_type,
+                            &mut actual_format,
+                            &mut nitems,
+                            &mut bytes_after,
+                            &mut prop,
+                        );
+                        if rc == 0 && !prop.is_null() && actual_format == 32 && nitems > 0 {
+                            let wins = std::slice::from_raw_parts(
+                                prop as *const c_ulong,
+                                (nitems as usize).min(256),
+                            );
+                            let mut inspected = 0usize;
+                            for &w in wins.iter().rev() {
+                                if inspected >= 6 {
+                                    break;
+                                }
+                                if w <= 1 || w == conn.root || seen.contains(&w) {
+                                    continue;
+                                }
+                                if !x11_window_is_viewable_dialog(get_attrs, conn.dpy, w, false) {
+                                    continue;
+                                }
+                                inspected += 1;
+                                seen.push(w);
+                                if let Some(info) = read_x11_window_info(api, get_prop, conn, w) {
+                                    out.push(LinuxPrivacyWindowCandidate {
+                                        info,
+                                        is_focused: false,
+                                    });
+                                }
+                            }
+                        }
+                        if !prop.is_null() {
+                            (api.xfree)(prop as *mut c_void);
+                        }
+                    }
+
+                    // 3b) Topmost viewable override_redirect root children (catches BypassWM +
+                    //     XGrabKeyboard polkit/auth dialogs omitted from _NET_CLIENT_LIST_STACKING).
+                    if let Some(query_tree) = api.query_tree {
+                        let mut tree_root: c_ulong = 0;
+                        let mut parent: c_ulong = 0;
+                        let mut children: *mut c_ulong = std::ptr::null_mut();
+                        let mut nchildren: c_uint = 0;
+                        let ok = query_tree(
+                            conn.dpy,
+                            conn.root,
+                            &mut tree_root,
+                            &mut parent,
+                            &mut children,
+                            &mut nchildren,
+                        );
+                        if ok != 0 && !children.is_null() && nchildren > 0 {
+                            let slice = std::slice::from_raw_parts(children, nchildren as usize);
+                            let mut inspected = 0usize;
+                            for &w in slice.iter().rev().take(24) {
+                                if inspected >= 6 {
+                                    break;
+                                }
+                                if w <= 1 || w == conn.root || seen.contains(&w) {
+                                    continue;
+                                }
+                                if !x11_window_is_viewable_dialog(get_attrs, conn.dpy, w, true) {
+                                    continue;
+                                }
+                                inspected += 1;
+                                seen.push(w);
+                                if let Some(info) = read_x11_window_info(api, get_prop, conn, w) {
+                                    out.push(LinuxPrivacyWindowCandidate {
+                                        info,
+                                        is_focused: false,
+                                    });
+                                }
+                            }
+                        }
+                        if !children.is_null() {
+                            (api.xfree)(children as *mut c_void);
+                        }
                     }
                 }
 
-                let mut is_fullscreen = false;
-                if atom_wm_state != 0 && atom_fullscreen != 0 {
-                    let mut prop_st: *mut u8 = std::ptr::null_mut();
-                    let mut st_nitems: c_ulong = 0;
-                    let mut st_fmt: c_int = 0;
-                    let rc_st = get_prop(
-                        conn.dpy,
-                        active_win,
-                        atom_wm_state,
-                        0,
-                        16,
-                        0,
-                        XA_ATOM,
-                        &mut actual_type,
-                        &mut st_fmt,
-                        &mut st_nitems,
-                        &mut bytes_after,
-                        &mut prop_st,
-                    );
-                    if rc_st == 0 && !prop_st.is_null() && st_fmt == 32 && st_nitems > 0 {
-                        let atoms =
-                            std::slice::from_raw_parts(prop_st as *const c_ulong, st_nitems as usize);
-                        is_fullscreen = atoms.iter().any(|&a| a == atom_fullscreen);
-                    }
-                    if !prop_st.is_null() {
-                        (api.xfree)(prop_st as *mut c_void);
-                    }
-                }
-
-                if wm_class.is_empty() && wm_name.is_empty() && pid.is_none() {
-                    return None;
-                }
-
-                Some(LinuxActiveWindowInfo {
-                    wm_class,
-                    wm_name,
-                    pid,
-                    is_fullscreen,
-                })
+                out
             }
         })
     }

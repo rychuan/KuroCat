@@ -1382,6 +1382,9 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
         Some(menu)
     };
 
+    #[cfg(target_os = "macos")]
+    let icon = Image::from_bytes(include_bytes!("../icons/tray-icon-macos-template.png"))?;
+    #[cfg(not(target_os = "macos"))]
     let icon = Image::from_bytes(include_bytes!("../icons/tray-icon.png"))?;
 
     // Guard listener attachment so early-logon Windows tray retries never attach duplicates.
@@ -1406,6 +1409,11 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
         .icon(icon)
         .tooltip(default_tray_tooltip(&initial.language))
         .show_menu_on_left_click(!custom_tray_menu && cfg!(target_os = "macos"));
+
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.icon_as_template(true);
+    }
 
     if let Some(ref menu) = native_menu {
         builder = builder.menu(menu);
@@ -1819,6 +1827,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                         state
                             .mcp_enabled
                             .store(enabled, std::sync::atomic::Ordering::Relaxed);
+                        crate::mcp::set_ask_enabled(enabled && s.ask_bubble_enabled);
                         crate::config::save_settings(&s);
                         s.clone()
                     };
@@ -1960,4 +1969,43 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
         .build(app)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issue_304_macos_tray_icon_is_valid_monochrome_template() {
+        let icon = Image::from_bytes(include_bytes!("../icons/tray-icon-macos-template.png"))
+            .expect("macOS monochrome template tray icon must decode cleanly");
+        assert_eq!(icon.width(), 64);
+        assert_eq!(icon.height(), 64);
+        let rgba = icon.rgba();
+        assert_eq!(rgba.len(), 64 * 64 * 4);
+
+        let mut transparent = 0usize;
+        let mut solid = 0usize;
+        for px in rgba.chunks_exact(4) {
+            let (r, g, b, a) = (px[0], px[1], px[2], px[3]);
+            if a == 0 {
+                transparent += 1;
+            } else {
+                assert_eq!(
+                    (r, g, b),
+                    (0, 0, 0),
+                    "macOS template icon pixels must be pure monochrome black with alpha only (#304)"
+                );
+                if a >= 128 {
+                    solid += 1;
+                }
+            }
+        }
+        assert!(transparent > 1000, "template icon must have transparent background, not a solid square");
+        let total = 64 * 64;
+        assert!(
+            solid * 100 / total >= 25 && solid * 100 / total <= 70,
+            "template silhouette coverage ({solid}/{total}) should sit cleanly within 25%..70%"
+        );
+    }
 }

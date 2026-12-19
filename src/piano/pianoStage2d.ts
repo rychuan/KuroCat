@@ -178,6 +178,7 @@ export class PianoStage2D {
 
   private active = false;
   private disposed = false;
+  private privacyMode = false;
 
   // Stage appearance & mode state
   private finish: PianoStage2DFinish = 'ebony';
@@ -283,6 +284,7 @@ export class PianoStage2D {
       drawBackground: (rc) => this.drawBackground(rc),
       drawHeadOverlay: (rc) => this.drawHeadOverlay(rc),
       drawForeground: (rc) => this.drawForeground(rc),
+      drawPrivacyForeground: (rc) => this.drawPianoCabinet(rc),
     };
     this.engine.setFishing2DHook(hook);
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
@@ -337,6 +339,10 @@ export class PianoStage2D {
 
   public isActive(): boolean {
     return this.active;
+  }
+
+  public setPrivacyMode(active: boolean): void {
+    this.privacyMode = Boolean(active);
   }
 
   // ---- Public Appearance, Playback & Note Notification API ----
@@ -678,10 +684,12 @@ export class PianoStage2D {
 
   private stepPose(dt: number): Fishing2DPose {
     const safeDt = clamp(dt, 0.001, 0.05);
-    if (this.perf) {
-      this.perf.step(safeDt);
-    } else {
-      this.stepStandalone(safeDt);
+    if (!this.privacyMode) {
+      if (this.perf) {
+        this.perf.step(safeDt);
+      } else {
+        this.stepStandalone(safeDt);
+      }
     }
 
     const swayPhase = this.getSwayPhase();
@@ -1539,13 +1547,11 @@ export class PianoStage2D {
 
   // ---- Layer 4: Cat-Facing 2D Grand Piano Cabinet, Keys, Fallboard, Paws & Particles ----
 
-  private drawForeground(rc: Fishing2DRenderContext): void {
+  private drawPianoCabinet(rc: Fishing2DRenderContext): { b: Piano2DBounds; keyH: number } {
     const { ctx } = rc;
     const b = this.computeBounds(rc);
     const pal = this.getFinishPalette();
     const keyStates = this.getKeyStates();
-    const paws = this.getPaws();
-    const particles = this.getParticles();
 
     // =========================================================================
     // PART A: Rock-steady Cat-Facing Concert Grand Piano (drawn in Logical World Space
@@ -1873,6 +1879,14 @@ export class PianoStage2D {
     ctx.stroke();
 
     ctx.restore(); // Back to cat-local (catShiftY-translated) coordinate space!
+    return { b, keyH };
+  }
+
+  private drawForeground(rc: Fishing2DRenderContext): void {
+    const { ctx } = rc;
+    const { b, keyH } = this.drawPianoCabinet(rc);
+    const paws = this.getPaws();
+    const particles = this.getParticles();
 
     // =========================================================================
     // PART B: Real Cat Paws (or DaFeiYu / AnimeChibi Arms) Reaching onto the Cat-Facing Keys!

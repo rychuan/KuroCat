@@ -6,7 +6,19 @@ import {
   type AquariumSpeciesId,
 } from './aquariumTypes';
 import { getActiveLocale } from './i18n';
-import type { FishingCatchId } from './fishingTypes';
+import {
+  isCoopFishingCatchId,
+  type CoopFishingCatchId,
+  type FishingCatchId,
+} from './fishingTypes';
+import {
+  buildCoopCatch3D,
+  COOP_FISH_DESIGN_META,
+  drawCoopFish2D,
+  type CoopCatch3DInstance,
+} from './coopFishProcedural';
+import { buildWearableTwinShellCrown3D } from './coopFishModelsB';
+import type { CrownArtVariant } from './fishing2dCrown';
 
 const MINI_SPRITE_CACHE = new Map<AquariumSpeciesId, HTMLImageElement>();
 function getMiniSpeciesImage(id: AquariumSpeciesId): HTMLImageElement {
@@ -33,8 +45,10 @@ export interface CatchModelsBundle {
   wearableCrown: THREE.Group;
   /** Wearable 3D diamond crown mount (0.2% ultra-rare catch) calibrated for KuroCat's headMount (populated lazily). */
   wearableDiamondCrown: THREE.Group;
+  /** Wearable 3D Pearl-Shell Twin Bond Crown mount calibrated for KuroCat's headMount (populated lazily). */
+  wearableTwinCrown: THREE.Group;
   /** Lazily build & toggle fallback wearable crown visibility without blocking Fishing entry. */
-  setFallbackCrownVisible(visible: boolean, variant?: 'gold' | 'diamond'): void;
+  setFallbackCrownVisible(visible: boolean, variant?: CrownArtVariant): void;
   setActive(id: FishingCatchId): void;
   /**
    * Step 3D animation for the showcased caught item.
@@ -62,6 +76,9 @@ function disposeObject3DResources(root: THREE.Object3D): void {
         materials.add(mat);
         if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshBasicMaterial) {
           if (mat.map) textures.add(mat.map);
+          if (mat instanceof THREE.MeshStandardMaterial && mat.emissiveMap) {
+            textures.add(mat.emissiveMap);
+          }
         }
       }
     }
@@ -1345,8 +1362,21 @@ export function createCatchModelsBundle(): CatchModelsBundle {
   let lobster: ReturnType<typeof buildLobster3D> | null = null;
   let crown: ReturnType<typeof buildShowcaseCrown3D> | null = null;
   let diamondCrown: ReturnType<typeof buildShowcaseCrown3D> | null = null;
+  const coopModels = new Map<CoopFishingCatchId, CoopCatch3DInstance>();
 
   const models: Partial<Record<FishingCatchId, THREE.Group>> = {};
+
+  const ensureCoopModel = (id: CoopFishingCatchId): CoopCatch3DInstance => {
+    let inst = coopModels.get(id);
+    if (!inst) {
+      inst = buildCoopCatch3D(id);
+      inst.group.visible = false;
+      root.add(inst.group);
+      models[id] = inst.group;
+      coopModels.set(id, inst);
+    }
+    return inst;
+  };
 
   const ensureDrumstick = (): ReturnType<typeof buildDrumstick3D> => {
     if (!drumstick) {
@@ -1465,18 +1495,47 @@ export function createCatchModelsBundle(): CatchModelsBundle {
   wearableDiamondCrown.visible = false;
   let wearableDiamondCrownBuilt = false;
 
-  const setFallbackCrownVisible = (visible: boolean, variant: 'gold' | 'diamond' = 'gold'): void => {
+  const wearableTwinCrown = new THREE.Group();
+  wearableTwinCrown.position.set(
+    WEARABLE_CROWN_CALIBRATION.position[0],
+    WEARABLE_CROWN_CALIBRATION.position[1],
+    WEARABLE_CROWN_CALIBRATION.position[2],
+  );
+  wearableTwinCrown.rotation.set(
+    WEARABLE_CROWN_CALIBRATION.rotation[0],
+    WEARABLE_CROWN_CALIBRATION.rotation[1],
+    WEARABLE_CROWN_CALIBRATION.rotation[2],
+  );
+  wearableTwinCrown.visible = false;
+  let wearableTwinCrownBuilt = false;
+
+  const setFallbackCrownVisible = (
+    visible: boolean,
+    variant: CrownArtVariant = 'gold',
+  ): void => {
     if (disposed) return;
-    if (visible && variant === 'gold' && !wearableCrownBuilt) {
+    const normalizedVariant: CrownArtVariant =
+      variant === 'twin' ? 'twin' : variant === 'diamond' ? 'diamond' : 'gold';
+    if (visible && normalizedVariant === 'gold' && !wearableCrownBuilt) {
       wearableCrownBuilt = true;
       wearableCrown.add(buildRoyalCrown3D(WEARABLE_CROWN_CALIBRATION.scale));
     }
-    if (visible && variant === 'diamond' && !wearableDiamondCrownBuilt) {
+    if (visible && normalizedVariant === 'diamond' && !wearableDiamondCrownBuilt) {
       wearableDiamondCrownBuilt = true;
       wearableDiamondCrown.add(buildDiamondCrown3D(WEARABLE_CROWN_CALIBRATION.scale));
     }
-    wearableCrown.visible = visible && variant === 'gold';
-    wearableDiamondCrown.visible = visible && variant === 'diamond';
+    if (visible && normalizedVariant === 'twin') {
+      if (!wearableTwinCrown.parent && wearableCrown.parent) {
+        wearableCrown.parent.add(wearableTwinCrown);
+      }
+      if (!wearableTwinCrownBuilt) {
+        wearableTwinCrownBuilt = true;
+        wearableTwinCrown.add(buildWearableTwinShellCrown3D(WEARABLE_CROWN_CALIBRATION.scale));
+      }
+    }
+    wearableCrown.visible = visible && normalizedVariant === 'gold';
+    wearableDiamondCrown.visible = visible && normalizedVariant === 'diamond';
+    wearableTwinCrown.visible = visible && normalizedVariant === 'twin';
   };
 
   // Strictly incremental phase accumulators (ZERO `Math.sin(t * dynamicFreq)`!)
@@ -1521,7 +1580,9 @@ export function createCatchModelsBundle(): CatchModelsBundle {
   const setActive = (id: FishingCatchId): void => {
     if (disposed) return;
     clearPendingCrabLoad();
-    if (id === 'drumstick') ensureDrumstick();
+    const isCoop = isCoopFishingCatchId(id);
+    if (isCoop) ensureCoopModel(id);
+    else if (id === 'drumstick') ensureDrumstick();
     else if (id === 'salmon') ensureSalmon();
     else if (id === 'lobster') ensureLobster();
     else if (id === 'crown') ensureCrown();
@@ -1532,8 +1593,12 @@ export function createCatchModelsBundle(): CatchModelsBundle {
     if (lobster) lobster.group.visible = id === 'lobster';
     if (crown) crown.group.visible = id === 'crown';
     if (diamondCrown) diamondCrown.group.visible = id === 'diamond_crown';
+    for (const [cid, inst] of coopModels) {
+      inst.group.visible = isCoop && cid === id;
+    }
 
     const useIllustrated =
+      !isCoop &&
       id !== 'drumstick' &&
       id !== 'salmon' &&
       id !== 'lobster' &&
@@ -1599,6 +1664,10 @@ export function createCatchModelsBundle(): CatchModelsBundle {
     dt: number,
   ): { splashBurst: boolean; splashColor: string } => {
     const safeDt = Math.min(Math.max(dt, 0), 0.1);
+
+    if (isCoopFishingCatchId(id)) {
+      return ensureCoopModel(id).animate(safeDt);
+    }
 
     if (id === 'drumstick') {
       const model = ensureDrumstick();
@@ -1770,12 +1839,15 @@ export function createCatchModelsBundle(): CatchModelsBundle {
     crabCanvasTex?.dispose();
     crabCanvasTex = null;
     crabCanvasEl = null;
+    coopModels.clear();
     wearableCrown.parent?.remove(wearableCrown);
     wearableDiamondCrown.parent?.remove(wearableDiamondCrown);
+    wearableTwinCrown.parent?.remove(wearableTwinCrown);
     root.parent?.remove(root);
     disposeObject3DResources(root);
     disposeObject3DResources(wearableCrown);
     disposeObject3DResources(wearableDiamondCrown);
+    disposeObject3DResources(wearableTwinCrown);
   };
 
   return {
@@ -1783,6 +1855,7 @@ export function createCatchModelsBundle(): CatchModelsBundle {
     models,
     wearableCrown,
     wearableDiamondCrown,
+    wearableTwinCrown,
     setFallbackCrownVisible,
     setActive,
     animate,
@@ -1803,6 +1876,16 @@ export function drawCatchMiniIcon(
 ): void {
   c.save();
   c.translate(cx, cy);
+
+  if (isCoopFishingCatchId(id)) {
+    if (glow) {
+      c.shadowColor = COOP_FISH_DESIGN_META[id].accent;
+      c.shadowBlur = 9;
+    }
+    drawCoopFish2D(c, id, 14.5);
+    c.restore();
+    return;
+  }
 
   if (glow) {
     c.shadowColor =

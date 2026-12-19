@@ -4,6 +4,7 @@ import type { Character3DAdapter, Character3DCafeState } from './customCharacter
 import { TaperTube3D, approach, clamp, mix, smoothstep } from './keyboard3d';
 import { CatCafeAudio } from './catCafeAudio';
 import { createPresetLatteArtTexture, drawSignatureLatteArt } from './catCafeLatteArt';
+import { drawRoundRect } from './roundRectCompat';
 import {
   CAFE_DRINKS,
   getCafeDrinkSpec,
@@ -288,7 +289,7 @@ function makeCounterSignTex(maxAnisotropy = 8): THREE.CanvasTexture {
   ctx.lineWidth = 7;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.roundRect(-30, -16, 54, 42, [6, 6, 18, 18]);
+  drawRoundRect(ctx, -30, -16, 54, 42, [6, 6, 18, 18]);
   ctx.fill();
   ctx.beginPath();
   ctx.arc(26, 4, 14, -Math.PI * 0.45, Math.PI * 0.45);
@@ -363,7 +364,7 @@ function makeApronTex(): THREE.CanvasTexture {
   ctx.strokeStyle = '#b48759';
   ctx.lineWidth = 4.5;
   ctx.beginPath();
-  ctx.roundRect(58, 92, 140, 102, 18);
+  drawRoundRect(ctx, 58, 92, 140, 102, 18);
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = '#6f4324';
@@ -2751,7 +2752,7 @@ export class CatCafeController3D {
       ctx.strokeStyle = 'rgba(254, 240, 138, 0.85)';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.roundRect(cx, cy, cw, ch, 10);
+      drawRoundRect(ctx, cx, cy, cw, ch, 10);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#fffdf8';
@@ -2786,7 +2787,7 @@ export class CatCafeController3D {
         ctx.strokeStyle = 'rgba(251, 191, 36, 0.88)';
         ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.roundRect(bx, by, bw, bh, bh * 0.5);
+        drawRoundRect(ctx, bx, by, bw, bh, bh * 0.5);
         ctx.fill();
         ctx.stroke();
 
@@ -2840,7 +2841,7 @@ export class CatCafeController3D {
       ctx.strokeStyle = 'rgba(245, 184, 108, 0.85)';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.roundRect(bx, by, bw, bh, 13.5);
+      drawRoundRect(ctx, bx, by, bw, bh, 13.5);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#fff6e6';

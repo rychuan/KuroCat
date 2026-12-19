@@ -459,6 +459,7 @@ fn sync_overlay_zorder(on_top: bool) {
             for (flag, label) in [
                 (&state.menu_open, "menu"),
                 (&state.wardrobe_open, "wardrobe"),
+                (&state.piano_menu_open, "piano-menu"),
             ] {
                 if flag.load(Ordering::Acquire) {
                     if let Some(panel) = app.get_webview_window(label) {
@@ -486,6 +487,38 @@ fn sync_overlay_zorder(on_top: bool) {
             }
         }
     }
+}
+
+static COMPANION_SYNC_QUEUED: AtomicBool = AtomicBool::new(false);
+
+fn sync_docked_companions(immediate: bool) {
+    let app_opt = hub().app.lock().unwrap().clone();
+    let Some(app) = app_opt else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    let aq_docked = state.aquarium_open.load(Ordering::Acquire)
+        && state.aquarium_docked.load(Ordering::Acquire);
+    let visit_open = state.visit_guest_open.load(Ordering::Acquire);
+    if !aq_docked && !visit_open {
+        return;
+    }
+    if !immediate && COMPANION_SYNC_QUEUED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        COMPANION_SYNC_QUEUED.store(false, Ordering::Release);
+        let st = app_c.state::<AppState>();
+        if st.aquarium_open.load(Ordering::Acquire)
+            && st.aquarium_docked.load(Ordering::Acquire)
+        {
+            let _ = crate::aquarium_window::sync_if_docked(&app_c, None);
+        }
+        if st.visit_guest_open.load(Ordering::Acquire) {
+            let _ = crate::visit_guest_window::sync_if_docked(&app_c, None);
+        }
+    });
 }
 
 fn sync_overlay_position(hwnd: HWND) {
@@ -725,6 +758,7 @@ unsafe extern "system" fn ulw_wnd_proc(
         }
         WM_MOVE => {
             sync_overlay_position(hwnd);
+            sync_docked_companions(false);
             0
         }
         WM_MOUSEACTIVATE => {
@@ -818,6 +852,7 @@ unsafe extern "system" fn ulw_wnd_proc(
             }
             sync_overlay_position(hwnd);
             persist_hwnd_position(hwnd);
+            sync_docked_companions(true);
             0
         }
         WM_MOUSEMOVE => {
@@ -878,6 +913,7 @@ unsafe extern "system" fn ulw_wnd_proc(
             hub().dragging.store(false, Ordering::Relaxed);
             sync_overlay_position(hwnd);
             persist_hwnd_position(hwnd);
+            sync_docked_companions(true);
             0
         }
         WM_NCLBUTTONDBLCLK => 0,

@@ -39,15 +39,19 @@ import {
   PianoRhythmEngine,
   getDifficultyLabel,
   getKeymapLabel,
+  getLaneKeyLabels,
   type PianoRhythmSnapshot,
   type RhythmClipMode,
   type RhythmDifficulty,
+  type RhythmKeymap,
   type RhythmLaneCount,
 } from './pianoRhythm';
 import {
   copyPianoResultPoster,
+  cropCanvasOpaqueDataUrl,
   renderPianoResultPosterDataUrl,
   savePianoResultPosterToDesktop,
+  type PianoResultPosterDuetInput,
 } from './pianoResultPoster';
 import {
   PIANO_HISTORY_CHANGED_EVENT,
@@ -60,7 +64,20 @@ import {
   listPianoHistory,
   type PianoHistoryRecord,
 } from './pianoHistory';
+import type { KuroCatEngine3D } from '../catEngine3d';
 import type { PianoCameraPresetId } from './pianoStage3d';
+import {
+  PianoDuetOverlay,
+  drawEngine3DWithSharedDuetPose,
+  type PianoDuetCaptureCameraPose,
+  type PianoDuetPartnerInfo,
+} from '../visit/pianoDuetOverlay';
+import { sendCustomPieceInChunks } from '../visit/scoreSync';
+import {
+  coopTransitionOverlay,
+  yieldFrame,
+  type CoopKeyGuideInfo,
+} from '../visit/coopTransitionOverlay';
 
 export interface StoredMcpPianoScore {
   id: string;
@@ -83,6 +100,9 @@ export interface DesktopPianoStageLike {
   setCameraPreset?(preset: PianoCameraPresetId, instant?: boolean): void;
   getCameraPreset?(): string;
   setPerformerMode?(mode: 'cat' | 'naiwa'): void;
+  syncPerformerVisibility?(): void;
+  setDuetSeating?(active: boolean, seatX?: number, occluderOnly?: boolean): void;
+  setPrivacyMode?(active: boolean): void;
 }
 
 export interface DesktopPianoStageTarget {
@@ -105,21 +125,101 @@ export interface DesktopPianoSnapshot {
 
 export interface DesktopPianoCallbacks {
   onExitRequested(): void;
+  onPartnerExitedCoop?(): void;
   onDragWindowRequested?(): void;
   isSoundMuted(): boolean;
   getSoundVolume(): number;
   isPrivacyActive(): boolean;
   getCurrentBreedId(): string;
   getCurrentBreedLabel?(): string;
+  getHostNick?(): string;
+  getHostEngine3D?(): KuroCatEngine3D | null;
+  captureHostRawFrameDataUrl?(): string | null;
   onSnapshotChange?(snap: DesktopPianoSnapshot): void;
   onRhythmSnapshot?(snap: PianoRhythmSnapshot | null): void;
   onEnterRhythmRequested?(): boolean;
   onStageKindSwitchRequested?(nextKind: '3d' | '2d'): void;
   onLayoutChange?(): void;
+  onDuetRelayOut?(msg: Record<string, unknown>): void;
+  getServerNowMs?(): number;
 }
 
 type PlayOrderMode = 'shuffle' | 'list' | 'single';
 type CatalogCategoryFilter = 'all' | BuiltinPieceEntry['category'] | 'custom';
+type PianoConsentKind = 'lanes' | 'difficulty' | 'section' | 'song' | 'restart' | 'mode';
+
+interface PianoConsentRequest {
+  reqId: string;
+  kind: PianoConsentKind;
+  lanes?: RhythmLaneCount;
+  difficulty?: RhythmDifficulty;
+  section?: RhythmClipMode;
+  pieceKey?: string;
+  pieceTitle?: string;
+  mode?: PianoPlayMode;
+}
+
+interface PianoDuetPlayerStats {
+  nick: string;
+  grade: string;
+  accuracy: number;
+  score: number;
+  maxCombo: number;
+  perfect: number;
+  great: number;
+  good: number;
+  miss: number;
+  fullCombo: boolean;
+  syncing?: boolean;
+}
+
+interface PianoDuetScoreTracker {
+  perfect: number;
+  great: number;
+  good: number;
+  miss: number;
+  combo: number;
+  maxCombo: number;
+  score: number;
+  lastAcc: number | null;
+}
+
+function createEmptyDuetScoreTracker(): PianoDuetScoreTracker {
+  return {
+    perfect: 0,
+    great: 0,
+    good: 0,
+    miss: 0,
+    combo: 0,
+    maxCombo: 0,
+    score: 0,
+    lastAcc: null,
+  };
+}
+
+function computePianoGrade(accuracy: number, miss: number, judged: number): string {
+  if (judged === 0 || (accuracy >= 98 && miss === 0)) return 'S+';
+  if (accuracy >= 93) return 'S';
+  if (accuracy >= 85) return 'A';
+  if (accuracy >= 72) return 'B';
+  return 'C';
+}
+
+const DUET_STAGE_CAPTURE_POSE: PianoDuetCaptureCameraPose = {
+  azRad: (-6 * Math.PI) / 180,
+  elRad: (27.5 * Math.PI) / 180,
+  anchorX: 0.0,
+  anchorY: 0.94,
+  anchorZ: 0.82,
+  captureScale: 0.96,
+};
+
+function compactDuetKpiLabel(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const parts = trimmed.split(/\s{2,}/);
+  return (parts[0] || trimmed).trim();
+}
 
 interface PersistedPianoPrefs {
   pieceKey?: string;
@@ -137,6 +237,267 @@ interface PersistedPianoPrefs {
 const PREFS_STORAGE_KEY = 'kurocat_desktop_piano_prefs_v1';
 const CUSTOM_PIECES_STORAGE_KEY = 'kurocat_desktop_piano_custom_v1';
 const RHYTHM_TIP_DISMISSED_KEY = 'kurocat_piano_rhythm_tip_dismissed_v1';
+const DUET_SEAT_BANNER_STYLE_ID = 'kc-piano-duet-seat-banner-style';
+const RESULT_POLISH_STYLE_ID = 'kc-piano-result-polish-style';
+
+const RESULT_POLISH_CSS = `
+.kc-piano-result-card {
+  max-width: calc(100vw - 10px);
+  max-height: calc(100vh - 10px);
+  aspect-ratio: 9 / 16;
+  overflow: hidden;
+}
+
+.kc-piano-result-card .kc-pr-shot {
+  flex: 1 1 0;
+  min-height: calc(108px * var(--pr-scale, 1));
+  overflow: hidden;
+  padding: calc(10px * var(--pr-scale, 1)) calc(6px * var(--pr-scale, 1)) calc(5px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card.is-compact-h .kc-pr-shot {
+  min-height: calc(82px * var(--pr-scale, 1));
+  padding: calc(8px * var(--pr-scale, 1)) calc(5px * var(--pr-scale, 1)) calc(4px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card.is-ultra-compact-h .kc-pr-shot,
+.kc-piano-result-card.is-tiny .kc-pr-shot {
+  min-height: calc(56px * var(--pr-scale, 1));
+  padding: calc(6px * var(--pr-scale, 1)) calc(4px * var(--pr-scale, 1)) calc(3px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card .kc-pr-shot img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center 58%;
+}
+
+.kc-piano-result-card.is-duet {
+  gap: calc(6.5px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card.is-duet .kc-pr-duet-banner {
+  padding: calc(6px * var(--pr-scale, 1)) calc(9.5px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card.is-duet .kc-pr-duet-col {
+  gap: calc(5px * var(--pr-scale, 1));
+  padding: calc(7.5px * var(--pr-scale, 1)) calc(8px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card .kc-pr-kpi-cell,
+.kc-piano-result-card .kc-pr-duet-kcell {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.kc-piano-result-card .kc-pr-duet-kpi {
+  gap: calc(5px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card .kc-pr-kpi-lbl,
+.kc-piano-result-card .kc-pr-duet-kcell span {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: 0;
+}
+
+.kc-piano-result-card .kc-pr-duet-kcell span {
+  font-size: calc(9.5px * var(--pr-scale, 1));
+  line-height: 1.2;
+}
+
+.kc-piano-result-card.is-tiny {
+  padding: calc(9px * var(--pr-scale, 1)) calc(9px * var(--pr-scale, 1));
+  gap: calc(5px * var(--pr-scale, 1));
+  border-radius: calc(15px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card.is-tiny .kc-pr-duet-banner {
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: calc(3px * var(--pr-scale, 1)) calc(6px * var(--pr-scale, 1));
+  padding: calc(5px * var(--pr-scale, 1)) calc(7px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card.is-tiny .kc-pr-duet-grid {
+  grid-template-columns: 1fr;
+  gap: calc(4.5px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card.is-tiny .kc-pr-duet-col {
+  padding: calc(6px * var(--pr-scale, 1)) calc(7px * var(--pr-scale, 1));
+  gap: calc(3.5px * var(--pr-scale, 1));
+  border-radius: calc(10px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card.is-tiny .kc-pr-duet-grade {
+  width: calc(28px * var(--pr-scale, 1));
+  height: calc(28px * var(--pr-scale, 1));
+  font-size: calc(13.5px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card.is-tiny .kc-pr-duet-acc-num {
+  font-size: calc(14.5px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card.is-tiny .kc-pr-duet-kpi {
+  gap: calc(4px * var(--pr-scale, 1));
+  padding-top: calc(3.5px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card.is-tiny .kc-pr-duet-judges {
+  gap: calc(2.5px * var(--pr-scale, 1));
+  padding-top: calc(3.5px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card.is-tiny .kc-pr-actions {
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: calc(4px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card.is-tiny .kc-pr-actions.secondary.triple {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(3px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card.is-tiny .kc-pr-btn {
+  padding: calc(6.5px * var(--pr-scale, 1)) calc(4px * var(--pr-scale, 1));
+  font-size: calc(11px * var(--pr-scale, 1));
+  border-radius: calc(8px * var(--pr-scale, 1));
+}
+
+.kc-piano-result-card.is-tiny .kc-pr-btn.subtle {
+  padding: calc(5.5px * var(--pr-scale, 1)) calc(2px * var(--pr-scale, 1));
+  font-size: calc(10px * var(--pr-scale, 1));
+}
+
+@media (max-width: 340px) {
+  .kc-piano-result-overlay {
+    padding: 4px 5px 5px;
+  }
+}
+
+@media (max-width: 190px) {
+  .kc-piano-result-card.is-tiny .kc-pr-actions {
+    grid-template-columns: 1fr;
+  }
+  .kc-piano-result-card.is-tiny .kc-pr-actions.secondary,
+  .kc-piano-result-card.is-tiny .kc-pr-actions.secondary.triple {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .kc-piano-result-card.is-tiny .kc-pr-judges {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+`;
+
+const DUET_SEAT_BANNER_CSS = `
+.kc-piano-duet-seat-banner {
+  position: absolute;
+  top: calc(10px + var(--piano-topbar-push-y, 0px));
+  left: 50%;
+  transform: translate3d(-50%, -6px, 0);
+  z-index: 26;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  max-width: calc(100% - 14px);
+  box-sizing: border-box;
+  padding: 7px 14px;
+  border-radius: 14px;
+  background: rgba(12, 16, 28, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1.4px solid rgba(148, 163, 184, 0.45);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
+  text-align: center;
+  opacity: 0;
+  transition: opacity 0.24s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.kc-piano-duet-seat-banner.is-visible {
+  opacity: 1;
+  transform: translate3d(-50%, 0, 0);
+}
+
+.kc-piano-duet-seat-banner.hidden {
+  display: none !important;
+}
+
+.kc-piano-duet-seat-banner[data-side='left'] {
+  border-color: rgba(56, 189, 248, 0.78);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48), 0 0 18px rgba(56, 189, 248, 0.24);
+}
+
+.kc-piano-duet-seat-banner[data-side='right'] {
+  border-color: rgba(250, 204, 21, 0.78);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48), 0 0 18px rgba(250, 204, 21, 0.24);
+}
+
+.kc-piano-duet-seat-banner .kc-pdsb-side {
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1.25;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.kc-piano-duet-seat-banner[data-side='left'] .kc-pdsb-side {
+  color: #bae6fd;
+}
+
+.kc-piano-duet-seat-banner[data-side='right'] .kc-pdsb-side {
+  color: #fef08a;
+}
+
+.kc-piano-duet-seat-banner .kc-pdsb-keys {
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.2;
+  color: rgba(226, 232, 240, 0.90);
+}
+
+@media (max-width: 280px) {
+  .kc-piano-duet-seat-banner {
+    max-width: calc(100% - 10px);
+    padding: 4px 8px;
+    border-radius: 10px;
+    gap: 2px;
+  }
+  .kc-piano-duet-seat-banner .kc-pdsb-side {
+    font-size: 10px;
+  }
+  .kc-piano-duet-seat-banner .kc-pdsb-keys {
+    font-size: 9px;
+  }
+}
+
+@media (max-width: 210px) {
+  .kc-piano-duet-seat-banner {
+    padding: 3px 6px;
+    border-radius: 9px;
+  }
+  .kc-piano-duet-seat-banner .kc-pdsb-side {
+    font-size: 9px;
+  }
+  .kc-piano-duet-seat-banner .kc-pdsb-keys {
+    font-size: 8.5px;
+  }
+}
+`;
 
 // Crisp custom arcade-joystick + star-sparkle SVG for the Rhythm Mode pill (replaces dark 🎮 emoji)
 const RHYTHM_BUTTON_ICON_SVG =
@@ -335,7 +696,39 @@ export class DesktopPianoController {
   private readonly stageKind: '3d' | '2d';
   private readonly stageCanvas: HTMLCanvasElement;
   private rhythm: PianoRhythmEngine | null = null;
+  private duetPartner: PianoDuetPartnerInfo | null = null;
+  private duetOverlay: PianoDuetOverlay | null = null;
+  private suppressDuetRelay = false;
+  private syncedCoopLaunchSeq = 0;
+  private duetSyncGoTimer: number | null = null;
+  private duetSyncFallbackTimer: number | null = null;
+  private duetPendingGoServerMs = 0;
+  private rhythmCountdownToken = 0;
+  private rhythmCountdownHolding = false;
+  private rhythmCanvasRevealRaf: number | null = null;
+  private duetReadyPieceKey = '';
+  private duetPeerReadyPieceKey = '';
+  private duetPeerInPiano = false;
+  private duetLocalTracker: PianoDuetScoreTracker = createEmptyDuetScoreTracker();
+  private duetPeerLiveTracker: PianoDuetScoreTracker = createEmptyDuetScoreTracker();
+  private duetPeerFinalResult: { pieceKey: string; stats: PianoDuetPlayerStats } | null = null;
+  private duetResultSnapshot: { host: PianoDuetPlayerStats; peer: PianoDuetPlayerStats } | null = null;
+  private duetResultSyncTimer: number | null = null;
+  private consentBarEl: HTMLDivElement | null = null;
+  private pendingOutgoingConsent: PianoConsentRequest | null = null;
+  private pendingIncomingConsent: PianoConsentRequest | null = null;
+  private consentOutgoingTimer: number | null = null;
+  private consentToastTimer: number | null = null;
+  private consentToastState: { text: string; tone: 'ok' | 'err' | 'warn' } | null = null;
+  private consentReqSeq = 0;
+  private handledConsentReqIds = new Set<string>();
+  private transientCoopPieces = new Map<string, ImportedPianoPiece>();
   private rhythmClipModePref: RhythmClipMode = 'highlight';
+  private rhythmLaneCountPref: RhythmLaneCount = 4;
+  private rhythmKeymapPref: RhythmKeymap = 'dfjk';
+  private duetSeatBannerEl: HTMLDivElement | null = null;
+  private duetSeatBannerTimer: number | null = null;
+  private duetSeatBannerHideTimer: number | null = null;
   private readonly catalog: BuiltinPieceEntry[];
   private customPieces: ImportedPianoPiece[] = [];
   private mcpPieces: ImportedPianoPiece[] = [];
@@ -406,6 +799,7 @@ export class DesktopPianoController {
   private freePointerMidi: number | null = null;
   private freePointerId: number | null = null;
   private freeActiveCodeToMidi = new Map<string, number>();
+  private privacyPausedScheduler = false;
   private resultOverlayEl: HTMLDivElement | null = null;
   private statusFillEl: HTMLSpanElement | null = null;
   private statusTextEl: HTMLSpanElement | null = null;
@@ -438,6 +832,12 @@ export class DesktopPianoController {
     this.setStagePointerInside(true);
   };
 
+  private readonly onStagePointerMove = () => {
+    if (!this.stagePointerInside) {
+      this.setStagePointerInside(true);
+    }
+  };
+
   private readonly onStagePointerLeave = () => {
     this.setStagePointerInside(false);
   };
@@ -458,7 +858,9 @@ export class DesktopPianoController {
       this.perf.mode === 'rhythm' &&
       this.rhythm?.isActive() &&
       !this.rhythm.isPaused() &&
-      !this.finishedRhythmSnap
+      !this.finishedRhythmSnap &&
+      !this.rhythmCountdownHolding &&
+      !this.isLiveCoopRhythmLocked()
     ) {
       this.rhythm.setPaused(true);
       this.syncToolbar();
@@ -467,6 +869,12 @@ export class DesktopPianoController {
 
   private readonly onRhythmCanvasClick = () => {
     if (this.menuOpen) this.setMenuOpen(false);
+  };
+
+  private readonly onWindowResize = () => {
+    if (this.finishedRhythmSnap) {
+      this.syncResultCardMetrics();
+    }
   };
 
   constructor(
@@ -573,12 +981,17 @@ export class DesktopPianoController {
     });
     this.rhythmCanvas.addEventListener('pointerdown', this.onRhythmCanvasClick);
     this.stageHostEl?.addEventListener('pointerenter', this.onStagePointerEnter);
+    this.stageHostEl?.addEventListener('pointermove', this.onStagePointerMove);
     this.stageHostEl?.addEventListener('pointerleave', this.onStagePointerLeave);
     this.topBarEl.addEventListener('pointerenter', this.onTopBarPointerEnter);
     this.topBarEl.addEventListener('pointerleave', this.onTopBarPointerLeave);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
+    window.addEventListener('resize', this.onWindowResize);
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => {
+        if (this.active) {
+          this.duetOverlay?.resize();
+        }
         if (this.active && this.rhythm?.isActive()) {
           this.syncRhythmTopInset();
           this.applyRhythmCamera();
@@ -587,6 +1000,7 @@ export class DesktopPianoController {
         if (this.finishedRhythmSnap) {
           this.syncResultCardMetrics();
         }
+        this.syncConsentBarPosition();
       });
       this.resizeObserver.observe(this.stageCanvas);
     }
@@ -628,8 +1042,51 @@ export class DesktopPianoController {
     this.perf.synth.setVolume(Math.max(0, Math.min(1.5, appVol * this.pianoLocalVol)));
   }
 
+  /**
+   * Handles OS password-field privacy mode (#302) gracefully WITHOUT exiting Piano Mode:
+   * closes the performer's eyes, silences & pauses active playback / solo rhythm chart so
+   * password entry never drops combos or leaks keystrokes, then resumes seamlessly on exit.
+   * Respects the live multiplayer no-pause invariant (`isLiveCoopRhythmLocked()`).
+   */
+  public setPrivacyMode(active: boolean): void {
+    const privacy = Boolean(active);
+    this.stage.setPrivacyMode?.(privacy);
+    this.duetOverlay?.setPrivacyMode(privacy);
+    if (privacy) {
+      this.releaseAllFreeDeckKeys();
+      if (this.active) {
+        if (
+          this.perf.mode === 'rhythm' &&
+          this.rhythm?.isActive() &&
+          !this.rhythm.isPaused() &&
+          !this.finishedRhythmSnap &&
+          !this.rhythmCountdownHolding &&
+          !this.isLiveCoopRhythmLocked()
+        ) {
+          this.rhythm.setPaused(true);
+          this.syncToolbar();
+        } else if (this.perf.mode !== 'rhythm') {
+          this.perf.stopScheduler();
+          this.perf.synth.allNotesOff(0.05);
+          this.privacyPausedScheduler = true;
+        }
+      }
+      this.syncAudioSettings();
+      return;
+    }
+
+    this.syncAudioSettings();
+    const shouldResumeScheduler =
+      this.active && this.privacyPausedScheduler && this.perf.mode !== 'rhythm';
+    this.privacyPausedScheduler = false;
+    if (shouldResumeScheduler) {
+      this.perf.startScheduler();
+    }
+  }
+
   public syncPerformerBreed(breedId: string): void {
     this.stage.setPerformerMode?.(breedId === 'naiwa' ? 'naiwa' : 'cat');
+    this.stage.syncPerformerVisibility?.();
     if (this.menuOpen) this.pushSidePanelState();
   }
 
@@ -643,10 +1100,19 @@ export class DesktopPianoController {
     if (this.finishedRhythmSnap) {
       this.syncResultCardMetrics();
     }
+    this.syncConsentBarPosition();
+  }
+
+  public hasActiveConsentBar(): boolean {
+    return Boolean(this.consentBarEl && !this.consentBarEl.classList.contains('hidden'));
   }
 
   public isResultOverlayOpen(): boolean {
     return Boolean(this.finishedRhythmSnap);
+  }
+
+  public isDuetResultOpen(): boolean {
+    return Boolean(this.finishedRhythmSnap && !this.resultFromHistory && this.duetResultSnapshot);
   }
 
   public getCurrentPlayMode(): PianoPlayMode {
@@ -670,7 +1136,7 @@ export class DesktopPianoController {
   }
 
   public selectPiecePublic(key: string, restartAndPlay = true): void {
-    this.selectPieceByKey(key, restartAndPlay);
+    this.handleUserSelectPiece(key, restartAndPlay);
   }
 
   public getRhythmEngine(): PianoRhythmEngine | null {
@@ -685,8 +1151,1747 @@ export class DesktopPianoController {
     return this.latestRhythmSnap;
   }
 
+  /** Attaches or removes a visiting friend's 3D cat directly onto the live transparent desktop grand piano! */
+  public setDuetPartner(partner: PianoDuetPartnerInfo | null): void {
+    const prevPartner = this.duetPartner;
+    const prevUid = prevPartner?.uid ?? '';
+    this.duetPartner = partner;
+    const partnerRemovedOrChanged = Boolean(prevPartner) && (!partner || prevUid !== partner.uid);
+    if (!partner || (prevUid && prevUid !== partner.uid)) {
+      this.duetPeerInPiano = false;
+      this.duetReadyPieceKey = '';
+      this.duetPeerReadyPieceKey = '';
+      this.clearAllConsentState(false);
+      this.resetDuetScoreTrackers();
+      if (partnerRemovedOrChanged) {
+        const wasHoldingCountdown = this.rhythmCountdownHolding;
+        this.cancelRhythmCountdown(true);
+        this.suppressDuetRelay = false;
+        if (this.rhythm?.isActive()) {
+          this.rhythm.setCoopSyncWait(false);
+          if (wasHoldingCountdown && this.active && this.perf.mode === 'rhythm') {
+            this.rhythm.setPaused(false);
+          }
+        }
+      }
+    } else if (this.active && !partner.demoMode) {
+      this.callbacks.onDuetRelayOut?.({ t: 'p_hello' });
+    }
+    this.syncDuetVisualAndRhythm();
+    if (!partner) {
+      this.hideDuetSeatBanner(true);
+    } else if (
+      this.active &&
+      this.perf.mode !== 'rhythm' &&
+      (!prevPartner || prevUid !== partner.uid)
+    ) {
+      this.showDuetSeatBanner();
+    }
+    if (this.active) {
+      this.syncToolbar();
+    }
+  }
+
+  /** Registers a friend's custom song purely in RAM so both can co-op immediately without manual import! */
+  public registerTransientCoopPiece(piece: ImportedPianoPiece): void {
+    this.transientCoopPieces.set(piece.customId, piece);
+  }
+
+  public getCustomPieceByKey(key: string): ImportedPianoPiece | null {
+    return this.getMergedCustomPieces().find((c) => c.customId === key) ?? null;
+  }
+
+  public captureDuetGuestFrameDataUrl(): string | null {
+    return this.duetOverlay?.captureFrameDataUrl() ?? null;
+  }
+
+  public saveTransientCoopPieceToLibrary(customId: string): boolean {
+    const piece = this.transientCoopPieces.get(customId);
+    if (!piece) return false;
+    const alreadySaved =
+      this.customPieces.some((c) => c.customId === customId) ||
+      this.mcpPieces.some((m) => m.customId === customId);
+    if (!alreadySaved) {
+      this.customPieces = [piece, ...this.customPieces].slice(0, 12);
+      saveCustomPieces(this.customPieces);
+    }
+    this.transientCoopPieces.delete(customId);
+    if (this.menuOpen) this.renderPopover();
+    return true;
+  }
+
+  private getHostDisplayNick(): string {
+    const fromHost = this.callbacks.getHostNick?.()?.trim();
+    if (fromHost) return fromHost;
+    const fromBreed = this.callbacks.getCurrentBreedLabel?.()?.trim();
+    if (fromBreed) return fromBreed;
+    return '我的猫';
+  }
+
+  private resetDuetScoreTrackers(keepPeerFinalForPieceKey?: string): void {
+    this.duetLocalTracker = createEmptyDuetScoreTracker();
+    this.duetPeerLiveTracker = createEmptyDuetScoreTracker();
+    if (
+      !keepPeerFinalForPieceKey ||
+      !this.duetPeerFinalResult ||
+      this.duetPeerFinalResult.pieceKey !== keepPeerFinalForPieceKey
+    ) {
+      this.duetPeerFinalResult = null;
+    }
+    if (this.duetResultSyncTimer !== null) {
+      window.clearTimeout(this.duetResultSyncTimer);
+      this.duetResultSyncTimer = null;
+    }
+  }
+
+  private recordTrackerHit(
+    tr: PianoDuetScoreTracker,
+    judge: 'PERFECT' | 'GREAT' | 'GOOD',
+    remoteAcc?: number,
+    remoteCombo?: number,
+  ): void {
+    if (judge === 'PERFECT') tr.perfect += 1;
+    else if (judge === 'GREAT') tr.great += 1;
+    else tr.good += 1;
+    tr.combo =
+      typeof remoteCombo === 'number' && Number.isFinite(remoteCombo) && remoteCombo > 0
+        ? Math.round(remoteCombo)
+        : tr.combo + 1;
+    if (tr.combo > tr.maxCombo) tr.maxCombo = tr.combo;
+    const pts = judge === 'PERFECT' ? 300 : judge === 'GREAT' ? 200 : 100;
+    const comboBonus = 1 + Math.min(0.6, Math.floor(tr.combo / 10) * 0.06);
+    tr.score += Math.round(pts * comboBonus);
+    if (typeof remoteAcc === 'number' && Number.isFinite(remoteAcc)) {
+      tr.lastAcc = Math.max(0, Math.min(100, remoteAcc));
+    }
+  }
+
+  private recordTrackerMiss(tr: PianoDuetScoreTracker, remoteAcc?: number): void {
+    tr.miss += 1;
+    tr.combo = 0;
+    if (typeof remoteAcc === 'number' && Number.isFinite(remoteAcc)) {
+      tr.lastAcc = Math.max(0, Math.min(100, remoteAcc));
+    }
+  }
+
+  private buildStatsFromTracker(
+    tr: PianoDuetScoreTracker,
+    nick: string,
+    syncing = false,
+  ): PianoDuetPlayerStats {
+    const judged = tr.perfect + tr.great + tr.good + tr.miss;
+    const accuracy =
+      judged > 0
+        ? ((tr.perfect * 1.0 + tr.great * 0.78 + tr.good * 0.45) / judged) * 100
+        : tr.lastAcc !== null
+          ? tr.lastAcc
+          : 100;
+    const grade = computePianoGrade(accuracy, tr.miss, judged);
+    const fullCombo = judged > 0 && tr.miss === 0 && tr.maxCombo >= judged;
+    return {
+      nick,
+      grade,
+      accuracy,
+      score: Math.max(0, Math.round(tr.score)),
+      maxCombo: Math.max(0, Math.round(tr.maxCombo)),
+      perfect: tr.perfect,
+      great: tr.great,
+      good: tr.good,
+      miss: tr.miss,
+      fullCombo,
+      syncing,
+    };
+  }
+
+  private isLiveCoopActive(): boolean {
+    return Boolean(this.duetPartner && !this.duetPartner.demoMode);
+  }
+
+  private isLiveCoopRhythmLocked(): boolean {
+    return Boolean(
+      this.duetPartner &&
+        !this.duetPartner.demoMode &&
+        this.perf.mode === 'rhythm' &&
+        !this.finishedRhythmSnap,
+    );
+  }
+
+  private isCoopConsentRequired(): boolean {
+    if (!this.active || this.suppressDuetRelay) return false;
+    if (!this.duetPartner || this.duetPartner.demoMode) return false;
+    return this.perf.mode === 'rhythm' || this.duetPeerInPiano;
+  }
+
+  private resolvePieceTitleForKey(key: string, fallbackTitle?: string): string {
+    const loc = curLocale();
+    const custom = this.getMergedCustomPieces().find((c) => c.customId === key);
+    if (custom) return custom.title;
+    const builtin = this.catalog.find((e) => e.id === key);
+    if (builtin) return getLocalizedPieceTitle(builtin.id, builtin.title, loc);
+    return fallbackTitle?.trim() || getLocalizedPieceTitle(key, key, loc);
+  }
+
+  private formatConsentLabel(req: PianoConsentRequest): string {
+    const loc = curLocale();
+    const isZh = loc === 'zh-CN' || loc === 'zh-TW';
+    switch (req.kind) {
+      case 'lanes': {
+        const lanes = req.lanes ?? 4;
+        if (lanes === 2) return isZh ? '2K 卷轴模式' : '2K Scroll';
+        return isZh ? `${lanes}K 模式` : `${lanes}K Mode`;
+      }
+      case 'difficulty': {
+        const d = req.difficulty ?? 'easy';
+        if (isZh) {
+          if (d === 'easy') return '轻松难度';
+          if (d === 'halfbeat') return '半拍难度';
+          if (d === 'master') return '大师难度';
+          return '标准难度';
+        }
+        return getDifficultyLabel(d, loc);
+      }
+      case 'section':
+        return req.section === 'full'
+          ? isZh
+            ? '全曲版'
+            : 'Full Song'
+          : isZh
+            ? '精华版'
+            : 'Highlight';
+      case 'song': {
+        const title = req.pieceKey
+          ? this.resolvePieceTitleForKey(req.pieceKey, req.pieceTitle)
+          : req.pieceTitle || pt('resultUntitled', loc);
+        return isZh ? `曲目《${title}》` : `"${title}"`;
+      }
+      case 'restart':
+        return isZh ? '重新开始本局' : 'Restart Song';
+      case 'mode': {
+        const m = req.mode ?? 'rhythm';
+        if (isZh) {
+          if (m === 'listen') return '纯听歌模式';
+          if (m === 'seamless') return '打字成曲模式';
+          if (m === 'duet') return '自动联弹模式';
+          if (m === 'free') return '自由弹奏模式';
+          return '音游模式';
+        }
+        if (m === 'listen') return 'Listen Mode';
+        if (m === 'seamless') return 'Typing Mode';
+        if (m === 'duet') return 'Auto-Duet Mode';
+        if (m === 'free') return 'Free Play Mode';
+        return 'Rhythm Mode';
+      }
+    }
+  }
+
+  private sameConsentTarget(a: PianoConsentRequest, b: PianoConsentRequest): boolean {
+    if (a.kind !== b.kind) return false;
+    switch (a.kind) {
+      case 'lanes':
+        return a.lanes === b.lanes;
+      case 'difficulty':
+        return a.difficulty === b.difficulty;
+      case 'section':
+        return a.section === b.section;
+      case 'song':
+        return a.pieceKey === b.pieceKey;
+      case 'restart':
+        return true;
+      case 'mode':
+        return a.mode === b.mode;
+    }
+  }
+
+  private ensureConsentBarElement(): HTMLDivElement {
+    if (this.consentBarEl && this.consentBarEl.isConnected) return this.consentBarEl;
+    const el = document.createElement('div');
+    el.className = 'kc-piano-consent-bar hidden';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    const stopAll = (ev: Event) => {
+      ev.stopPropagation();
+    };
+    el.addEventListener('pointerdown', stopAll);
+    el.addEventListener('mousedown', stopAll);
+    el.addEventListener('click', stopAll);
+    document.body.appendChild(el);
+    this.consentBarEl = el;
+    return el;
+  }
+
+  private syncConsentBarPosition(): void {
+    const bar = this.consentBarEl;
+    if (!bar || bar.classList.contains('hidden')) return;
+    const topRect = this.topBarEl.getBoundingClientRect();
+    const barH = Math.max(32, Math.ceil(bar.getBoundingClientRect().height || 36));
+    const isRhythm = document.documentElement.classList.contains('piano-rhythm-active');
+    const winH = Math.max(150, window.innerHeight || 480);
+    const maxTop = Math.max(6, winH - barH - 6);
+    let topPx = 10;
+    if (isRhythm && topRect.height > 4) {
+      topPx = Math.max(6, Math.min(maxTop, Math.ceil(topRect.bottom + 5)));
+    } else if (topRect.height > 4 && topRect.top < winH * 0.45) {
+      topPx = Math.max(6, Math.min(maxTop, Math.ceil(topRect.bottom + 5)));
+    } else if (topRect.height > 4 && topRect.top > barH + 12) {
+      topPx = Math.max(6, Math.min(maxTop, Math.floor(topRect.top - barH - 6)));
+    }
+    bar.style.top = `${topPx}px`;
+  }
+
+  private clearConsentTimers(): void {
+    if (this.consentOutgoingTimer !== null) {
+      window.clearTimeout(this.consentOutgoingTimer);
+      this.consentOutgoingTimer = null;
+    }
+    if (this.consentToastTimer !== null) {
+      window.clearTimeout(this.consentToastTimer);
+      this.consentToastTimer = null;
+    }
+  }
+
+  private clearAllConsentState(notifyPeerCancel = false): void {
+    if (notifyPeerCancel && this.pendingOutgoingConsent && this.duetPartner && !this.duetPartner.demoMode) {
+      this.callbacks.onDuetRelayOut?.({
+        t: 'p_setting_cancel',
+        reqId: this.pendingOutgoingConsent.reqId,
+        kind: this.pendingOutgoingConsent.kind,
+      });
+    }
+    this.clearConsentTimers();
+    this.pendingOutgoingConsent = null;
+    this.pendingIncomingConsent = null;
+    this.consentToastState = null;
+    if (this.consentBarEl) {
+      this.consentBarEl.classList.add('hidden');
+      this.consentBarEl.innerHTML = '';
+    }
+    this.callbacks.onLayoutChange?.();
+  }
+
+  private showConsentToast(text: string, tone: 'ok' | 'err' | 'warn', durationMs = 3000): void {
+    if (this.consentToastTimer !== null) {
+      window.clearTimeout(this.consentToastTimer);
+      this.consentToastTimer = null;
+    }
+    this.consentToastState = { text, tone };
+    this.renderConsentBar();
+    this.consentToastTimer = window.setTimeout(() => {
+      this.consentToastTimer = null;
+      this.consentToastState = null;
+      this.renderConsentBar();
+    }, durationMs);
+  }
+
+  private renderConsentBar(): void {
+    const bar = this.ensureConsentBarElement();
+    const loc = curLocale();
+    const isZh = loc === 'zh-CN' || loc === 'zh-TW';
+    const incoming = this.pendingIncomingConsent;
+    const outgoing = this.pendingOutgoingConsent;
+    const toast = this.consentToastState;
+
+    bar.innerHTML = '';
+    bar.classList.remove('tone-ok', 'tone-err', 'tone-warn', 'is-incoming', 'is-outgoing', 'is-toast');
+
+    if (incoming) {
+      const peerNick = this.duetPartner?.nick?.trim() || (isZh ? '好友' : 'Friend');
+      const label = this.formatConsentLabel(incoming);
+      bar.classList.add('is-incoming');
+
+      const txt = document.createElement('span');
+      txt.className = 'kc-pc-text';
+      txt.textContent =
+        incoming.kind === 'restart'
+          ? isZh
+            ? `🎹 ${peerNick} 请求「${label}」`
+            : `🎹 ${peerNick} wants to ${label}`
+          : isZh
+            ? `🎹 ${peerNick} 请求切换为「${label}」`
+            : `🎹 ${peerNick} requests ${label}`;
+
+      const acceptBtn = document.createElement('button');
+      acceptBtn.type = 'button';
+      acceptBtn.className = 'kc-pc-btn is-accept';
+      acceptBtn.textContent = isZh ? '✓ 同意' : '✓ Accept';
+      acceptBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      acceptBtn.addEventListener('mousedown', (ev) => ev.stopPropagation());
+      acceptBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this.respondToIncomingConsent(true);
+      });
+
+      const rejectBtn = document.createElement('button');
+      rejectBtn.type = 'button';
+      rejectBtn.className = 'kc-pc-btn is-reject';
+      rejectBtn.textContent = isZh ? '✕ 拒绝' : '✕ Decline';
+      rejectBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      rejectBtn.addEventListener('mousedown', (ev) => ev.stopPropagation());
+      rejectBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this.respondToIncomingConsent(false);
+      });
+
+      bar.append(txt, acceptBtn, rejectBtn);
+      bar.classList.remove('hidden');
+      this.syncConsentBarPosition();
+      requestAnimationFrame(() => this.syncConsentBarPosition());
+      this.callbacks.onLayoutChange?.();
+      return;
+    }
+
+    if (outgoing) {
+      const label = this.formatConsentLabel(outgoing);
+      bar.classList.add('is-outgoing');
+
+      const txt = document.createElement('span');
+      txt.className = 'kc-pc-text';
+      txt.textContent =
+        outgoing.kind === 'restart'
+          ? isZh
+            ? `⏳ 已请求「${label}」，等待对方同意…`
+            : `⏳ Requested ${label}, waiting…`
+          : isZh
+            ? `⏳ 已请求切换为「${label}」，等待对方同意…`
+            : `⏳ Requested ${label}, waiting…`;
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'kc-pc-btn is-cancel';
+      cancelBtn.textContent = isZh ? '取消' : 'Cancel';
+      cancelBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      cancelBtn.addEventListener('mousedown', (ev) => ev.stopPropagation());
+      cancelBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this.cancelOutgoingConsent();
+      });
+
+      bar.append(txt, cancelBtn);
+      bar.classList.remove('hidden');
+      this.syncConsentBarPosition();
+      requestAnimationFrame(() => this.syncConsentBarPosition());
+      this.callbacks.onLayoutChange?.();
+      return;
+    }
+
+    if (toast) {
+      bar.classList.add('is-toast', `tone-${toast.tone}`);
+      const txt = document.createElement('span');
+      txt.className = 'kc-pc-text';
+      txt.textContent = toast.text;
+      bar.appendChild(txt);
+      bar.classList.remove('hidden');
+      this.syncConsentBarPosition();
+      requestAnimationFrame(() => this.syncConsentBarPosition());
+      this.callbacks.onLayoutChange?.();
+      return;
+    }
+
+    bar.classList.add('hidden');
+    this.callbacks.onLayoutChange?.();
+  }
+
+  private cancelOutgoingConsent(): void {
+    const cur = this.pendingOutgoingConsent;
+    if (!cur) return;
+    if (this.consentOutgoingTimer !== null) {
+      window.clearTimeout(this.consentOutgoingTimer);
+      this.consentOutgoingTimer = null;
+    }
+    this.pendingOutgoingConsent = null;
+    this.callbacks.onDuetRelayOut?.({
+      t: 'p_setting_cancel',
+      reqId: cur.reqId,
+      kind: cur.kind,
+    });
+    this.renderConsentBar();
+  }
+
+  private respondToIncomingConsent(accepted: boolean): void {
+    const req = this.pendingIncomingConsent;
+    if (!req) return;
+    this.pendingIncomingConsent = null;
+    this.handledConsentReqIds.add(req.reqId);
+    if (this.handledConsentReqIds.size > 60) {
+      const first = this.handledConsentReqIds.values().next().value;
+      if (first) this.handledConsentReqIds.delete(first);
+    }
+
+    this.callbacks.onDuetRelayOut?.({
+      t: 'p_setting_res',
+      reqId: req.reqId,
+      accepted,
+      kind: req.kind,
+      ...(req.lanes !== undefined ? { lanes: req.lanes } : {}),
+      ...(req.difficulty !== undefined ? { difficulty: req.difficulty } : {}),
+      ...(req.section !== undefined ? { section: req.section } : {}),
+      ...(req.pieceKey !== undefined ? { pieceKey: req.pieceKey } : {}),
+      ...(req.pieceTitle !== undefined ? { pieceTitle: req.pieceTitle } : {}),
+      ...(req.mode !== undefined ? { mode: req.mode } : {}),
+    });
+
+    const loc = curLocale();
+    const isZh = loc === 'zh-CN' || loc === 'zh-TW';
+    const label = this.formatConsentLabel(req);
+    if (accepted) {
+      this.showConsentToast(
+        isZh
+          ? req.kind === 'restart'
+            ? `✅ 双方已同步「${label}」`
+            : `✅ 双方已同步切换为「${label}」`
+          : `✅ Synced: ${label}`,
+        'ok',
+        2800,
+      );
+      this.applyAgreedCoopSetting(req, req.reqId);
+    } else {
+      this.showConsentToast(
+        isZh
+          ? req.kind === 'restart'
+            ? `已拒绝「${label}」请求`
+            : `已拒绝切换为「${label}」`
+          : `Declined: ${label}`,
+        'warn',
+        2600,
+      );
+    }
+  }
+
+  private requestCoopSettingConsent(draft: Omit<PianoConsentRequest, 'reqId'>): void {
+    if (!this.duetPartner || this.duetPartner.demoMode) return;
+
+    const currentLanes: RhythmLaneCount = this.rhythm?.getLaneCount() ?? 4;
+    const currentDiff: RhythmDifficulty = this.rhythm?.getDifficulty() ?? 'easy';
+    const currentSection: RhythmClipMode = this.rhythm?.getClipMode() ?? this.rhythmClipModePref;
+    const targetPieceKey = draft.pieceKey ?? (this.perf.activePieceKey || 'canon');
+    const targetPieceTitle =
+      draft.pieceTitle ?? this.resolvePieceTitleForKey(targetPieceKey, this.perf.piece.title);
+
+    const reqId = `pr-${Date.now().toString(36)}-${++this.consentReqSeq}`;
+    const fullReq: PianoConsentRequest = {
+      reqId,
+      kind: draft.kind,
+      lanes: draft.lanes ?? currentLanes,
+      difficulty: draft.difficulty ?? currentDiff,
+      section: draft.section ?? currentSection,
+      pieceKey: targetPieceKey,
+      pieceTitle: targetPieceTitle,
+      ...(draft.mode !== undefined ? { mode: draft.mode } : {}),
+    };
+
+    // If partner ALREADY sent the exact same request, auto-accept immediately without deadlock!
+    if (this.pendingIncomingConsent && this.sameConsentTarget(this.pendingIncomingConsent, fullReq)) {
+      this.respondToIncomingConsent(true);
+      return;
+    }
+
+    // Cancel any previous outgoing request cleanly before sending the new one
+    if (this.pendingOutgoingConsent) {
+      if (this.consentOutgoingTimer !== null) {
+        window.clearTimeout(this.consentOutgoingTimer);
+        this.consentOutgoingTimer = null;
+      }
+      this.callbacks.onDuetRelayOut?.({
+        t: 'p_setting_cancel',
+        reqId: this.pendingOutgoingConsent.reqId,
+        kind: this.pendingOutgoingConsent.kind,
+      });
+      this.pendingOutgoingConsent = null;
+    }
+
+    // Stream custom song chunks BEFORE sending p_setting_req so partner has the score ready on Accept!
+    if (
+      (fullReq.kind === 'song' || fullReq.kind === 'mode' || fullReq.kind === 'restart') &&
+      fullReq.pieceKey &&
+      this.callbacks.onDuetRelayOut
+    ) {
+      const custom = this.getCustomPieceByKey(fullReq.pieceKey);
+      if (custom) {
+        sendCustomPieceInChunks(this.callbacks.onDuetRelayOut, custom);
+      }
+    }
+
+    this.pendingOutgoingConsent = fullReq;
+    this.consentToastState = null;
+    if (this.consentToastTimer !== null) {
+      window.clearTimeout(this.consentToastTimer);
+      this.consentToastTimer = null;
+    }
+
+    this.callbacks.onDuetRelayOut?.({
+      t: 'p_setting_req',
+      reqId: fullReq.reqId,
+      kind: fullReq.kind,
+      lanes: fullReq.lanes,
+      difficulty: fullReq.difficulty,
+      section: fullReq.section,
+      pieceKey: fullReq.pieceKey,
+      pieceTitle: fullReq.pieceTitle,
+      ...(fullReq.mode !== undefined ? { mode: fullReq.mode } : {}),
+    });
+
+    this.renderConsentBar();
+
+    this.consentOutgoingTimer = window.setTimeout(() => {
+      this.consentOutgoingTimer = null;
+      if (this.pendingOutgoingConsent?.reqId !== fullReq.reqId) return;
+      this.pendingOutgoingConsent = null;
+      this.callbacks.onDuetRelayOut?.({
+        t: 'p_setting_cancel',
+        reqId: fullReq.reqId,
+        kind: fullReq.kind,
+      });
+      const loc = curLocale();
+      const isZh = loc === 'zh-CN' || loc === 'zh-TW';
+      this.showConsentToast(
+        isZh ? '⏳ 对方暂未回应切换请求' : '⏳ Partner did not respond in time',
+        'warn',
+        3000,
+      );
+    }, 12_000);
+  }
+
+  private applyAgreedCoopSetting(req: PianoConsentRequest, syncId: string): void {
+    const pieceKey = req.pieceKey || this.perf.activePieceKey || 'canon';
+    const lanes: RhythmLaneCount =
+      req.lanes === 2 || req.lanes === 4 || req.lanes === 6
+        ? req.lanes
+        : this.rhythm?.getLaneCount() ?? 4;
+    const difficulty: RhythmDifficulty =
+      req.difficulty === 'easy' ||
+      req.difficulty === 'halfbeat' ||
+      req.difficulty === 'normal' ||
+      req.difficulty === 'master'
+        ? req.difficulty
+        : this.rhythm?.getDifficulty() ?? 'easy';
+    const section: RhythmClipMode =
+      req.section === 'highlight' || req.section === 'full'
+        ? req.section
+        : this.rhythm?.getClipMode() ?? this.rhythmClipModePref;
+
+    this.rhythmClipModePref = section;
+
+    if (req.kind === 'mode') {
+      const targetMode: PianoPlayMode = req.mode ?? 'rhythm';
+      if (targetMode === 'rhythm') {
+        if (this.menuOpen) this.setMenuOpen(false);
+        void this.startSyncedCoopRhythm({
+          pieceKey,
+          difficulty,
+          lanes,
+          section,
+          waitForSyncStart: true,
+          syncId,
+        });
+      } else {
+        this.suppressDuetRelay = true;
+        try {
+          this.setPlayMode(targetMode);
+        } finally {
+          this.suppressDuetRelay = false;
+        }
+      }
+      return;
+    }
+
+    if (req.kind === 'song' && this.perf.mode !== 'rhythm') {
+      this.suppressDuetRelay = true;
+      try {
+        this.selectPieceByKey(pieceKey, true);
+      } finally {
+        this.suppressDuetRelay = false;
+      }
+      if (this.menuOpen) this.renderPopover();
+      else if (this.useNativeSidePanel()) this.pushSidePanelState();
+      return;
+    }
+
+    // All rhythm settings (lanes / difficulty / section / song in rhythm / restart) launch synchronized!
+    if (this.menuOpen) this.setMenuOpen(false);
+    void this.startSyncedCoopRhythm({
+      pieceKey,
+      difficulty,
+      lanes,
+      section,
+      waitForSyncStart: true,
+      syncId,
+    });
+  }
+
+  private handleIncomingSettingRequest(msg: Record<string, unknown>): void {
+    const reqId = String(msg.reqId || '').trim();
+    const kindRaw = String(msg.kind || '');
+    if (
+      !reqId ||
+      (kindRaw !== 'lanes' &&
+        kindRaw !== 'difficulty' &&
+        kindRaw !== 'section' &&
+        kindRaw !== 'song' &&
+        kindRaw !== 'restart' &&
+        kindRaw !== 'mode')
+    ) {
+      return;
+    }
+    if (this.handledConsentReqIds.has(reqId)) return;
+
+    const lanesRaw = Number(msg.lanes);
+    const lanes: RhythmLaneCount | undefined =
+      lanesRaw === 2 || lanesRaw === 4 || lanesRaw === 6 ? lanesRaw : undefined;
+    const diffRaw = String(msg.difficulty || '');
+    const difficulty: RhythmDifficulty | undefined =
+      diffRaw === 'easy' || diffRaw === 'halfbeat' || diffRaw === 'normal' || diffRaw === 'master'
+        ? diffRaw
+        : undefined;
+    const secRaw = String(msg.section || '');
+    const section: RhythmClipMode | undefined =
+      secRaw === 'highlight' || secRaw === 'full' ? secRaw : undefined;
+    const pieceKey = typeof msg.pieceKey === 'string' && msg.pieceKey ? msg.pieceKey : undefined;
+    const pieceTitle =
+      typeof msg.pieceTitle === 'string' && msg.pieceTitle ? msg.pieceTitle : undefined;
+    const modeRaw = String(msg.mode || '');
+    const mode: PianoPlayMode | undefined =
+      modeRaw === 'listen' ||
+      modeRaw === 'seamless' ||
+      modeRaw === 'duet' ||
+      modeRaw === 'rhythm' ||
+      modeRaw === 'free'
+        ? modeRaw
+        : undefined;
+
+    const incoming: PianoConsentRequest = {
+      reqId,
+      kind: kindRaw,
+      lanes,
+      difficulty,
+      section,
+      pieceKey,
+      pieceTitle,
+      mode,
+    };
+
+    // Simultaneous identical request -> auto-accept cleanly with deterministic shared syncId!
+    if (this.pendingOutgoingConsent && this.sameConsentTarget(this.pendingOutgoingConsent, incoming)) {
+      const myReq = this.pendingOutgoingConsent;
+      if (this.consentOutgoingTimer !== null) {
+        window.clearTimeout(this.consentOutgoingTimer);
+        this.consentOutgoingTimer = null;
+      }
+      this.pendingOutgoingConsent = null;
+      this.handledConsentReqIds.add(myReq.reqId);
+      this.handledConsentReqIds.add(incoming.reqId);
+      const sharedSyncId = [myReq.reqId, incoming.reqId].sort().join('_');
+      this.callbacks.onDuetRelayOut?.({
+        t: 'p_setting_res',
+        reqId: incoming.reqId,
+        accepted: true,
+        kind: incoming.kind,
+        ...(incoming.lanes !== undefined ? { lanes: incoming.lanes } : {}),
+        ...(incoming.difficulty !== undefined ? { difficulty: incoming.difficulty } : {}),
+        ...(incoming.section !== undefined ? { section: incoming.section } : {}),
+        ...(incoming.pieceKey !== undefined ? { pieceKey: incoming.pieceKey } : {}),
+        ...(incoming.pieceTitle !== undefined ? { pieceTitle: incoming.pieceTitle } : {}),
+        ...(incoming.mode !== undefined ? { mode: incoming.mode } : {}),
+      });
+      const loc = curLocale();
+      const isZh = loc === 'zh-CN' || loc === 'zh-TW';
+      const label = this.formatConsentLabel(incoming);
+      this.showConsentToast(
+        isZh ? `✅ 双方已同步切换为「${label}」` : `✅ Synced: ${label}`,
+        'ok',
+        2800,
+      );
+      this.applyAgreedCoopSetting(incoming, sharedSyncId);
+      return;
+    }
+
+    // Simultaneous DIFFERENT requests: guest yields cleanly to host so neither deadlocks
+    if (this.pendingOutgoingConsent) {
+      if (this.duetPartner?.role === 'guest') {
+        if (this.consentOutgoingTimer !== null) {
+          window.clearTimeout(this.consentOutgoingTimer);
+          this.consentOutgoingTimer = null;
+        }
+        this.callbacks.onDuetRelayOut?.({
+          t: 'p_setting_cancel',
+          reqId: this.pendingOutgoingConsent.reqId,
+          kind: this.pendingOutgoingConsent.kind,
+        });
+        this.pendingOutgoingConsent = null;
+      } else {
+        this.callbacks.onDuetRelayOut?.({
+          t: 'p_setting_res',
+          reqId: incoming.reqId,
+          accepted: false,
+          kind: incoming.kind,
+          ...(incoming.lanes !== undefined ? { lanes: incoming.lanes } : {}),
+          ...(incoming.difficulty !== undefined ? { difficulty: incoming.difficulty } : {}),
+          ...(incoming.section !== undefined ? { section: incoming.section } : {}),
+          ...(incoming.pieceKey !== undefined ? { pieceKey: incoming.pieceKey } : {}),
+          ...(incoming.pieceTitle !== undefined ? { pieceTitle: incoming.pieceTitle } : {}),
+          ...(incoming.mode !== undefined ? { mode: incoming.mode } : {}),
+        });
+        return;
+      }
+    }
+
+    this.pendingIncomingConsent = incoming;
+    this.consentToastState = null;
+    if (this.consentToastTimer !== null) {
+      window.clearTimeout(this.consentToastTimer);
+      this.consentToastTimer = null;
+    }
+    this.renderConsentBar();
+  }
+
+  private handleIncomingSettingResponse(msg: Record<string, unknown>): void {
+    const reqId = String(msg.reqId || '').trim();
+    if (!reqId || this.handledConsentReqIds.has(reqId)) return;
+    const outgoing = this.pendingOutgoingConsent;
+    if (!outgoing || outgoing.reqId !== reqId) return;
+
+    if (this.consentOutgoingTimer !== null) {
+      window.clearTimeout(this.consentOutgoingTimer);
+      this.consentOutgoingTimer = null;
+    }
+    this.pendingOutgoingConsent = null;
+    this.handledConsentReqIds.add(reqId);
+
+    const accepted = Boolean(msg.accepted);
+    const loc = curLocale();
+    const isZh = loc === 'zh-CN' || loc === 'zh-TW';
+    const label = this.formatConsentLabel(outgoing);
+
+    if (accepted) {
+      this.showConsentToast(
+        isZh
+          ? outgoing.kind === 'restart'
+            ? `✅ 双方已同步「${label}」`
+            : `✅ 双方已同步切换为「${label}」`
+          : `✅ Synced: ${label}`,
+        'ok',
+        2800,
+      );
+      this.applyAgreedCoopSetting(outgoing, reqId);
+    } else {
+      this.showConsentToast(
+        isZh
+          ? outgoing.kind === 'restart'
+            ? `✕ 对方拒绝了「${label}」的请求`
+            : `✕ 对方拒绝了切换为「${label}」的请求`
+          : `✕ Partner declined: ${label}`,
+        'err',
+        3200,
+      );
+    }
+  }
+
+  private handleIncomingSettingCancel(msg: Record<string, unknown>): void {
+    const reqId = String(msg.reqId || '').trim();
+    if (!reqId || !this.pendingIncomingConsent || this.pendingIncomingConsent.reqId !== reqId) return;
+    this.pendingIncomingConsent = null;
+    const loc = curLocale();
+    const isZh = loc === 'zh-CN' || loc === 'zh-TW';
+    this.showConsentToast(
+      isZh ? '对方取消了切换请求' : 'Partner cancelled the request',
+      'warn',
+      2800,
+    );
+  }
+
+  private clearDuetSyncTimers(): void {
+    if (this.duetSyncGoTimer !== null) {
+      window.clearTimeout(this.duetSyncGoTimer);
+      this.duetSyncGoTimer = null;
+    }
+    if (this.duetSyncFallbackTimer !== null) {
+      window.clearTimeout(this.duetSyncFallbackTimer);
+      this.duetSyncFallbackTimer = null;
+    }
+  }
+
+  /**
+   * Keeps the 2D rhythm canvas hidden during the loading card and `3 · 2 · 1` countdown so
+   * `PianoRhythmEngine`'s paused scrim / waiting pill never clashes behind the centered countdown,
+   * then reveals it smoothly on the exact first unpaused frame after `GO!`.
+   */
+  private setRhythmCanvasCountdownHold(holding: boolean): void {
+    this.rhythmCountdownHolding = holding;
+    if (this.rhythmCanvasRevealRaf !== null) {
+      window.cancelAnimationFrame(this.rhythmCanvasRevealRaf);
+      this.rhythmCanvasRevealRaf = null;
+    }
+    if (holding) {
+      this.rhythmCanvas.style.transition = 'none';
+      this.rhythmCanvas.style.opacity = '0';
+      this.rhythmCanvas.style.pointerEvents = 'none';
+    } else {
+      this.rhythmCanvasRevealRaf = window.requestAnimationFrame(() => {
+        this.rhythmCanvasRevealRaf = null;
+        if (this.rhythmCountdownHolding) return;
+        this.rhythmCanvas.style.transition = 'opacity 0.2s ease';
+        this.rhythmCanvas.style.opacity = '';
+        this.rhythmCanvas.style.pointerEvents = '';
+      });
+    }
+  }
+
+  private clearRhythmCanvasHoldImmediate(): void {
+    this.rhythmCountdownHolding = false;
+    if (this.rhythmCanvasRevealRaf !== null) {
+      window.cancelAnimationFrame(this.rhythmCanvasRevealRaf);
+      this.rhythmCanvasRevealRaf = null;
+    }
+    this.rhythmCanvas.style.transition = '';
+    this.rhythmCanvas.style.opacity = '';
+    this.rhythmCanvas.style.pointerEvents = '';
+  }
+
+  private cancelRhythmCountdown(hideOverlay: boolean): void {
+    this.rhythmCountdownToken += 1;
+    this.clearDuetSyncTimers();
+    this.duetPendingGoServerMs = 0;
+    this.clearRhythmCanvasHoldImmediate();
+    if (hideOverlay && coopTransitionOverlay.getCurrentGame() === 'piano') {
+      coopTransitionOverlay.hide(true);
+    }
+  }
+
+  private formatSectionBadge(section: RhythmClipMode): string {
+    const loc = curLocale();
+    const isZh = loc === 'zh-CN' || loc === 'zh-TW';
+    if (isZh) return section === 'full' ? '完整版' : '精华版';
+    return section === 'full' ? pt('clipTagFull', loc) : pt('clipTagHighlight', loc);
+  }
+
+  private buildRhythmKeyGuide(lanesOverride?: RhythmLaneCount): CoopKeyGuideInfo {
+    const loc = curLocale();
+    const isZh = loc === 'zh-CN' || loc === 'zh-TW';
+    const lanes: RhythmLaneCount =
+      lanesOverride ?? this.rhythm?.getLaneCount() ?? this.rhythmLaneCountPref;
+    const keymap: RhythmKeymap = this.rhythm?.getKeymap() ?? this.rhythmKeymapPref;
+    const labels = getLaneKeyLabels(lanes, keymap);
+    const partner = this.duetPartner;
+
+    if (partner && lanes >= 4) {
+      const half = lanes / 2;
+      const leftKeys = labels.slice(0, half);
+      const rightKeys = labels.slice(half);
+      const nick = partner.nick?.trim() || (isZh ? '好友' : 'Friend');
+      if (partner.role === 'host') {
+        return {
+          side: 'left',
+          sideLabel: isZh ? '👈 你在左侧 · 负责左半轨' : '👈 You: Left Side',
+          partnerLabel: isZh ? `搭档 ${nick} 在右侧` : `${nick} on Right`,
+          keys: leftKeys,
+          tip: isZh ? '跟随左侧冰蓝音符按键' : 'Hit ice-blue left lanes',
+        };
+      }
+      return {
+        side: 'right',
+        sideLabel: isZh ? '👉 你在右侧 · 负责右半轨' : '👉 You: Right Side',
+        partnerLabel: isZh ? `搭档 ${nick} 在左侧` : `${nick} on Left`,
+        keys: rightKeys,
+        tip: isZh ? '跟随右侧鎏金音符按键' : 'Hit champagne-gold right lanes',
+      };
+    }
+
+    if (partner && lanes === 2) {
+      const isHost = partner.role === 'host';
+      const nick = partner.nick?.trim() || (isZh ? '好友' : 'Friend');
+      return {
+        side: isHost ? 'left' : 'right',
+        sideLabel: isZh
+          ? `${isHost ? '👈 你在左侧' : '👉 你在右侧'} · 2K同谱合奏`
+          : `${isHost ? '👈 You: Left' : '👉 You: Right'} · 2K Duet`,
+        partnerLabel: isZh
+          ? `搭档 ${nick} 在${isHost ? '右侧' : '左侧'}`
+          : `${nick} on ${isHost ? 'Right' : 'Left'}`,
+        keys: labels,
+        tip: isZh ? '蓝球按左键 · 金球按右键' : 'Left keys for Blue · Right keys for Gold',
+      };
+    }
+
+    return {
+      side: 'both',
+      sideLabel: isZh ? `🎹 你的键位（${lanes}K）` : `🎹 Your Keys (${lanes}K)`,
+      keys: labels,
+      tip:
+        lanes === 2
+          ? isZh
+            ? '蓝球按左键 · 金球按右键'
+            : 'Left keys for Blue · Right keys for Gold'
+          : isZh
+            ? '左冰蓝 · 右鎏金'
+            : 'Left Ice-Blue · Right Gold',
+    };
+  }
+
+  private ensureDuetSeatBannerElement(): HTMLDivElement | null {
+    if (!document.getElementById(DUET_SEAT_BANNER_STYLE_ID)) {
+      const style = document.createElement('style');
+      style.id = DUET_SEAT_BANNER_STYLE_ID;
+      style.textContent = DUET_SEAT_BANNER_CSS;
+      document.head.appendChild(style);
+    }
+    if (this.duetSeatBannerEl && document.body.contains(this.duetSeatBannerEl)) {
+      return this.duetSeatBannerEl;
+    }
+    const host = this.topBarEl.parentElement;
+    if (!host) return null;
+    const el = document.createElement('div');
+    el.className = 'kc-piano-duet-seat-banner hidden';
+    host.appendChild(el);
+    this.duetSeatBannerEl = el;
+    return el;
+  }
+
+  private hideDuetSeatBanner(immediate = false): void {
+    if (this.duetSeatBannerTimer !== null) {
+      window.clearTimeout(this.duetSeatBannerTimer);
+      this.duetSeatBannerTimer = null;
+    }
+    if (this.duetSeatBannerHideTimer !== null) {
+      window.clearTimeout(this.duetSeatBannerHideTimer);
+      this.duetSeatBannerHideTimer = null;
+    }
+    const el = this.duetSeatBannerEl;
+    if (!el) return;
+    el.classList.remove('is-visible');
+    if (immediate) {
+      el.classList.add('hidden');
+      return;
+    }
+    this.duetSeatBannerHideTimer = window.setTimeout(() => {
+      this.duetSeatBannerHideTimer = null;
+      this.duetSeatBannerEl?.classList.add('hidden');
+    }, 250);
+  }
+
+  private showDuetSeatBanner(durationMs = 5000): void {
+    if (!this.active || this.disposed || !this.duetPartner || this.perf.mode === 'rhythm') {
+      this.hideDuetSeatBanner(true);
+      return;
+    }
+    const el = this.ensureDuetSeatBannerElement();
+    if (!el) return;
+    if (this.duetSeatBannerTimer !== null) {
+      window.clearTimeout(this.duetSeatBannerTimer);
+      this.duetSeatBannerTimer = null;
+    }
+    if (this.duetSeatBannerHideTimer !== null) {
+      window.clearTimeout(this.duetSeatBannerHideTimer);
+      this.duetSeatBannerHideTimer = null;
+    }
+
+    const loc = curLocale();
+    const isZh = loc === 'zh-CN' || loc === 'zh-TW';
+    const isHost = this.duetPartner.role === 'host';
+    const nick = this.duetPartner.nick?.trim() || (isZh ? '好友' : 'Friend');
+
+    el.dataset.side = isHost ? 'left' : 'right';
+    el.innerHTML = '';
+
+    const sideLine = document.createElement('div');
+    sideLine.className = 'kc-pdsb-side';
+    sideLine.textContent = isZh
+      ? isHost
+        ? `👈 你在左侧 · 搭档 ${nick} 在右侧`
+        : `👉 你在右侧 · 搭档 ${nick} 在左侧`
+      : isHost
+        ? `👈 You: Left · ${nick} on Right`
+        : `👉 You: Right · ${nick} on Left`;
+    el.appendChild(sideLine);
+
+    if (this.perf.mode === 'free') {
+      const keysLine = document.createElement('div');
+      keysLine.className = 'kc-pdsb-keys';
+      keysLine.textContent = isZh
+        ? '自由弹奏键位：Q~P / A~L'
+        : 'Free Play Keys: Q~P / A~L';
+      el.appendChild(keysLine);
+    }
+
+    el.classList.remove('hidden');
+    void el.offsetWidth;
+    el.classList.add('is-visible');
+
+    this.duetSeatBannerTimer = window.setTimeout(() => {
+      this.duetSeatBannerTimer = null;
+      this.hideDuetSeatBanner(false);
+    }, durationMs);
+  }
+
+  private startLocalRhythmCountdown(beatMs = 580): void {
+    if (!this.active || this.disposed || this.perf.mode !== 'rhythm' || !this.rhythm?.isActive()) {
+      this.clearRhythmCanvasHoldImmediate();
+      return;
+    }
+    this.clearDuetSyncTimers();
+    const token = ++this.rhythmCountdownToken;
+    this.setRhythmCanvasCountdownHold(true);
+    this.rhythm.setCoopSyncWait(true);
+    this.rhythm.setPaused(true);
+
+    const lanes = this.rhythm.getLaneCount();
+    const sectionLabel = this.formatSectionBadge(this.rhythm.getClipMode());
+    const pieceTitle = this.resolvePieceTitleForKey(
+      this.perf.activePieceKey,
+      this.perf.piece.title,
+    );
+
+    let released = false;
+    const releaseOnce = () => {
+      if (released) return;
+      released = true;
+      if (token !== this.rhythmCountdownToken || !this.active || this.disposed) return;
+      if (this.perf.mode !== 'rhythm' || !this.rhythm?.isActive()) {
+        this.clearRhythmCanvasHoldImmediate();
+        return;
+      }
+      this.rhythm.setCoopSyncWait(false);
+      this.rhythm.setPaused(false);
+      this.setRhythmCanvasCountdownHold(false);
+      this.syncToolbar();
+    };
+
+    void coopTransitionOverlay
+      .startCountdown({
+        game: 'piano',
+        goLabel: '🎹 开弹！',
+        subtitle: `${pieceTitle} · ${lanes}K · ${sectionLabel}`,
+        keyGuide: this.buildRhythmKeyGuide(lanes),
+        beatMs,
+        isMuted: () => this.callbacks.isSoundMuted() || this.callbacks.isPrivacyActive(),
+        getVolume: () => Math.max(0, Math.min(1, this.callbacks.getSoundVolume())),
+        onGo: () => {
+          releaseOnce();
+        },
+      })
+      .then((completed) => {
+        if (!completed && token === this.rhythmCountdownToken) {
+          this.clearRhythmCanvasHoldImmediate();
+        }
+      });
+  }
+
+  private releaseCoopSyncAt(startAtServerMs?: number): void {
+    this.clearDuetSyncTimers();
+    this.duetPendingGoServerMs = 0;
+    if (!this.active || this.disposed || this.perf.mode !== 'rhythm' || !this.rhythm?.isActive()) {
+      this.cancelRhythmCountdown(true);
+      return;
+    }
+    const token = ++this.rhythmCountdownToken;
+
+    let released = false;
+    const releaseOnce = () => {
+      if (released) return;
+      released = true;
+      if (this.duetSyncGoTimer !== null) {
+        window.clearTimeout(this.duetSyncGoTimer);
+        this.duetSyncGoTimer = null;
+      }
+      if (token !== this.rhythmCountdownToken || !this.active || this.disposed) return;
+      if (this.perf.mode !== 'rhythm' || !this.rhythm?.isActive()) {
+        this.clearRhythmCanvasHoldImmediate();
+        return;
+      }
+      this.rhythm.setCoopSyncWait(false);
+      this.rhythm.setPaused(false);
+      this.setRhythmCanvasCountdownHold(false);
+      this.syncToolbar();
+    };
+
+    if (typeof startAtServerMs === 'number' && Number.isFinite(startAtServerMs) && startAtServerMs > 0) {
+      const nowServer = this.callbacks.getServerNowMs?.() ?? Date.now();
+      const rawRem = startAtServerMs - nowServer;
+      const effectiveTargetMs = rawRem > 4200 ? nowServer + 2400 : startAtServerMs;
+
+      this.setRhythmCanvasCountdownHold(true);
+      this.rhythm.setCoopSyncWait(true);
+      this.rhythm.setPaused(true);
+
+      const lanes = this.rhythm.getLaneCount();
+      const sectionLabel = this.formatSectionBadge(this.rhythm.getClipMode());
+      const pieceTitle = this.resolvePieceTitleForKey(
+        this.perf.activePieceKey,
+        this.perf.piece.title,
+      );
+
+      void coopTransitionOverlay
+        .startCountdown({
+          game: 'piano',
+          goLabel: '🎹 开弹！',
+          subtitle: `${pieceTitle} · ${lanes}K · ${sectionLabel}`,
+          keyGuide: this.buildRhythmKeyGuide(lanes),
+          targetServerMs: effectiveTargetMs,
+          getServerNowMs: () => this.callbacks.getServerNowMs?.() ?? Date.now(),
+          isMuted: () => this.callbacks.isSoundMuted() || this.callbacks.isPrivacyActive(),
+          getVolume: () => Math.max(0, Math.min(1, this.callbacks.getSoundVolume())),
+          onGo: () => {
+            releaseOnce();
+          },
+        })
+        .then((completed) => {
+          if (!completed && token === this.rhythmCountdownToken) {
+            this.clearRhythmCanvasHoldImmediate();
+          }
+        });
+
+      // Safety fallback timer in case WebView2 rAF is throttled while unfocused; idempotent with `onGo`.
+      const backupDelay = Math.max(0, Math.round(effectiveTargetMs - nowServer)) + 80;
+      this.duetSyncGoTimer = window.setTimeout(() => {
+        this.duetSyncGoTimer = null;
+        releaseOnce();
+      }, backupDelay);
+      return;
+    }
+
+    if (coopTransitionOverlay.getCurrentGame() === 'piano') {
+      coopTransitionOverlay.hide(false);
+    }
+    releaseOnce();
+  }
+
+  /**
+   * Airtight synchronized Co-op launcher: ALWAYS finishes awaiting the exact song pack BEFORE
+   * calling `rhythm.start(piece)`, guaranteeing both screens display the exact same highway!
+   */
+  public async startSyncedCoopRhythm(opts: {
+    pieceKey: string;
+    difficulty: 'easy' | 'halfbeat' | 'normal' | 'master';
+    lanes: 2 | 4 | 6;
+    section?: RhythmClipMode;
+    waitForSyncStart: boolean;
+    syncId?: string;
+  }): Promise<void> {
+    if (!this.active || this.disposed) return;
+    this.clearDuetSyncTimers();
+    const launchToken = ++this.rhythmCountdownToken;
+    const syncLaunchSeq = ++this.syncedCoopLaunchSeq;
+    const isLiveSync = Boolean(opts.waitForSyncStart && this.duetPartner && !this.duetPartner.demoMode);
+    this.hideDuetSeatBanner(true);
+    this.rhythmLaneCountPref = opts.lanes;
+    this.suppressDuetRelay = true;
+    try {
+      if (isLiveSync) {
+        this.duetPeerInPiano = true;
+        const previewTitle = this.resolvePieceTitleForKey(opts.pieceKey);
+        const targetSection: RhythmClipMode =
+          opts.section === 'highlight' || opts.section === 'full'
+            ? opts.section
+            : this.rhythmClipModePref;
+        const previewBadge = `${previewTitle} · ${opts.lanes}K · ${this.formatSectionBadge(targetSection)}`;
+        const previewGuide = this.buildRhythmKeyGuide(opts.lanes);
+        if (coopTransitionOverlay.isVisible() && coopTransitionOverlay.getCurrentGame() === 'piano') {
+          coopTransitionOverlay.updateLoading('正在载入同步乐谱…', 0.82, previewBadge, previewGuide);
+        } else {
+          coopTransitionOverlay.showLoading({
+            game: 'piano',
+            title: '双猫钢琴合奏',
+            badge: previewBadge,
+            subtitle: '正在同步曲谱与轨道…',
+            progress: 0.72,
+            keyGuide: previewGuide,
+          });
+        }
+        await yieldFrame();
+        if (launchToken !== this.rhythmCountdownToken || !this.active || this.disposed) return;
+      }
+
+      const custom = this.getMergedCustomPieces().find((c) => c.customId === opts.pieceKey);
+      if (custom) {
+        this.perf.setCustomPiece(custom, custom.customId);
+      } else {
+        await this.perf.loadPiece(opts.pieceKey as ClassicalPieceId);
+      }
+      if (launchToken !== this.rhythmCountdownToken || !this.active || this.disposed) return;
+
+      this.perf.setMode('rhythm');
+      this.clearRhythmResult();
+      this.resetDuetScoreTrackers();
+      this.perf.stopScheduler();
+      this.setRhythmCanvasCountdownHold(true);
+      document.documentElement.classList.add('piano-rhythm-active');
+      this.rhythmCanvas.classList.remove('hidden');
+      this.rhythmQuickBarEl?.classList.remove('hidden');
+
+      const rhythm = this.ensureRhythmEngine();
+      if (!rhythm) {
+        this.cancelRhythmCountdown(true);
+        return;
+      }
+      rhythm.setLaneCount(opts.lanes);
+      rhythm.setDifficulty(opts.difficulty);
+      if (opts.section === 'highlight' || opts.section === 'full') {
+        this.rhythmClipModePref = opts.section;
+        rhythm.setClipMode(opts.section);
+      }
+      this.syncDuetVisualAndRhythm();
+      this.applyRhythmCamera();
+      this.syncResponsiveToolbarClass();
+      this.renderRhythmQuickBar();
+      this.syncRhythmTopInset();
+      rhythm.resize();
+      rhythm.start(this.perf.piece);
+      rhythm.setCoopSyncWait(true);
+      rhythm.setPaused(true);
+      this.persistPrefs();
+      this.syncToolbar();
+      if (this.menuOpen) this.renderPopover();
+      else if (this.useNativeSidePanel()) this.pushSidePanelState();
+      this.callbacks.onLayoutChange?.();
+
+      requestAnimationFrame(() => {
+        if (this.active && this.perf.mode === 'rhythm') {
+          this.syncResponsiveToolbarClass();
+          this.syncRhythmTopInset();
+          this.rhythm?.resize();
+          this.duetOverlay?.resize();
+          this.syncConsentBarPosition();
+          this.callbacks.onLayoutChange?.();
+        }
+      });
+
+      const finalTitle = this.resolvePieceTitleForKey(
+        this.perf.activePieceKey || opts.pieceKey,
+        this.perf.piece.title,
+      );
+      const finalBadge = `${finalTitle} · ${opts.lanes}K · ${this.formatSectionBadge(rhythm.getClipMode())}`;
+
+      if (isLiveSync && this.duetPartner) {
+        coopTransitionOverlay.updateLoading(
+          '等待搭档就位，准备同步倒计时…',
+          0.88,
+          finalBadge,
+          this.buildRhythmKeyGuide(opts.lanes),
+        );
+        const nowSrv = this.callbacks.getServerNowMs?.() ?? Date.now();
+        if (this.duetPendingGoServerMs > nowSrv - 1200) {
+          const pendingGo = this.duetPendingGoServerMs;
+          this.duetPendingGoServerMs = 0;
+          this.releaseCoopSyncAt(pendingGo);
+          return;
+        }
+        const readyToken = opts.syncId ? `${opts.pieceKey}#${opts.syncId}` : opts.pieceKey;
+        this.duetReadyPieceKey = readyToken;
+        this.callbacks.onDuetRelayOut?.({
+          t: 'p_ready',
+          pieceKey: opts.pieceKey,
+          ...(opts.syncId ? { syncId: opts.syncId } : {}),
+          lanes: opts.lanes,
+          difficulty: opts.difficulty,
+          section: rhythm.getClipMode(),
+        });
+
+        // If peer already sent matching p_ready while we were loading, host kicks off synchronized p_go with 2400ms lead-in for full 3-2-1-GO!
+        if (this.duetPartner.role === 'host' && this.duetPeerReadyPieceKey === readyToken) {
+          this.duetPeerReadyPieceKey = '';
+          const startAtServerMs = (this.callbacks.getServerNowMs?.() ?? Date.now()) + 2400;
+          this.callbacks.onDuetRelayOut?.({
+            t: 'p_go',
+            pieceKey: opts.pieceKey,
+            ...(opts.syncId ? { syncId: opts.syncId } : {}),
+            lanes: opts.lanes,
+            difficulty: opts.difficulty,
+            section: rhythm.getClipMode(),
+            startAtServerMs,
+          });
+          this.releaseCoopSyncAt(startAtServerMs);
+        } else {
+          // Safety auto-countdown fallback so nobody is ever stuck waiting if a packet dropped
+          this.duetSyncFallbackTimer = window.setTimeout(() => {
+            this.duetSyncFallbackTimer = null;
+            if (launchToken !== this.rhythmCountdownToken || !this.active || this.disposed) return;
+            if (!this.rhythm?.isActive() || !this.rhythm.isPaused()) return;
+            if (this.duetPartner && !this.duetPartner.demoMode && this.duetPartner.role === 'host') {
+              const startAtServerMs = (this.callbacks.getServerNowMs?.() ?? Date.now()) + 2400;
+              this.callbacks.onDuetRelayOut?.({
+                t: 'p_go',
+                pieceKey: opts.pieceKey,
+                ...(opts.syncId ? { syncId: opts.syncId } : {}),
+                lanes: this.rhythm.getLaneCount(),
+                difficulty: this.rhythm.getDifficulty(),
+                section: this.rhythm.getClipMode(),
+                startAtServerMs,
+              });
+              this.releaseCoopSyncAt(startAtServerMs);
+            } else {
+              this.startLocalRhythmCountdown(580);
+            }
+          }, 4500);
+        }
+      } else {
+        await yieldFrame();
+        if (
+          launchToken !== this.rhythmCountdownToken ||
+          !this.active ||
+          this.disposed ||
+          this.perf.mode !== 'rhythm'
+        ) {
+          return;
+        }
+        this.startLocalRhythmCountdown(580);
+      }
+    } catch {
+      if (launchToken === this.rhythmCountdownToken) {
+        this.cancelRhythmCountdown(true);
+      }
+    } finally {
+      if (syncLaunchSeq === this.syncedCoopLaunchSeq) {
+        this.suppressDuetRelay = false;
+      }
+    }
+  }
+
+  public enterCoopRhythmMode(): void {
+    if (!this.active) return;
+    void this.startSyncedCoopRhythm({
+      pieceKey: this.perf.activePieceKey || 'canon',
+      difficulty: 'easy',
+      lanes: 4,
+      section: this.rhythmClipModePref,
+      waitForSyncStart: false,
+    });
+  }
+
+  public handleRemotePianoMessage(msg: Record<string, unknown>): void {
+    const t = String(msg.t || '');
+    if (t === 'p_bye') {
+      this.duetPeerInPiano = false;
+      this.duetReadyPieceKey = '';
+      this.duetPeerReadyPieceKey = '';
+      this.clearAllConsentState(false);
+      this.cancelRhythmCountdown(true);
+      if (this.active && this.duetPartner && !this.duetPartner.demoMode) {
+        if (this.callbacks.onPartnerExitedCoop) {
+          this.callbacks.onPartnerExitedCoop();
+        } else {
+          this.stop(false, true);
+        }
+      }
+      return;
+    }
+    if (!this.active) return;
+    if (t === 'p_hello') {
+      this.duetPeerInPiano = true;
+      this.callbacks.onDuetRelayOut?.({ t: 'p_hello_ack' });
+      return;
+    }
+    if (t === 'p_hello_ack') {
+      this.duetPeerInPiano = true;
+      return;
+    }
+
+    if (
+      t === 'p_hit' ||
+      t === 'p_miss' ||
+      t === 'p_hold_end' ||
+      t === 'p_ready' ||
+      t === 'p_go' ||
+      t === 'p_result' ||
+      t === 'p_setting_req' ||
+      t === 'p_setting_res' ||
+      t === 'p_setting_cancel' ||
+      t === 'p_start' ||
+      t === 'p_song'
+    ) {
+      this.duetPeerInPiano = true;
+    }
+
+    if (t === 'p_setting_req') {
+      this.handleIncomingSettingRequest(msg);
+      return;
+    }
+    if (t === 'p_setting_res') {
+      this.handleIncomingSettingResponse(msg);
+      return;
+    }
+    if (t === 'p_setting_cancel') {
+      this.handleIncomingSettingCancel(msg);
+      return;
+    }
+    if (t === 'p_result') {
+      const pieceKey = String(msg.pieceKey || '');
+      const grade = String(msg.grade || 'C').trim().toUpperCase() || 'C';
+      const accuracyRaw = Number(msg.accuracy);
+      const accuracy = Number.isFinite(accuracyRaw) ? Math.max(0, Math.min(100, accuracyRaw)) : 0;
+      const score = Math.max(0, Math.round(Number(msg.score) || 0));
+      const maxCombo = Math.max(0, Math.round(Number(msg.maxCombo) || 0));
+      const perfect = Math.max(0, Math.round(Number(msg.perfect) || 0));
+      const great = Math.max(0, Math.round(Number(msg.great) || 0));
+      const good = Math.max(0, Math.round(Number(msg.good) || 0));
+      const miss = Math.max(0, Math.round(Number(msg.miss) || 0));
+      const fullCombo = Boolean(msg.fullCombo);
+      const nick =
+        (typeof msg.nick === 'string' && msg.nick.trim()) ||
+        this.duetPartner?.nick?.trim() ||
+        '好友';
+
+      const peerStats: PianoDuetPlayerStats = {
+        nick,
+        grade,
+        accuracy,
+        score,
+        maxCombo,
+        perfect,
+        great,
+        good,
+        miss,
+        fullCombo,
+        syncing: false,
+      };
+      this.duetPeerFinalResult = { pieceKey, stats: peerStats };
+      if (this.duetResultSyncTimer !== null) {
+        window.clearTimeout(this.duetResultSyncTimer);
+        this.duetResultSyncTimer = null;
+      }
+      this.cachedResultPosterUrl = null;
+      if (this.finishedRhythmSnap && !this.resultFromHistory && this.duetResultSnapshot) {
+        this.duetResultSnapshot = {
+          host: this.duetResultSnapshot.host,
+          peer: peerStats,
+        };
+        if (this.resultPosterPreviewOpen) {
+          const snapRef = this.finishedRhythmSnap;
+          void this.ensureResultPosterDataUrl(snapRef).then(() => {
+            if (!this.disposed && this.finishedRhythmSnap === snapRef && this.resultPosterPreviewOpen) {
+              this.renderResultOverlay();
+            }
+          });
+        } else {
+          this.renderResultOverlay();
+        }
+      }
+      return;
+    }
+
+    if (t === 'p_hit') {
+      const lane = Number(msg.lane ?? 2);
+      const judgeRaw = String(msg.judge || 'PERFECT');
+      const judge =
+        judgeRaw === 'PERFECT' || judgeRaw === 'GREAT' || judgeRaw === 'GOOD'
+          ? judgeRaw
+          : 'PERFECT';
+      const noteId = typeof msg.id === 'number' && Number.isFinite(msg.id) ? msg.id : undefined;
+      const acc = typeof msg.acc === 'number' && Number.isFinite(msg.acc) ? msg.acc : undefined;
+      const combo = typeof msg.combo === 'number' && Number.isFinite(msg.combo) ? msg.combo : undefined;
+      this.recordTrackerHit(this.duetPeerLiveTracker, judge, acc, combo);
+      if (this.rhythm?.isActive()) {
+        this.rhythm.triggerRemotePartnerHit(lane, judge, noteId, acc, combo);
+      } else {
+        this.duetOverlay?.triggerPartnerKey(lane, 62 + lane * 4);
+      }
+      return;
+    }
+    if (t === 'p_miss') {
+      const lane = Number(msg.lane ?? 2);
+      const noteId = typeof msg.id === 'number' && Number.isFinite(msg.id) ? msg.id : undefined;
+      const acc = typeof msg.acc === 'number' && Number.isFinite(msg.acc) ? msg.acc : undefined;
+      this.recordTrackerMiss(this.duetPeerLiveTracker, acc);
+      if (this.rhythm?.isActive()) {
+        this.rhythm.triggerRemotePartnerMiss(lane, noteId, acc);
+      }
+      return;
+    }
+    if (t === 'p_hold_end') {
+      const lane = Number(msg.lane ?? 2);
+      const noteId =
+        typeof msg.noteId === 'number' && Number.isFinite(msg.noteId)
+          ? msg.noteId
+          : typeof msg.id === 'number' && Number.isFinite(msg.id)
+            ? msg.id
+            : undefined;
+      const completed = msg.ok !== false;
+      const acc = typeof msg.acc === 'number' && Number.isFinite(msg.acc) ? msg.acc : undefined;
+      const combo = typeof msg.combo === 'number' && Number.isFinite(msg.combo) ? msg.combo : undefined;
+      if (this.rhythm?.isActive()) {
+        this.rhythm.triggerRemotePartnerHoldEnd(lane, noteId, completed, acc, combo);
+      } else {
+        this.duetOverlay?.releasePartnerKey(lane);
+      }
+      return;
+    }
+    if (t === 'p_ready') {
+      const key = String(msg.pieceKey || '');
+      const syncId = typeof msg.syncId === 'string' && msg.syncId ? msg.syncId : '';
+      const readyToken = syncId ? `${key}#${syncId}` : key;
+      this.duetPeerReadyPieceKey = readyToken;
+      if (
+        this.duetPartner?.role === 'host' &&
+        this.duetReadyPieceKey === readyToken &&
+        this.rhythm?.isActive()
+      ) {
+        this.duetPeerReadyPieceKey = '';
+        const startAtServerMs = (this.callbacks.getServerNowMs?.() ?? Date.now()) + 2400;
+        this.callbacks.onDuetRelayOut?.({
+          t: 'p_go',
+          pieceKey: key,
+          ...(syncId ? { syncId } : {}),
+          lanes: this.rhythm.getLaneCount(),
+          difficulty: this.rhythm.getDifficulty(),
+          section: this.rhythm.getClipMode(),
+          startAtServerMs,
+        });
+        this.releaseCoopSyncAt(startAtServerMs);
+      }
+      return;
+    }
+    if (t === 'p_go') {
+      const startAtServerMs = Number(msg.startAtServerMs ?? 0);
+      if (this.rhythm?.isActive()) {
+        if (!this.rhythmCountdownHolding && !this.rhythm.isPaused()) {
+          return;
+        }
+        this.releaseCoopSyncAt(startAtServerMs > 0 ? startAtServerMs : undefined);
+      } else if (startAtServerMs > 0) {
+        this.duetPendingGoServerMs = startAtServerMs;
+      }
+      return;
+    }
+    if (t === 'p_song') {
+      const key = String(msg.key || '');
+      if (key && key !== this.perf.activePieceKey) {
+        this.suppressDuetRelay = true;
+        try {
+          this.selectPieceByKey(key, true);
+        } finally {
+          this.suppressDuetRelay = false;
+        }
+      }
+      return;
+    }
+    if (t === 'p_start') {
+      const key = String(msg.key || this.perf.activePieceKey || 'canon');
+      const lanesRaw = Number(msg.lanes ?? 4);
+      const lanes: RhythmLaneCount = lanesRaw === 2 || lanesRaw === 6 ? lanesRaw : 4;
+      const diffRaw = String(msg.difficulty || 'easy');
+      const difficulty: RhythmDifficulty =
+        diffRaw === 'halfbeat' || diffRaw === 'normal' || diffRaw === 'master' ? diffRaw : 'easy';
+      const secRaw = String(msg.section || '');
+      const section: RhythmClipMode | undefined =
+        secRaw === 'highlight' || secRaw === 'full' ? secRaw : undefined;
+      void this.startSyncedCoopRhythm({
+        pieceKey: key,
+        difficulty,
+        lanes,
+        section,
+        waitForSyncStart: false,
+      });
+      return;
+    }
+    if (t === 'p_pause') {
+      if (this.rhythm?.isActive()) {
+        const wantPause = Boolean(msg.paused);
+        if (wantPause && this.isLiveCoopRhythmLocked()) {
+          return;
+        }
+        this.rhythm.setPaused(wantPause);
+        this.syncToolbar();
+      }
+    }
+  }
+
+  private syncDuetVisualAndRhythm(): void {
+    const partner = this.active ? this.duetPartner : null;
+    if (!partner) {
+      this.stage.setDuetSeating?.(false);
+      this.duetOverlay?.stop();
+      this.rhythm?.setCoopOptions(null);
+      return;
+    }
+
+    if (this.stageKind === '3d') {
+      const hostSeatX = partner.role === 'host' ? -0.56 : 0.56;
+      this.stage.setDuetSeating?.(true, hostSeatX, false);
+
+      const guestCanvas = document.getElementById('visit-piano-guest-canvas') as HTMLCanvasElement | null;
+      if (guestCanvas) {
+        if (!this.duetOverlay) {
+          this.duetOverlay = new PianoDuetOverlay(guestCanvas);
+        }
+        const curCam = (this.stage.getCameraPreset?.() || 'rhythm') as PianoCameraPresetId;
+        this.duetOverlay.start(partner, curCam, this.perf.attire, this.perf);
+        this.duetOverlay.setPrivacyMode(this.callbacks.isPrivacyActive());
+      }
+    } else {
+      this.stage.setDuetSeating?.(false);
+      this.duetOverlay?.stop();
+    }
+
+    if (this.rhythm) {
+      this.rhythm.setCoopOptions({
+        enabled: true,
+        role: partner.role,
+        partnerNick: partner.nick,
+        demoAutoPartner: partner.demoMode,
+        onLocalLaneHit: (lane, judge, noteId, acc, combo) => {
+          const hitKind =
+            judge === 'PERFECT' || judge === 'GREAT' || judge === 'GOOD' ? judge : 'PERFECT';
+          this.recordTrackerHit(this.duetLocalTracker, hitKind, acc, combo);
+          if (!partner.demoMode) {
+            this.callbacks.onDuetRelayOut?.({
+              t: 'p_hit',
+              id: noteId,
+              lane,
+              judge,
+              acc,
+              combo,
+            });
+          }
+        },
+        onLocalLaneMiss: (lane, noteId, acc) => {
+          this.recordTrackerMiss(this.duetLocalTracker, acc);
+          if (!partner.demoMode) {
+            this.callbacks.onDuetRelayOut?.({
+              t: 'p_miss',
+              id: noteId,
+              lane,
+              acc,
+            });
+          }
+        },
+        onCoopHoldEnd: (lane, noteId, completed, acc, combo) => {
+          if (!partner.demoMode) {
+            this.callbacks.onDuetRelayOut?.({
+              t: 'p_hold_end',
+              lane,
+              noteId,
+              ok: completed,
+              acc,
+              combo,
+            });
+          }
+        },
+        onPartnerNoteVisual: (lane, midi, holdMs) => {
+          this.duetOverlay?.triggerPartnerKey(lane, midi, holdMs);
+          if (partner.demoMode && this.perf.mode === 'rhythm') {
+            this.recordTrackerHit(
+              this.duetPeerLiveTracker,
+              Math.random() < 0.9 ? 'PERFECT' : 'GREAT',
+            );
+          }
+        },
+        onPartnerHoldRelease: (lane) => {
+          this.duetOverlay?.releasePartnerKey(lane);
+        },
+      });
+    }
+  }
+
+  private syncResponsiveToolbarClass(): void {
+    const stageW =
+      this.stageHostEl?.getBoundingClientRect().width ||
+      this.stageCanvas.clientWidth ||
+      window.innerWidth ||
+      420;
+    this.topBarEl.classList.toggle('kc-stage-narrow', stageW <= 345);
+    this.topBarEl.classList.toggle('kc-stage-tiny', stageW <= 275);
+  }
+
   public syncRhythmLayout(): void {
     if (!this.active) return;
+    this.syncResponsiveToolbarClass();
+    this.duetOverlay?.resize();
     if (this.rhythm?.isActive()) {
       this.syncRhythmTopInset();
       this.applyRhythmCamera();
@@ -695,6 +2900,7 @@ export class DesktopPianoController {
     if (this.finishedRhythmSnap) {
       this.syncResultCardMetrics();
     }
+    this.syncConsentBarPosition();
   }
 
   /** Proposal A: Drive hover-reveal & 1.5s auto-hide cleanly from both DOM events and Rust `kuro-cursor`. */
@@ -762,6 +2968,7 @@ export class DesktopPianoController {
     } else {
       document.documentElement.style.removeProperty('--piano-bottom-lift-y');
     }
+    this.callbacks.onLayoutChange?.();
   }
 
   private clearBarAutoHideTimer(): void {
@@ -790,18 +2997,27 @@ export class DesktopPianoController {
   }
 
   private syncToolbarVisibility(): void {
+    const prevAutoHide = this.topBarEl.classList.contains('kc-piano-bar-autohide');
     if (this.shouldForceShowToolbar()) {
       this.clearBarAutoHideTimer();
       this.topBarEl.classList.remove('kc-piano-bar-autohide');
     } else {
       this.topBarEl.classList.add('kc-piano-bar-autohide');
     }
+    const nextAutoHide = this.topBarEl.classList.contains('kc-piano-bar-autohide');
+    if (nextAutoHide !== prevAutoHide) {
+      this.callbacks.onLayoutChange?.();
+    }
   }
 
   private scheduleToolbarAutoHide(delayMs = 1500): void {
     this.clearBarAutoHideTimer();
     if (this.shouldForceShowToolbar()) {
+      const wasHidden = this.topBarEl.classList.contains('kc-piano-bar-autohide');
       this.topBarEl.classList.remove('kc-piano-bar-autohide');
+      if (wasHidden) {
+        this.callbacks.onLayoutChange?.();
+      }
       return;
     }
     this.barAutoHideTimer = window.setTimeout(() => {
@@ -810,7 +3026,7 @@ export class DesktopPianoController {
     }, delayMs);
   }
 
-  public start(preferredPieceKey?: string): void {
+  public start(preferredPieceKey?: string, options?: { deferScheduler?: boolean }): void {
     if (this.disposed) return;
     if (this.active) {
       if (preferredPieceKey) {
@@ -821,6 +3037,9 @@ export class DesktopPianoController {
     }
     this.active = true;
     this.menuOpen = false;
+    this.suppressDuetRelay = false;
+    this.duetReadyPieceKey = '';
+    this.duetPeerReadyPieceKey = '';
     this.clearRhythmResult();
     this.syncPerformerBreed(this.callbacks.getCurrentBreedId());
     this.syncAudioSettings();
@@ -844,14 +3063,27 @@ export class DesktopPianoController {
     this.topBarEl.classList.remove('hidden');
 
     this.perf.synth.unlock();
+    this.privacyPausedScheduler = false;
+    this.stage.setPrivacyMode?.(this.callbacks.isPrivacyActive());
     this.stage.start();
+    this.stage.syncPerformerVisibility?.();
+    this.syncDuetVisualAndRhythm();
+    if (this.duetPartner && !this.duetPartner.demoMode) {
+      this.callbacks.onDuetRelayOut?.({ t: 'p_hello' });
+    }
 
-    if (this.perf.mode === 'rhythm') {
+    if (options?.deferScheduler) {
+      this.rhythmCanvas.classList.add('hidden');
+      this.rhythmQuickBarEl?.classList.add('hidden');
+    } else if (this.perf.mode === 'rhythm') {
       this.enterRhythmOverlay();
     } else {
       this.rhythmCanvas.classList.add('hidden');
       this.rhythmQuickBarEl?.classList.add('hidden');
       this.perf.startScheduler();
+      if (this.duetPartner) {
+        this.showDuetSeatBanner();
+      }
     }
 
     this.syncToolbar();
@@ -967,15 +3199,35 @@ export class DesktopPianoController {
     this.selectPieceByKey(key, true);
   }
 
-  public stop(handoffToExclusive = false): void {
-    if (!this.active) return;
+  public stop(handoffToExclusive = false, fromRemote = false): void {
+    this.cancelRhythmCountdown(true);
+    this.hideDuetSeatBanner(true);
+    this.duetReadyPieceKey = '';
+    this.duetPeerReadyPieceKey = '';
+    this.suppressDuetRelay = false;
+    if (!this.active) {
+      this.clearAllConsentState(false);
+      return;
+    }
+    if (!fromRemote && this.duetPartner && !this.duetPartner.demoMode) {
+      this.callbacks.onDuetRelayOut?.({ t: 'p_bye', exit: true });
+    }
+    this.duetPeerInPiano = false;
+    this.clearAllConsentState(!fromRemote);
+    this.resetDuetScoreTrackers();
     this.active = false;
     this.setMenuOpen(false);
     this.releaseAllFreeDeckKeys();
     this.leaveRhythmOverlay(false);
 
     this.perf.stopScheduler();
+    this.privacyPausedScheduler = false;
     this.perf.synth.allNotesOff(0.06);
+    this.clearDuetSyncTimers();
+    this.duetOverlay?.stop();
+    this.stage.setDuetSeating?.(false);
+    this.rhythm?.setCoopOptions(null);
+    this.stage.setPrivacyMode?.(false);
     this.stage.stop(handoffToExclusive);
 
     this.clearBarAutoHideTimer();
@@ -1010,10 +3262,15 @@ export class DesktopPianoController {
     this.unsubLocaleChange = null;
     this.rhythmCanvas.removeEventListener('pointerdown', this.onRhythmCanvasClick);
     this.stageHostEl?.removeEventListener('pointerenter', this.onStagePointerEnter);
+    this.stageHostEl?.removeEventListener('pointermove', this.onStagePointerMove);
     this.stageHostEl?.removeEventListener('pointerleave', this.onStagePointerLeave);
     this.topBarEl.removeEventListener('pointerenter', this.onTopBarPointerEnter);
     this.topBarEl.removeEventListener('pointerleave', this.onTopBarPointerLeave);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    window.removeEventListener('resize', this.onWindowResize);
+    this.hideDuetSeatBanner(true);
+    this.duetSeatBannerEl?.remove();
+    this.duetSeatBannerEl = null;
     for (const unlisten of this.sidePanelUnlisteners) {
       try {
         unlisten();
@@ -1025,6 +3282,9 @@ export class DesktopPianoController {
     this.sidePanelWired = false;
     this.resultOverlayEl?.remove();
     this.resultOverlayEl = null;
+    this.clearAllConsentState(false);
+    this.consentBarEl?.remove();
+    this.consentBarEl = null;
     this.rhythmBtnEl = null;
     this.rhythmLabelEl = null;
     this.rhythmTipEl = null;
@@ -1034,6 +3294,8 @@ export class DesktopPianoController {
     this.rhythm = null;
     this.rhythmCanvas.width = 0;
     this.rhythmCanvas.height = 0;
+    this.duetOverlay?.dispose();
+    this.duetOverlay = null;
     this.perf.dispose();
     this.stage.dispose();
     this.topBarEl.innerHTML = '';
@@ -1044,6 +3306,7 @@ export class DesktopPianoController {
    * and callable for verification/preview of the exact poster & card UI).
    */
   public showRhythmResultPreview(override?: Partial<PianoRhythmSnapshot>): void {
+    this.cancelRhythmCountdown(true);
     const base: PianoRhythmSnapshot = this.rhythm?.getSnapshot() ?? {
       active: true,
       paused: false,
@@ -1094,6 +3357,7 @@ export class DesktopPianoController {
     if (vk === 27 || code === 'Escape') {
       if (this.finishedRhythmSnap) {
         this.clearRhythmResult();
+        this.callbacks.onLayoutChange?.();
         return;
       }
       if (this.menuOpen) {
@@ -1124,6 +3388,7 @@ export class DesktopPianoController {
 
     if (this.perf.mode === 'rhythm') {
       if (this.finishedRhythmSnap) return;
+      if (this.rhythmCountdownHolding) return;
       if (
         document.activeElement instanceof HTMLButtonElement &&
         this.topBarEl.contains(document.activeElement)
@@ -1133,6 +3398,9 @@ export class DesktopPianoController {
       // On a transparent desktop pet overlay, the pet window often does NOT hold OS focus
       // (`WS_EX_NOACTIVATE` / click-away). Always accept global D/F/J/K, QWER, WASD, SDFJKL & Space!
       if (code === 'Space') {
+        if (this.isLiveCoopRhythmLocked()) {
+          return;
+        }
         this.rhythm?.togglePause();
         this.syncToolbar();
         return;
@@ -1318,11 +3586,106 @@ export class DesktopPianoController {
       .catch(() => {});
   }
 
+  private handleUserSetLanes(lanes: RhythmLaneCount): void {
+    if (!this.rhythm || this.rhythm.getLaneCount() === lanes) return;
+    if (this.isCoopConsentRequired()) {
+      this.requestCoopSettingConsent({ kind: 'lanes', lanes });
+      return;
+    }
+    const shouldCountdown = this.rhythmCountdownHolding || Boolean(this.finishedRhythmSnap);
+    this.clearRhythmResult();
+    this.resetDuetScoreTrackers();
+    if (shouldCountdown) this.setRhythmCanvasCountdownHold(true);
+    this.rhythmLaneCountPref = lanes;
+    this.rhythm.setLaneCount(lanes);
+    this.applyRhythmCamera();
+    this.renderRhythmQuickBar();
+    this.syncRhythmTopInset();
+    if (shouldCountdown) this.startLocalRhythmCountdown(580);
+    if (this.menuOpen) this.renderPopover();
+    else if (this.useNativeSidePanel()) this.pushSidePanelState();
+  }
+
+  private handleUserCycleDifficulty(): void {
+    if (!this.rhythm) return;
+    const cur = this.rhythm.getDifficulty();
+    const next: RhythmDifficulty =
+      cur === 'easy' ? 'normal' : cur === 'normal' ? 'master' : 'easy';
+    if (this.isCoopConsentRequired()) {
+      this.requestCoopSettingConsent({ kind: 'difficulty', difficulty: next });
+      return;
+    }
+    const shouldCountdown = this.rhythmCountdownHolding || Boolean(this.finishedRhythmSnap);
+    this.clearRhythmResult();
+    this.resetDuetScoreTrackers();
+    if (shouldCountdown) this.setRhythmCanvasCountdownHold(true);
+    this.rhythm.setDifficulty(next);
+    this.renderRhythmQuickBar();
+    if (shouldCountdown) this.startLocalRhythmCountdown(580);
+    if (this.menuOpen) this.renderPopover();
+    else if (this.useNativeSidePanel()) this.pushSidePanelState();
+  }
+
+  private handleUserToggleSection(): void {
+    if (!this.rhythm) return;
+    const next: RhythmClipMode =
+      this.rhythm.getClipMode() === 'highlight' ? 'full' : 'highlight';
+    if (this.isCoopConsentRequired()) {
+      this.requestCoopSettingConsent({ kind: 'section', section: next });
+      return;
+    }
+    const shouldCountdown = this.rhythmCountdownHolding || Boolean(this.finishedRhythmSnap);
+    this.clearRhythmResult();
+    this.resetDuetScoreTrackers();
+    if (shouldCountdown) this.setRhythmCanvasCountdownHold(true);
+    this.rhythm.setClipMode(next);
+    this.persistPrefs();
+    this.renderRhythmQuickBar();
+    if (shouldCountdown) this.startLocalRhythmCountdown(580);
+    this.syncToolbar();
+    if (this.menuOpen) this.renderPopover();
+    else if (this.useNativeSidePanel()) this.pushSidePanelState();
+  }
+
+  private handleUserRestartRhythm(): void {
+    if (!this.rhythm) return;
+    if (this.isCoopConsentRequired()) {
+      this.requestCoopSettingConsent({ kind: 'restart' });
+      return;
+    }
+    this.clearRhythmResult();
+    this.resetDuetScoreTrackers();
+    this.setRhythmCanvasCountdownHold(true);
+    this.rhythm.restart();
+    this.startLocalRhythmCountdown(580);
+    this.syncToolbar();
+    this.callbacks.onLayoutChange?.();
+  }
+
+  private handleUserSelectPiece(key: string, restartIfRhythm = true): void {
+    if (!key) return;
+    if (this.isCoopConsentRequired()) {
+      if (key === this.perf.activePieceKey) {
+        if (this.perf.mode === 'rhythm') {
+          this.requestCoopSettingConsent({ kind: 'restart' });
+        }
+        return;
+      }
+      this.requestCoopSettingConsent({
+        kind: 'song',
+        pieceKey: key,
+        pieceTitle: this.resolvePieceTitleForKey(key),
+      });
+      return;
+    }
+    this.selectPieceByKey(key, restartIfRhythm);
+  }
+
   private handleSidePanelCommand(cmd: PianoPanelCommand): void {
     switch (cmd.type) {
       case 'select-piece':
         this.perf.synth.unlock();
-        this.selectPieceByKey(cmd.key, true);
+        this.handleUserSelectPiece(cmd.key, true);
         break;
       case 'open-history':
         void this.openHistoryRecord(cmd.record);
@@ -1338,31 +3701,23 @@ export class DesktopPianoController {
         this.pushSidePanelState();
         break;
       case 'rhythm-set-lanes':
-        this.clearRhythmResult();
-        this.rhythm?.setLaneCount(cmd.lanes);
-        this.applyRhythmCamera();
-        this.renderRhythmQuickBar();
-        this.syncRhythmTopInset();
-        this.pushSidePanelState();
+        this.perf.synth.unlock();
+        this.handleUserSetLanes(cmd.lanes);
         break;
       case 'rhythm-toggle-keymap':
-        this.rhythm?.toggleKeymap();
+        if (this.rhythm) {
+          this.rhythmKeymapPref = this.rhythm.toggleKeymap();
+        }
         this.renderRhythmQuickBar();
         this.pushSidePanelState();
         break;
       case 'rhythm-cycle-difficulty':
-        this.clearRhythmResult();
-        this.rhythm?.cycleDifficulty();
-        this.renderRhythmQuickBar();
-        this.pushSidePanelState();
+        this.perf.synth.unlock();
+        this.handleUserCycleDifficulty();
         break;
       case 'rhythm-toggle-clip':
-        this.clearRhythmResult();
-        this.rhythm?.toggleClipMode();
-        this.persistPrefs();
-        this.renderRhythmQuickBar();
-        this.syncToolbar();
-        this.pushSidePanelState();
+        this.perf.synth.unlock();
+        this.handleUserToggleSection();
         break;
       case 'rhythm-toggle-assist':
         this.rhythm?.toggleCatAssist();
@@ -1382,7 +3737,9 @@ export class DesktopPianoController {
         const idx = Math.max(0, order.indexOf(this.perf.attire));
         const next = order[(idx + 1) % order.length];
         this.perf.setAttire(next);
+        this.duetOverlay?.syncAttire(next);
         this.stage.setPerformerMode?.(this.callbacks.getCurrentBreedId() === 'naiwa' ? 'naiwa' : 'cat');
+        this.stage.syncPerformerVisibility?.();
         this.persistPrefs();
         this.pushSidePanelState();
         break;
@@ -1486,6 +3843,10 @@ export class DesktopPianoController {
   }
 
   private setPlayMode(mode: PianoPlayMode): void {
+    if (mode !== this.perf.mode && this.isCoopConsentRequired()) {
+      this.requestCoopSettingConsent({ kind: 'mode', mode });
+      return;
+    }
     if (mode === 'rhythm' && this.callbacks.onEnterRhythmRequested?.()) {
       return;
     }
@@ -1503,11 +3864,15 @@ export class DesktopPianoController {
     }
     this.perf.setMode(mode);
     if (mode === 'rhythm') {
+      this.hideDuetSeatBanner(true);
       if (this.active) this.enterRhythmOverlay();
     } else if (this.active) {
       this.perf.startScheduler();
       this.refreshBottomEdgeClearance();
       this.scheduleToolbarAutoHide(1800);
+      if (mode === 'free' && this.duetPartner) {
+        this.showDuetSeatBanner();
+      }
     }
     this.persistPrefs();
     this.syncToolbar();
@@ -1520,9 +3885,9 @@ export class DesktopPianoController {
     if (this.rhythm) return this.rhythm;
     try {
       this.rhythm = new PianoRhythmEngine(this.rhythmCanvas, this.perf, {
-        laneCount: 4,
+        laneCount: this.rhythmLaneCountPref,
         difficulty: 'easy',
-        keymap: 'dfjk',
+        keymap: this.rhythmKeymapPref,
         clipMode: this.rhythmClipModePref,
         topInset: 76,
         onBackgroundDragRequested: () => {
@@ -1555,6 +3920,7 @@ export class DesktopPianoController {
   private enterRhythmOverlay(): void {
     const rhythm = this.ensureRhythmEngine();
     if (!rhythm) return;
+    this.hideDuetSeatBanner(true);
     if (
       document.activeElement instanceof HTMLButtonElement &&
       this.topBarEl.contains(document.activeElement)
@@ -1568,22 +3934,58 @@ export class DesktopPianoController {
       }
     }
     this.clearRhythmResult();
+    this.resetDuetScoreTrackers();
     this.perf.stopScheduler();
+    this.setRhythmCanvasCountdownHold(true);
     document.documentElement.classList.add('piano-rhythm-active');
     this.rhythmCanvas.classList.remove('hidden');
     this.rhythmQuickBarEl?.classList.remove('hidden');
     this.applyRhythmCamera();
+    this.syncDuetVisualAndRhythm();
+    if (this.duetPartner && !this.duetPartner.demoMode && !this.suppressDuetRelay && this.callbacks.onDuetRelayOut) {
+      const curCustom = this.getCustomPieceByKey(this.perf.activePieceKey);
+      if (curCustom) {
+        sendCustomPieceInChunks(this.callbacks.onDuetRelayOut, curCustom);
+      }
+      this.callbacks.onDuetRelayOut({
+        t: 'p_invite',
+        pieceKey: this.perf.activePieceKey,
+        pieceTitle: this.perf.piece.title || this.perf.activePieceKey,
+        lanes: this.rhythm?.getLaneCount() ?? 4,
+        difficulty: this.rhythm?.getDifficulty() ?? 'easy',
+        isCustom: Boolean(curCustom),
+      });
+    }
     rhythm.resize();
     if (this.perf.piece.steps.length > 0) {
       rhythm.start(this.perf.piece);
+      this.startLocalRhythmCountdown(580);
     } else {
       const targetKey = this.perf.activePieceKey;
-      void this.perf.loadPiece(targetKey as ClassicalPieceId).then((loaded) => {
-        if (!this.disposed && this.active && this.perf.mode === 'rhythm' && this.perf.activePieceKey === targetKey) {
-          this.rhythm?.start(loaded);
-          this.renderRhythmQuickBar();
-        }
-      });
+      const loadToken = ++this.rhythmCountdownToken;
+      void this.perf
+        .loadPiece(targetKey as ClassicalPieceId)
+        .then((loaded) => {
+          if (loadToken !== this.rhythmCountdownToken) return;
+          if (
+            !this.disposed &&
+            this.active &&
+            this.perf.mode === 'rhythm' &&
+            this.perf.activePieceKey === targetKey
+          ) {
+            this.setRhythmCanvasCountdownHold(true);
+            this.rhythm?.start(loaded);
+            this.renderRhythmQuickBar();
+            this.startLocalRhythmCountdown(580);
+          } else {
+            this.cancelRhythmCountdown(true);
+          }
+        })
+        .catch(() => {
+          if (loadToken === this.rhythmCountdownToken) {
+            this.cancelRhythmCountdown(true);
+          }
+        });
     }
     this.renderRhythmQuickBar();
     this.syncRhythmTopInset();
@@ -1600,15 +4002,19 @@ export class DesktopPianoController {
     const lanes = this.rhythm.getLaneCount();
     if (lanes === 2) {
       this.stage.setCameraPreset?.('rhythm-scroll', false);
+      this.duetOverlay?.syncCamera('rhythm-scroll', false);
       return;
     }
     const w = this.stageCanvas.clientWidth || window.innerWidth || 0;
     const h = this.stageCanvas.clientHeight || window.innerHeight || 0;
     const isPortrait = h > w * 1.15;
-    this.stage.setCameraPreset?.(isPortrait ? 'rhythm-mobile' : 'rhythm', false);
+    const nextCam: PianoCameraPresetId = isPortrait ? 'rhythm-mobile' : 'rhythm';
+    this.stage.setCameraPreset?.(nextCam, false);
+    this.duetOverlay?.syncCamera(nextCam, false);
   }
 
   private leaveRhythmOverlay(restoreCam: boolean): void {
+    this.cancelRhythmCountdown(true);
     if (this.rhythm?.isActive()) {
       this.rhythm.stop();
     }
@@ -1622,18 +4028,22 @@ export class DesktopPianoController {
     this.rhythmQuickBarEl?.classList.add('hidden');
     if (restoreCam && this.active && this.stageKind === '3d') {
       this.stage.setCameraPreset?.(this.cameraBeforeRhythm, false);
+      this.duetOverlay?.syncCamera(this.cameraBeforeRhythm, false);
     }
   }
 
   private syncRhythmTopInset(): void {
     if (!this.rhythm) return;
+    this.syncResponsiveToolbarClass();
     const stageHost = this.topBarEl.parentElement;
     const stageRect = stageHost?.getBoundingClientRect();
     const fsBar = stageHost?.querySelector<HTMLElement>('#rhythm-fs-bar');
     const barInner = this.topBarEl.querySelector<HTMLElement>('.kc-piano-topbar-inner');
     const quickBar = this.rhythmQuickBarEl;
     let bottomInStage = 14;
+    let maxInset = 156;
     if (stageRect && stageRect.height > 20) {
+      maxInset = Math.max(48, Math.min(156, Math.round(stageRect.height * 0.36)));
       let maxBot = -999;
       if (fsBar) {
         const r = fsBar.getBoundingClientRect();
@@ -1653,10 +4063,82 @@ export class DesktopPianoController {
         bottomInStage = 12;
       }
     }
-    this.rhythm.setTopInset(Math.max(12, Math.min(180, bottomInStage)));
+    this.rhythm.setTopInset(Math.max(12, Math.min(maxInset, bottomInStage)));
   }
 
   private capturePerformanceSnapshot(): void {
+    this.stage.syncPerformerVisibility?.();
+    // Duet mode: composite BOTH host 3D grand piano canvas AND guest pianist canvas pixel-exact!
+    if (this.duetPartner && this.duetOverlay?.isActive() && this.stageKind === '3d') {
+      try {
+        const hostCanvas = this.stageCanvas;
+        const guestCanvas = this.duetOverlay.getCanvas();
+        if (
+          guestCanvas.width !== hostCanvas.width ||
+          guestCanvas.height !== hostCanvas.height
+        ) {
+          this.duetOverlay.resize();
+        }
+        const outW = hostCanvas.width;
+        const outH = hostCanvas.height;
+        if (outW > 0 && outH > 0) {
+          const comp = document.createElement('canvas');
+          comp.width = outW;
+          comp.height = outH;
+          const compCtx = comp.getContext('2d');
+          if (compCtx) {
+            compCtx.clearRect(0, 0, outW, outH);
+            const hostEngine = this.callbacks.getHostEngine3D?.() ?? null;
+            const hostOk = hostEngine
+              ? drawEngine3DWithSharedDuetPose(
+                  hostEngine,
+                  hostCanvas,
+                  compCtx,
+                  outW,
+                  outH,
+                  DUET_STAGE_CAPTURE_POSE,
+                )
+              : false;
+            const guestOk = hostOk
+              ? this.duetOverlay.drawWithSharedDuetPose(
+                  compCtx,
+                  outW,
+                  outH,
+                  DUET_STAGE_CAPTURE_POSE,
+                )
+              : false;
+            if (hostOk && guestOk) {
+              const cropped = cropCanvasOpaqueDataUrl(comp, 0.05, 0.06);
+              if (cropped && cropped.startsWith('data:image/png')) {
+                this.rhythmPerfShotDataUrl = cropped;
+                return;
+              }
+            }
+
+            // Fallback: trigger synchronous fresh WebGL renders on both canvases and composite live viewports
+            compCtx.clearRect(0, 0, outW, outH);
+            const rawHost = this.callbacks.captureHostRawFrameDataUrl?.() ?? null;
+            const rawGuest = this.duetOverlay.captureFrameDataUrl();
+            if (rawHost) {
+              compCtx.drawImage(hostCanvas, 0, 0, outW, outH);
+            }
+            if (rawGuest && guestCanvas.width > 0 && guestCanvas.height > 0) {
+              compCtx.drawImage(guestCanvas, 0, 0, outW, outH);
+            }
+            if (rawHost || rawGuest) {
+              const cropped = cropCanvasOpaqueDataUrl(comp, 0.05, 0.06);
+              if (cropped && cropped.startsWith('data:image/png')) {
+                this.rhythmPerfShotDataUrl = cropped;
+                return;
+              }
+            }
+          }
+        }
+      } catch {
+        // Fall through cleanly to single-stage capture
+      }
+    }
+
     try {
       const url = this.stage.captureFrameDataUrl();
       if (url && url.startsWith('data:image/png')) {
@@ -1678,6 +4160,106 @@ export class DesktopPianoController {
     this.resultStatusText = '';
     this.resultStatusIsErr = false;
     this.resultBusy = false;
+
+    if (this.duetResultSyncTimer !== null) {
+      window.clearTimeout(this.duetResultSyncTimer);
+      this.duetResultSyncTimer = null;
+    }
+
+    if (this.duetPartner) {
+      const pieceKey = this.rhythmRunPieceKey || this.perf.activePieceKey || 'canon';
+      const hostNick = this.getHostDisplayNick();
+      const peerNick = this.duetPartner.nick?.trim() || '好友';
+      const localJudged =
+        this.duetLocalTracker.perfect +
+        this.duetLocalTracker.great +
+        this.duetLocalTracker.good +
+        this.duetLocalTracker.miss;
+
+      const hostStats: PianoDuetPlayerStats =
+        rsnap.laneCount >= 4 && localJudged > 0
+          ? this.buildStatsFromTracker(this.duetLocalTracker, hostNick, false)
+          : {
+              nick: hostNick,
+              grade: rsnap.grade,
+              accuracy: rsnap.accuracy,
+              score: Math.round(rsnap.score),
+              maxCombo: rsnap.maxCombo,
+              perfect: rsnap.perfect,
+              great: rsnap.great,
+              good: rsnap.good,
+              miss: rsnap.miss,
+              fullCombo: rsnap.fullCombo,
+              syncing: false,
+            };
+
+      if (!this.duetPartner.demoMode) {
+        this.callbacks.onDuetRelayOut?.({
+          t: 'p_result',
+          pieceKey,
+          grade: hostStats.grade,
+          accuracy: Number(hostStats.accuracy.toFixed(1)),
+          score: hostStats.score,
+          maxCombo: hostStats.maxCombo,
+          perfect: hostStats.perfect,
+          great: hostStats.great,
+          good: hostStats.good,
+          miss: hostStats.miss,
+          fullCombo: hostStats.fullCombo,
+          nick: hostStats.nick,
+        });
+      }
+
+      let peerStats: PianoDuetPlayerStats;
+      if (
+        this.duetPeerFinalResult &&
+        (!this.duetPeerFinalResult.pieceKey || this.duetPeerFinalResult.pieceKey === pieceKey)
+      ) {
+        peerStats = { ...this.duetPeerFinalResult.stats, syncing: false };
+      } else if (this.duetPartner.demoMode) {
+        const demoJudged =
+          this.duetPeerLiveTracker.perfect +
+          this.duetPeerLiveTracker.great +
+          this.duetPeerLiveTracker.good +
+          this.duetPeerLiveTracker.miss;
+        peerStats =
+          demoJudged > 0
+            ? this.buildStatsFromTracker(this.duetPeerLiveTracker, peerNick, false)
+            : {
+                nick: peerNick,
+                grade: hostStats.grade,
+                accuracy: Math.max(88, Math.min(99.5, hostStats.accuracy - 1.2)),
+                score: Math.max(0, Math.round(hostStats.score * 0.94)),
+                maxCombo: Math.max(1, Math.round(hostStats.maxCombo * 0.92)),
+                perfect: Math.max(1, Math.round(hostStats.perfect * 0.92)),
+                great: hostStats.great + 2,
+                good: hostStats.good,
+                miss: hostStats.miss,
+                fullCombo: hostStats.miss === 0,
+                syncing: false,
+              };
+      } else {
+        peerStats = this.buildStatsFromTracker(this.duetPeerLiveTracker, peerNick, true);
+        this.duetResultSyncTimer = window.setTimeout(() => {
+          this.duetResultSyncTimer = null;
+          if (this.duetResultSnapshot?.peer.syncing) {
+            this.duetResultSnapshot = {
+              host: this.duetResultSnapshot.host,
+              peer: { ...this.duetResultSnapshot.peer, syncing: false },
+            };
+            this.cachedResultPosterUrl = null;
+            if (this.finishedRhythmSnap && !this.resultFromHistory && !this.resultPosterPreviewOpen) {
+              this.renderResultOverlay();
+            }
+          }
+        }, 5500);
+      }
+
+      this.duetResultSnapshot = { host: hostStats, peer: peerStats };
+    } else {
+      this.duetResultSnapshot = null;
+    }
+
     if (this.menuOpen) this.setMenuOpen(false);
     this.renderResultOverlay();
     this.syncToolbar();
@@ -1724,7 +4306,15 @@ export class DesktopPianoController {
   /** Re-opens a stored 「历史战绩」 record in the result card (poster save / copy / preview / retry). */
   private async openHistoryRecord(rec: PianoHistoryRecord): Promise<void> {
     if (!this.active) return;
-    if (this.perf.mode === 'rhythm' && this.rhythm?.isActive() && !this.finishedRhythmSnap) {
+    if (this.rhythmCountdownHolding) {
+      this.cancelRhythmCountdown(true);
+    }
+    if (
+      this.perf.mode === 'rhythm' &&
+      this.rhythm?.isActive() &&
+      !this.finishedRhythmSnap &&
+      !this.isLiveCoopRhythmLocked()
+    ) {
       this.rhythm.setPaused(true);
     }
     if (this.disposed || !this.active) return;
@@ -1751,13 +4341,38 @@ export class DesktopPianoController {
       return;
     }
     this.perf.synth.unlock();
+    if (this.isCoopConsentRequired()) {
+      const samePiece = this.perf.activePieceKey === rec.pieceKey;
+      if (this.perf.mode !== 'rhythm') {
+        this.requestCoopSettingConsent({
+          kind: 'mode',
+          mode: 'rhythm',
+          pieceKey: rec.pieceKey,
+          pieceTitle: this.resolvePieceTitleForKey(rec.pieceKey, rec.pieceTitle),
+        });
+      } else if (samePiece) {
+        this.requestCoopSettingConsent({ kind: 'restart' });
+      } else {
+        this.requestCoopSettingConsent({
+          kind: 'song',
+          pieceKey: rec.pieceKey,
+          pieceTitle: this.resolvePieceTitleForKey(rec.pieceKey, rec.pieceTitle),
+        });
+      }
+      return;
+    }
     this.clearRhythmResult();
     const samePiece = this.perf.activePieceKey === rec.pieceKey;
     if (this.perf.mode !== 'rhythm') {
       if (!samePiece) this.selectPieceByKey(rec.pieceKey, false);
       this.setPlayMode('rhythm');
     } else if (samePiece) {
-      this.rhythm?.restart();
+      this.resetDuetScoreTrackers();
+      if (this.rhythm) {
+        this.setRhythmCanvasCountdownHold(true);
+        this.rhythm.restart();
+        this.startLocalRhythmCountdown(580);
+      }
     } else {
       this.selectPieceByKey(rec.pieceKey, true);
     }
@@ -1769,6 +4384,11 @@ export class DesktopPianoController {
     this.finishedRhythmSnap = null;
     this.cachedResultPosterUrl = null;
     this.rhythmPerfShotDataUrl = null;
+    this.duetResultSnapshot = null;
+    if (this.duetResultSyncTimer !== null) {
+      window.clearTimeout(this.duetResultSyncTimer);
+      this.duetResultSyncTimer = null;
+    }
     this.resultFromHistory = null;
     this.resultBestInfo = null;
     this.resultPosterPreviewOpen = false;
@@ -1795,6 +4415,35 @@ export class DesktopPianoController {
     const loc = curLocale();
     const hist = this.resultFromHistory;
     const meta = this.getResolvedResultMeta(snap);
+    const duetSnap = !hist ? this.duetResultSnapshot : null;
+    const duetPoster: PianoResultPosterDuetInput | null = duetSnap
+      ? {
+          host: {
+            nick: duetSnap.host.nick,
+            grade: duetSnap.host.grade,
+            accuracyPct: duetSnap.host.accuracy,
+            score: duetSnap.host.score,
+            maxCombo: duetSnap.host.maxCombo,
+            perfect: duetSnap.host.perfect,
+            great: duetSnap.host.great,
+            good: duetSnap.host.good,
+            miss: duetSnap.host.miss,
+            fullCombo: duetSnap.host.fullCombo,
+          },
+          peer: {
+            nick: duetSnap.peer.nick,
+            grade: duetSnap.peer.grade,
+            accuracyPct: duetSnap.peer.accuracy,
+            score: duetSnap.peer.score,
+            maxCombo: duetSnap.peer.maxCombo,
+            perfect: duetSnap.peer.perfect,
+            great: duetSnap.peer.great,
+            good: duetSnap.peer.good,
+            miss: duetSnap.peer.miss,
+            fullCombo: duetSnap.peer.fullCombo,
+          },
+        }
+      : null;
     const posterUrl = await renderPianoResultPosterDataUrl({
       pieceTitle: meta.title,
       composer: meta.composer,
@@ -1817,12 +4466,19 @@ export class DesktopPianoController {
       breedLabel: (hist ? hist.breedLabel : this.callbacks.getCurrentBreedLabel?.()) || undefined,
       catSnapshotDataUrl: this.rhythmPerfShotDataUrl,
       playedAt: hist ? new Date(hist.playedAt) : new Date(),
+      duet: duetPoster,
     });
     this.cachedResultPosterUrl = posterUrl;
     return posterUrl;
   }
 
   private ensureResultOverlayElement(): HTMLDivElement | null {
+    if (!document.getElementById(RESULT_POLISH_STYLE_ID)) {
+      const style = document.createElement('style');
+      style.id = RESULT_POLISH_STYLE_ID;
+      style.textContent = RESULT_POLISH_CSS;
+      document.head.appendChild(style);
+    }
     if (this.resultOverlayEl) return this.resultOverlayEl;
     const host = this.topBarEl.parentElement;
     if (!host) return null;
@@ -1831,6 +4487,7 @@ export class DesktopPianoController {
     el.addEventListener('mousedown', (ev) => ev.stopPropagation());
     el.addEventListener('pointerdown', (ev) => ev.stopPropagation());
     host.appendChild(el);
+    this.resizeObserver?.observe(el);
     this.resultOverlayEl = el;
     return el;
   }
@@ -1844,25 +4501,67 @@ export class DesktopPianoController {
     const cs = window.getComputedStyle(overlay);
     const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
     const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
-    const availW = Math.max(220, Math.floor(rect.width - padX));
-    const availH = Math.max(320, Math.floor(rect.height - padY));
+    const winMaxW = Math.max(140, Math.floor((window.innerWidth || rect.width || 320) - 10));
+    const winMaxH = Math.max(150, Math.floor((window.innerHeight || rect.height || 320) - 10));
+    const rawAvailW = Math.floor(rect.width - padX);
+    const rawAvailH = Math.floor(rect.height - padY);
+    const availW = Math.max(140, Math.min(rawAvailW > 40 ? rawAvailW : winMaxW, winMaxW));
+    const availH = Math.max(150, Math.min(rawAvailH > 40 ? rawAvailH : winMaxH, winMaxH));
 
-    // Strictly target 9:16 mobile portrait aspect while filling the available stage cleanly.
-    const ratio9x16W = Math.floor((availH * 9) / 16);
-    const minCardW = Math.min(284, availW);
-    const maxCardW = Math.min(460, availW);
-    let cardW = Math.max(minCardW, Math.min(maxCardW, ratio9x16W));
-    let cardH = Math.round((cardW * 16) / 9);
-    if (cardH > availH) {
-      cardH = availH;
-      if (availH >= 480) {
-        cardW = Math.max(minCardW, Math.min(maxCardW, Math.floor((availH * 9) / 16)));
-      }
+    // Strict 9:16 vertical aspect ratio lock (0.5625) with 100% single-screen fit
+    const ASPECT_9_16 = 9 / 16; // 0.5625
+    const maxCardH = Math.min(availH, 680);
+    let cardH = maxCardH;
+    let cardW = Math.round(cardH * ASPECT_9_16);
+    if (cardW > availW) {
+      cardW = availW;
+      cardH = Math.round(cardW / ASPECT_9_16);
     }
-    const scale = Math.max(0.76, Math.min(1.34, cardW / 360));
+    cardW = Math.max(Math.min(availW, 140), Math.min(availW, cardW));
+    cardH = Math.max(Math.min(availH, 248), Math.min(availH, cardH));
+    // Re-enforce exact 9:16 within both bounds
+    if (cardW / cardH > ASPECT_9_16 + 0.002) {
+      cardW = Math.max(100, Math.round(cardH * ASPECT_9_16));
+    } else if (cardW / cardH < ASPECT_9_16 - 0.002) {
+      cardH = Math.max(178, Math.round(cardW / ASPECT_9_16));
+    }
+
+    let scale = Math.max(0.44, Math.min(1.18, Math.min(cardW / 360, cardH / 640)));
+    const isNarrow = cardW <= 315;
+    const isTiny = cardW < 230;
+    const isCompactH = cardH <= 480;
+    const isUltraCompactH = cardH <= 360;
+
     card.style.width = `${cardW}px`;
     card.style.height = `${cardH}px`;
+    card.style.aspectRatio = '9 / 16';
     card.style.setProperty('--pr-scale', scale.toFixed(3));
+    card.classList.toggle('is-narrow', isNarrow);
+    card.classList.toggle('is-tiny', isTiny);
+    card.classList.toggle('is-compact-h', isCompactH);
+    card.classList.toggle('is-ultra-compact-h', isUltraCompactH);
+
+    // Prevent ugly "..." ellipsis on narrow pet windows by switching to concise button labels.
+    const saveBtn = card.querySelector<HTMLButtonElement>('.kc-pr-btn.primary[data-compact-label]');
+    if (saveBtn && !saveBtn.disabled) {
+      const targetLabel = isNarrow
+        ? saveBtn.dataset.compactLabel || saveBtn.dataset.fullLabel || ''
+        : saveBtn.dataset.fullLabel || '';
+      if (targetLabel && saveBtn.textContent !== targetLabel) {
+        saveBtn.textContent = targetLabel;
+      }
+    }
+
+    // Zero-Clipping Auto-Fit Guard: synchronously shrink --pr-scale if content ever exceeds cardH
+    for (let pass = 0; pass < 4; pass++) {
+      const clientH = card.clientHeight;
+      const scrollH = card.scrollHeight;
+      if (clientH <= 0 || scrollH <= clientH + 2) break;
+      const nextScale = Math.max(0.30, scale * (clientH / scrollH) * 0.985);
+      if (Math.abs(nextScale - scale) < 0.002) break;
+      scale = nextScale;
+      card.style.setProperty('--pr-scale', scale.toFixed(3));
+    }
   }
 
   private renderResultOverlay(): void {
@@ -1875,6 +4574,7 @@ export class DesktopPianoController {
       return;
     }
 
+    const wasHidden = overlay.classList.contains('hidden');
     const loc = curLocale();
     overlay.classList.remove('hidden');
     overlay.innerHTML = '';
@@ -1903,7 +4603,9 @@ export class DesktopPianoController {
     }
 
     const card = document.createElement('div');
-    card.className = 'kc-piano-result-card';
+    const duetSnap = !hist ? this.duetResultSnapshot : null;
+    const isZh = loc === 'zh-CN' || loc === 'zh-TW';
+    card.className = 'kc-piano-result-card' + (duetSnap ? ' is-duet' : '');
 
     // 1) Header Row: Brand Eyebrow + Song Title + Mode Chips + Close
     const head = document.createElement('div');
@@ -1952,10 +4654,16 @@ export class DesktopPianoController {
     }
     const shotBadge = document.createElement('span');
     shotBadge.className = 'kc-pr-shot-tag';
-    const breedLbl = (hist ? hist.breedLabel : this.callbacks.getCurrentBreedLabel?.())?.trim();
-    const shotIs2d = hist ? hist.stageKind === '2d' : this.stageKind === '2d';
-    const stagePrefix = shotIs2d ? pt('resultStage2d', loc) : pt('resultStage3d', loc);
-    shotBadge.textContent = breedLbl ? `${stagePrefix} · ${breedLbl}` : stagePrefix;
+    if (duetSnap) {
+      shotBadge.textContent = isZh
+        ? `🎹 双猫合奏 · ${duetSnap.host.nick} × ${duetSnap.peer.nick}`
+        : `🎹 Cat Duet · ${duetSnap.host.nick} × ${duetSnap.peer.nick}`;
+    } else {
+      const breedLbl = (hist ? hist.breedLabel : this.callbacks.getCurrentBreedLabel?.())?.trim();
+      const shotIs2d = hist ? hist.stageKind === '2d' : this.stageKind === '2d';
+      const stagePrefix = shotIs2d ? pt('resultStage2d', loc) : pt('resultStage3d', loc);
+      shotBadge.textContent = breedLbl ? `${stagePrefix} · ${breedLbl}` : stagePrefix;
+    }
     shotBox.appendChild(shotBadge);
 
     if (snap.fullCombo || snap.assistOn) {
@@ -1976,62 +4684,158 @@ export class DesktopPianoController {
       shotBox.appendChild(topRightTags);
     }
 
-    // 3) XL Grade Medal + Accuracy % + Precision Bar + Score/Max Combo Grid
-    const scoreBox = document.createElement('div');
-    scoreBox.className = 'kc-pr-scorebox';
-    const gradeRow = document.createElement('div');
-    gradeRow.className = 'kc-pr-grade-row';
-    const gradeBadge = document.createElement('span');
-    gradeBadge.className = `kc-pr-grade grade-${snap.grade.replace('+', 'plus').toLowerCase()}`;
-    gradeBadge.textContent = snap.grade;
-    const accWrap = document.createElement('div');
-    accWrap.className = 'kc-pr-acc-wrap';
-    const accLbl = document.createElement('div');
-    accLbl.className = 'kc-pr-acc-lbl';
-    accLbl.textContent = pt('resultAccLabel', loc);
-    const accVal = document.createElement('div');
-    accVal.className = 'kc-pr-acc-val';
-    accVal.textContent = `${snap.accuracy.toFixed(1)}%`;
-    const accBar = document.createElement('div');
-    accBar.className = 'kc-pr-acc-bar';
-    const accBarFill = document.createElement('div');
-    accBarFill.className = 'kc-pr-acc-bar-fill';
-    accBarFill.style.width = `${Math.max(0, Math.min(100, snap.accuracy)).toFixed(1)}%`;
-    accBar.appendChild(accBarFill);
-    accWrap.append(accLbl, accVal, accBar);
-    gradeRow.append(gradeBadge, accWrap);
+    if (duetSnap) {
+      // 3 & 4 DUET) Compact Duet Total Banner + Split 2-Column Player Scoreboard
+      const totalScore = duetSnap.host.score + duetSnap.peer.score;
+      const harmonyAcc = (duetSnap.host.accuracy + duetSnap.peer.accuracy) * 0.5;
+      const duetBanner = document.createElement('div');
+      duetBanner.className = 'kc-pr-duet-banner';
+      const duetTotalEl = document.createElement('span');
+      duetTotalEl.className = 'kc-pr-duet-total';
+      duetTotalEl.textContent = isZh
+        ? `🤝 双猫合奏总分 ${totalScore.toLocaleString()}`
+        : `🤝 Duet Total ${totalScore.toLocaleString()}`;
+      const duetHarmEl = document.createElement('span');
+      duetHarmEl.className = 'kc-pr-duet-harmony';
+      duetHarmEl.textContent = isZh
+        ? `平均精准 ${harmonyAcc.toFixed(1)}%`
+        : `Harmony ${harmonyAcc.toFixed(1)}%`;
+      duetBanner.append(duetTotalEl, duetHarmEl);
 
-    const kpiGrid = document.createElement('div');
-    kpiGrid.className = 'kc-pr-kpi-grid';
-    kpiGrid.innerHTML =
-      `<div class="kc-pr-kpi-cell"><span class="kc-pr-kpi-lbl">${pt('resultScoreLabel', loc)}</span><b class="kc-pr-kpi-num">${snap.score.toLocaleString()}</b></div>` +
-      `<div class="kc-pr-kpi-cell"><span class="kc-pr-kpi-lbl">${pt('resultComboLabel', loc)}</span><b class="kc-pr-kpi-num${snap.fullCombo ? ' is-fc' : ''}">${snap.maxCombo}${snap.fullCombo ? ' · FC' : ''}</b></div>`;
+      const duetGrid = document.createElement('div');
+      duetGrid.className = 'kc-pr-duet-grid';
 
-    scoreBox.append(gradeRow, kpiGrid);
+      const buildDuetCol = (
+        p: PianoDuetPlayerStats,
+        roleLabel: string,
+        isMe: boolean,
+      ): HTMLDivElement => {
+        const col = document.createElement('div');
+        col.className = `kc-pr-duet-col ${isMe ? 'is-me' : 'is-peer'}`;
 
-    // 4) 4-Column Judgement Strip
-    const judgeStrip = document.createElement('div');
-    judgeStrip.className = 'kc-pr-judges';
-    const cells: Array<{ cls: string; lbl: string; val: number }> = [
-      { cls: 'p', lbl: 'PERFECT', val: snap.perfect },
-      { cls: 'gr', lbl: 'GREAT', val: snap.great },
-      { cls: 'go', lbl: 'GOOD', val: snap.good },
-      { cls: 'm', lbl: 'MISS', val: snap.miss },
-    ];
-    for (const c of cells) {
-      const cell = document.createElement('div');
-      cell.className = `kc-pr-jcell is-${c.cls}`;
-      const num = document.createElement('span');
-      num.className = 'kc-pr-jnum';
-      num.textContent = String(c.val);
-      const lbl = document.createElement('span');
-      lbl.className = 'kc-pr-jlbl';
-      lbl.textContent = c.lbl;
-      cell.append(num, lbl);
-      judgeStrip.appendChild(cell);
+        const colHead = document.createElement('div');
+        colHead.className = 'kc-pr-duet-col-head';
+        const roleEl = document.createElement('span');
+        roleEl.className = 'kc-pr-duet-role';
+        roleEl.textContent = `${roleLabel} · ${p.nick}`;
+        colHead.appendChild(roleEl);
+        if (p.syncing) {
+          const syncEl = document.createElement('span');
+          syncEl.className = 'kc-pr-duet-syncing';
+          syncEl.textContent = isZh ? '同步中…' : 'Sync…';
+          colHead.appendChild(syncEl);
+        }
+
+        const mid = document.createElement('div');
+        mid.className = 'kc-pr-duet-mid';
+        const gBadge = document.createElement('span');
+        gBadge.className = `kc-pr-grade kc-pr-duet-grade grade-${p.grade.replace('+', 'plus').toLowerCase()}`;
+        gBadge.textContent = p.grade;
+
+        const accCol = document.createElement('div');
+        accCol.className = 'kc-pr-duet-acc';
+        const accNum = document.createElement('div');
+        accNum.className = 'kc-pr-duet-acc-num';
+        accNum.textContent = `${p.accuracy.toFixed(1)}%`;
+        const bar = document.createElement('div');
+        bar.className = 'kc-pr-acc-bar';
+        const fill = document.createElement('div');
+        fill.className = 'kc-pr-acc-bar-fill';
+        fill.style.width = `${Math.max(0, Math.min(100, p.accuracy)).toFixed(1)}%`;
+        bar.appendChild(fill);
+        accCol.append(accNum, bar);
+        mid.append(gBadge, accCol);
+
+        const kpi = document.createElement('div');
+        kpi.className = 'kc-pr-duet-kpi';
+        const scoreLbl = compactDuetKpiLabel(pt('resultScoreLabel', loc));
+        const comboLbl = compactDuetKpiLabel(pt('resultComboLabel', loc));
+        kpi.innerHTML =
+          `<div class="kc-pr-duet-kcell"><span title="${pt('resultScoreLabel', loc)}">${scoreLbl}</span><b>${p.score.toLocaleString()}</b></div>` +
+          `<div class="kc-pr-duet-kcell"><span title="${pt('resultComboLabel', loc)}">${comboLbl}</span><b class="${p.fullCombo ? 'is-fc' : ''}">${p.maxCombo}${p.fullCombo ? '·FC' : ''}</b></div>`;
+
+        const miniJ = document.createElement('div');
+        miniJ.className = 'kc-pr-duet-judges';
+        const jData = [
+          { cls: 'p', lbl: 'P', val: p.perfect },
+          { cls: 'gr', lbl: 'Gr', val: p.great },
+          { cls: 'go', lbl: 'Go', val: p.good },
+          { cls: 'm', lbl: 'M', val: p.miss },
+        ];
+        for (const j of jData) {
+          const item = document.createElement('span');
+          item.className = `kc-pr-duet-j is-${j.cls}`;
+          item.innerHTML = `<i>${j.lbl}</i><b>${j.val}</b>`;
+          miniJ.appendChild(item);
+        }
+
+        col.append(colHead, mid, kpi, miniJ);
+        return col;
+      };
+
+      duetGrid.append(
+        buildDuetCol(duetSnap.host, isZh ? '我的演奏' : 'Me', true),
+        buildDuetCol(duetSnap.peer, isZh ? '搭档演奏' : 'Partner', false),
+      );
+      card.append(head, shotBox, duetBanner, duetGrid);
+    } else {
+      // 3) XL Grade Medal + Accuracy % + Precision Bar + Score/Max Combo Grid
+      const scoreBox = document.createElement('div');
+      scoreBox.className = 'kc-pr-scorebox';
+      const gradeRow = document.createElement('div');
+      gradeRow.className = 'kc-pr-grade-row';
+      const gradeBadge = document.createElement('span');
+      gradeBadge.className = `kc-pr-grade grade-${snap.grade.replace('+', 'plus').toLowerCase()}`;
+      gradeBadge.textContent = snap.grade;
+      const accWrap = document.createElement('div');
+      accWrap.className = 'kc-pr-acc-wrap';
+      const accLbl = document.createElement('div');
+      accLbl.className = 'kc-pr-acc-lbl';
+      accLbl.textContent = pt('resultAccLabel', loc);
+      const accVal = document.createElement('div');
+      accVal.className = 'kc-pr-acc-val';
+      accVal.textContent = `${snap.accuracy.toFixed(1)}%`;
+      const accBar = document.createElement('div');
+      accBar.className = 'kc-pr-acc-bar';
+      const accBarFill = document.createElement('div');
+      accBarFill.className = 'kc-pr-acc-bar-fill';
+      accBarFill.style.width = `${Math.max(0, Math.min(100, snap.accuracy)).toFixed(1)}%`;
+      accBar.appendChild(accBarFill);
+      accWrap.append(accLbl, accVal, accBar);
+      gradeRow.append(gradeBadge, accWrap);
+
+      const kpiGrid = document.createElement('div');
+      kpiGrid.className = 'kc-pr-kpi-grid';
+      kpiGrid.innerHTML =
+        `<div class="kc-pr-kpi-cell"><span class="kc-pr-kpi-lbl">${pt('resultScoreLabel', loc)}</span><b class="kc-pr-kpi-num">${snap.score.toLocaleString()}</b></div>` +
+        `<div class="kc-pr-kpi-cell"><span class="kc-pr-kpi-lbl">${pt('resultComboLabel', loc)}</span><b class="kc-pr-kpi-num${snap.fullCombo ? ' is-fc' : ''}">${snap.maxCombo}${snap.fullCombo ? ' · FC' : ''}</b></div>`;
+
+      scoreBox.append(gradeRow, kpiGrid);
+
+      // 4) 4-Column Judgement Strip
+      const judgeStrip = document.createElement('div');
+      judgeStrip.className = 'kc-pr-judges';
+      const cells: Array<{ cls: string; lbl: string; val: number }> = [
+        { cls: 'p', lbl: 'PERFECT', val: snap.perfect },
+        { cls: 'gr', lbl: 'GREAT', val: snap.great },
+        { cls: 'go', lbl: 'GOOD', val: snap.good },
+        { cls: 'm', lbl: 'MISS', val: snap.miss },
+      ];
+      for (const c of cells) {
+        const cell = document.createElement('div');
+        cell.className = `kc-pr-jcell is-${c.cls}`;
+        const num = document.createElement('span');
+        num.className = 'kc-pr-jnum';
+        num.textContent = String(c.val);
+        const lbl = document.createElement('span');
+        lbl.className = 'kc-pr-jlbl';
+        lbl.textContent = c.lbl;
+        cell.append(num, lbl);
+        judgeStrip.appendChild(cell);
+      }
+
+      card.append(head, shotBox, scoreBox, judgeStrip);
     }
-
-    card.append(head, shotBox, scoreBox, judgeStrip);
 
     // Personal-best / history ribbon
     let ribbonText = '';
@@ -2080,7 +4884,12 @@ export class DesktopPianoController {
     saveBtn.type = 'button';
     saveBtn.className = 'kc-pr-btn primary';
     saveBtn.disabled = this.resultBusy;
-    saveBtn.textContent = this.resultBusy ? pt('resultRendering', loc) : pt('resultSavePoster', loc);
+    const fullSaveLabel = pt('resultSavePoster', loc);
+    const compactSaveLabel = isZh ? '💾 保存战绩图' : '💾 Save Poster';
+    saveBtn.dataset.fullLabel = fullSaveLabel;
+    saveBtn.dataset.compactLabel = compactSaveLabel;
+    saveBtn.title = fullSaveLabel;
+    saveBtn.textContent = this.resultBusy ? pt('resultRendering', loc) : fullSaveLabel;
     saveBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       if (this.resultBusy) return;
@@ -2187,6 +4996,9 @@ export class DesktopPianoController {
       overlay.appendChild(card);
       this.syncResultCardMetrics();
       requestAnimationFrame(() => this.syncResultCardMetrics());
+      if (wasHidden) {
+        this.callbacks.onLayoutChange?.();
+      }
       return;
     }
 
@@ -2197,10 +5009,7 @@ export class DesktopPianoController {
     replayBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       this.perf.synth.unlock();
-      this.clearRhythmResult();
-      this.rhythm?.restart();
-      this.syncToolbar();
-      this.callbacks.onLayoutChange?.();
+      this.handleUserRestartRhythm();
     });
 
     const nextBtn = document.createElement('button');
@@ -2210,16 +5019,45 @@ export class DesktopPianoController {
     nextBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       this.perf.synth.unlock();
-      this.clearRhythmResult();
+      if (!this.isCoopConsentRequired()) {
+        this.clearRhythmResult();
+      }
       this.advanceTrack(1, true);
       this.callbacks.onLayoutChange?.();
     });
 
     secActions.append(previewBtn, replayBtn, nextBtn);
+
+    // If this song was streamed live from a visiting friend's custom library, offer 1-click Save!
+    const curKey = this.perf.activePieceKey;
+    if (
+      curKey &&
+      this.transientCoopPieces.has(curKey) &&
+      !this.customPieces.some((c) => c.customId === curKey) &&
+      !this.mcpPieces.some((m) => m.customId === curKey)
+    ) {
+      const saveFriendBtn = document.createElement('button');
+      saveFriendBtn.type = 'button';
+      saveFriendBtn.className = 'kc-pr-btn subtle';
+      const isZh = loc === 'zh-CN' || loc === 'zh-TW';
+      saveFriendBtn.textContent = isZh ? '⭐ 收藏好友的这首曲子' : '⭐ Save Friend Song';
+      saveFriendBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (this.saveTransientCoopPieceToLibrary(curKey)) {
+          saveFriendBtn.textContent = isZh ? '✓ 已收藏到自选曲库' : '✓ Saved!';
+          saveFriendBtn.disabled = true;
+        }
+      });
+      secActions.append(saveFriendBtn);
+    }
+
     card.append(primaryActions, secActions);
     overlay.appendChild(card);
     this.syncResultCardMetrics();
     requestAnimationFrame(() => this.syncResultCardMetrics());
+    if (wasHidden) {
+      this.callbacks.onLayoutChange?.();
+    }
   }
 
   private getMergedCustomPieces(): ImportedPianoPiece[] {
@@ -2234,6 +5072,11 @@ export class DesktopPianoController {
       if (seen.has(c.customId)) continue;
       seen.add(c.customId);
       out.push(c);
+    }
+    for (const t of this.transientCoopPieces.values()) {
+      if (seen.has(t.customId)) continue;
+      seen.add(t.customId);
+      out.push(t);
     }
     return out;
   }
@@ -2263,16 +5106,40 @@ export class DesktopPianoController {
       this.perf.setCustomPiece(custom, custom.customId);
       if (restartIfRhythm && this.active && this.perf.mode === 'rhythm' && this.rhythm) {
         this.clearRhythmResult();
-        this.rhythm.loadPiece(this.perf.piece, true);
+        this.resetDuetScoreTrackers();
+        this.setRhythmCanvasCountdownHold(true);
+        if (this.rhythm.isActive()) {
+          this.rhythm.loadPiece(this.perf.piece, true);
+        } else {
+          this.rhythm.start(this.perf.piece);
+        }
         this.renderRhythmQuickBar();
+        this.startLocalRhythmCountdown(580);
       }
     } else {
+      const loadToken =
+        restartIfRhythm && this.active && this.perf.mode === 'rhythm'
+          ? ++this.rhythmCountdownToken
+          : this.rhythmCountdownToken;
       void this.perf.loadPiece(key as ClassicalPieceId).then((loaded) => {
         if (this.disposed || this.perf.activePieceKey !== key) return;
-        if (restartIfRhythm && this.active && this.perf.mode === 'rhythm' && this.rhythm) {
+        if (
+          restartIfRhythm &&
+          loadToken === this.rhythmCountdownToken &&
+          this.active &&
+          this.perf.mode === 'rhythm' &&
+          this.rhythm
+        ) {
           this.clearRhythmResult();
-          this.rhythm.loadPiece(loaded, true);
+          this.resetDuetScoreTrackers();
+          this.setRhythmCanvasCountdownHold(true);
+          if (this.rhythm.isActive()) {
+            this.rhythm.loadPiece(loaded, true);
+          } else {
+            this.rhythm.start(loaded);
+          }
           this.renderRhythmQuickBar();
+          this.startLocalRhythmCountdown(580);
         }
         this.syncToolbar();
         if (this.menuOpen) this.renderPopover();
@@ -2281,12 +5148,22 @@ export class DesktopPianoController {
     this.persistPrefs();
     this.syncToolbar();
     if (this.menuOpen) this.renderPopover();
+    if (this.active && this.duetPartner && !this.duetPartner.demoMode && !this.suppressDuetRelay) {
+      if (custom && this.callbacks.onDuetRelayOut) {
+        sendCustomPieceInChunks(this.callbacks.onDuetRelayOut, custom);
+      }
+      this.callbacks.onDuetRelayOut?.({ t: 'p_song', key });
+    }
     this.callbacks.onSnapshotChange?.(this.getSnapshot());
   }
 
   private advanceTrack(delta: 1 | -1, userInitiated: boolean): void {
     const pool = this.getAllPieceKeys();
     if (pool.length <= 1) {
+      if (userInitiated && this.isCoopConsentRequired()) {
+        this.requestCoopSettingConsent({ kind: 'restart' });
+        return;
+      }
       this.perf.restartPiece();
       return;
     }
@@ -2301,7 +5178,11 @@ export class DesktopPianoController {
     } else {
       nextKey = pool[(curIdx + delta + pool.length) % pool.length];
     }
-    this.selectPieceByKey(nextKey, true);
+    if (userInitiated) {
+      this.handleUserSelectPiece(nextKey, true);
+    } else {
+      this.selectPieceByKey(nextKey, true);
+    }
   }
 
   private handlePerfSnapshot(_snap: PianoStageSnapshot): void {
@@ -2445,11 +5326,13 @@ export class DesktopPianoController {
       this.perf.synth.unlock();
       if (this.perf.mode === 'rhythm' && this.rhythm) {
         if (this.finishedRhythmSnap) {
-          this.clearRhythmResult();
-          this.rhythm.restart();
-        } else {
-          this.rhythm.togglePause();
+          this.handleUserRestartRhythm();
+          return;
         }
+        if (this.isLiveCoopRhythmLocked() || this.rhythmCountdownHolding) {
+          return;
+        }
+        this.rhythm.togglePause();
       } else if (this.perf.mode === 'free') {
         this.setPlayMode('seamless');
       } else {
@@ -2772,6 +5655,7 @@ export class DesktopPianoController {
       const cur = this.stage.getCameraPreset?.() ?? 'rhythm';
       const next: PianoCameraPresetId = cur === 'rhythm' ? 'rhythm-scroll' : 'rhythm';
       this.stage.setCameraPreset?.(next, false);
+      this.duetOverlay?.syncCamera(next, false);
     } else {
       const order: PianoCameraPresetId[] = ['recital', 'front', 'back'];
       const cur = this.stage.getCameraPreset?.() ?? 'recital';
@@ -2779,6 +5663,7 @@ export class DesktopPianoController {
       const next = order[(idx + 1) % order.length];
       this.cameraBeforeRhythm = next;
       this.stage.setCameraPreset?.(next, false);
+      this.duetOverlay?.syncCamera(next, false);
       this.persistPrefs();
     }
     this.syncToolbar();
@@ -2811,12 +5696,7 @@ export class DesktopPianoController {
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         this.perf.synth.unlock();
-        this.clearRhythmResult();
-        this.rhythm?.setLaneCount(lc.id);
-        this.applyRhythmCamera();
-        this.renderRhythmQuickBar();
-        this.syncRhythmTopInset();
-        if (this.menuOpen) this.renderPopover();
+        this.handleUserSetLanes(lc.id);
       });
       qbar.appendChild(btn);
     }
@@ -2830,7 +5710,9 @@ export class DesktopPianoController {
       kmBtn.title = pt('kmSwitchTip', loc, { keymap: getKeymapLabel(curKm, loc) });
       kmBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        this.rhythm?.toggleKeymap();
+        if (this.rhythm) {
+          this.rhythmKeymapPref = this.rhythm.toggleKeymap();
+        }
         this.renderRhythmQuickBar();
         if (this.menuOpen) this.renderPopover();
       });
@@ -2846,10 +5728,7 @@ export class DesktopPianoController {
     diffBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       this.perf.synth.unlock();
-      this.clearRhythmResult();
-      this.rhythm?.cycleDifficulty();
-      this.renderRhythmQuickBar();
-      if (this.menuOpen) this.renderPopover();
+      this.handleUserCycleDifficulty();
     });
     qbar.appendChild(diffBtn);
 
@@ -2872,12 +5751,7 @@ export class DesktopPianoController {
     clipBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       this.perf.synth.unlock();
-      this.clearRhythmResult();
-      this.rhythm?.toggleClipMode();
-      this.persistPrefs();
-      this.renderRhythmQuickBar();
-      this.syncToolbar();
-      if (this.menuOpen) this.renderPopover();
+      this.handleUserToggleSection();
     });
     qbar.appendChild(clipBtn);
 
@@ -2904,14 +5778,13 @@ export class DesktopPianoController {
     restartBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       this.perf.synth.unlock();
-      this.clearRhythmResult();
-      this.rhythm?.restart();
-      this.syncToolbar();
+      this.handleUserRestartRhythm();
     });
     qbar.appendChild(restartBtn);
   }
 
   private syncToolbar(): void {
+    this.syncResponsiveToolbarClass();
     const snap = this.getSnapshot();
     const loc = curLocale();
     const fillPct = Math.round(snap.progress * 100);
@@ -2995,6 +5868,11 @@ export class DesktopPianoController {
       }
     }
     if (this.playPauseBtnEl) {
+      const hidePauseInCoop =
+        this.isLiveCoopActive() && this.perf.mode === 'rhythm' && !this.finishedRhythmSnap;
+      this.playPauseBtnEl.classList.toggle('hidden', hidePauseInCoop);
+      this.playPauseBtnEl.hidden = hidePauseInCoop;
+      this.playPauseBtnEl.style.display = hidePauseInCoop ? 'none' : '';
       const glyph = snap.autoPlaying ? '⏸' : '▶';
       if (glyph !== this.lastToolbarPlayGlyph) {
         this.lastToolbarPlayGlyph = glyph;
@@ -3418,12 +6296,8 @@ export class DesktopPianoController {
         lb.textContent = lanes === 2 ? pt('lane2kChip', loc) : `${lanes}K`;
         lb.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          this.clearRhythmResult();
-          this.rhythm?.setLaneCount(lanes);
-          this.applyRhythmCamera();
-          this.renderRhythmQuickBar();
-          this.syncRhythmTopInset();
-          this.renderPopover();
+          this.perf.synth.unlock();
+          this.handleUserSetLanes(lanes);
         });
         rRow.appendChild(lb);
       }
@@ -3435,7 +6309,9 @@ export class DesktopPianoController {
         kmBtn.textContent = getKeymapLabel(this.rhythm.getKeymap(), loc);
         kmBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          this.rhythm?.toggleKeymap();
+          if (this.rhythm) {
+            this.rhythmKeymapPref = this.rhythm.toggleKeymap();
+          }
           this.renderRhythmQuickBar();
           this.renderPopover();
         });
@@ -3448,10 +6324,8 @@ export class DesktopPianoController {
       diffBtn.textContent = getDifficultyLabel(this.rhythm.getDifficulty(), loc);
       diffBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        this.clearRhythmResult();
-        this.rhythm?.cycleDifficulty();
-        this.renderRhythmQuickBar();
-        this.renderPopover();
+        this.perf.synth.unlock();
+        this.handleUserCycleDifficulty();
       });
 
       const clipMode = this.rhythm.getClipMode();
@@ -3462,11 +6336,8 @@ export class DesktopPianoController {
         clipMode === 'highlight' ? pt('clipHighlight', loc) : pt('clipFull', loc);
       clipBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        this.clearRhythmResult();
-        this.rhythm?.toggleClipMode();
-        this.persistPrefs();
-        this.renderRhythmQuickBar();
-        this.renderPopover();
+        this.perf.synth.unlock();
+        this.handleUserToggleSection();
       });
 
       const assistBtn = document.createElement('button');
@@ -3505,6 +6376,7 @@ export class DesktopPianoController {
         const next = camCycle[(curCamIdx + 1) % camCycle.length];
         this.cameraBeforeRhythm = next.id;
         this.stage.setCameraPreset?.(next.id, false);
+        this.duetOverlay?.syncCamera(next.id, false);
         this.persistPrefs();
         this.syncToolbar();
         this.renderPopover();
@@ -3541,7 +6413,9 @@ export class DesktopPianoController {
         ev.stopPropagation();
         const next = attireCycle[(curAttIdx + 1) % attireCycle.length];
         this.perf.setAttire(next.id);
+        this.duetOverlay?.syncAttire(next.id);
         this.stage.setPerformerMode?.(this.callbacks.getCurrentBreedId() === 'naiwa' ? 'naiwa' : 'cat');
+        this.stage.syncPerformerVisibility?.();
         this.persistPrefs();
         this.renderPopover();
       });
@@ -3689,7 +6563,7 @@ export class DesktopPianoController {
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         this.perf.synth.unlock();
-        this.selectPieceByKey(it.key, true);
+        this.handleUserSelectPiece(it.key, true);
         this.setMenuOpen(false);
       });
       grid.appendChild(btn);

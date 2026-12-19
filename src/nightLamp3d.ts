@@ -12,10 +12,10 @@ function makeSoftGlowTexture(
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
   const half = size * 0.5;
-  const grad = ctx.createRadialGradient(half, half, 0, half, half, half * 0.88);
+  const grad = ctx.createRadialGradient(half, half, 0, half, half, half * 0.78);
   grad.addColorStop(0, innerRgba);
-  grad.addColorStop(0.32, midRgba);
-  grad.addColorStop(0.68, outerRgba);
+  grad.addColorStop(0.28, midRgba);
+  grad.addColorStop(0.60, outerRgba);
   grad.addColorStop(1, 'rgba(255, 160, 60, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
@@ -32,10 +32,10 @@ function makeFloorPoolTexture(size = 192): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
   const half = size * 0.5;
 
-  const warm = ctx.createRadialGradient(half, half, 0, half, half, half * 0.90);
-  warm.addColorStop(0, 'rgba(255, 202, 114, 0.36)');
-  warm.addColorStop(0.34, 'rgba(255, 174, 78, 0.17)');
-  warm.addColorStop(0.68, 'rgba(255, 148, 56, 0.045)');
+  const warm = ctx.createRadialGradient(half, half, 0, half, half, half * 0.78);
+  warm.addColorStop(0, 'rgba(255, 202, 114, 0.34)');
+  warm.addColorStop(0.32, 'rgba(255, 174, 78, 0.14)');
+  warm.addColorStop(0.64, 'rgba(255, 148, 56, 0.035)');
   warm.addColorStop(1, 'rgba(255, 140, 48, 0)');
   ctx.fillStyle = warm;
   ctx.fillRect(0, 0, size, size);
@@ -145,9 +145,10 @@ export class NightLamp3D {
 
   constructor(parent: THREE.Object3D) {
     this.root.name = 'NightLamp3D';
-    // Placed in the open front-left desk corner directly in front of the mouse & beside the keyboard
-    this.root.position.set(-1.12, 0, 1.24);
-    this.root.rotation.y = -0.18;
+    // Placed in the open left-back desk corner BEHIND the desk mouse so it never occludes
+    // the mouse or clips its warm halo against the transparent window border (#310).
+    this.root.position.set(-1.04, 0, -0.18);
+    this.root.rotation.y = 0.14;
     this.root.scale.setScalar(LAMP_DESK_SCALE);
     this.root.visible = false;
     this.root.add(this.lampRig);
@@ -186,7 +187,7 @@ export class NightLamp3D {
     );
     this.textures.push(poolTex, shadowTex, haloTex, moteTex);
 
-    const poolGeo = new THREE.PlaneGeometry(1.75, 1.55);
+    const poolGeo = new THREE.PlaneGeometry(1.42, 1.24);
     this.poolMat = new THREE.MeshBasicMaterial({
       map: poolTex,
       transparent: true,
@@ -196,8 +197,8 @@ export class NightLamp3D {
     });
     const poolMesh = new THREE.Mesh(poolGeo, this.poolMat);
     poolMesh.rotation.x = -Math.PI / 2;
-    // Biased right & back so warm light washes across the mouse, left keyboard keys & cat with ZERO left-edge clip!
-    poolMesh.position.set(0.56, 0.004, -0.34);
+    // Biased forward-right across the mouse, left keyboard keys & cat with zero left/bottom window-edge clip (#310).
+    poolMesh.position.set(0.38, 0.004, 0.34);
     this.lampRig.add(poolMesh);
     this.geometries.push(poolGeo);
     this.materials.push(this.poolMat);
@@ -571,8 +572,8 @@ export class NightLamp3D {
       opacity: 0,
     });
     this.haloSprite = new THREE.Sprite(this.haloMat);
-    this.haloSprite.position.set(0.05, 0.21, -0.02);
-    this.haloSprite.scale.set(0.92, 0.92, 1);
+    this.haloSprite.position.set(0.06, 0.21, 0.02);
+    this.haloSprite.scale.set(0.74, 0.74, 1);
     this.shadeGroup.add(this.haloSprite);
     this.materials.push(this.haloMat);
 
@@ -607,9 +608,8 @@ export class NightLamp3D {
       });
     }
 
-    // Invisible padded cylindrical hit-collider covering pedestal, shade, and hanging pull-chain
-    // so hovering or clicking anywhere on the vintage lamp feels effortless and reliable!
-    const hitGeo = new THREE.CylinderGeometry(0.42, 0.34, 1.62, 12);
+    // Tight cylindrical hit-collider covering pedestal, shade, and pull-chain without eating surrounding space (#310)
+    const hitGeo = new THREE.CylinderGeometry(0.34, 0.28, 1.56, 12);
     const hitMat = new THREE.MeshBasicMaterial({
       transparent: true,
       opacity: 0,
@@ -617,7 +617,7 @@ export class NightLamp3D {
       colorWrite: false,
     });
     const hitMesh = new THREE.Mesh(hitGeo, hitMat);
-    hitMesh.position.set(0.03, 0.80, 0);
+    hitMesh.position.set(0.02, 0.78, 0);
     this.lampRig.add(hitMesh);
     this.hitTargets.push(hitMesh);
     this.geometries.push(hitGeo);
@@ -634,10 +634,10 @@ export class NightLamp3D {
     this.chainFinial.position.set(0, -len, 0);
   }
 
-  /** Keeps lamp positioned neatly in front of the mouse across 65%/98%/108%/MacBook keyboard layouts. */
+  /** Keeps lamp positioned neatly behind the desk mouse across 65%/98%/108%/MacBook layouts (#310). */
   public setDeskLayout(layoutId: string): void {
-    const x = layoutId === '108' ? -1.42 : layoutId === '98' ? -1.30 : -1.12;
-    const z = layoutId === '108' ? 1.26 : 1.24;
+    const x = layoutId === '108' ? -1.24 : layoutId === '98' ? -1.16 : -1.04;
+    const z = -0.18;
     if (this.root.position.x !== x || this.root.position.z !== z) {
       this.root.position.set(x, 0, z);
     }
@@ -717,14 +717,14 @@ export class NightLamp3D {
     let maxX = -Infinity;
     let maxY = -Infinity;
     const pts: ReadonlyArray<[number, number, number]> = [
-      [-0.36, 0.0, -0.36],
-      [0.36, 0.0, -0.36],
-      [-0.36, 0.0, 0.36],
-      [0.36, 0.0, 0.36],
-      [-0.36, 1.58, -0.36],
-      [0.36, 1.58, -0.36],
-      [-0.36, 1.58, 0.36],
-      [0.36, 1.58, 0.36],
+      [-0.28, 0.0, -0.28],
+      [0.28, 0.0, -0.28],
+      [-0.28, 0.0, 0.28],
+      [0.28, 0.0, 0.28],
+      [-0.30, 1.56, -0.30],
+      [0.30, 1.56, -0.30],
+      [-0.30, 1.56, 0.30],
+      [0.30, 1.56, 0.30],
     ];
     for (const [x, y, z] of pts) {
       this.tmpProj.set(x, y, z).applyMatrix4(this.lampRig.matrixWorld).project(camera);
@@ -846,8 +846,8 @@ export class NightLamp3D {
     this.coneUniforms.uGlow.value = glow;
 
     this.bulbMat.opacity = op * (0.28 + 0.72 * this.litAmount);
-    this.haloMat.opacity = 0.50 * glow;
-    const haloScale = 0.88 + 0.06 * Math.sin(this.breathPhase);
+    this.haloMat.opacity = 0.46 * glow;
+    const haloScale = 0.70 + 0.05 * Math.sin(this.breathPhase);
     this.haloSprite.scale.set(haloScale, haloScale, 1);
     this.poolMat.opacity = 0.90 * glow;
     this.shadowMat.opacity = 0.84 * op;

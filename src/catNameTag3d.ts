@@ -261,6 +261,7 @@ export class CatNameTag3D {
     this.config = { ...this.config, ...next };
 
     this.collarTagRoot.visible = this.config.enabled;
+    this.strapGroup.visible = !this.config.pendantOnly;
     if (!this.config.enabled) {
       this.hitMeshes.length = 0;
       this.lastBuildKey = '';
@@ -269,7 +270,7 @@ export class CatNameTag3D {
     }
 
     const strapKey = `${this.config.strap}|${this.config.material}`;
-    if (strapKey !== this.lastStrapKey) {
+    if (!this.config.pendantOnly && strapKey !== this.lastStrapKey) {
       this.lastStrapKey = strapKey;
       this.rebuildStrap();
     }
@@ -278,6 +279,7 @@ export class CatNameTag3D {
       this.config.name,
       this.config.material,
       this.config.withBell ? 1 : 0,
+      this.config.pendantOnly ? 1 : 0,
       this.config.size,
       this.config.fontStyle,
       this.config.showPawIcon ? 1 : 0,
@@ -512,7 +514,9 @@ export class CatNameTag3D {
       ringGeo,
     );
 
-    if (this.config.withBell) {
+    const showBell = Boolean(this.config.withBell && !this.config.pendantOnly);
+    this.sideBellPivot.visible = showBell;
+    if (showBell) {
       const rb = 0.042;
       const bellGeo = new THREE.SphereGeometry(rb, 18, 14);
       const bellMat = createStudioMetalMat('#e8b842', '#fff4cc', 0.44, 0.32, 38);
@@ -554,6 +558,7 @@ export class CatNameTag3D {
     sleepAmt: number;
     scruffAmt: number;
     scruffSwing: number;
+    rootPitch?: number;
     isDafeiyu?: boolean;
   }): void {
     const dt = clamp(params.dt, 0.001, 0.05);
@@ -588,9 +593,16 @@ export class CatNameTag3D {
     const tz = clamp(-Math.atan(params.bendX * params.spineSlope) * 0.45, -0.18, 0.18);
     this.collarTagRoot.rotation.set(tx, 0, tz);
 
+    const bowAmt = clamp((params.rootPitch ?? 0) / 0.95, 0, 1);
     const frontR = (this.collarR + 0.042) * s;
     const chestBulgeOut = Math.max(0, params.bellySwell) * 0.075 + params.sleepAmt * 0.05;
-    this.pendantAnchor.position.set(0, -0.012, frontR * Z_SCALE + 0.018 + chestBulgeOut);
+    const pendantYOffset = this.config.pendantOnly ? -0.105 : 0;
+    const pendantZOffset = this.config.pendantOnly ? 0.048 : 0;
+    this.pendantAnchor.position.set(
+      0,
+      -0.012 - bowAmt * 0.016 + pendantYOffset,
+      frontR * Z_SCALE + 0.018 + chestBulgeOut - bowAmt * 0.052 + pendantZOffset,
+    );
     this.pendantAnchor.rotation.set(-tx, 0, -tz);
 
     const velX = clamp((params.bendX - this.prevBendX) / dt, -3, 3);
@@ -605,11 +617,14 @@ export class CatNameTag3D {
     const swingX = this.sSwingX.step(targetSwingX, dt);
     const bellZ = this.sBellZ.step(targetSwingZ * 1.15, dt);
 
-    const chestRestPitch = -0.34 - params.sleepAmt * 0.12 - Math.max(0, params.bellySwell) * 0.24;
-    this.pendantPivot.rotation.set(chestRestPitch + swingX, 0, swingZ);
-    this.plaqueHolder.scale.setScalar(1 + this.hoverAmt * 0.07);
+    // Tuck the hanging fish plaque neatly back along the lower chest during deep forward crouch-bow
+    // so it never juts straight out beneath the cat's chin like a rigid spike!
+    const chestRestPitch =
+      -0.34 - params.sleepAmt * 0.12 - Math.max(0, params.bellySwell) * 0.24 + bowAmt * 1.24;
+    this.pendantPivot.rotation.set(chestRestPitch + swingX * (1 - bowAmt * 0.6), 0, swingZ * (1 - bowAmt * 0.5));
+    this.plaqueHolder.scale.setScalar((1 + this.hoverAmt * 0.07) * (1 - bowAmt * 0.32));
 
-    if (this.config.withBell) {
+    if (this.config.withBell && !this.config.pendantOnly) {
       const bellAng = 0.30;
       const br = (this.collarR + 0.038) * s;
       this.sideBellPivot.position.set(
@@ -617,7 +632,7 @@ export class CatNameTag3D {
         0.004,
         Math.cos(bellAng) * br * Z_SCALE - this.pendantAnchor.position.z + 0.010,
       );
-      this.sideBellPivot.rotation.set(-0.18 + swingX * 0.8, 0, bellZ + 0.12);
+      this.sideBellPivot.rotation.set(-0.18 + bowAmt * 0.85 + swingX * 0.8, 0, bellZ + 0.12);
     }
   }
 

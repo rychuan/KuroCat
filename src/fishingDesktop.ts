@@ -4,7 +4,7 @@ import { isNonCatBreedId } from './catSkins';
 import type { Character3DAdapter, Character3DFishingState } from './customCharacterTypes';
 import { TaperTube3D, clamp, mix, smoothstep } from './keyboard3d';
 import { TREAT_FLAVORS } from './treatTypes';
-import { onLocaleChange, t } from './i18n';
+import { getActiveLocale, onLocaleChange, t } from './i18n';
 
 function traceRoundRectPath(
   ctx: CanvasRenderingContext2D,
@@ -28,6 +28,7 @@ function traceRoundRectPath(
 }
 import {
   ALL_FISHING_CATCH_IDS,
+  SOLO_FISHING_CATCH_IDS,
   CASUAL_BITE_WAIT_MIN_S,
   CROWN_BONUS_CASTS,
   FISHING_STORAGE_KEY,
@@ -1259,10 +1260,12 @@ class FishingWorld3D {
     this.hatGroup.visible = false;
     this.catchBundle.wearableCrown.visible = false;
     this.catchBundle.wearableDiamondCrown.visible = false;
+    this.catchBundle.wearableTwinCrown.visible = false;
 
     this.headMount.add(this.hatGroup);
     this.headMount.add(this.catchBundle.wearableCrown);
     this.headMount.add(this.catchBundle.wearableDiamondCrown);
+    this.headMount.add(this.catchBundle.wearableTwinCrown);
     this.scene.add(this.root);
   }
 
@@ -2143,7 +2146,10 @@ class FishingWorld3D {
     this.hatGroup.rotation.set(-0.08, 0, -0.05);
   }
 
-  public setFallbackCrownVisible(visible: boolean, variant: 'gold' | 'diamond' = 'gold'): void {
+  public setFallbackCrownVisible(
+    visible: boolean,
+    variant: 'gold' | 'diamond' | 'twin' = 'gold',
+  ): void {
     this.catchBundle.setFallbackCrownVisible(visible, variant);
   }
 
@@ -2828,6 +2834,7 @@ class FishingWorld3D {
     this.headMount.remove(this.hatGroup);
     this.headMount.remove(this.catchBundle.wearableCrown);
     this.headMount.remove(this.catchBundle.wearableDiamondCrown);
+    this.headMount.remove(this.catchBundle.wearableTwinCrown);
     this.scene.remove(this.root);
     this.catchBundle.dispose();
     disposeGroupMeshes(this.root);
@@ -3244,6 +3251,8 @@ export class DesktopFishingController {
   private wearDiamondCrown: boolean;
   private diamondRodUnlocked: boolean;
   private useDiamondRod: boolean;
+  private twinCrownUnlocked: boolean;
+  private wearTwinCrown: boolean;
   private dexCounts: Record<FishingCatchId, number>;
   private crownChoiceLabelEl: HTMLSpanElement | null = null;
   private crownChoiceWearBtnEl: HTMLButtonElement | null = null;
@@ -3443,6 +3452,8 @@ export class DesktopFishingController {
     this.wearDiamondCrown = clean.wearDiamondCrown;
     this.diamondRodUnlocked = clean.diamondRodUnlocked;
     this.useDiamondRod = clean.useDiamondRod;
+    this.twinCrownUnlocked = clean.twinCrownUnlocked;
+    this.wearTwinCrown = clean.wearTwinCrown;
     this.dexCounts = { ...clean.dexCounts };
 
     this.sfx = new FishingAudio({
@@ -3570,13 +3581,22 @@ export class DesktopFishingController {
       ingredients: { ...this.ingredients },
       treatBag: { ...this.treatBag },
       crownUnlocked: this.crownUnlocked,
-      wearCrown: this.crownUnlocked && this.wearCrown && !(this.diamondCrownUnlocked && this.wearDiamondCrown),
+      wearCrown:
+        this.crownUnlocked &&
+        this.wearCrown &&
+        !(this.twinCrownUnlocked && this.wearTwinCrown) &&
+        !(this.diamondCrownUnlocked && this.wearDiamondCrown),
       goldRodUnlocked: this.goldRodUnlocked,
       useGoldRod: this.isGoldRodActive(),
       diamondCrownUnlocked: this.diamondCrownUnlocked,
-      wearDiamondCrown: this.diamondCrownUnlocked && this.wearDiamondCrown,
+      wearDiamondCrown:
+        this.diamondCrownUnlocked &&
+        this.wearDiamondCrown &&
+        !(this.twinCrownUnlocked && this.wearTwinCrown),
       diamondRodUnlocked: this.diamondRodUnlocked,
       useDiamondRod: this.isDiamondRodActive(),
+      twinCrownUnlocked: this.twinCrownUnlocked,
+      wearTwinCrown: this.twinCrownUnlocked && this.wearTwinCrown,
       dexCounts: { ...this.dexCounts },
     };
   }
@@ -3612,6 +3632,8 @@ export class DesktopFishingController {
     this.syncHeadAccessories();
     this.intern.desk.deskGroup.visible = false;
     this.intern.desk.deskGroup.position.y = -1.9;
+    // Tuck/hide seated side hind paws while inside the enclosed wooden sailboat hull so paws never poke out behind the lifebuoy (#316)
+    this.engine3d.setHindPawsVisible(false);
 
     // Preserve cat size (~1:1 with normal typing) while framing the compact sailboat cleanly
     this.intern.orbitAzimuthTarget = this.fishingOrbitAz;
@@ -3704,6 +3726,7 @@ export class DesktopFishingController {
     }
     this.intern.desk.deskGroup.visible = true;
     this.intern.desk.deskGroup.position.y = 0;
+    this.engine3d.setHindPawsVisible(true);
     this.intern.catRoot.position.copy(this.intern.homePos);
     this.intern.bend.x = 0;
     this.intern.bend.z = 0;
@@ -3786,6 +3809,8 @@ export class DesktopFishingController {
     this.wearDiamondCrown = clean.wearDiamondCrown;
     this.diamondRodUnlocked = clean.diamondRodUnlocked;
     this.useDiamondRod = clean.useDiamondRod;
+    this.twinCrownUnlocked = clean.twinCrownUnlocked;
+    this.wearTwinCrown = clean.wearTwinCrown;
     this.world3d.setRodTier(this.getActiveRodTier());
     this.dexCounts = { ...clean.dexCounts };
 
@@ -3979,6 +4004,10 @@ export class DesktopFishingController {
       this.wearDiamondCrown = false;
       this.callbacks.onWearDiamondCrownChange?.(false);
     }
+    if (next && this.wearTwinCrown) {
+      this.wearTwinCrown = false;
+      this.callbacks.onWearTwinCrownChange?.(false);
+    }
     this.crownChoicePending = false;
     this.syncHeadAccessories();
     this.syncCrownChoiceUI();
@@ -4018,6 +4047,10 @@ export class DesktopFishingController {
       this.wearCrown = false;
       this.callbacks.onWearCrownChange(false);
     }
+    if (next && this.wearTwinCrown) {
+      this.wearTwinCrown = false;
+      this.callbacks.onWearTwinCrownChange?.(false);
+    }
     this.crownChoicePending = false;
     this.syncHeadAccessories();
     this.syncCrownChoiceUI();
@@ -4045,6 +4078,56 @@ export class DesktopFishingController {
       }
     }
     this.callbacks.onWearDiamondCrownChange?.(next);
+    this.emitSnapshot();
+  }
+
+  public setWearTwinCrown(wear: boolean): void {
+    if (!this.twinCrownUnlocked) return;
+    const next = Boolean(wear);
+    if (this.wearTwinCrown === next && !this.crownChoicePending) return;
+    this.wearTwinCrown = next;
+    if (next && this.wearCrown) {
+      this.wearCrown = false;
+      this.callbacks.onWearCrownChange(false);
+    }
+    if (next && this.wearDiamondCrown) {
+      this.wearDiamondCrown = false;
+      this.callbacks.onWearDiamondCrownChange?.(false);
+    }
+    this.crownChoicePending = false;
+    this.syncHeadAccessories();
+    this.syncCrownChoiceUI();
+    if (this.active) {
+      if (next) {
+        this.world3d.spawnCelebration3D(
+          this.headTopWorld.clone().add(new THREE.Vector3(0, -0.05, 0.2)),
+          true,
+        );
+        this.sfx.playCatchSfx('twin_bond_crown');
+        if (!isNonCatBreedId(this.intern.currentSkin?.id)) {
+          this.scheduleTimer(() => this.sfx.playMeow(), 260);
+        }
+        const loc = getActiveLocale();
+        const wornLabel =
+          loc === 'zh-TW'
+            ? '🐚 已戴上羈絆貝殼皇冠！'
+            : loc.toLowerCase().startsWith('zh')
+              ? '🐚 已戴上羁绊贝壳皇冠！'
+              : '🐚 Pearl Shell Crown equipped!';
+        this.addFloatLabel(
+          this.headTopWorld.clone().add(new THREE.Vector3(0, 0.12, 0)),
+          wornLabel,
+          '#fde68a',
+        );
+      } else {
+        this.addFloatLabel(
+          this.headTopWorld.clone().add(new THREE.Vector3(0, 0.12, 0)),
+          t('fishing.toast_crown_removed'),
+          '#cbd5e1',
+        );
+      }
+    }
+    this.callbacks.onWearTwinCrownChange?.(next);
     this.emitSnapshot();
   }
 
@@ -4153,6 +4236,11 @@ export class DesktopFishingController {
       case 'toggle-diamond-crown':
         this.setWearDiamondCrown(
           typeof cmd.wear === 'boolean' ? cmd.wear : !this.wearDiamondCrown,
+        );
+        break;
+      case 'toggle-twin-crown':
+        this.setWearTwinCrown(
+          typeof cmd.wear === 'boolean' ? cmd.wear : !this.wearTwinCrown,
         );
         break;
       case 'toggle-diamond-rod':
@@ -4779,15 +4867,18 @@ export class DesktopFishingController {
 
   private syncHeadAccessories(): void {
     const isNonCat = isNonCatBreedId(this.intern.currentSkin?.id);
-    const showDiamondCrown = !isNonCat && this.diamondCrownUnlocked && this.wearDiamondCrown;
-    const showGoldCrown = !isNonCat && !showDiamondCrown && this.crownUnlocked && this.wearCrown;
-    const showCrown = showDiamondCrown || showGoldCrown;
+    const showTwinCrown = !isNonCat && this.twinCrownUnlocked && this.wearTwinCrown;
+    const showDiamondCrown =
+      !isNonCat && !showTwinCrown && this.diamondCrownUnlocked && this.wearDiamondCrown;
+    const showGoldCrown =
+      !isNonCat && !showTwinCrown && !showDiamondCrown && this.crownUnlocked && this.wearCrown;
+    const showCrown = showTwinCrown || showDiamondCrown || showGoldCrown;
     const hasCustomHat = !isNonCat && Boolean(this.callbacks.hasCustomHeadAccessory?.());
     this.world3d.hatGroup.visible = this.active && !isNonCat && !showCrown && !hasCustomHat;
     // Avoid Z-fighting if KuroCatEngine3D itself renders the permanent crown on headMount
     this.world3d.setFallbackCrownVisible(
       this.active && showCrown && !this.engineManagesCrown(),
-      showDiamondCrown ? 'diamond' : 'gold',
+      showTwinCrown ? 'twin' : showDiamondCrown ? 'diamond' : 'gold',
     );
   }
 
@@ -6603,7 +6694,7 @@ export class DesktopFishingController {
       const menu = document.createElement('div');
       menu.className = 'kc-fish-test-menu hidden';
 
-      const optionIds: Array<FishingCatchId | null> = [null, ...ALL_FISHING_CATCH_IDS];
+      const optionIds: Array<FishingCatchId | null> = [null, ...SOLO_FISHING_CATCH_IDS];
       for (const id of optionIds) {
         const item = document.createElement('button');
         item.type = 'button';
@@ -6672,7 +6763,8 @@ export class DesktopFishingController {
     this.topAquariumBtnEl.classList.toggle('active', pill.enabled);
     const label = t('fishing.bar_aquarium');
     const safeLabel = label === 'fishing.bar_aquarium' ? '鱼缸' : label;
-    this.topAquariumBtnEl.textContent = `🐠 ${safeLabel} ${pill.count}/${pill.maxSlots}`;
+    this.topAquariumBtnEl.textContent =
+      pill.count > 0 ? `🐠 ${safeLabel} ${pill.count}` : `🐠 ${safeLabel}`;
     this.topAquariumBtnEl.title = pill.enabled
       ? (t('fishing.bar_aquarium_hide_title') === 'fishing.bar_aquarium_hide_title'
         ? '点击收起桌面鱼缸'

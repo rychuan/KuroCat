@@ -282,7 +282,7 @@
     <canvas id="obs-canvas" aria-label="KuroCat OBS Transparent Source"></canvas>
     <canvas id="obs-canvas-3d" class="hidden" aria-label="KuroCat OBS 3D Transparent Source"></canvas>
     <div id="live-toolbar" class="hidden" role="toolbar" aria-label="KuroCat Live Chroma Controls">
-      <span class="live-grip" title="拖动窗口">
+      <span class="live-grip" data-i18n-title="menu.live_drag_title" title="拖动窗口">
         <span class="live-grip-dots" aria-hidden="true">⋮⋮</span>
         <span>KuroCat Live</span>
       </span>
@@ -294,6 +294,7 @@
           data-chroma="blue"
           aria-label="Chroma Blue (#0047FF)"
           aria-pressed="false"
+          data-i18n-title="menu.live_chroma_blue_title"
           title="蓝幕 #0047FF"
         ></button>
         <button
@@ -302,6 +303,7 @@
           data-chroma="green"
           aria-label="Chroma Green (#00B140)"
           aria-pressed="false"
+          data-i18n-title="menu.live_chroma_green_title"
           title="绿幕 #00B140"
         ></button>
         <button
@@ -310,6 +312,7 @@
           data-chroma="magenta"
           aria-label="Chroma Magenta (#FF00FF)"
           aria-pressed="false"
+          data-i18n-title="menu.live_chroma_magenta_title"
           title="品红幕 #FF00FF"
         ></button>
       </div>
@@ -319,6 +322,8 @@
         id="live-close-btn"
         class="live-close-btn"
         aria-label="Close KuroCat Live"
+        data-i18n-title="menu.live_close_title"
+        data-i18n-aria="menu.live_close_title"
         title="关闭直播采集窗口"
       >×</button>
     </div>

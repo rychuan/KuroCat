@@ -13,19 +13,27 @@ import {
   type AquariumCatchEventPayload,
   type AquariumDockSide,
   type AquariumFishEntry,
+  type AquariumSpeciesSpec,
   type AquariumState,
 } from './aquariumTypes';
+import { ensureStudioCoopSprites } from './coopFishProcedural';
 import {
   DEFAULT_FISHING_SNAPSHOT,
   loadFishingSnapshot,
   normalizeFishingSnapshot,
+  saveFishingSnapshot,
   type FishingSnapshot,
   type FishingTreatFlavor,
 } from './fishingTypes';
 
 const IS_TAURI = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-const IS_PREVIEW = !IS_TAURI && new URLSearchParams(location.search).get('demo') === '1';
+const RAW_DEMO_PARAM = !IS_TAURI ? new URLSearchParams(location.search).get('demo') : null;
+const IS_DEMOTEST_PATH = !IS_TAURI && /^\/demotest(?:\/|$)/.test(location.pathname);
+const DEMO_PARAM = RAW_DEMO_PARAM ?? (IS_DEMOTEST_PATH ? 'all' : null);
+const IS_PREVIEW = DEMO_PARAM === '1' || DEMO_PARAM === 'all' || DEMO_PARAM === 'coop';
 const INSPECT_AUTO_CLOSE_MS = 4000;
+let previewFilterMode: 'all' | 'coop' | 'classic' =
+  DEMO_PARAM === 'coop' ? 'coop' : DEMO_PARAM === '1' ? 'classic' : 'all';
 
 interface DockInfoPayload {
   open: boolean;
@@ -77,10 +85,13 @@ let activeDrawerTab: 'tank' | 'dex' = 'tank';
 let drawerOpen = false;
 let toastTimer: number | null = null;
 let draggingWindow = false;
+let clearTankConfirmPending = false;
+let clearTankConfirmTimer: number | null = null;
 let desktopHudMode: 'auto' | 'always' | 'hidden' = 'auto';
 let hudHotkey = 'Alt+Shift+H';
 let aqHudLeaveTimer: number | null = null;
 let aqHudIntroTimer: number | null = null;
+let coopStudioSubscribed = false;
 
 // Inspect card auto-close state (4.0s countdown, pauses while hovered!)
 let inspectedSpeciesId: AquariumFishEntry['speciesId'] | null = null;
@@ -97,6 +108,7 @@ const dragBtn = document.getElementById('aq-btn-drag') as HTMLButtonElement;
 const snapBtn = document.getElementById('aq-btn-snap') as HTMLButtonElement;
 const labelsBtn = document.getElementById('aq-btn-labels') as HTMLButtonElement;
 const crownBtn = document.getElementById('aq-btn-crown') as HTMLButtonElement;
+const demoFilterBtn = document.getElementById('aq-btn-demo-filter') as HTMLButtonElement | null;
 const manageBtn = document.getElementById('aq-btn-manage') as HTMLButtonElement;
 const dupBadgeEl = document.getElementById('aq-dup-badge') as HTMLSpanElement;
 
@@ -264,16 +276,87 @@ function showAqHudToggledToast(mode: string, hotkey?: string): void {
   }
 }
 
+let rightDragTracking = false;
+let rightDragStartX = 0;
+let rightDragStartY = 0;
+let rightDragMoved = false;
+let suppressContextMenuUntil = 0;
+
 applyAqHudMode(desktopHudMode, hudHotkey);
 document.documentElement.addEventListener('pointerenter', () => setAqHudHovered(true));
 document.documentElement.addEventListener('pointermove', () => setAqHudHovered(true), { passive: true });
 document.documentElement.addEventListener('pointerleave', () => setAqHudHovered(false));
 window.addEventListener('blur', () => {
+  rightDragTracking = false;
   closeAqContextMenu();
   setAqHudHovered(false);
 });
+window.addEventListener(
+  'pointerdown',
+  (ev) => {
+    if (
+      ev.button === 2 &&
+      !drawerOpen &&
+      tankWrapEl.classList.contains('is-3d') &&
+      ev.target instanceof HTMLCanvasElement &&
+      ev.target.id === 'aq-canvas'
+    ) {
+      rightDragTracking = true;
+      rightDragStartX = ev.clientX;
+      rightDragStartY = ev.clientY;
+      rightDragMoved = false;
+      suppressContextMenuUntil = 0;
+    } else if (ev.button === 2) {
+      rightDragTracking = false;
+      rightDragMoved = false;
+      suppressContextMenuUntil = 0;
+    }
+  },
+  true,
+);
+window.addEventListener(
+  'pointermove',
+  (ev) => {
+    if (!rightDragTracking) return;
+    if ((ev.buttons & 2) === 0) {
+      rightDragTracking = false;
+      return;
+    }
+    if (Math.hypot(ev.clientX - rightDragStartX, ev.clientY - rightDragStartY) > 5) {
+      rightDragMoved = true;
+      suppressContextMenuUntil = performance.now() + 450;
+    }
+  },
+  true,
+);
+window.addEventListener(
+  'pointerup',
+  (ev) => {
+    if (ev.button !== 2 || !rightDragTracking) return;
+    if (Math.hypot(ev.clientX - rightDragStartX, ev.clientY - rightDragStartY) > 5) {
+      rightDragMoved = true;
+    }
+    if (rightDragMoved) {
+      suppressContextMenuUntil = performance.now() + 450;
+    }
+    rightDragTracking = false;
+  },
+  true,
+);
+window.addEventListener(
+  'pointercancel',
+  () => {
+    rightDragTracking = false;
+  },
+  true,
+);
 window.addEventListener('contextmenu', (ev) => {
   ev.preventDefault();
+  if (rightDragMoved || performance.now() < suppressContextMenuUntil) {
+    rightDragMoved = false;
+    suppressContextMenuUntil = 0;
+    return;
+  }
   openAqContextMenu(ev.clientX, ev.clientY);
 });
 window.addEventListener('pointerdown', (ev) => {
@@ -313,6 +396,38 @@ function getTotalDuplicates(): number {
   return aquariumState.tankFish.reduce((sum, f) => sum + Math.max(0, f.extraCount || 0), 0);
 }
 
+function refreshCoopSpritesInDom(): void {
+  if (drawerOpen) {
+    const imgs = drawerBodyEl.querySelectorAll<HTMLImageElement>('img[data-coop-species-id]');
+    imgs.forEach((img) => {
+      const sid = img.dataset.coopSpeciesId as AquariumFishEntry['speciesId'] | undefined;
+      const spec = sid ? AQUARIUM_SPECIES_MAP[sid] : undefined;
+      if (!spec) return;
+      const nextSrc = spec.spriteUrl;
+      if (nextSrc && img.src !== nextSrc) {
+        img.src = nextSrc;
+      }
+    });
+  }
+  if (inspectedSpeciesId) {
+    const spec = AQUARIUM_SPECIES_MAP[inspectedSpeciesId];
+    if (spec?.coopExclusive) {
+      const nextSrc = spec.spriteUrl;
+      if (nextSrc && inspectImgEl.src !== nextSrc) {
+        inspectImgEl.src = nextSrc;
+      }
+    }
+  }
+}
+
+function requestStudioCoopSprites(): void {
+  if (coopStudioSubscribed) return;
+  coopStudioSubscribed = true;
+  ensureStudioCoopSprites(() => {
+    refreshCoopSpritesInDom();
+  });
+}
+
 function persistAquariumState(broadcast = true): void {
   aquariumState = normalizeAquariumState(aquariumState);
   if (IS_PREVIEW) return;
@@ -345,15 +460,23 @@ function emitTreatDelta(deltas: Partial<Record<FishingTreatFlavor, number>>): vo
 
 function renderStaticChrome(): void {
   const count = aquariumState.tankFish.length;
-  const maxSlots = aquariumState.maxSlots || AQUARIUM_MAX_SLOTS;
   const dupTotal = getTotalDuplicates();
 
-  statusTextEl.textContent = isEn()
-    ? `Aquarium · ${count} / ${maxSlots}`
-    : `鱼缸 · ${count} / ${maxSlots}`;
+  document.title = isEn() ? 'KuroCat Aquarium' : 'KuroCat 鱼缸';
+  closeTankBtn.title = isEn() ? 'Close aquarium' : '收起鱼缸';
+  snapBtn.title = isEn() ? 'Snap next to KuroCat' : '贴靠猫咪';
+  const resizeTip = isEn()
+    ? 'Drag to resize proportionally (double-click to reset)'
+    : '拖动等比缩放（双击恢复默认）';
+  document.querySelectorAll<HTMLDivElement>('.aq-rz').forEach((el) => {
+    el.title = resizeTip;
+  });
+
+  statusTextEl.textContent = isEn() ? `Aquarium · ${count}` : `鱼缸 · ${count}`;
 
   snapBtn.classList.toggle('hidden', aquariumState.docked);
   snapBtn.textContent = isEn() ? '🧲 Dock' : '🧲 贴靠';
+  dragBtn.title = isEn() ? 'Drag to move aquarium' : '拖动鱼缸位置';
   labelsBtn.classList.toggle('active', aquariumState.showLabels);
   labelsBtn.textContent = isEn() ? '🏷️ Names' : '🏷️ 鱼名';
 
@@ -372,11 +495,17 @@ function renderStaticChrome(): void {
   if (manageLabel) manageLabel.textContent = isEn() ? '⚙️ Manage' : '⚙️ 管理';
 
   dupBadgeEl.classList.toggle('hidden', dupTotal <= 0);
-  dupBadgeEl.textContent = String(dupTotal);
+  dupBadgeEl.textContent = dupTotal > 0 ? (isEn() ? `Trade ${dupTotal}` : `可换 ${dupTotal}`) : '';
+  manageBtn.title =
+    dupTotal > 0
+      ? isEn()
+        ? `Manage tank (${count} displayed · ${dupTotal} duplicate(s) exchangeable for treats)`
+        : `管理鱼缸（缸内展示 ${count} 种 · ${dupTotal} 条重复鱼可兑换猫条）`
+      : isEn()
+        ? `Manage tank (${count} displayed)`
+        : `管理鱼缸（缸内展示 ${count} 种）`;
 
-  tabTankBtn.textContent = isEn()
-    ? `🐟 Tank (${count}/${maxSlots})`
-    : `🐟 缸内 (${count}/${maxSlots})`;
+  tabTankBtn.textContent = isEn() ? `🐟 Tank (${count})` : `🐟 缸内 (${count})`;
   tabDexBtn.textContent = isEn() ? '📖 Fish Dex' : '📖 鱼类图鉴';
   syncAqContextMenuLabels();
 
@@ -492,6 +621,16 @@ function openInspectCard(entry: AquariumFishEntry): void {
       closeInspectCard();
     });
     inspectFootEl.appendChild(extraBtn);
+  } else if (isDexDisplayEntry(entry)) {
+    const removeBtn = document.createElement('button');
+    removeBtn.className = 'aq-btn-subtle';
+    removeBtn.type = 'button';
+    removeBtn.textContent = isEn() ? 'Remove from Tank' : '移出展示';
+    removeBtn.addEventListener('click', () => {
+      removeDisplaySpecimenFromTank(entry.speciesId);
+      closeInspectCard();
+    });
+    inspectFootEl.appendChild(removeBtn);
   } else {
     const tradeBtn = document.createElement('button');
     tradeBtn.className = 'aq-btn-lime';
@@ -567,16 +706,183 @@ function exchangeSpecimenFromTank(speciesId: AquariumFishEntry['speciesId']): vo
   );
 }
 
+function isDexDisplayEntry(entry: AquariumFishEntry): boolean {
+  return entry.uid.startsWith('dex-');
+}
+
+function resetClearTankConfirm(): void {
+  clearTankConfirmPending = false;
+  if (clearTankConfirmTimer !== null) {
+    window.clearTimeout(clearTankConfirmTimer);
+    clearTankConfirmTimer = null;
+  }
+}
+
+function removeDisplaySpecimenFromTank(speciesId: AquariumFishEntry['speciesId']): void {
+  const idx = aquariumState.tankFish.findIndex((f) => f.speciesId === speciesId);
+  if (idx < 0) return;
+  const entry = aquariumState.tankFish[idx];
+  const spec = AQUARIUM_SPECIES_MAP[speciesId];
+  let tradedTreats = 0;
+  let tradedFlavor: FishingTreatFlavor | null = null;
+  if (entry.extraCount > 0) {
+    const yieldInfo = calcAquariumTreatYield(speciesId, entry.quality);
+    tradedTreats = yieldInfo.count * entry.extraCount;
+    tradedFlavor = yieldInfo.flavor;
+  }
+  aquariumState.tankFish.splice(idx, 1);
+  persistAquariumState(true);
+  if (tradedTreats > 0 && tradedFlavor) {
+    emitTreatDelta({ [tradedFlavor]: tradedTreats });
+  }
+  renderStaticChrome();
+  const nm = isEn() ? spec.nameEn : spec.nameZh;
+  showToast(
+    tradedTreats > 0 && tradedFlavor
+      ? isEn()
+        ? `Removed ${nm} (extras → ${FLAVOR_LABEL_EN[tradedFlavor]} ×${tradedTreats})`
+        : `已移出 ${nm}（重复鱼已换 ${FLAVOR_LABEL_ZH[tradedFlavor]} ×${tradedTreats}）`
+      : isEn()
+        ? `Removed ${nm} from display`
+        : `已将 ${nm} 移出鱼缸展示`,
+  );
+}
+
+function clearTankDisplay(): void {
+  resetClearTankConfirm();
+  if (aquariumState.tankFish.length === 0) return;
+  const deltas: Record<FishingTreatFlavor, number> = { chicken: 0, salmon: 0, lobster: 0 };
+  let tradedDuplicates = 0;
+  for (const entry of aquariumState.tankFish) {
+    if (entry.extraCount > 0) {
+      const y = calcAquariumTreatYield(entry.speciesId, entry.quality);
+      deltas[y.flavor] += y.count * entry.extraCount;
+      tradedDuplicates += entry.extraCount;
+    }
+  }
+  aquariumState.tankFish = [];
+  aquariumState.seededLegacy = true;
+  closeInspectCard();
+  persistAquariumState(true);
+  const totalTreats = deltas.chicken + deltas.salmon + deltas.lobster;
+  if (totalTreats > 0) {
+    emitTreatDelta(deltas);
+  }
+  renderStaticChrome();
+  showToast(
+    tradedDuplicates > 0
+      ? isEn()
+        ? `Cleared tank (${tradedDuplicates} extras → ${totalTreats} treats) · Dex intact`
+        : `已清空展示（${tradedDuplicates} 条重复鱼已换 ${totalTreats} 猫条），图鉴完整保留`
+      : isEn()
+        ? 'Cleared tank display · Re-add anytime from Fish Dex'
+        : '已清空鱼缸展示，可随时在「图鉴」重新放入',
+  );
+}
+
+function putDexFishIntoTank(speciesId: AquariumFishEntry['speciesId']): void {
+  const spec = AQUARIUM_SPECIES_MAP[speciesId];
+  if (!spec) return;
+  if (aquariumState.tankFish.some((f) => f.speciesId === speciesId)) return;
+  const dexCnt = Math.floor(Number(fishingSnapshot.dexCounts?.[speciesId] ?? 0) || 0);
+  if (dexCnt <= 0) return;
+  const maxSlots = aquariumState.maxSlots || AQUARIUM_MAX_SLOTS;
+  if (aquariumState.tankFish.length >= maxSlots) {
+    showToast(isEn() ? `Tank is full (${maxSlots} max)` : `鱼缸已满（最多展示 ${maxSlots} 种）`);
+    return;
+  }
+  const entry: AquariumFishEntry = {
+    uid: `dex-${speciesId}-${Date.now()}`,
+    speciesId,
+    cm: Math.round((spec.minCm + spec.maxCm) * 0.6),
+    quality: (dexCnt >= 5 ? 2 : dexCnt >= 2 ? 1 : 0) as 0 | 1 | 2 | 3,
+    caughtAt: new Date().toTimeString().slice(0, 5),
+    extraCount: 0,
+  };
+  aquariumState.tankFish.unshift(entry);
+  aquariumState.seededLegacy = true;
+  persistAquariumState(true);
+  renderStaticChrome();
+  engine.splashInFish(entry, aquariumState.dockSide);
+  showToast(isEn() ? `Put ${spec.nameEn} into tank!` : `已将 ${spec.nameZh} 放入鱼缸！`);
+}
+
 function renderDrawerBody(): void {
   drawerBodyEl.innerHTML = '';
 
   if (activeDrawerTab === 'tank') {
     const dupTotal = getTotalDuplicates();
+    const coopCount = aquariumState.tankFish.filter((f) => Boolean(AQUARIUM_SPECIES_MAP[f.speciesId]?.coopExclusive)).length;
+    const soloCount = aquariumState.tankFish.length - coopCount;
+    const unlockedSpeciesCount = AQUARIUM_SPECIES.filter(
+      (sp) =>
+        aquariumState.tankFish.some((f) => f.speciesId === sp.id) ||
+        Math.floor(Number(fishingSnapshot.dexCounts?.[sp.id] ?? 0) || 0) > 0,
+    ).length;
+
+    const summaryBar = document.createElement('div');
+    summaryBar.className = 'aq-summary-bar';
+    const summaryMeta = document.createElement('div');
+    summaryMeta.className = 'aq-summary-meta';
+    const summaryLine = document.createElement('div');
+    if (aquariumState.tankFish.length > 0) {
+      summaryLine.textContent = isEn()
+        ? `Solo ${soloCount} · Co-op ${coopCount}`
+        : `单人 ${soloCount} 种 · 双人专属 ${coopCount} 种`;
+    } else {
+      summaryLine.textContent = isEn()
+        ? `Tank empty · ${unlockedSpeciesCount} caught in Dex`
+        : `当前展示 0 种 · 图鉴已钓 ${unlockedSpeciesCount} 种`;
+    }
+    const summarySub = document.createElement('div');
+    summarySub.className = 'aq-summary-sub';
+    summarySub.textContent =
+      dupTotal > 0
+        ? isEn()
+          ? `${dupTotal} extra fish exchangeable · Re-add any caught fish in Dex`
+          : `含历史伴钓与联机渔获 · 重复 ${dupTotal} 条可换猫条`
+        : isEn()
+          ? 'Includes solo & co-op catches · Toggle display in Fish Dex'
+          : '含历史伴钓与联机渔获 · 图鉴中可自由放入展示';
+    summaryMeta.append(summaryLine, summarySub);
+    summaryBar.appendChild(summaryMeta);
+
+    if (aquariumState.tankFish.length > 0) {
+      const clearBtn = document.createElement('button');
+      clearBtn.className = clearTankConfirmPending ? 'aq-mini-btn danger-confirm' : 'aq-mini-btn danger';
+      clearBtn.type = 'button';
+      clearBtn.textContent = clearTankConfirmPending
+        ? isEn()
+          ? 'Confirm Clear'
+          : '再次点击确认清空'
+        : isEn()
+          ? 'Clear Tank'
+          : '清空鱼缸';
+      clearBtn.title = isEn()
+        ? 'Clear displayed fish from tank (Fish Dex records stay intact)'
+        : '清空当前鱼缸展示（图鉴记录完整保留，可随时在「图鉴」重新放入）';
+      clearBtn.addEventListener('click', () => {
+        if (!clearTankConfirmPending) {
+          clearTankConfirmPending = true;
+          if (clearTankConfirmTimer !== null) window.clearTimeout(clearTankConfirmTimer);
+          clearTankConfirmTimer = window.setTimeout(() => {
+            resetClearTankConfirm();
+            if (drawerOpen && activeDrawerTab === 'tank') renderDrawerBody();
+          }, 3500);
+          renderDrawerBody();
+          return;
+        }
+        clearTankDisplay();
+      });
+      summaryBar.appendChild(clearBtn);
+    }
+    drawerBodyEl.appendChild(summaryBar);
+
     if (dupTotal > 0) {
       const banner = document.createElement('div');
       banner.className = 'aq-dup-banner';
       const txt = document.createElement('span');
-      txt.textContent = isEn() ? `${dupTotal} duplicate(s) stored` : `重复暂存 ${dupTotal} 条`;
+      txt.textContent = isEn() ? `${dupTotal} duplicate(s) ready to trade` : `重复鱼 ${dupTotal} 条可换猫条`;
       const btn = document.createElement('button');
       btn.className = 'aq-mini-btn accent';
       btn.type = 'button';
@@ -605,9 +911,14 @@ function renderDrawerBody(): void {
     if (aquariumState.tankFish.length === 0) {
       const empty = document.createElement('div');
       empty.style.cssText = 'text-align:center;padding:24px 10px;font-size:11px;color:rgba(203,213,225,0.72);';
-      empty.textContent = isEn()
-        ? 'No fish swimming yet — go fishing to fill your aquarium!'
-        : '鱼缸里还是空的，去钓鱼就会自动游进来啦 🎣';
+      empty.textContent =
+        unlockedSpeciesCount > 0
+          ? isEn()
+            ? 'Tank is clear — switch to Fish Dex to put caught fish back in!'
+            : '鱼缸已清空，切换到「鱼类图鉴」可随时把钓过的鱼放回鱼缸 🐠'
+          : isEn()
+            ? 'No fish swimming yet — go fishing to fill your aquarium!'
+            : '鱼缸里还是空的，去钓鱼就会自动游进来啦 🎣';
       drawerBodyEl.appendChild(empty);
       return;
     }
@@ -615,11 +926,15 @@ function renderDrawerBody(): void {
     for (const entry of aquariumState.tankFish) {
       const spec = AQUARIUM_SPECIES_MAP[entry.speciesId];
       const yieldInfo = calcAquariumTreatYield(entry.speciesId, entry.quality);
+      const isDisplayOnly = isDexDisplayEntry(entry);
       const row = document.createElement('div');
       row.className = 'aq-fish-row';
 
       const img = document.createElement('img');
       img.className = 'aq-fish-row-img';
+      if (spec.coopExclusive) {
+        img.dataset.coopSpeciesId = spec.id;
+      }
       img.src = spec.spriteUrl;
       img.alt = isEn() ? spec.nameEn : spec.nameZh;
 
@@ -631,6 +946,13 @@ function renderDrawerBody(): void {
       const nm = document.createElement('span');
       nm.textContent = isEn() ? spec.nameEn : spec.nameZh;
       nameLine.appendChild(nm);
+
+      if (spec.coopExclusive) {
+        const coopPill = document.createElement('span');
+        coopPill.className = 'aq-coop-pill';
+        coopPill.textContent = isEn() ? 'Co-op' : '双人';
+        nameLine.appendChild(coopPill);
+      }
 
       const totalOwned = 1 + Math.max(0, entry.extraCount);
       if (totalOwned > 1) {
@@ -666,36 +988,70 @@ function renderDrawerBody(): void {
         extraBtn.addEventListener('click', () => exchangeExtrasForSpecies(entry.speciesId));
         actions.appendChild(extraBtn);
       }
-      const tradeBtn = document.createElement('button');
-      tradeBtn.className = 'aq-mini-btn';
-      tradeBtn.type = 'button';
-      tradeBtn.textContent = `${FLAVOR_ICON[yieldInfo.flavor]}×${yieldInfo.count * totalOwned}`;
-      tradeBtn.title = isEn() ? 'Trade for treats' : '换取猫条';
-      tradeBtn.addEventListener('click', () => exchangeSpecimenFromTank(entry.speciesId));
-      actions.appendChild(tradeBtn);
+      if (isDisplayOnly) {
+        const removeBtn = document.createElement('button');
+        removeBtn.className = 'aq-mini-btn';
+        removeBtn.type = 'button';
+        removeBtn.textContent = isEn() ? 'Remove' : '移出';
+        removeBtn.title = isEn() ? 'Remove from tank display' : '移出鱼缸展示（图鉴记录保留）';
+        removeBtn.addEventListener('click', () => removeDisplaySpecimenFromTank(entry.speciesId));
+        actions.appendChild(removeBtn);
+      } else {
+        const tradeBtn = document.createElement('button');
+        tradeBtn.className = 'aq-mini-btn';
+        tradeBtn.type = 'button';
+        tradeBtn.textContent = `${FLAVOR_ICON[yieldInfo.flavor]}×${yieldInfo.count * totalOwned}`;
+        tradeBtn.title = isEn() ? 'Trade for treats & remove from tank' : '换取猫条并移出鱼缸';
+        tradeBtn.addEventListener('click', () => exchangeSpecimenFromTank(entry.speciesId));
+        actions.appendChild(tradeBtn);
+      }
 
       row.append(img, meta, actions);
       drawerBodyEl.appendChild(row);
     }
   } else {
-    // Fish Dex Tab: all 12 aquatic species + drumstick + crown = 14 total catches
-    const grid = document.createElement('div');
-    grid.className = 'aq-dex-grid';
+    // Fish Dex Tab: 3 clear sections (12 Solo + 9 Co-op Exclusive + 4 Treasures & Crowns)
+    requestStudioCoopSprites();
 
-    for (const spec of AQUARIUM_SPECIES) {
+    const soloSpecies = AQUARIUM_SPECIES.filter((s) => !s.coopExclusive);
+    const coopSpecies = AQUARIUM_SPECIES.filter((s) => Boolean(s.coopExclusive));
+
+    const getSpeciesDexState = (spec: AquariumSpeciesSpec) => {
       const tankMatch = aquariumState.tankFish.find((f) => f.speciesId === spec.id);
       const dexCnt = Math.max(
         tankMatch ? 1 + tankMatch.extraCount : 0,
         Math.floor(Number(fishingSnapshot.dexCounts?.[spec.id] ?? 0) || 0),
       );
-      const unlocked = dexCnt > 0;
+      return { tankMatch, dexCnt, unlocked: dexCnt > 0 };
+    };
+
+    const appendSectionHead = (titleText: string, hintText?: string, isCoopSection = false) => {
+      const head = document.createElement('div');
+      head.className = `aq-dex-section-head${isCoopSection ? ' is-coop' : ''}`;
+      const titleEl = document.createElement('span');
+      titleEl.textContent = titleText;
+      head.appendChild(titleEl);
+      drawerBodyEl.appendChild(head);
+      if (hintText) {
+        const hint = document.createElement('div');
+        hint.className = 'aq-dex-coop-hint';
+        hint.textContent = hintText;
+        drawerBodyEl.appendChild(hint);
+      }
+    };
+
+    const buildFishDexCard = (spec: AquariumSpeciesSpec): HTMLDivElement => {
+      const { tankMatch, dexCnt, unlocked } = getSpeciesDexState(spec);
       const card = document.createElement('div');
-      card.className = `aq-dex-card${unlocked ? '' : ' locked'}`;
+      card.className = `aq-dex-card${unlocked ? '' : ' locked'}${spec.coopExclusive ? ' is-coop' : ''}`;
 
       const img = document.createElement('img');
       img.className = 'aq-dex-thumb';
+      if (spec.coopExclusive) {
+        img.dataset.coopSpeciesId = spec.id;
+      }
       img.src = spec.spriteUrl;
-      img.alt = isEn() ? spec.nameEn : spec.nameZh;
+      img.alt = unlocked ? (isEn() ? spec.nameEn : spec.nameZh) : '???';
 
       const info = document.createElement('div');
       info.className = 'aq-dex-info';
@@ -706,39 +1062,119 @@ function renderDrawerBody(): void {
 
       const cnt = document.createElement('div');
       cnt.className = 'aq-dex-count';
-      cnt.textContent = unlocked
-        ? isEn()
-          ? `Caught ×${dexCnt}`
-          : `已钓 ×${dexCnt}`
-        : isEn()
-          ? spec.rarityLabelEn
-          : spec.rarityLabelZh;
+      if (unlocked) {
+        cnt.textContent = isEn() ? `Caught ×${dexCnt}` : `已钓 ×${dexCnt}`;
+      } else if (spec.coopExclusive) {
+        const coopTag = document.createElement('span');
+        coopTag.className = 'aq-dex-coop-tag';
+        coopTag.textContent = isEn() ? 'Co-op Only' : '双人限定';
+        cnt.appendChild(coopTag);
+      } else {
+        cnt.textContent = isEn() ? spec.rarityLabelEn : spec.rarityLabelZh;
+      }
 
       info.append(name, cnt);
       card.append(img, info);
-      grid.appendChild(card);
-    }
 
-    // Special treasures: Drumstick, Golden Crown & Diamond Crown
+      if (unlocked) {
+        const actionWrap = document.createElement('div');
+        actionWrap.className = 'aq-dex-action';
+        if (tankMatch) {
+          const badge = document.createElement('span');
+          badge.className = 'aq-dex-in-tank';
+          badge.textContent = isEn() ? 'In Tank' : '在缸中';
+          actionWrap.appendChild(badge);
+        } else {
+          const putBtn = document.createElement('button');
+          putBtn.className = 'aq-mini-btn accent';
+          putBtn.type = 'button';
+          putBtn.textContent = isEn() ? '+ Tank' : '+ 放入';
+          putBtn.title = isEn() ? 'Put this caught fish into the aquarium' : '放入鱼缸展示';
+          putBtn.addEventListener('click', () => putDexFishIntoTank(spec.id));
+          actionWrap.appendChild(putBtn);
+        }
+        card.appendChild(actionWrap);
+      }
+
+      return card;
+    };
+
+    // Section 1: Solo Sea Dex (12 species)
+    const soloUnlocked = soloSpecies.filter((s) => getSpeciesDexState(s).unlocked).length;
+    appendSectionHead(
+      isEn()
+        ? `🎣 Solo Sea Dex · ${soloUnlocked} / ${soloSpecies.length}`
+        : `🎣 单人海产图鉴 · ${soloUnlocked} / ${soloSpecies.length}`,
+    );
+    const soloGrid = document.createElement('div');
+    soloGrid.className = 'aq-dex-grid';
+    for (const spec of soloSpecies) {
+      soloGrid.appendChild(buildFishDexCard(spec));
+    }
+    drawerBodyEl.appendChild(soloGrid);
+
+    // Section 2: Co-op Exclusive Dex (9 species)
+    const coopUnlocked = coopSpecies.filter((s) => getSpeciesDexState(s).unlocked).length;
+    appendSectionHead(
+      isEn()
+        ? `🤝 Co-op Exclusive Dex · ${coopUnlocked} / ${coopSpecies.length}`
+        : `🤝 双人联机限定图鉴 · ${coopUnlocked} / ${coopSpecies.length}`,
+      isEn()
+        ? 'Unlock in Dual-Cat Fishing · Display freely in both Solo & Co-op tanks'
+        : '双人联机钓鱼解锁 · 解锁后单人/双人鱼缸均可放入展示',
+      true,
+    );
+    const coopGrid = document.createElement('div');
+    coopGrid.className = 'aq-dex-grid';
+    for (const spec of coopSpecies) {
+      coopGrid.appendChild(buildFishDexCard(spec));
+    }
+    drawerBodyEl.appendChild(coopGrid);
+
+    // Section 3: Treasures & Crowns (4 items)
     const specials: Array<{
-      id: 'drumstick' | 'crown' | 'diamond_crown';
+      id: 'drumstick' | 'crown' | 'diamond_crown' | 'twin_bond_crown';
       emoji: string;
       nameZh: string;
       nameEn: string;
       color: string;
+      coopExclusive?: boolean;
     }> = [
       { id: 'drumstick', emoji: '🍗', nameZh: '大鸡腿', nameEn: 'Drumstick', color: '#86efac' },
       { id: 'crown', emoji: '👑', nameZh: '黄金皇冠', nameEn: 'Golden Crown', color: '#facc15' },
       { id: 'diamond_crown', emoji: '💎', nameZh: '钻石皇冠', nameEn: 'Diamond Crown', color: '#7dd3fc' },
+      {
+        id: 'twin_bond_crown',
+        emoji: '🐚',
+        nameZh: '羁绊贝壳皇冠',
+        nameEn: 'Pearl Shell Crown',
+        color: '#fde68a',
+        coopExclusive: true,
+      },
     ];
-    for (const sp of specials) {
+    const isSpecialUnlocked = (sp: (typeof specials)[number]) => {
       const cntVal = Math.floor(Number(fishingSnapshot.dexCounts?.[sp.id] ?? 0) || 0);
-      const unlocked =
-        cntVal > 0 ||
-        (sp.id === 'crown' && fishingSnapshot.crownUnlocked) ||
-        (sp.id === 'diamond_crown' && fishingSnapshot.diamondCrownUnlocked);
+      return {
+        cntVal,
+        unlocked:
+          cntVal > 0 ||
+          (sp.id === 'crown' && fishingSnapshot.crownUnlocked) ||
+          (sp.id === 'diamond_crown' && fishingSnapshot.diamondCrownUnlocked) ||
+          (sp.id === 'twin_bond_crown' && Boolean(fishingSnapshot.twinCrownUnlocked)),
+      };
+    };
+    const specialUnlocked = specials.filter((sp) => isSpecialUnlocked(sp).unlocked).length;
+    appendSectionHead(
+      isEn()
+        ? `👑 Treasures & Crowns · ${specialUnlocked} / ${specials.length}`
+        : `👑 奇珍与皇冠 · ${specialUnlocked} / ${specials.length}`,
+    );
+    const specialGrid = document.createElement('div');
+    specialGrid.className = 'aq-dex-grid';
+    for (const sp of specials) {
+      const { cntVal, unlocked } = isSpecialUnlocked(sp);
       const card = document.createElement('div');
-      card.className = `aq-dex-card${unlocked ? '' : ' locked'}`;
+      card.className = `aq-dex-card${unlocked ? '' : ' locked'}${sp.coopExclusive ? ' is-coop' : ''}`;
 
       const em = document.createElement('div');
       em.className = 'aq-dex-emoji';
@@ -753,21 +1189,58 @@ function renderDrawerBody(): void {
 
       const cnt = document.createElement('div');
       cnt.className = 'aq-dex-count';
-      cnt.textContent = unlocked
-        ? isEn()
-          ? `Caught ×${Math.max(1, cntVal)}`
-          : `已钓 ×${Math.max(1, cntVal)}`
-        : isEn()
-          ? 'Special'
-          : '奇珍';
+      if (unlocked) {
+        const cntTxt = document.createElement('span');
+        cntTxt.textContent = isEn() ? `Caught ×${Math.max(1, cntVal)}` : `已钓 ×${Math.max(1, cntVal)}`;
+        cnt.appendChild(cntTxt);
+        if (sp.coopExclusive) {
+          const coopTag = document.createElement('span');
+          coopTag.className = 'aq-dex-coop-tag';
+          coopTag.textContent = isEn() ? 'Co-op Only' : '双人限定';
+          cnt.appendChild(coopTag);
+        }
+      } else if (sp.coopExclusive) {
+        const coopTag = document.createElement('span');
+        coopTag.className = 'aq-dex-coop-tag';
+        coopTag.textContent = isEn() ? 'Co-op Only' : '双人限定';
+        cnt.appendChild(coopTag);
+      } else {
+        cnt.textContent = isEn() ? 'Special' : '奇珍';
+      }
 
       info.append(name, cnt);
       card.append(em, info);
-      grid.appendChild(card);
+      specialGrid.appendChild(card);
     }
 
-    drawerBodyEl.appendChild(grid);
+    drawerBodyEl.appendChild(specialGrid);
   }
+}
+
+function isLinuxPlatform(): boolean {
+  return /linux/i.test(navigator.userAgent || '');
+}
+
+function finishWindowDrag(): void {
+  if (!draggingWindow || !IS_TAURI) return;
+  draggingWindow = false;
+  invoke('aquarium_finish_drag').catch(() => {});
+}
+
+function startWindowDrag(): void {
+  if (!IS_TAURI || draggingWindow) return;
+  draggingWindow = true;
+  invoke('start_aquarium_drag')
+    .then(() => {
+      // On Windows & macOS, Tauri's start_dragging() blocks until pointer release and WebView2
+      // may not deliver a subsequent mouseup/pointerup event; finalize docking immediately on return.
+      if (!isLinuxPlatform()) {
+        finishWindowDrag();
+      }
+    })
+    .catch(() => {
+      draggingWindow = false;
+    });
 }
 
 const engine = mountAquariumView({
@@ -778,6 +1251,12 @@ const engine = mountAquariumView({
     if (drawerOpen) return;
     openInspectCard(entry);
   },
+  onDragWindow:
+    IS_TAURI && !IS_PREVIEW
+      ? () => {
+          if (!drawerOpen) startWindowDrag();
+        }
+      : undefined,
 });
 
 // Inspect card hover-pause listeners
@@ -793,10 +1272,7 @@ inspectCloseBtn.addEventListener('click', () => closeInspectCard());
 // Bottom pill controls
 dragBtn.addEventListener('mousedown', (ev) => {
   if (ev.button !== 0 || !IS_TAURI) return;
-  draggingWindow = true;
-  invoke('start_aquarium_drag').catch(() => {
-    draggingWindow = false;
-  });
+  startWindowDrag();
 });
 
 // Alt+Drag anywhere on the tank moves the aquarium window even when pill buttons are hidden.
@@ -806,24 +1282,88 @@ tankWrapEl.addEventListener(
     if (ev.button !== 0 || !ev.altKey || !IS_TAURI || drawerOpen) return;
     ev.preventDefault();
     ev.stopPropagation();
-    draggingWindow = true;
-    invoke('start_aquarium_drag').catch(() => {
-      draggingWindow = false;
-    });
+    startWindowDrag();
   },
   true,
 );
 
-window.addEventListener('mouseup', () => {
-  if (!draggingWindow || !IS_TAURI) return;
-  draggingWindow = false;
-  invoke('aquarium_finish_drag').catch(() => {});
-});
-window.addEventListener('blur', () => {
-  if (!draggingWindow || !IS_TAURI) return;
-  draggingWindow = false;
-  invoke('aquarium_finish_drag').catch(() => {});
-});
+// 2D mode: plain left-drag (> 4px) on the aquarium canvas also moves the window (matching 3D mode).
+let twoDLeftDown = false;
+let twoDStartX = 0;
+let twoDStartY = 0;
+let twoDPointerId = -1;
+let suppress2DClickUntil = 0;
+
+tankWrapEl.addEventListener(
+  'pointerdown',
+  (ev) => {
+    if (
+      !IS_TAURI ||
+      IS_PREVIEW ||
+      drawerOpen ||
+      tankWrapEl.classList.contains('is-3d') ||
+      !ev.isPrimary ||
+      ev.button !== 0 ||
+      ev.altKey ||
+      !(ev.target instanceof HTMLCanvasElement) ||
+      ev.target.id !== 'aq-canvas'
+    ) {
+      return;
+    }
+    twoDLeftDown = true;
+    twoDStartX = ev.clientX;
+    twoDStartY = ev.clientY;
+    twoDPointerId = ev.pointerId;
+  },
+  true,
+);
+
+window.addEventListener(
+  'pointermove',
+  (ev) => {
+    if (!twoDLeftDown || ev.pointerId !== twoDPointerId) return;
+    if ((ev.buttons & 1) === 0) {
+      twoDLeftDown = false;
+      twoDPointerId = -1;
+      return;
+    }
+    if (Math.hypot(ev.clientX - twoDStartX, ev.clientY - twoDStartY) > 4) {
+      twoDLeftDown = false;
+      twoDPointerId = -1;
+      suppress2DClickUntil = performance.now() + 350;
+      startWindowDrag();
+    }
+  },
+  true,
+);
+
+const clear2DDragState = () => {
+  twoDLeftDown = false;
+  twoDPointerId = -1;
+};
+window.addEventListener('pointerup', clear2DDragState, true);
+window.addEventListener('pointercancel', clear2DDragState, true);
+window.addEventListener('blur', clear2DDragState);
+
+tankWrapEl.addEventListener(
+  'click',
+  (ev) => {
+    if (
+      performance.now() < suppress2DClickUntil &&
+      ev.target instanceof HTMLCanvasElement &&
+      ev.target.id === 'aq-canvas'
+    ) {
+      suppress2DClickUntil = 0;
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+  },
+  true,
+);
+
+window.addEventListener('mouseup', finishWindowDrag);
+window.addEventListener('pointerup', finishWindowDrag);
+window.addEventListener('blur', finishWindowDrag);
 
 snapBtn.addEventListener('click', () => {
   if (IS_TAURI) {
@@ -855,6 +1395,7 @@ crownBtn.addEventListener('click', () => {
 manageBtn.addEventListener('click', () => {
   drawerOpen = !drawerOpen;
   if (drawerOpen) closeInspectCard();
+  else resetClearTankConfirm();
   drawerEl.classList.toggle('open', drawerOpen);
   document.documentElement.classList.toggle('aq-drawer-open', drawerOpen);
   renderStaticChrome();
@@ -862,6 +1403,7 @@ manageBtn.addEventListener('click', () => {
 
 drawerCloseBtn.addEventListener('click', () => {
   drawerOpen = false;
+  resetClearTankConfirm();
   drawerEl.classList.remove('open');
   document.documentElement.classList.remove('aq-drawer-open');
   renderStaticChrome();
@@ -869,6 +1411,7 @@ drawerCloseBtn.addEventListener('click', () => {
 
 tabTankBtn.addEventListener('click', () => {
   activeDrawerTab = 'tank';
+  resetClearTankConfirm();
   tabTankBtn.classList.add('active');
   tabDexBtn.classList.remove('active');
   renderDrawerBody();
@@ -876,6 +1419,7 @@ tabTankBtn.addEventListener('click', () => {
 
 tabDexBtn.addEventListener('click', () => {
   activeDrawerTab = 'dex';
+  resetClearTankConfirm();
   tabDexBtn.classList.add('active');
   tabTankBtn.classList.remove('active');
   renderDrawerBody();
@@ -1033,7 +1577,9 @@ for (const flv of ['chicken', 'salmon', 'lobster'] as const) {
 }
 
 function applyIncomingAquariumState(raw: unknown): void {
-  aquariumState = normalizeAquariumState(raw);
+  const incoming = normalizeAquariumState(raw);
+  if ((incoming.resetGen ?? 0) < (aquariumState.resetGen ?? 0)) return;
+  aquariumState = incoming;
   saveAquariumState(aquariumState);
   renderStaticChrome();
 }
@@ -1130,9 +1676,12 @@ async function bootstrap(): Promise<void> {
 
     try {
       const rawAq = await invoke<unknown>('aquarium_get_state');
-      if (rawAq) {
-        aquariumState = normalizeAquariumState(rawAq);
-        saveAquariumState(aquariumState);
+      if (rawAq && typeof rawAq === 'object') {
+        const backendAq = normalizeAquariumState(rawAq);
+        if ((backendAq.resetGen ?? 0) >= (aquariumState.resetGen ?? 0)) {
+          aquariumState = backendAq;
+          saveAquariumState(aquariumState);
+        }
       }
     } catch {
       // keep localStorage fallback
@@ -1140,8 +1689,12 @@ async function bootstrap(): Promise<void> {
 
     try {
       const rawFish = await invoke<unknown>('get_fishing_state');
-      if (rawFish) {
-        fishingSnapshot = normalizeFishingSnapshot(rawFish);
+      if (rawFish && typeof rawFish === 'object') {
+        const backendFish = normalizeFishingSnapshot(rawFish);
+        if ((backendFish.resetGen ?? 0) >= (fishingSnapshot.resetGen ?? 0)) {
+          fishingSnapshot = backendFish;
+          saveFishingSnapshot(fishingSnapshot);
+        }
       }
     } catch {
       fishingSnapshot = normalizeFishingSnapshot(DEFAULT_FISHING_SNAPSHOT);
@@ -1168,7 +1721,10 @@ async function bootstrap(): Promise<void> {
 
     try {
       await listen<unknown>('kuro-fishing-state', (ev) => {
-        fishingSnapshot = normalizeFishingSnapshot(ev.payload);
+        const incomingFish = normalizeFishingSnapshot(ev.payload);
+        if ((incomingFish.resetGen ?? 0) < (fishingSnapshot.resetGen ?? 0)) return;
+        fishingSnapshot = incomingFish;
+        saveFishingSnapshot(fishingSnapshot);
         renderStaticChrome();
       });
     } catch {
@@ -1224,38 +1780,75 @@ async function bootstrap(): Promise<void> {
       // ignore
     }
   } else {
-    // Pure browser preview mode (e.g. http://localhost:1420/aquarium.html?demo=1)
+  // Pure browser preview mode (e.g. /demotest/, ?demo=all [all 21], ?demo=coop [9 co-op], ?demo=1 [8 classic])
     if (IS_PREVIEW) {
-      const sampleIds: AquariumFishEntry['speciesId'][] = [
-        'oarfish',
-        'angler',
-        'narwhal',
-        'manta',
-        'arowana',
-        'crab',
-        'turtle',
-        'puffer',
-      ];
-      aquariumState.tankFish = sampleIds.map((sid, i) => {
-        const sp = AQUARIUM_SPECIES_MAP[sid];
-        return {
-          uid: `demo-${sid}`,
-          speciesId: sid,
-          cm: Math.round((sp.minCm + sp.maxCm) * 0.65),
-          quality: (i % 3) as 0 | 1 | 2,
-          caughtAt: '12:00',
-          extraCount: i === 5 || i === 6 ? 1 : 0,
-        };
-      });
+      document.documentElement.classList.add('aq-web-demo');
+      applyAqHudMode('always');
+      const applyPreviewPopulation = (mode: 'all' | 'coop' | 'classic') => {
+        previewFilterMode = mode;
+        const sampleIds: AquariumFishEntry['speciesId'][] =
+          mode === 'all'
+            ? AQUARIUM_SPECIES.map((sp) => sp.id)
+            : mode === 'coop'
+              ? AQUARIUM_SPECIES.filter((sp) => sp.coopExclusive).map((sp) => sp.id)
+              : ['oarfish', 'angler', 'narwhal', 'manta', 'arowana', 'crab', 'turtle', 'puffer'];
+        aquariumState.tankFish = sampleIds.map((sid, i) => {
+          const sp = AQUARIUM_SPECIES_MAP[sid];
+          fishingSnapshot.dexCounts[sid] = Math.max(1, fishingSnapshot.dexCounts[sid] ?? 0);
+          return {
+            uid: `demo-${sid}`,
+            speciesId: sid,
+            cm: Math.round((sp.minCm + sp.maxCm) * 0.65),
+            quality: (i % 3) as 0 | 1 | 2,
+            caughtAt: '12:00',
+            extraCount: i === 5 || i === 6 ? 1 : 0,
+          };
+        });
+        if (demoFilterBtn) {
+          demoFilterBtn.classList.remove('hidden');
+          demoFilterBtn.classList.toggle('active', mode === 'coop');
+          demoFilterBtn.textContent =
+            mode === 'coop'
+              ? isEn()
+                ? '🤝 Co-op 9'
+                : '🤝 仅 9 双人鱼'
+              : isEn()
+                ? '✨ All 21'
+                : '✨ 全部 21 种';
+          demoFilterBtn.title = isEn()
+            ? 'Toggle All 21 species / 9 Co-op species'
+            : '切换显示：全部 21 种 / 仅 9 种双人专属鱼';
+        }
+      };
       fishingSnapshot.crownUnlocked = true;
       fishingSnapshot.dexCounts.crown = 1;
+      fishingSnapshot.twinCrownUnlocked = true;
+      fishingSnapshot.dexCounts.twin_bond_crown = 1;
       fishingSnapshot.treatBag = { chicken: 4, salmon: 3, lobster: 2 };
+      applyPreviewPopulation(previewFilterMode);
+      demoFilterBtn?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const nextMode = previewFilterMode === 'coop' ? 'all' : 'coop';
+        applyPreviewPopulation(nextMode);
+        closeInspectCard();
+        renderStaticChrome();
+        showToast(
+          nextMode === 'coop'
+            ? isEn()
+              ? 'Switched: Co-op 9 only'
+              : '已切换：仅 9 种双人专属鱼'
+            : isEn()
+              ? 'Switched: All 21 species'
+              : '已切换：全部 21 种满缸',
+        );
+      });
     }
   }
 
   renderStaticChrome();
   triggerAqHudIntroReveal();
   await engine.start(legacy);
+  requestStudioCoopSprites();
 }
 
 void bootstrap();

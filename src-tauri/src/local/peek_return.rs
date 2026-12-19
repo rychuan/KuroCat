@@ -20,7 +20,7 @@ use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::{bubble_headroom, handover_stage, AppState};
+use crate::{bubble_headroom, handover_stage, visit_guest_window, AppState};
 
 /// First successful snap's window origin. Single main window, so a process-wide static is enough
 /// (same pattern as `local/bubble_hit.rs`); it is never written to settings.
@@ -394,6 +394,7 @@ pub async fn set_peek_edge(app: AppHandle, edge: String) {
         }
         let _ = app.emit("kuro-peek-preview", "none");
         let _ = app.emit("kuro-peek-edge", clean);
+        let _ = visit_guest_window::sync_if_docked(&app, None);
     })
     .await;
 }

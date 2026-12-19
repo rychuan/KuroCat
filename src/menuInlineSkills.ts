@@ -96,12 +96,14 @@ export interface InlineSkillsHost {
   getPianoPieceTitle?: () => string;
   onTogglePianoDesktop?: () => void;
   onStopPianoDesktop?: () => void;
+  onVisitSoloLockedClick?: () => void;
 }
 
 let host: InlineSkillsHost | null = null;
 let installedSkills: InstalledSkillMeta[] = [];
 let skillUpdatesMap: Map<string, SkillUpdateItem> = new Map();
 let todayActivity: DailyActivityMini | null = null;
+let visitMultiplayerActive = false;
 let installing = false;
 let checkingUpdates = false;
 let updatingAll = false;
@@ -135,7 +137,25 @@ function computeSkillsRenderSignature(visibleSkills: InstalledSkillMeta[]): stri
       return `${s.id}@${s.version}:${s.enabled ? 1 : 0}:${isSkillPinnedToDock(s.id) ? 1 : 0}:${dockPlacement}:${updKey}:${busy}`;
     })
     .join(',');
-  return `${loc}|n:${nonCat ? 1 : 0}|${itemsKey}|d:${openDrawerSkillId ?? ''}|x:${pendingDeleteSkillId ?? ''}|u:${checkingUpdates ? 1 : 0}:${updatingAll ? 1 : 0}|c:${cafeOn ? 1 : 0}:${cafeCups}|p:${pianoOn ? 1 : 0}:${pianoTitle}|a:${actKey}`;
+  return `${loc}|n:${nonCat ? 1 : 0}|v:${visitMultiplayerActive ? 1 : 0}|${itemsKey}|d:${openDrawerSkillId ?? ''}|x:${pendingDeleteSkillId ?? ''}|u:${checkingUpdates ? 1 : 0}:${updatingAll ? 1 : 0}|c:${cafeOn ? 1 : 0}:${cafeCups}|p:${pianoOn ? 1 : 0}:${pianoTitle}|a:${actKey}`;
+}
+
+function getVisitSoloLockSubText(): string {
+  const loc = getActiveLocale();
+  if (loc === 'zh-TW') return '聯機中 · 請用「✨ 互動」雙人同玩';
+  if (loc.toLowerCase().startsWith('zh')) return '联机中 · 请用「✨ 互动」双人同玩';
+  return 'In Visit · Use Co-op';
+}
+
+function getVisitSoloLockNoticeText(): string {
+  const loc = getActiveLocale();
+  if (loc === 'zh-TW') {
+    return '🐾 串門聯機中暫不可進入單人玩法，請點擊小貓下方「✨ 互動」發起雙人同玩~';
+  }
+  if (loc.toLowerCase().startsWith('zh')) {
+    return '🐾 串门联机中暂不可进入单人玩法，请点击小猫下方「✨ 互动」发起双人同玩~';
+  }
+  return '🐾 Solo games are paused during a visit. Tap "✨ Interact" under your cat for Co-op!';
 }
 
 export function notifyInlineSkillsCafeState(): void {
@@ -143,6 +163,13 @@ export function notifyInlineSkillsCafeState(): void {
 }
 
 export function notifyInlineSkillsPianoState(): void {
+  renderSkillsList();
+}
+
+export function notifyInlineSkillsVisitState(active: boolean): void {
+  const next = Boolean(active);
+  if (visitMultiplayerActive === next) return;
+  visitMultiplayerActive = next;
   renderSkillsList();
 }
 
@@ -606,6 +633,13 @@ function renderSkillsList(force = false): void {
         (isCatCafe && Boolean(host?.isNonCatBreed?.())) ||
         (isCatPiano && Boolean(host?.isPianoUnsupportedBreed?.()));
       const desktopModeActiveNow = cafeActiveNow || pianoActiveNow;
+      const isSoloGameSkill = isCatCafe || isCatPiano;
+      const visitLockedNow =
+        isSoloGameSkill &&
+        visitMultiplayerActive &&
+        !desktopModeActiveNow &&
+        !nonCatBlocked &&
+        skill.enabled;
 
       const tile = document.createElement('div');
       tile.className =
@@ -614,6 +648,7 @@ function renderSkillsList(force = false): void {
         (skill.enabled ? '' : ' is-paused') +
         (desktopModeActiveNow && !nonCatBlocked ? ' is-active' : '') +
         (nonCatBlocked ? ' is-disabled' : '') +
+        (visitLockedNow ? ' is-visit-locked' : '') +
         (isDrawerOpen ? ' is-drawer-open' : '');
 
       const openSkillWindow = () => {
@@ -627,11 +662,27 @@ function renderSkillsList(force = false): void {
         if (!host?.isTauri()) return;
         if (isCatCafe) {
           if (!skill.enabled || nonCatBlocked) return;
+          if (!cafeActiveNow && visitMultiplayerActive) {
+            if (host?.onVisitSoloLockedClick) {
+              host.onVisitSoloLockedClick();
+            } else {
+              setStatus(getVisitSoloLockNoticeText(), 'info', 4200);
+            }
+            return;
+          }
           host.onToggleCafeDesktop?.();
           return;
         }
         if (isCatPiano) {
           if (!skill.enabled || nonCatBlocked) return;
+          if (!pianoActiveNow && visitMultiplayerActive) {
+            if (host?.onVisitSoloLockedClick) {
+              host.onVisitSoloLockedClick();
+            } else {
+              setStatus(getVisitSoloLockNoticeText(), 'info', 4200);
+            }
+            return;
+          }
           host.onTogglePianoDesktop?.();
           return;
         }
@@ -642,15 +693,18 @@ function renderSkillsList(force = false): void {
       mainBtn.type = 'button';
       mainBtn.className = 'interact-tile-main';
       mainBtn.disabled = nonCatBlocked;
-      mainBtn.title = isCatCafe
-        ? cafeActiveNow
-          ? '退出 3D 猫猫咖啡厅'
-          : '进入 3D 猫猫咖啡厅'
-        : isCatPiano
-          ? pianoActiveNow
-            ? '退出 3D 猫猫钢琴厅'
-            : '进入 3D 猫猫钢琴厅'
-          : t('menu.skill_open_title');
+      mainBtn.setAttribute('aria-disabled', nonCatBlocked || visitLockedNow ? 'true' : 'false');
+      mainBtn.title = visitLockedNow
+        ? getVisitSoloLockNoticeText()
+        : isCatCafe
+          ? cafeActiveNow
+            ? t('menu.skill_cafe_exit_title')
+            : t('menu.skill_cafe_enter_title')
+          : isCatPiano
+            ? pianoActiveNow
+              ? t('menu.skill_piano_exit_title')
+              : t('menu.skill_piano_enter_title')
+            : t('menu.skill_open_title');
       mainBtn.addEventListener('click', onTileMainClick);
 
       const iconWrap = document.createElement('span');
@@ -689,6 +743,9 @@ function renderSkillsList(force = false): void {
           subEl.textContent = t('menu.skill_sub_paused');
         } else if (cafeActiveNow) {
           subEl.textContent = isZh ? `营业中 · 今日 ${cups} 杯` : `Brewing · ${cups} cups`;
+        } else if (visitLockedNow) {
+          subEl.textContent = getVisitSoloLockSubText();
+          subEl.title = getVisitSoloLockNoticeText();
         } else if (cups > 0) {
           subEl.textContent = isZh ? `今日 ${cups} 杯 · 进吧台` : `${cups} cups · Open`;
         } else {
@@ -705,6 +762,9 @@ function renderSkillsList(force = false): void {
           subEl.textContent = pieceTitle
             ? getCatPianoTileSubText(loc, 'playing', pieceTitle)
             : getCatPianoTileSubText(loc, 'playingExit');
+        } else if (visitLockedNow) {
+          subEl.textContent = getVisitSoloLockSubText();
+          subEl.title = getVisitSoloLockNoticeText();
         } else {
           subEl.textContent = getCatPianoTileSubText(loc, 'def');
         }
@@ -1028,11 +1088,12 @@ export function initInlineSkills(nextHost: InlineSkillsHost): void {
     }
   });
 
+  onLocaleChange(() => renderSkillsList(true));
+
   if (host.isTauri()) {
     void refreshInlineSkills().then(() => {
       void checkInlineSkillUpdates(false, true);
     });
-    onLocaleChange(() => renderSkillsList(true));
     void listen<InstalledSkillMeta[]>('kuro-skills-updated', (ev) => {
       if (Array.isArray(ev.payload)) {
         installedSkills = ev.payload;

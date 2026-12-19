@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { floorHeight, randomGenerator, TAU, SURFACE, BED } from './water';
+import { ATLANTIS_CASTLE_CENTER, buildAtlantisCastle } from './atlantisCastle';
 
 function radialMap() {
   const c = document.createElement('canvas');
@@ -101,8 +102,14 @@ export function plantGarden(scene: T.Scene, shadow: ReturnType<typeof makeShadow
   for (const side of [-1, 1])
     for (let k = 0; k < 5; k++) {
       const plant = new T.Group();
-      const x = side * [3.82, 3.41, 3.94, 3.79, 3.34][k],
-        z = [-1.22, -0.96, -0.24, 0.4, 1.16][k];
+      const x =
+          side === -1
+            ? [-4.06, -4.02, -4.12, -3.96, -3.72][k]
+            : [3.82, 3.41, 3.94, 3.79, 3.34][k],
+        z =
+          side === -1
+            ? [-1.36, -0.96, -0.32, 0.56, 1.24][k]
+            : [-1.22, -0.96, -0.24, 0.4, 1.16][k];
       plant.position.set(x, floorHeight(x, z) - 0.08, z);
       const leaves: T.BufferGeometry[] = [];
       const tall = [2.93, 1.46, 1.87, 0.93, 0.43][k] * (side === 1 ? 0.93 : 1);
@@ -151,19 +158,35 @@ export function plantGarden(scene: T.Scene, shadow: ReturnType<typeof makeShadow
   const pebble = new T.Object3D();
   const tones = [0xfbf4ce, 0xc8b9ce, 0x9fa4b3, 0xc9bbb1, 0x7b94a3, 0xf5c999];
   for (let i = 0; i < stones.count; i++) {
-    const x = (i % 2 === 0 ? -1 : 1) * (i < 32 ? 3 + rnd() * 1.02 : rnd() * 4.1);
-    const z = rnd() * 2.8 - 1.4;
+    let x = (i % 2 === 0 ? -1 : 1) * (i < 32 ? 3 + rnd() * 1.02 : rnd() * 4.1);
+    let z = rnd() * 2.8 - 1.4;
     const r = i < 32 ? 0.065 + 0.2 * rnd() : 0.018 + 0.058 * rnd();
-    pebble.scale.set(r * 1.2, r * (0.42 + 0.44 * rnd()), r * (0.62 + 0.33 * rnd()));
-    pebble.rotation.set(rnd() * 0.26, rnd() * TAU, rnd() * 0.34);
+    const sy = r * (0.42 + 0.44 * rnd());
+    const sz = r * (0.62 + 0.33 * rnd());
+    const rx = rnd() * 0.26;
+    const ry = rnd() * TAU;
+    const rz = rnd() * 0.34;
+    const toneIdx = Math.floor(rnd() * tones.length);
+    // Keep the enlarged 1.48x Atlantis hollow sanctuary floor & front-right crab archway unobstructed
+    const dxC = x - ATLANTIS_CASTLE_CENTER.x;
+    const dzC = z - ATLANTIS_CASTLE_CENTER.z;
+    const distC = Math.hypot(dxC, dzC);
+    if (distC < 1.54) {
+      const ang = distC > 1e-4 ? Math.atan2(dzC, dxC) : 2.4;
+      x = T.MathUtils.clamp(ATLANTIS_CASTLE_CENTER.x + Math.cos(ang) * 1.60, -4.06, 4.06);
+      z = T.MathUtils.clamp(ATLANTIS_CASTLE_CENTER.z + Math.sin(ang) * 1.60, -1.42, 1.42);
+    }
+    pebble.scale.set(r * 1.2, sy, sz);
+    pebble.rotation.set(rx, ry, rz);
     pebble.position.set(x, floorHeight(x, z), z);
     pebble.updateMatrix();
     stones.setMatrixAt(i, pebble.matrix);
-    stones.setColorAt(i, new T.Color(tones[Math.floor(rnd() * tones.length)]));
+    stones.setColorAt(i, new T.Color(tones[toneIdx]));
     if (r > 0.127) patch(x, pebble.position.y + 0.024, z, r * 3.8, r * 2.7);
   }
   const bedShadow: T.Mesh = shadow(0, 0, 0, 1, 1, 0.43);
   bedShadow.geometry = mergeGeometries(patches);
+  const castle = buildAtlantisCastle(scene, shadow);
   const treasure = crown();
   scene.add(stones, treasure);
   const crownShadow = shadow(2.86, floorHeight(2.86, 1.19) + 0.023, 1.19, 0.87, 0.54, 0.52);
@@ -214,8 +237,9 @@ export function plantGarden(scene: T.Scene, shadow: ReturnType<typeof makeShadow
   );
   bubbles.frustumCulled = false;
   scene.add(bubbles);
-  function update(time: number, dt: number, pixelScale: number) {
+  function update(time: number, dt: number, pixelScale: number, night = 0) {
     bubbles.material.uniforms.px.value = pixelScale;
+    castle.update(time, dt, night);
     if (dt === 0 && points.version > 0) return;
     plants.forEach((p, i) => (p.rotation.z = 0.058 * Math.sin(time * 2 + i * 0.61)));
     starts.forEach((p, i) => {

@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -623,19 +622,9 @@ pub fn load_custom_cats() -> Vec<CatSkinConfig> {
 }
 
 pub fn save_custom_cats(cats: &[CatSkinConfig]) -> Result<(), String> {
-    static NEXT_WRITE: AtomicUsize = AtomicUsize::new(0);
     let path = cats_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
     let json = serde_json::to_string_pretty(cats).map_err(|e| e.to_string())?;
-    let write_id = NEXT_WRITE.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = path.with_extension(format!("json.{}.{write_id}.tmp", std::process::id()));
-    let res = fs::write(&tmp_path, json).and_then(|()| fs::rename(&tmp_path, &path));
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-    }
-    res.map_err(|e| e.to_string())
+    crate::config::write_file_safely(&path, json.as_bytes()).map_err(|e| e.to_string())
 }
 
 pub fn all_cats() -> Vec<CatSkinConfig> {

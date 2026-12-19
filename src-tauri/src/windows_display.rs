@@ -3,7 +3,7 @@ use std::{
     mem::size_of,
     sync::{
         atomic::{AtomicBool, Ordering},
-        OnceLock,
+        Mutex, OnceLock,
     },
     thread,
     time::Duration,
@@ -44,7 +44,7 @@ pub struct Placement {
     pub size: PhysicalSize<u32>,
 }
 
-struct DisplayMenu(Submenu<tauri::Wry>);
+struct DisplayMenu(Mutex<Submenu<tauri::Wry>>);
 
 fn decode_windows_string(value: &[u16]) -> String {
     let end = value
@@ -162,6 +162,28 @@ pub fn default_primary_placement(window: &WebviewWindow, settings: &AppSettings)
     placement(&connected_displays(window), None, settings)
 }
 
+fn needs_placement_settle(
+    actual_pos: PhysicalPosition<i32>,
+    actual_size: PhysicalSize<u32>,
+    target: Placement,
+) -> bool {
+    actual_pos.x.abs_diff(target.position.x) > 1
+        || actual_pos.y.abs_diff(target.position.y) > 1
+        || actual_size.width.abs_diff(target.size.width) > 1
+        || actual_size.height.abs_diff(target.size.height) > 1
+}
+
+fn should_defer_missing_preferred_on_wake(
+    displays: &[Display],
+    preferred: Option<&str>,
+    remaining_wake_passes: u8,
+) -> bool {
+    if remaining_wake_passes <= 1 {
+        return false;
+    }
+    preferred.is_some_and(|id| !displays.iter().any(|d| d.id == id))
+}
+
 fn apply(window: &WebviewWindow, target: Placement) -> tauri::Result<()> {
     crate::handover_stage::cancel(window.app_handle());
     crate::bubble_headroom::collapse_for_resize(window.app_handle());
@@ -175,6 +197,15 @@ fn apply(window: &WebviewWindow, target: Placement) -> tauri::Result<()> {
     } else {
         window.set_position(target.position)?;
         window.set_size(target.size)?;
+        // Across mixed-DPI monitors (e.g. 100% <-> 150%), the first `set_position` crosses
+        // the DPI boundary and triggers `WM_DPICHANGED`, which can rescale/nudge the HWND rect
+        // right after `set_size` (#315). Perform one settling pass once on the target DPI.
+        if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
+            if needs_placement_settle(pos, size, target) {
+                let _ = window.set_position(target.position);
+                let _ = window.set_size(target.size);
+            }
+        }
         Ok(())
     };
     crate::bubble_headroom::notify_resize_settled(window.app_handle());
@@ -253,34 +284,33 @@ pub fn remember_dragged_position(app: &AppHandle, position: PhysicalPosition<i32
 }
 
 fn refresh_menu(app: &AppHandle, displays: &[Display]) -> tauri::Result<()> {
-    let Some(menu) = app.try_state::<DisplayMenu>() else {
+    let Some(menu_state) = app.try_state::<DisplayMenu>() else {
         return Ok(());
     };
-    let preferred = app
-        .state::<AppState>()
-        .settings
-        .lock()
-        .unwrap()
-        .windows_display_id
-        .clone();
+    let menu = menu_state.0.lock().unwrap().clone();
+    let (preferred, lang) = {
+        let state = app.state::<AppState>();
+        let s = state.settings.lock().unwrap();
+        (s.windows_display_id.clone(), s.language.clone())
+    };
     let selected = preferred
         .as_deref()
         .and_then(|id| target_display(displays, Some(id)));
-    for index in (0..menu.0.items()?.len()).rev() {
-        menu.0.remove_at(index)?;
+    for index in (0..menu.items()?.len()).rev() {
+        menu.remove_at(index)?;
     }
     for (index, display) in displays.iter().enumerate() {
         let role = if display.primary {
-            "主显示器".to_owned()
+            crate::i18n::t(&lang, "menu.display_primary")
         } else {
-            format!("显示器 {}", index + 1)
+            crate::i18n::tf(&lang, "menu.display_nth", &[("n", (index + 1).to_string())])
         };
         let label = if display.name.is_empty() {
             role
         } else {
-            format!("{}（{}）", display.name, role)
+            format!("{} ({})", display.name, role)
         };
-        menu.0.append(&CheckMenuItem::with_id(
+        menu.append(&CheckMenuItem::with_id(
             app,
             format!("{DISPLAY_ITEM_PREFIX}{}", display.id),
             label,
@@ -289,10 +319,10 @@ fn refresh_menu(app: &AppHandle, displays: &[Display]) -> tauri::Result<()> {
             None::<&str>,
         )?)?;
     }
-    menu.0.append(&CheckMenuItem::with_id(
+    menu.append(&CheckMenuItem::with_id(
         app,
         FREE_PLACEMENT_ITEM,
-        "自由摆放",
+        crate::i18n::t(&lang, "menu.display_free"),
         true,
         preferred.is_none(),
         None::<&str>,
@@ -314,8 +344,18 @@ pub fn ensure_topology_watcher(app: &AppHandle) {
 }
 
 pub fn create_menu(app: &AppHandle) -> tauri::Result<Submenu<tauri::Wry>> {
-    let menu = Submenu::with_id(app, "win_display_menu", "选择显示器", true)?;
-    app.manage(DisplayMenu(menu.clone()));
+    let lang = app.state::<AppState>().settings.lock().unwrap().language.clone();
+    let menu = Submenu::with_id(
+        app,
+        "win_display_menu",
+        crate::i18n::t(&lang, "tray.display_menu"),
+        true,
+    )?;
+    if let Some(existing) = app.try_state::<DisplayMenu>() {
+        *existing.0.lock().unwrap() = menu.clone();
+    } else {
+        app.manage(DisplayMenu(Mutex::new(menu.clone())));
+    }
     if let Some(window) = app.get_webview_window("main") {
         let displays = connected_displays(&window);
         refresh_menu(app, &displays)?;
@@ -423,8 +463,10 @@ fn monitor_topology_signature() -> Vec<MonitorTopologyEntry> {
 
 fn watch_topology(app: AppHandle, mut previous: Vec<Display>) {
     let mut previous_sig = monitor_topology_signature();
+    let mut last_wake_seq = crate::input_hook::windows_display_wake_seq();
     thread::spawn(move || {
         let mut was_sleeping = false;
+        let mut wake_reconcile_passes: u8 = 0;
         loop {
             if crate::input_hook::is_windows_display_sleeping() {
                 // Never probe display topology or reposition windows while displays are powering
@@ -432,14 +474,26 @@ fn watch_topology(app: AppHandle, mut previous: Vec<Display>) {
                 // virtual display drivers (e.g. OrayIddDriver) from triggering mid-sleep window
                 // churn or spurious driver queries (#282).
                 was_sleeping = true;
+                wake_reconcile_passes = 0;
                 thread::sleep(Duration::from_millis(1500));
                 continue;
             }
-            if was_sleeping {
+            let cur_wake_seq = crate::input_hook::windows_display_wake_seq();
+            let saw_wake_signal = was_sleeping || cur_wake_seq != last_wake_seq;
+            if saw_wake_signal {
                 was_sleeping = false;
-                // Allow DisplayPort / multi-monitor hot-plug renegotiation to settle on wake
-                // before re-evaluating monitor topology and restoring pinned placement.
+                last_wake_seq = cur_wake_seq;
+                // Reconcile pinned multi-monitor placement across 3 passes (~1.5s, ~3.5s, ~5.5s
+                // after wake) so slow DisplayPort/HDMI monitors & mixed-DPI transitions settle
+                // and pull the pet back to Monitor 2 even when post-wake topology matches pre-sleep (#315).
+                wake_reconcile_passes = wake_reconcile_passes.max(3);
                 thread::sleep(Duration::from_millis(1500));
+                if crate::input_hook::is_windows_display_sleeping() {
+                    was_sleeping = true;
+                    continue;
+                }
+            } else if wake_reconcile_passes > 0 {
+                thread::sleep(Duration::from_millis(2000));
                 if crate::input_hook::is_windows_display_sleeping() {
                     was_sleeping = true;
                     continue;
@@ -468,13 +522,49 @@ fn watch_topology(app: AppHandle, mut previous: Vec<Display>) {
             {
                 continue;
             }
+            let in_wake_reconcile = wake_reconcile_passes > 0;
             let sig = monitor_topology_signature();
-            if sig.is_empty() || sig == previous_sig {
+            if sig.is_empty() {
+                continue;
+            }
+            if !in_wake_reconcile && sig == previous_sig {
                 continue;
             }
             previous_sig = sig;
             let displays = connected_displays(&window);
-            if displays.is_empty() || displays == previous {
+            if displays.is_empty() {
+                continue;
+            }
+            if in_wake_reconcile {
+                let preferred = app
+                    .state::<AppState>()
+                    .settings
+                    .lock()
+                    .unwrap()
+                    .windows_display_id
+                    .clone();
+                if should_defer_missing_preferred_on_wake(
+                    &displays,
+                    preferred.as_deref(),
+                    wake_reconcile_passes,
+                ) {
+                    // External secondary monitor hasn't finished DP/HDMI wake renegotiation yet:
+                    // keep waiting for the next wake pass instead of snapping onto Monitor 1 early.
+                    wake_reconcile_passes = wake_reconcile_passes.saturating_sub(1);
+                    continue;
+                }
+                wake_reconcile_passes = wake_reconcile_passes.saturating_sub(1);
+                previous.clone_from(&displays);
+                let handle = app.clone();
+                let queued = app.run_on_main_thread(move || {
+                    reconcile_pinned_placement_if_needed(&handle, &window, &displays);
+                });
+                if queued.is_err() {
+                    break;
+                }
+                continue;
+            }
+            if displays == previous {
                 continue;
             }
             previous.clone_from(&displays);
@@ -487,6 +577,49 @@ fn watch_topology(app: AppHandle, mut previous: Vec<Display>) {
             }
         }
     });
+}
+
+fn reconcile_pinned_placement_if_needed(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    displays: &[Display],
+) {
+    let snapshot = app.state::<AppState>().settings.lock().unwrap().clone();
+    if let Some(id) = snapshot.windows_display_id.as_deref() {
+        if let Some(target) = placement(displays, Some(id), &snapshot) {
+            let needs_move = if win_needs_win7_ulw() {
+                win7_layered::get_rect().is_none_or(|(x, y, w, h)| {
+                    needs_placement_settle(
+                        PhysicalPosition::new(x, y),
+                        PhysicalSize::new(w.max(0) as u32, h.max(0) as u32),
+                        target,
+                    )
+                })
+            } else {
+                match (window.outer_position(), window.outer_size()) {
+                    (Ok(pos), Ok(size)) => {
+                        let (nx, ny, nw, nh) = crate::bubble_headroom::strip_headroom_rect(
+                            app,
+                            pos.x,
+                            pos.y,
+                            size.width as i32,
+                            size.height as i32,
+                        );
+                        needs_placement_settle(
+                            PhysicalPosition::new(nx, ny),
+                            PhysicalSize::new(nw.max(0) as u32, nh.max(0) as u32),
+                            target,
+                        )
+                    }
+                    _ => true,
+                }
+            };
+            if needs_move {
+                let _ = apply(window, target);
+            }
+        }
+    }
+    let _ = refresh_menu(app, displays);
 }
 
 fn update_placement(app: &AppHandle, window: &WebviewWindow, displays: &[Display]) {
@@ -665,5 +798,66 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(a[0], primary);
         assert_eq!(a[1], secondary_left);
+    }
+
+    #[test]
+    fn needs_placement_settle_detects_mixed_dpi_position_or_size_drift() {
+        let target = bottom_right(&display("external", 1920, false, 1.5), 420.0, 440.0);
+        // Exact match or ±1px rounding does not need another settle pass
+        assert!(!needs_placement_settle(target.position, target.size, target));
+        assert!(!needs_placement_settle(
+            PhysicalPosition::new(target.position.x + 1, target.position.y - 1),
+            target.size,
+            target,
+        ));
+        // Mixed-DPI WM_DPICHANGED drift in either position (e.g. snapped back to Monitor 1) or size
+        assert!(needs_placement_settle(
+            PhysicalPosition::new(1472, 584),
+            target.size,
+            target,
+        ));
+        assert!(needs_placement_settle(
+            target.position,
+            PhysicalSize::new(420, 440),
+            target,
+        ));
+    }
+
+    #[test]
+    fn wake_reconcile_waits_for_pinned_display_before_primary_fallback() {
+        let primary_only = [display("main", 0, true, 1.0)];
+        let both = [
+            display("main", 0, true, 1.0),
+            display("external", 1920, false, 1.5),
+        ];
+        // Early wake passes wait for external DisplayPort monitor to finish HPD renegotiation
+        assert!(should_defer_missing_preferred_on_wake(
+            &primary_only,
+            Some("external"),
+            3
+        ));
+        assert!(should_defer_missing_preferred_on_wake(
+            &primary_only,
+            Some("external"),
+            2
+        ));
+        // Final pass falls back cleanly if monitor is truly unplugged
+        assert!(!should_defer_missing_preferred_on_wake(
+            &primary_only,
+            Some("external"),
+            1
+        ));
+        // Once external monitor is enumerated, reconcile immediately
+        assert!(!should_defer_missing_preferred_on_wake(
+            &both,
+            Some("external"),
+            3
+        ));
+        // Free placement never defers
+        assert!(!should_defer_missing_preferred_on_wake(
+            &primary_only,
+            None,
+            3
+        ));
     }
 }

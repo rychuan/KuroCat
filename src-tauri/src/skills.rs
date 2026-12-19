@@ -628,16 +628,7 @@ pub struct SkillBatchUpdateResult {
 }
 
 fn write_file_atomic(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("无法创建技能目录: {e}"))?;
-    }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes).map_err(|e| format!("写入技能临时文件失败: {e}"))?;
-    if fs::rename(&tmp, path).is_err() {
-        fs::write(path, bytes).map_err(|e| format!("写入技能文件失败: {e}"))?;
-        let _ = fs::remove_file(&tmp);
-    }
-    Ok(())
+    crate::config::write_file_safely(path, bytes).map_err(|e| format!("写入技能文件失败: {e}"))
 }
 
 fn load_installed_index_unlocked() -> InstalledIndex {

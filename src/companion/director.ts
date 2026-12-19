@@ -24,6 +24,8 @@ export interface CompanionDirectorOptions {
 
 const BREATHING_GAP_MIN_MS = 4_000;
 const BREATHING_GAP_MAX_MS = 28_000;
+/** Silence proactive companion chatter for 30 min after any live MCP/Agent event (#310). */
+const AGENT_ACTIVE_QUIET_WINDOW_MS = 30 * 60_000;
 const FOCUS_BREAK_MS = 50 * 60 * 1000;
 const FOCUS_IDLE_RESET_MS = 5 * 60 * 1000;
 const LOAD_SURGE_RATIO = 1.8;
@@ -113,6 +115,7 @@ export class CompanionDirector {
 
   // Input rhythm tracking (zero keystroke content — only monotonic timestamps & counts)
   private lastInputAt = 0;
+  private lastAgentActivityAt = 0;
   private sessionKeysSinceFetch = 0;
   private continuousFocusMs = 0;
   private lastFocusPulseAt = 0;
@@ -252,6 +255,18 @@ export class CompanionDirector {
 
   public isBubbleVisible(): boolean {
     return this.bubbleVisible;
+  }
+
+  /**
+   * Called whenever a live MCP / AI Agent status or `/ask` event arrives (#310).
+   * Suppresses proactive companion chatter for `AGENT_ACTIVE_QUIET_WINDOW_MS` so casual
+   * bubbles are never mistaken for AI work notifications.
+   */
+  public notifyAgentActivity(suppressCurrentBubble = true): void {
+    this.lastAgentActivityAt = Date.now();
+    if (suppressCurrentBubble && this.bubbleVisible && this.currentBubbleScene !== 'worry_toss') {
+      this.hideBubble();
+    }
   }
 
   /**
@@ -696,6 +711,14 @@ export class CompanionDirector {
     }
 
     if (this.mode === 'quiet' || !this.snapshotLoaded || this.bubbleVisible) return;
+    // Stay politely silent during active MCP/Agent work sessions so companion bubbles are
+    // never confused with AI work status prompts (#310).
+    if (
+      this.lastAgentActivityAt > 0 &&
+      Date.now() - this.lastAgentActivityAt < AGENT_ACTIVE_QUIET_WINDOW_MS
+    ) {
+      return;
+    }
     // Proactive auto-triggers politely wait while Privacy/Exclusive/AI/Skill bubbles are active
     // (avoiding semantic double-nagging with Skill reminders like hydration or workday alerts).
     if (

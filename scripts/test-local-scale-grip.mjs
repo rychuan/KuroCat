@@ -727,7 +727,7 @@ test('scale grip v6: source contracts — one commit chain, no 3D preview scale,
     'resize must re-layout bubbles',
   );
   assert.ok(
-    resizeBlocks.some((block) => block.includes('refreshNightLampOverlayAndHitRect')),
+    resizeBlocks.some((block) => block.includes('refreshNightLampOverlayAndHitRect') || block.includes('syncNightLampHitRectToBackend')),
     'resize must refresh lamp hit rect',
   );
   assert.ok(

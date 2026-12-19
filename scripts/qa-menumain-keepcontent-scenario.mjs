@@ -166,6 +166,7 @@ function makeEl(tag = 'div', dataset = {}) {
     },
     setAttribute(name, value) { this.attributes[name] = String(value); },
     getAttribute(name) { return this.attributes[name] ?? null; },
+    removeAttribute(name) { delete this.attributes[name]; },
     appendChild(child) {
       if (child.parent) child.parent.children = child.parent.children.filter((c) => c !== child);
       child.parent = el;

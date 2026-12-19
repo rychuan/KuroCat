@@ -55,6 +55,8 @@ export interface SkillDockSuppressState {
   piano?: boolean;
   treat?: boolean;
   tailPicker?: boolean;
+  visitCoop?: boolean;
+  teaserWand?: boolean;
   peek?: boolean;
   privacy?: boolean;
   paused?: boolean;
@@ -129,6 +131,7 @@ export class SkillDockController {
   private dragSnapTarget: 'top' | 'bottom' | null = null;
   private dragPreviewRx = 0.5;
   private dragPreviewRy = 0.94;
+  private peekEdge: 'none' | 'left' | 'right' = 'none';
   private suppressClickUntil = 0;
   private windowPointerMoveListener: ((ev: PointerEvent) => void) | null = null;
   private windowPointerUpListener: ((ev: PointerEvent) => void) | null = null;
@@ -147,6 +150,8 @@ export class SkillDockController {
     piano: false,
     treat: false,
     tailPicker: false,
+    visitCoop: false,
+    teaserWand: false,
     peek: false,
     privacy: false,
     paused: false,
@@ -404,6 +409,8 @@ export class SkillDockController {
       this.suppress.piano ||
       this.suppress.treat ||
       this.suppress.tailPicker ||
+      this.suppress.visitCoop ||
+      this.suppress.teaserWand ||
       this.suppress.peek ||
       this.suppress.privacy ||
       this.suppress.paused
@@ -847,6 +854,15 @@ export class SkillDockController {
     this.applyPlacement(true);
   }
 
+  public setPeekEdge(edge: 'none' | 'left' | 'right'): void {
+    if (this.peekEdge === edge) return;
+    this.peekEdge = edge;
+    if (edge !== 'none' && this.dragActive) {
+      this.endDragState(false);
+    }
+    this.applyPlacement(true);
+  }
+
   public syncHitRect(): void {
     if (this.disposed || !this.isTauriFn()) return;
     if (!this.rootEl || this.rootEl.classList.contains('hidden')) {
@@ -876,12 +892,15 @@ export class SkillDockController {
   private applyPlacement(notifyHost: boolean): void {
     if (!this.rootEl || this.disposed) return;
     const mode = this.placement.mode;
-    const mountInOverhead = mode === 'top' && Boolean(this.overheadStackEl);
+    // During screen edge-peek (no bottom keyboard visible), ride cleanly at Order 0 inside `#overhead-stack`
+    // aligned to the peeking edge without mutating the user's saved placement preference.
+    const mountInOverhead = (mode === 'top' || this.peekEdge !== 'none') && Boolean(this.overheadStackEl);
     const targetParent = mountInOverhead ? this.overheadStackEl : this.petStageEl;
     if (targetParent && this.rootEl.parentElement !== targetParent) {
       targetParent.appendChild(this.rootEl);
     }
     this.rootEl.dataset.placement = mountInOverhead ? 'top' : mode;
+    this.rootEl.dataset.peek = this.peekEdge;
     if (mode === 'custom' && !mountInOverhead) {
       this.rootEl.style.left = `${(this.placement.rx * 100).toFixed(2)}%`;
       this.rootEl.style.top = `${(this.placement.ry * 100).toFixed(2)}%`;
@@ -896,7 +915,7 @@ export class SkillDockController {
   }
 
   private handleTrayPointerDown(ev: PointerEvent): void {
-    if (ev.button !== 0 || !this.rootEl || this.disposed) return;
+    if (ev.button !== 0 || !this.rootEl || this.disposed || this.peekEdge !== 'none') return;
     this.dragPointerId = ev.pointerId;
     this.dragStartX = ev.clientX;
     this.dragStartY = ev.clientY;
@@ -1355,7 +1374,8 @@ export class SkillDockController {
       }
     });
 
-    this.rootEl.replaceChildren(tray);
+    this.rootEl.textContent = '';
+    this.rootEl.appendChild(tray);
     if (!this.dragActive) {
       this.applyPlacement(false);
     }

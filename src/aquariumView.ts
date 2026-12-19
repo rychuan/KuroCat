@@ -29,10 +29,12 @@ interface ViewOptions {
   locale: () => string;
   inspect: (entry: AquariumFishEntry) => void;
   toast: (text: string) => void;
+  onDragWindow?: () => void;
 }
 
 // Keep graphics preferences separate from the cross-window fishing/collection snapshot.
-export function mountAquariumView({ locale, inspect, toast, preview }: ViewOptions) {
+export function mountAquariumView({ locale, inspect, toast, preview, onDragWindow }: ViewOptions) {
+  const desktopDrag = !preview && Boolean(onDragWindow);
   const wrap = document.querySelector<HTMLElement>('.aq-tank-wrap')!;
   const labels = document.getElementById('aq-3d-labels')!;
   const empty = document.getElementById('aq-empty')!;
@@ -68,8 +70,20 @@ export function mountAquariumView({ locale, inspect, toast, preview }: ViewOptio
     home.setAttribute('aria-label', home.title);
     orbit.title = en ? 'Auto orbit' : '自动环绕';
     orbit.setAttribute('aria-label', orbit.title);
-    flat.title = en ? 'Illustrated tank' : '手绘鱼缸';
-    solid.title = en ? '3D tank · Drag to rotate, scroll to zoom' : '立体鱼缸 · 拖动旋转，滚轮缩放';
+    flat.title = desktopDrag
+      ? en
+        ? 'Illustrated tank · Drag to move'
+        : '手绘鱼缸 · 左键拖动移动位置'
+      : en
+        ? 'Illustrated tank'
+        : '手绘鱼缸';
+    solid.title = desktopDrag
+      ? en
+        ? '3D tank · Drag to move, right-drag to rotate, scroll to zoom'
+        : '立体鱼缸 · 左键拖动移动位置，右键拖动旋转视角，滚轮缩放'
+      : en
+        ? '3D tank · Drag to rotate, scroll to zoom'
+        : '立体鱼缸 · 拖动旋转，滚轮缩放';
     empty.textContent = en ? 'Fish you catch will swim here 🎣' : '钓到的鱼儿会自动游进这里 🎣';
     empty.hidden = !model || entries.length !== 0;
     flat.setAttribute('aria-pressed', String(!model));
@@ -107,6 +121,7 @@ export function mountAquariumView({ locale, inspect, toast, preview }: ViewOptio
           if (entry) inspect(entry);
         },
         onManualControl: () => setOrbit(false),
+        onDragWindow: desktopDrag ? onDragWindow : undefined,
         onContextLost() {
           if (!disposed && model) fallback();
         },
@@ -174,7 +189,10 @@ export function mountAquariumView({ locale, inspect, toast, preview }: ViewOptio
   return {
     start(legacy: boolean) {
       if (legacy) flat.parentElement!.classList.add('hidden');
-      return switchMode(legacy || (!preview && readPref(MODE_KEY) === '2d') ? '2d' : '3d', false);
+      const viewParam = preview ? new URLSearchParams(location.search).get('view') : null;
+      const initialMode: Mode =
+        legacy || viewParam === '2d' || (!preview && readPref(MODE_KEY) === '2d') ? '2d' : '3d';
+      return switchMode(initialMode, false);
     },
     setVisible(visible: boolean) {
       active = visible;

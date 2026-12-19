@@ -52,16 +52,8 @@ pub struct PianoScoreStore {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed to create piano data dir: {e}"))?;
-    }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes).map_err(|e| format!("Failed to write temp piano file: {e}"))?;
-    if fs::rename(&tmp, path).is_err() {
-        fs::write(path, bytes).map_err(|e| format!("Failed to write piano_scores.json: {e}"))?;
-        let _ = fs::remove_file(&tmp);
-    }
-    Ok(())
+    crate::config::write_file_safely(path, bytes)
+        .map_err(|e| format!("Failed to write piano_scores.json: {e}"))
 }
 
 fn load_store_unlocked() -> PianoScoreStore {

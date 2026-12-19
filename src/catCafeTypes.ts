@@ -31,6 +31,7 @@ export interface CafeDrinkSpec {
   rarity: 'common' | 'rare' | 'secret';
   latteArt?: CafeLatteArtStyle;
   latteArtZh?: string;
+  latteArtEn?: string;
 }
 
 export const CAFE_DRINKS: readonly CafeDrinkSpec[] = [
@@ -47,6 +48,7 @@ export const CAFE_DRINKS: readonly CafeDrinkSpec[] = [
     rarity: 'common',
     latteArt: 'paw',
     latteArtZh: '肉垫猫爪',
+    latteArtEn: 'Paw Print',
   },
   {
     id: 'strawberry_cloud',
@@ -61,6 +63,7 @@ export const CAFE_DRINKS: readonly CafeDrinkSpec[] = [
     rarity: 'common',
     latteArt: 'heart',
     latteArtZh: '双层甜心',
+    latteArtEn: 'Double Heart',
   },
   {
     id: 'kuro_matcha',
@@ -75,6 +78,7 @@ export const CAFE_DRINKS: readonly CafeDrinkSpec[] = [
     rarity: 'common',
     latteArt: 'kurocat',
     latteArtZh: '小黑猫',
+    latteArtEn: 'KuroCat',
   },
   {
     id: 'morning_iced',
@@ -113,6 +117,7 @@ export const CAFE_DRINKS: readonly CafeDrinkSpec[] = [
     rarity: 'common',
     latteArt: 'tulip',
     latteArtZh: '金桂郁金香',
+    latteArtEn: 'Golden Tulip',
   },
   {
     id: 'sea_salt_cold',
@@ -187,6 +192,7 @@ export const CAFE_DRINKS: readonly CafeDrinkSpec[] = [
     rarity: 'secret',
     latteArt: 'moon',
     latteArtZh: '星月猫咪',
+    latteArtEn: 'Crescent Cat',
   },
 ];
 

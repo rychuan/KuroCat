@@ -122,7 +122,7 @@ export class OverheadSkillBubbleController {
         this.laneEl.removeEventListener('pointerdown', this.stopPointerListener);
         this.stopPointerListener = null;
       }
-      this.laneEl.replaceChildren();
+      this.laneEl.textContent = '';
       this.laneEl.classList.add('hidden');
     }
   }
@@ -312,7 +312,7 @@ export class OverheadSkillBubbleController {
 
     if (this.suppressed || this.items.length === 0) {
       const wasVisible = !this.laneEl.classList.contains('hidden');
-      this.laneEl.replaceChildren();
+      this.laneEl.textContent = '';
       this.laneEl.classList.add('hidden');
       if (wasVisible) {
         this.onLayoutChange?.();
@@ -425,7 +425,8 @@ export class OverheadSkillBubbleController {
       frag.appendChild(qBtn);
     }
 
-    this.laneEl.replaceChildren(frag);
+    this.laneEl.textContent = '';
+    this.laneEl.appendChild(frag);
     this.onLayoutChange?.();
   }
 }

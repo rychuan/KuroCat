@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
@@ -12,6 +12,7 @@ const OFFICIAL_RELEASES_BASE: &str = "https://kurocat.org/releases";
 const CNB_RELEASES_BASE: &str = "https://cnb.cool/kurocat/KuroCat/-/releases/download";
 const GH_RELEASES_BASE: &str = "https://github.com/qianyiai/KuroCat/releases/download";
 const FIRST_RUN_MARKER_FILE: &str = ".first-run-pending";
+const CLIENT_UID_FILE: &str = ".client-uid";
 
 const DOWNLOAD_MIN_SPEED_BYTES_PER_SEC: u64 = 30 * 1024;
 const DOWNLOAD_SPEED_WINDOW_SECS: u64 = 5;
@@ -26,14 +27,95 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 static LATEST_UPDATE_CACHE: OnceLock<Mutex<Option<UpdateInfo>>> = OnceLock::new();
 static PENDING_FIRST_RUN: AtomicBool = AtomicBool::new(false);
+static CLIENT_UID_CACHE: OnceLock<String> = OnceLock::new();
 
 fn first_run_marker_path() -> PathBuf {
     crate::config::app_data_dir().join(FIRST_RUN_MARKER_FILE)
 }
 
-/// Record a one-shot, zero-ID first-run activation flag for brand-new installations.
+fn normalize_client_uid(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 32 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(trimmed.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Generate a pure-random 128-bit lowercase hex installation UID (zero hardware identifiers).
+fn generate_random_client_uid() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::AtomicU64;
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let mut seed = Vec::with_capacity(128);
+    #[cfg(unix)]
+    {
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            use std::io::Read;
+            let mut buf = [0u8; 32];
+            if f.read_exact(&mut buf).is_ok() {
+                seed.extend_from_slice(&buf);
+            }
+        }
+    }
+    for i in 0u64..8 {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u64(i);
+        seed.extend_from_slice(&hasher.finish().to_le_bytes());
+    }
+    if let Ok(dur) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        seed.extend_from_slice(&dur.as_nanos().to_le_bytes());
+    }
+    seed.extend_from_slice(&std::process::id().to_le_bytes());
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    seed.extend_from_slice(&seq.to_le_bytes());
+    let stack_addr = (&seq as *const u64) as usize;
+    seed.extend_from_slice(&stack_addr.to_le_bytes());
+    sha256_hex(&seed)[..32].to_string()
+}
+
+fn load_or_create_client_uid_in(dir: &Path) -> String {
+    let path = dir.join(CLIENT_UID_FILE);
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        if let Some(valid) = normalize_client_uid(&existing) {
+            return valid;
+        }
+    }
+    let uid = generate_random_client_uid();
+    let _ = crate::config::write_file_safely(&path, uid.as_bytes());
+    uid
+}
+
+/// Returns the persistent random anonymous installation UID stored under `app_data_dir()`.
+/// Generated once per installation (no hardware fingerprint, isolated from multiplayer UID),
+/// and sent only to `kurocat.org/releases/latest.json` for accurate device-level DAU/online dedup.
+fn get_or_create_client_uid() -> &'static str {
+    CLIENT_UID_CACHE
+        .get_or_init(|| load_or_create_client_uid_in(&crate::config::app_data_dir()))
+        .as_str()
+}
+
+#[cfg(any(windows, test))]
+fn build_official_latest_headers_win(is_first: bool, client_uid: &str) -> String {
+    let mut hdrs = String::from("Accept: application/json\r\nCache-Control: no-cache\r\n");
+    if is_first {
+        hdrs.push_str("X-KuroCat-First-Run: 1\r\n");
+    }
+    if !client_uid.is_empty() {
+        hdrs.push_str("X-KuroCat-Uid: ");
+        hdrs.push_str(client_uid);
+        hdrs.push_str("\r\n");
+    }
+    hdrs
+}
+
+/// Record a one-shot first-run activation flag for brand-new installations and ensure
+/// the persistent anonymous installation UID exists locally.
 /// Existing installations already have `settings.json`, so `is_fresh_install` is false.
 pub fn init_first_run_flag(is_fresh_install: bool) {
+    let _ = get_or_create_client_uid();
     let marker = first_run_marker_path();
     if is_fresh_install {
         if let Some(parent) = marker.parent() {
@@ -1577,11 +1659,9 @@ fn fetch_latest_release_json(background: bool) -> Result<String, String> {
     // 2. CNB China mainland mirror (Tencent Cloud direct, zero-auth raw latest.json)
     // 3. GitHub Releases API fallback
     let is_first = has_pending_first_run();
-    let mirror_hdrs = if is_first {
-        Some("Accept: application/json\r\nCache-Control: no-cache\r\nX-KuroCat-First-Run: 1\r\n")
-    } else {
-        Some("Accept: application/json\r\nCache-Control: no-cache\r\n")
-    };
+    let client_uid = get_or_create_client_uid();
+    let mirror_hdrs_owned = build_official_latest_headers_win(is_first, client_uid);
+    let mirror_hdrs = Some(mirror_hdrs_owned.as_str());
     let plain_json_hdrs = Some("Accept: application/json\r\nCache-Control: no-cache\r\n");
 
     let (primary_conn, primary_recv, cnb_conn, cnb_recv, gh_conn, gh_recv) = if background {
@@ -1660,6 +1740,7 @@ fn fetch_json_from_url(
     connect_secs: &str,
     max_secs: &str,
     first_run_hdr: bool,
+    client_uid: Option<&str>,
 ) -> Result<String, String> {
     use std::process::Command;
 
@@ -1685,6 +1766,9 @@ fn fetch_json_from_url(
     ]);
     if first_run_hdr {
         cmd.args(["-H", "X-KuroCat-First-Run: 1"]);
+    }
+    if let Some(uid) = client_uid.filter(|u| !u.is_empty()) {
+        cmd.args(["-H", &format!("X-KuroCat-Uid: {}", uid)]);
     }
     let output = cmd
         .arg(url)
@@ -1796,6 +1880,7 @@ fn fetch_latest_release_json(background: bool) -> Result<String, String> {
     // 2. CNB China mainland mirror (Tencent Cloud direct)
     // 3. GitHub Releases API fallback
     let is_first = has_pending_first_run();
+    let client_uid = get_or_create_client_uid();
     let (primary_conn, primary_max, cnb_conn, cnb_max, gh_conn, gh_max) = if background {
         ("5", "8", "4", "6", "5", "10")
     } else {
@@ -1809,6 +1894,7 @@ fn fetch_latest_release_json(background: bool) -> Result<String, String> {
         primary_conn,
         primary_max,
         is_first,
+        Some(client_uid),
     ) {
         if serde_json::from_str::<GhRelease>(&text).is_ok() {
             if is_first {
@@ -1824,6 +1910,7 @@ fn fetch_latest_release_json(background: bool) -> Result<String, String> {
         cnb_conn,
         cnb_max,
         false,
+        None,
     ) {
         if serde_json::from_str::<GhRelease>(&text).is_ok() {
             return Ok(text);
@@ -1836,6 +1923,7 @@ fn fetch_latest_release_json(background: bool) -> Result<String, String> {
         gh_conn,
         gh_max,
         false,
+        None,
     )
 }
 
@@ -2691,6 +2779,53 @@ mod tests {
             build_mirror_latest_url(OFFICIAL_API_LATEST, true),
             format!("{}?first=1", OFFICIAL_API_LATEST)
         );
+    }
+
+    #[test]
+    fn client_uid_persists_across_reads_and_recovers_from_corrupt_file() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir1 = std::env::temp_dir().join(format!("kurocat_uid_test_1_{}_{}", std::process::id(), stamp));
+        let dir2 = std::env::temp_dir().join(format!("kurocat_uid_test_2_{}_{}", std::process::id(), stamp));
+        let _ = std::fs::remove_dir_all(&dir1);
+        let _ = std::fs::remove_dir_all(&dir2);
+
+        let uid1 = load_or_create_client_uid_in(&dir1);
+        assert_eq!(uid1.len(), 32);
+        assert!(uid1.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        // Reading again returns exact same persisted UID
+        let uid1_again = load_or_create_client_uid_in(&dir1);
+        assert_eq!(uid1, uid1_again);
+        // Uppercase whitespace in file still normalizes cleanly
+        std::fs::write(dir1.join(CLIENT_UID_FILE), format!("  {} \n", uid1.to_ascii_uppercase())).unwrap();
+        assert_eq!(load_or_create_client_uid_in(&dir1), uid1);
+        // Corrupt file regenerates a valid fresh UID
+        std::fs::write(dir1.join(CLIENT_UID_FILE), "not-a-valid-uid").unwrap();
+        let uid1_recovered = load_or_create_client_uid_in(&dir1);
+        assert_eq!(uid1_recovered.len(), 32);
+        assert_ne!(uid1_recovered, uid1);
+        // Separate installation gets a distinct UID
+        let uid2 = load_or_create_client_uid_in(&dir2);
+        assert_ne!(uid1_recovered, uid2);
+
+        let _ = std::fs::remove_dir_all(&dir1);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn official_headers_include_client_uid_and_first_run_cleanly() {
+        let uid = "0123456789abcdef0123456789abcdef";
+        let h0 = build_official_latest_headers_win(false, uid);
+        assert!(h0.contains("Accept: application/json\r\n"));
+        assert!(h0.contains("Cache-Control: no-cache\r\n"));
+        assert!(!h0.contains("X-KuroCat-First-Run:"));
+        assert!(h0.contains("X-KuroCat-Uid: 0123456789abcdef0123456789abcdef\r\n"));
+
+        let h1 = build_official_latest_headers_win(true, uid);
+        assert!(h1.contains("X-KuroCat-First-Run: 1\r\n"));
+        assert!(h1.contains("X-KuroCat-Uid: 0123456789abcdef0123456789abcdef\r\n"));
     }
 
     #[test]

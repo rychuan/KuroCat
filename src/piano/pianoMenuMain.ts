@@ -810,6 +810,9 @@ function renderStageRow(): void {
     state.finish === 'walnut' ? pt('finishWalnut', loc) : pt('finishEbony', loc);
 
   volWrapEl.title = pt('volTitle', loc);
+  if (footVolSliderEl.parentElement) {
+    footVolSliderEl.parentElement.title = pt('volTitle', loc);
+  }
 
   const pct = Math.max(10, Math.min(140, Math.round(state.pianoVol * 100)));
   if (

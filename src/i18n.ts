@@ -268,4 +268,9 @@ export function applyDomTranslations(root: Document | HTMLElement = document): v
     if (!rawKey) return;
     el.placeholder = t(resolveKey(rawKey));
   });
+  root.querySelectorAll<HTMLElement>('[data-i18n-aria]').forEach((el) => {
+    const rawKey = el.dataset.i18nAria;
+    if (!rawKey) return;
+    el.setAttribute('aria-label', t(resolveKey(rawKey)));
+  });
 }

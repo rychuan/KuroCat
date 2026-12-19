@@ -6,6 +6,7 @@ export type NameTagFontStyle = 'rounded' | 'pixel' | 'serif' | 'hand';
 export interface CatNameTagConfig {
   enabled: boolean;
   collarEnabled?: boolean;
+  pendantOnly?: boolean;
   name: string;
   material: NameTagMaterial;
   strap: NameTagStrap;
@@ -56,6 +57,7 @@ export function isChineseTagLocale(locale?: string | null): boolean {
 
 export const DEFAULT_CAT_NAME_TAG: CatNameTagConfig = {
   enabled: false,
+  pendantOnly: false,
   name: 'Kuro',
   material: 'silver',
   strap: 'red',
@@ -337,6 +339,7 @@ export function buildNameTagConfigForCat(opts: {
   customCatName?: string;
   builtin?: boolean;
   collarColor: string | undefined;
+  hasPlazaNeck?: boolean;
   catNameTags: CatNameTagMap | undefined;
   overrideName?: string | null;
   overrideMaterial?: NameTagMaterial | null;
@@ -363,15 +366,18 @@ export function buildNameTagConfigForCat(opts: {
     opts.collarColor === 'green'
       ? opts.collarColor
       : 'none';
-  const collarEnabled = !isDafeiyu && collar !== 'none';
-  const enabled = collarEnabled && !entry.hidden && resolvedName.length > 0;
+  const hasPlazaNeck = Boolean(opts.hasPlazaNeck);
+  const hasNeckAnchor = !isDafeiyu && (collar !== 'none' || hasPlazaNeck);
+  const collarEnabled = !isDafeiyu && collar !== 'none' && !hasPlazaNeck;
+  const enabled = hasNeckAnchor && !entry.hidden && resolvedName.length > 0;
   return {
     enabled,
     collarEnabled,
+    pendantOnly: hasPlazaNeck,
     name: resolvedName,
     material: resolvedMat,
     strap: collar !== 'none' ? collar : 'red',
-    withBell: true,
+    withBell: !hasPlazaNeck,
     size: 'standard',
     fontStyle: 'rounded',
     showPawIcon: false,

@@ -8,6 +8,25 @@
 
 import { pt } from './pianoUiI18n';
 
+export interface PianoResultPosterDuetPlayer {
+  nick: string;
+  grade: string;
+  /** Accuracy percentage in [0, 100], e.g. 96.8 */
+  accuracyPct: number;
+  score: number;
+  maxCombo: number;
+  perfect: number;
+  great: number;
+  good: number;
+  miss: number;
+  fullCombo?: boolean;
+}
+
+export interface PianoResultPosterDuetInput {
+  host: PianoResultPosterDuetPlayer;
+  peer: PianoResultPosterDuetPlayer;
+}
+
 export interface PianoResultPosterInput {
   pieceTitle: string;
   composer?: string;
@@ -31,6 +50,8 @@ export interface PianoResultPosterInput {
   breedLabel?: string;
   catSnapshotDataUrl?: string | null;
   playedAt?: Date;
+  /** When set, renders a duet venue badge & 2-column split scoreboard for both players. */
+  duet?: PianoResultPosterDuetInput | null;
 }
 
 export interface SavePianoResultPosterResult {
@@ -215,32 +236,42 @@ function detectOpaqueBounds(
     if (!tctx) return fallback;
     tctx.drawImage(img, 0, 0);
     const data = tctx.getImageData(0, 0, nw, nh).data;
-    let minX = nw;
-    let minY = nh;
-    let maxX = -1;
-    let maxY = -1;
     const step = nw * nh > 600000 ? 2 : 1;
-    for (let y = 0; y < nh; y += step) {
-      const rowOff = y * nw * 4;
-      for (let x = 0; x < nw; x += step) {
-        if (data[rowOff + x * 4 + 3] > 20) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
+
+    const scanAlpha = (threshold: number) => {
+      let minX = nw;
+      let minY = nh;
+      let maxX = -1;
+      let maxY = -1;
+      for (let y = 0; y < nh; y += step) {
+        const rowOff = y * nw * 4;
+        for (let x = 0; x < nw; x += step) {
+          if (data[rowOff + x * 4 + 3] >= threshold) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
         }
       }
+      return { minX, minY, maxX, maxY };
+    };
+
+    // Pass 1: visually solid pixels (>= 28) so faint shadow/glow halos never bloat the frame
+    let box = scanAlpha(28);
+    if (box.maxX <= box.minX || box.maxY <= box.minY || box.maxX - box.minX + 1 < 24 || box.maxY - box.minY + 1 < 24) {
+      box = scanAlpha(8);
     }
-    if (maxX <= minX || maxY <= minY) return fallback;
-    const bw = maxX - minX + 1;
-    const bh = maxY - minY + 1;
+    if (box.maxX <= box.minX || box.maxY <= box.minY) return fallback;
+    const bw = box.maxX - box.minX + 1;
+    const bh = box.maxY - box.minY + 1;
     if (bw < 24 || bh < 24) return fallback;
     const padX = Math.round(bw * 0.045);
-    const padY = Math.round(bh * 0.045);
-    const sx = Math.max(0, minX - padX);
-    const sy = Math.max(0, minY - padY);
-    const ex = Math.min(nw, maxX + padX + 1);
-    const ey = Math.min(nh, maxY + padY + 1);
+    const padY = Math.round(bh * 0.055);
+    const sx = Math.max(0, box.minX - padX);
+    const sy = Math.max(0, box.minY - padY);
+    const ex = Math.min(nw, box.maxX + padX + 1);
+    const ey = Math.min(nh, box.maxY + padY + 1);
     return { sx, sy, sw: Math.max(1, ex - sx), sh: Math.max(1, ey - sy) };
   } catch {
     return fallback;
@@ -248,12 +279,13 @@ function detectOpaqueBounds(
 }
 
 /**
- * Tightly crops non-transparent pixels out of a live stage canvas at full native
- * resolution using a fast <=320px probe canvas (<1ms), returning an HD PNG data URL.
+ * Tightly crops visually solid pixels (`alpha >= 28`, fallback `>= 8`) out of a live stage canvas
+ * at full native resolution using a fast <=320px probe canvas (<1ms), returning an HD PNG data URL.
  */
 export function cropCanvasOpaqueDataUrl(
   srcCanvas: HTMLCanvasElement,
-  padRatio = 0.045,
+  padRatioX = 0.05,
+  padRatioY?: number,
 ): string | null {
   try {
     const nw = srcCanvas.width;
@@ -277,29 +309,43 @@ export function cropCanvasOpaqueDataUrl(
     pctx.drawImage(srcCanvas, 0, 0, nw, nh, 0, 0, pw, ph);
     const data = pctx.getImageData(0, 0, pw, ph).data;
 
-    let minX = pw;
-    let minY = ph;
-    let maxX = -1;
-    let maxY = -1;
-    for (let y = 0; y < ph; y++) {
-      const rowOff = y * pw * 4;
-      for (let x = 0; x < pw; x++) {
-        if (data[rowOff + x * 4 + 3] > 20) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
+    const scanAlpha = (threshold: number) => {
+      let minX = pw;
+      let minY = ph;
+      let maxX = -1;
+      let maxY = -1;
+      for (let y = 0; y < ph; y++) {
+        const rowOff = y * pw * 4;
+        for (let x = 0; x < pw; x++) {
+          if (data[rowOff + x * 4 + 3] >= threshold) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
         }
       }
+      return { minX, minY, maxX, maxY };
+    };
+
+    // Pass 1: ignore faint transparent shadow/glow halo (alpha < 28)
+    let box = scanAlpha(28);
+    if (
+      box.maxX <= box.minX ||
+      box.maxY <= box.minY ||
+      box.maxX - box.minX + 1 < 8 ||
+      box.maxY - box.minY + 1 < 8
+    ) {
+      box = scanAlpha(8);
     }
 
-    if (maxX <= minX || maxY <= minY) {
+    if (box.maxX <= box.minX || box.maxY <= box.minY) {
       const raw = srcCanvas.toDataURL('image/png');
       return raw && raw.startsWith('data:image/png') ? raw : null;
     }
 
-    const bwProbe = maxX - minX + 1;
-    const bhProbe = maxY - minY + 1;
+    const bwProbe = box.maxX - box.minX + 1;
+    const bhProbe = box.maxY - box.minY + 1;
     if (bwProbe < 8 || bhProbe < 8) {
       const raw = srcCanvas.toDataURL('image/png');
       return raw && raw.startsWith('data:image/png') ? raw : null;
@@ -307,15 +353,17 @@ export function cropCanvasOpaqueDataUrl(
 
     const invX = nw / pw;
     const invY = nh / ph;
-    const rawSx = Math.floor(minX * invX);
-    const rawSy = Math.floor(minY * invY);
-    const rawEx = Math.ceil((maxX + 1) * invX);
-    const rawEy = Math.ceil((maxY + 1) * invY);
+    const rawSx = Math.floor(box.minX * invX);
+    const rawSy = Math.floor(box.minY * invY);
+    const rawEx = Math.ceil((box.maxX + 1) * invX);
+    const rawEy = Math.ceil((box.maxY + 1) * invY);
     const rawW = Math.max(1, rawEx - rawSx);
     const rawH = Math.max(1, rawEy - rawSy);
 
-    const padX = Math.round(rawW * padRatio);
-    const padY = Math.round(rawH * padRatio);
+    const effPadX = Math.max(0.02, Math.min(0.12, padRatioX));
+    const effPadY = Math.max(0.02, Math.min(0.12, padRatioY ?? Math.max(effPadX, 0.06)));
+    const padX = Math.round(rawW * effPadX);
+    const padY = Math.round(rawH * effPadY);
     const sx = Math.max(0, rawSx - padX);
     const sy = Math.max(0, rawSy - padY);
     const ex = Math.min(nw, rawEx + padX);
@@ -344,6 +392,13 @@ export function cropCanvasOpaqueDataUrl(
       return null;
     }
   }
+}
+
+function compactDuetMetricLabel(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const parts = trimmed.split(/\s{2,}/);
+  return (parts[0] || trimmed).trim();
 }
 
 function fitTextWithEllipsis(
@@ -630,7 +685,7 @@ export async function renderPianoResultPosterDataUrl(
   ctx.fillRect(0, 0, POSTER_W, POSTER_H);
 
   // Warm radial concert spotlight behind the hero showcase frame
-  const stageHalo = ctx.createRadialGradient(POSTER_W * 0.5, 690, 48, POSTER_W * 0.5, 690, 680);
+  const stageHalo = ctx.createRadialGradient(POSTER_W * 0.5, 710, 48, POSTER_W * 0.5, 710, 690);
   stageHalo.addColorStop(0, 'rgba(245, 206, 128, 0.17)');
   stageHalo.addColorStop(0.45, 'rgba(198, 137, 27, 0.07)');
   stageHalo.addColorStop(1, 'rgba(11, 13, 20, 0)');
@@ -753,12 +808,12 @@ export async function renderPianoResultPosterDataUrl(
   ctx.restore();
 
   // ---------------------------------------------------------------------------
-  // 4) Extra-Tall Hero Cat Playing Piano Showcase Frame (960 x 760, rounded 34px)
+  // 4) Extra-Tall Hero Cat Playing Piano Showcase Frame (960 x 812, rounded 34px)
   // ---------------------------------------------------------------------------
   const fx = 60;
-  const fy = 318;
+  const fy = 304;
   const fw = 960;
-  const fh = 760;
+  const fh = 812;
   const fr = 34;
 
   ctx.save();
@@ -817,19 +872,19 @@ export async function renderPianoResultPosterDataUrl(
   ctx.fill();
   ctx.restore();
 
-  // Draw live cat playing piano screenshot (auto-trimmed alpha bounds + contain-fit) or vector fallback
+  // Draw live cat playing piano screenshot (auto-trimmed alpha bounds + generous contain-fit) or vector fallback
   if (catImg) {
     const crop = detectOpaqueBounds(catImg);
-    const padX = 28;
-    const padTop = 64;
-    const padBot = 20;
+    const padX = 16;
+    const padTop = 46;
+    const padBot = 12;
     const availW = fw - padX * 2;
     const availH = fh - padTop - padBot;
     const scale = Math.min(availW / crop.sw, availH / crop.sh);
     const drawW = crop.sw * scale;
     const drawH = crop.sh * scale;
     const dx = fx + (fw - drawW) * 0.5;
-    const dy = fy + padTop + (availH - drawH) * 0.52;
+    const dy = fy + padTop + (availH - drawH) * 0.56;
 
     ctx.save();
     ctx.imageSmoothingEnabled = true;
@@ -850,21 +905,27 @@ export async function renderPianoResultPosterDataUrl(
   ctx.fillStyle = botVignette;
   ctx.fillRect(fx, fy + fh - 84, fw, 84);
 
-  // Top-left corner stage & breed tag inside frame
+  // Top-left corner stage & breed tag inside frame (or dual-cat duet venue tag)
+  const isZhLoc = !loc || loc.startsWith('zh');
   const stageTagBase = input.stageMode === '2d' ? pt('resultStage2dPoster', loc) : pt('resultStage3dPoster', loc);
   const breedSuffix = input.breedLabel?.trim() ? ` · ${input.breedLabel.trim()}` : '';
+  const venueBadgeText = input.duet
+    ? isZhLoc
+      ? `🎹 双猫合奏 · ${input.duet.host.nick} × ${input.duet.peer.nick}`
+      : `🎹 Cat Duet · ${input.duet.host.nick} × ${input.duet.peer.nick}`
+    : `${stageTagBase}${breedSuffix}`;
   drawPill(ctx, {
     x: fx + 22,
     y: fy + 20,
     h: 40,
     padX: 18,
-    text: `${stageTagBase}${breedSuffix}`,
+    text: venueBadgeText,
     font: `700 18px ${FONT_SANS}`,
     fill: 'rgba(10, 11, 18, 0.76)',
     stroke: 'rgba(232, 199, 123, 0.36)',
     textColor: '#ebd9b3',
     align: 'left',
-    maxWidth: 440,
+    maxWidth: input.duet ? (input.fullCombo || input.assistOn ? 580 : 880) : 440,
   });
 
   // Top-right status badges inside frame (`✨ FULL COMBO` & `🛡️ 护航`)
@@ -912,13 +973,320 @@ export async function renderPianoResultPosterDataUrl(
   ctx.stroke();
   ctx.restore();
 
+  if (input.duet) {
+    // -------------------------------------------------------------------------
+    // 5 & 6 DUET) Compact Duet Total Banner + 2-Column Split Player Scoreboard
+    // -------------------------------------------------------------------------
+    const hostP = input.duet.host;
+    const peerP = input.duet.peer;
+    const hostAcc = Number.isFinite(hostP.accuracyPct) ? clamp(hostP.accuracyPct, 0, 100) : 0;
+    const peerAcc = Number.isFinite(peerP.accuracyPct) ? clamp(peerP.accuracyPct, 0, 100) : 0;
+    const hostScore = Number.isFinite(hostP.score) ? Math.max(0, Math.round(hostP.score)) : 0;
+    const peerScore = Number.isFinite(peerP.score) ? Math.max(0, Math.round(peerP.score)) : 0;
+    const totalDuetScore = hostScore + peerScore;
+    const avgHarmonyAcc = (hostAcc + peerAcc) * 0.5;
+
+    // 5a) Top compact duet summary banner
+    const bannerX = 60;
+    const bannerY = 1132;
+    const bannerW = 960;
+    const bannerH = 78;
+    ctx.save();
+    roundRectPath(ctx, bannerX, bannerY, bannerW, bannerH, 24);
+    const bannerBg = ctx.createLinearGradient(bannerX, bannerY, bannerX + bannerW, bannerY);
+    bannerBg.addColorStop(0, 'rgba(24, 28, 46, 0.92)');
+    bannerBg.addColorStop(0.5, 'rgba(30, 24, 42, 0.94)');
+    bannerBg.addColorStop(1, 'rgba(34, 24, 34, 0.92)');
+    ctx.fillStyle = bannerBg;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(245, 206, 128, 0.44)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = `900 30px ${FONT_SANS}`;
+    const totalGrad = ctx.createLinearGradient(0, bannerY + 18, 0, bannerY + 60);
+    totalGrad.addColorStop(0, '#fffef5');
+    totalGrad.addColorStop(0.6, '#fde68a');
+    totalGrad.addColorStop(1, '#e5b349');
+    ctx.fillStyle = totalGrad;
+    const totalTitle = isZhLoc
+      ? `🤝 双猫合奏总分 ${totalDuetScore.toLocaleString('en-US')}`
+      : `🤝 Duet Total ${totalDuetScore.toLocaleString('en-US')}`;
+    ctx.fillText(fitTextWithEllipsis(ctx, totalTitle, 610), bannerX + 28, bannerY + bannerH * 0.52);
+
+    drawPill(ctx, {
+      x: bannerX + bannerW - 22,
+      y: bannerY + 17,
+      h: 44,
+      padX: 20,
+      text: isZhLoc
+        ? `✨ 平均精准 ${avgHarmonyAcc.toFixed(1)}%`
+        : `✨ Harmony ${avgHarmonyAcc.toFixed(1)}%`,
+      font: `800 21px ${FONT_SANS}`,
+      fill: 'rgba(125, 211, 252, 0.16)',
+      stroke: 'rgba(125, 211, 252, 0.52)',
+      textColor: '#e0f2fe',
+      align: 'right',
+      maxWidth: 300,
+    });
+    ctx.restore();
+
+    // 5b) 2-Column Split Player Cards
+    const colY = 1226;
+    const colH = 516;
+    const colGap = 20;
+    const colW = (960 - colGap) * 0.5; // 470px each
+
+    const drawDuetPlayerColumn = (
+      colX: number,
+      p: PianoResultPosterDuetPlayer,
+      roleBadge: string,
+      isMe: boolean,
+    ) => {
+      const pAcc = Number.isFinite(p.accuracyPct) ? clamp(p.accuracyPct, 0, 100) : 0;
+      const pScore = Number.isFinite(p.score) ? Math.max(0, Math.round(p.score)) : 0;
+      const pCombo = Number.isFinite(p.maxCombo) ? Math.max(0, Math.round(p.maxCombo)) : 0;
+      const pPerf = Number.isFinite(p.perfect) ? Math.max(0, Math.round(p.perfect)) : 0;
+      const pGreat = Number.isFinite(p.great) ? Math.max(0, Math.round(p.great)) : 0;
+      const pGood = Number.isFinite(p.good) ? Math.max(0, Math.round(p.good)) : 0;
+      const pMiss = Number.isFinite(p.miss) ? Math.max(0, Math.round(p.miss)) : 0;
+      const pGrade = (p.grade || 'C').trim().toUpperCase();
+      const pPal = GRADE_PALETTES[pGrade] ?? GRADE_PALETTES.C;
+
+      ctx.save();
+      roundRectPath(ctx, colX, colY, colW, colH, 28);
+      const colBg = ctx.createLinearGradient(colX, colY, colX, colY + colH);
+      colBg.addColorStop(0, isMe ? 'rgba(20, 25, 42, 0.90)' : 'rgba(30, 21, 38, 0.90)');
+      colBg.addColorStop(1, 'rgba(13, 13, 22, 0.95)');
+      ctx.fillStyle = colBg;
+      ctx.fill();
+      ctx.strokeStyle = isMe ? 'rgba(125, 211, 252, 0.36)' : 'rgba(245, 206, 128, 0.36)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Header row: role badge + nickname
+      const roleRes = drawPill(ctx, {
+        x: colX + 20,
+        y: colY + 18,
+        h: 34,
+        padX: 14,
+        text: roleBadge,
+        font: `800 16px ${FONT_SANS}`,
+        fill: isMe ? 'rgba(56, 189, 248, 0.18)' : 'rgba(250, 204, 21, 0.18)',
+        stroke: isMe ? 'rgba(125, 211, 252, 0.54)' : 'rgba(253, 224, 71, 0.54)',
+        textColor: isMe ? '#bae6fd' : '#fef08a',
+        align: 'left',
+      });
+      const nickX = roleRes.x + roleRes.w + 12;
+      const nickMaxW = colX + colW - 20 - nickX;
+      ctx.font = `800 22px ${FONT_SANS}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#fff9eb';
+      ctx.fillText(fitTextWithEllipsis(ctx, p.nick || 'KuroCat', Math.max(80, nickMaxW)), nickX, colY + 35);
+
+      // Divider below header
+      ctx.strokeStyle = 'rgba(232, 199, 123, 0.16)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(colX + 20, colY + 64);
+      ctx.lineTo(colX + colW - 20, colY + 64);
+      ctx.stroke();
+
+      // Grade emblem circle (left)
+      const gcx = colX + 86;
+      const gcy = colY + 144;
+      const halo = ctx.createRadialGradient(gcx, gcy, 12, gcx, gcy, 72);
+      halo.addColorStop(0, pPal.halo);
+      halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(gcx, gcy, 72, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(gcx, gcy, 52, 0, Math.PI * 2);
+      const cGrad = ctx.createRadialGradient(gcx, gcy - 14, 8, gcx, gcy, 52);
+      cGrad.addColorStop(0, '#242136');
+      cGrad.addColorStop(1, '#0e0d17');
+      ctx.fillStyle = cGrad;
+      ctx.fill();
+
+      ctx.save();
+      ctx.shadowColor = pPal.glow;
+      ctx.shadowBlur = 16;
+      ctx.beginPath();
+      ctx.arc(gcx, gcy, 56, 0, Math.PI * 2);
+      const rGrad = ctx.createLinearGradient(gcx, gcy - 56, gcx, gcy + 56);
+      rGrad.addColorStop(0, pPal.top);
+      rGrad.addColorStop(0.5, pPal.mid);
+      rGrad.addColorStop(1, pPal.bot);
+      ctx.strokeStyle = rGrad;
+      ctx.lineWidth = 3.4;
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      ctx.font = `900 ${pGrade.length >= 2 ? 50 : 60}px ${FONT_NUM}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.shadowColor = pPal.glow;
+      ctx.shadowBlur = 14;
+      const gtGrad = ctx.createLinearGradient(gcx, gcy - 30, gcx, gcy + 30);
+      gtGrad.addColorStop(0, pPal.top);
+      gtGrad.addColorStop(0.55, pPal.mid);
+      gtGrad.addColorStop(1, pPal.bot);
+      ctx.fillStyle = gtGrad;
+      ctx.fillText(pGrade, gcx + (pGrade.length >= 2 ? 1 : 0), gcy - 1);
+      ctx.restore();
+
+      // Accuracy readout + bar (right of emblem)
+      const accLeft = colX + 162;
+      const accBarW = colX + colW - 22 - accLeft;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = `800 18px ${FONT_SANS}`;
+      ctx.fillStyle = 'rgba(232, 199, 123, 0.84)';
+      ctx.fillText(
+        fitTextWithEllipsis(ctx, compactDuetMetricLabel(pt('resultAccLabel', loc)), accBarW),
+        accLeft,
+        colY + 100,
+      );
+
+      ctx.save();
+      ctx.font = `900 58px ${FONT_NUM}`;
+      const aGrad = ctx.createLinearGradient(0, colY + 116, 0, colY + 176);
+      aGrad.addColorStop(0, '#fffef8');
+      aGrad.addColorStop(0.6, '#fde9a8');
+      aGrad.addColorStop(1, '#e5b349');
+      ctx.fillStyle = aGrad;
+      ctx.fillText(`${pAcc.toFixed(1)}%`, accLeft, colY + 150, accBarW);
+      ctx.restore();
+
+      const pBarY = colY + 190;
+      const pBarH = 10;
+      roundRectPath(ctx, accLeft, pBarY, accBarW, pBarH, pBarH * 0.5);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
+      ctx.fill();
+      if (pAcc > 0) {
+        roundRectPath(ctx, accLeft, pBarY, Math.max(pBarH, Math.round((pAcc / 100) * accBarW)), pBarH, pBarH * 0.5);
+        const pbGrad = ctx.createLinearGradient(accLeft, 0, accLeft + accBarW, 0);
+        pbGrad.addColorStop(0, isMe ? '#7dd3fc' : '#f472b6');
+        pbGrad.addColorStop(0.6, '#fde047');
+        pbGrad.addColorStop(1, '#f59e0b');
+        ctx.fillStyle = pbGrad;
+        ctx.fill();
+      }
+
+      // Middle divider
+      ctx.strokeStyle = 'rgba(232, 199, 123, 0.16)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(colX + 20, colY + 228);
+      ctx.lineTo(colX + colW - 20, colY + 228);
+      ctx.stroke();
+
+      // Score & Max Combo row
+      const midColX = colX + colW * 0.52;
+      const scoreCellMaxW = midColX - colX - 34;
+      const comboCellMaxW = colX + colW - midColX - 34;
+      ctx.beginPath();
+      ctx.moveTo(midColX, colY + 244);
+      ctx.lineTo(midColX, colY + 330);
+      ctx.stroke();
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = `700 18px ${FONT_SANS}`;
+      ctx.fillStyle = 'rgba(216, 206, 190, 0.78)';
+      ctx.fillText(
+        fitTextWithEllipsis(ctx, compactDuetMetricLabel(pt('resultScoreLabel', loc)), scoreCellMaxW),
+        colX + 24,
+        colY + 260,
+        scoreCellMaxW,
+      );
+      const pScoreStr = pScore.toLocaleString('en-US');
+      ctx.font = `900 ${pScoreStr.length > 8 ? 30 : 36}px ${FONT_NUM}`;
+      ctx.fillStyle = '#fff9eb';
+      ctx.fillText(pScoreStr, colX + 24, colY + 306, scoreCellMaxW);
+
+      ctx.font = `700 18px ${FONT_SANS}`;
+      ctx.fillStyle = 'rgba(216, 206, 190, 0.78)';
+      ctx.fillText(
+        fitTextWithEllipsis(ctx, compactDuetMetricLabel(pt('resultComboLabel', loc)), comboCellMaxW),
+        midColX + 20,
+        colY + 260,
+        comboCellMaxW,
+      );
+      const pComboStr = p.fullCombo ? `${pCombo} · FC` : `${pCombo}`;
+      ctx.font = `900 36px ${FONT_NUM}`;
+      ctx.fillStyle = p.fullCombo ? '#fde047' : '#f3e5c3';
+      ctx.fillText(pComboStr, midColX + 20, colY + 306, comboCellMaxW);
+
+      // Lower divider
+      ctx.strokeStyle = 'rgba(232, 199, 123, 0.16)';
+      ctx.beginPath();
+      ctx.moveTo(colX + 20, colY + 346);
+      ctx.lineTo(colX + colW - 20, colY + 346);
+      ctx.stroke();
+
+      // 4-Column Mini Judgement Strip
+      const mPad = 20;
+      const mGap = 10;
+      const mW = (colW - mPad * 2 - mGap * 3) / 4;
+      const mH = 132;
+      const mY = colY + 364;
+      const mTiles = [
+        { label: 'PERF', value: pPerf, accent: '#fde047', bar: '#facc15', bg: 'rgba(250, 204, 21, 0.09)', border: 'rgba(250, 204, 21, 0.34)' },
+        { label: 'GREAT', value: pGreat, accent: '#7dd3fc', bar: '#38bdf8', bg: 'rgba(56, 189, 248, 0.09)', border: 'rgba(56, 189, 248, 0.32)' },
+        { label: 'GOOD', value: pGood, accent: '#6ee7b7', bar: '#10b981', bg: 'rgba(16, 185, 129, 0.09)', border: 'rgba(16, 185, 129, 0.30)' },
+        { label: 'MISS', value: pMiss, accent: '#fda4af', bar: '#fb7185', bg: 'rgba(251, 113, 133, 0.09)', border: 'rgba(251, 113, 133, 0.28)' },
+      ];
+      for (let i = 0; i < mTiles.length; i++) {
+        const mt = mTiles[i];
+        const mx = colX + mPad + i * (mW + mGap);
+        const mcx = mx + mW * 0.5;
+        ctx.save();
+        roundRectPath(ctx, mx, mY, mW, mH, 16);
+        ctx.fillStyle = 'rgba(18, 17, 29, 0.88)';
+        ctx.fill();
+        ctx.fillStyle = mt.bg;
+        ctx.fill();
+        ctx.strokeStyle = mt.border;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        roundRectPath(ctx, mcx - 18, mY + 14, 36, 5, 2.5);
+        ctx.fillStyle = mt.bar;
+        ctx.fill();
+
+        ctx.font = `800 14px ${FONT_NUM}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = mt.accent;
+        ctx.fillText(mt.label, mcx, mY + 42);
+
+        ctx.font = `900 38px ${FONT_NUM}`;
+        ctx.fillStyle = '#fffdf8';
+        ctx.fillText(String(mt.value), mcx, mY + 94, mW - 10);
+        ctx.restore();
+      }
+
+      ctx.restore();
+    };
+
+    drawDuetPlayerColumn(60, hostP, isZhLoc ? '我的演奏' : 'MY PLAY', true);
+    drawDuetPlayerColumn(60 + colW + colGap, peerP, isZhLoc ? '搭档演奏' : 'PARTNER', false);
+  } else {
   // ---------------------------------------------------------------------------
-  // 5) XL Grade Emblem + Giant Accuracy % + Dual Score/Combo Hero Card (960 x 360)
+  // 5) XL Grade Emblem + Giant Accuracy % + Dual Score/Combo Hero Card (960 x 346)
   // ---------------------------------------------------------------------------
   const heroRowX = 60;
-  const heroRowY = 1108;
+  const heroRowY = 1134;
   const heroRowW = 960;
-  const heroRowH = 360;
+  const heroRowH = 346;
 
   ctx.save();
   roundRectPath(ctx, heroRowX, heroRowY, heroRowW, heroRowH, 30);
@@ -933,7 +1301,7 @@ export async function renderPianoResultPosterDataUrl(
 
   // 5a) Top-Left: Radiant Double-Ring XL Grade Emblem
   const gx = heroRowX + 144;
-  const gy = heroRowY + 118;
+  const gy = heroRowY + 114;
 
   const gHalo = ctx.createRadialGradient(gx, gy, 22, gx, gy, 118);
   gHalo.addColorStop(0, palette.halo);
@@ -1004,8 +1372,8 @@ export async function renderPianoResultPosterDataUrl(
   ctx.strokeStyle = 'rgba(232, 199, 123, 0.18)';
   ctx.lineWidth = 1.2;
   ctx.beginPath();
-  ctx.moveTo(heroRowX + 286, heroRowY + 34);
-  ctx.lineTo(heroRowX + 286, heroRowY + 210);
+  ctx.moveTo(heroRowX + 286, heroRowY + 30);
+  ctx.lineTo(heroRowX + 286, heroRowY + 204);
   ctx.stroke();
 
   // 5b) Top-Right: Giant Accuracy Readout + Wide Precision Bar
@@ -1015,23 +1383,23 @@ export async function renderPianoResultPosterDataUrl(
   ctx.textBaseline = 'middle';
   ctx.font = `800 22px ${FONT_SANS}`;
   ctx.fillStyle = 'rgba(232, 199, 123, 0.84)';
-  ctx.fillText(pt('resultAccLabel', loc), accX, heroRowY + 56);
+  ctx.fillText(pt('resultAccLabel', loc), accX, heroRowY + 52);
 
   const accStr = `${accPct.toFixed(1)}%`;
-  ctx.font = `900 108px ${FONT_NUM}`;
-  const accGrad = ctx.createLinearGradient(0, heroRowY + 82, 0, heroRowY + 178);
+  ctx.font = `900 106px ${FONT_NUM}`;
+  const accGrad = ctx.createLinearGradient(0, heroRowY + 76, 0, heroRowY + 172);
   accGrad.addColorStop(0, '#fffef8');
   accGrad.addColorStop(0.6, '#fde9a8');
   accGrad.addColorStop(1, '#e5b349');
   ctx.fillStyle = accGrad;
   ctx.shadowColor = 'rgba(253, 224, 71, 0.26)';
   ctx.shadowBlur = 16;
-  ctx.fillText(accStr, accX, heroRowY + 132, 580);
+  ctx.fillText(accStr, accX, heroRowY + 126, 580);
   ctx.shadowBlur = 0;
 
   const barW = 572;
   const barH = 12;
-  const barY = heroRowY + 200;
+  const barY = heroRowY + 194;
   roundRectPath(ctx, accX, barY, barW, barH, barH * 0.5);
   ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
   ctx.fill();
@@ -1051,15 +1419,15 @@ export async function renderPianoResultPosterDataUrl(
   ctx.strokeStyle = 'rgba(232, 199, 123, 0.18)';
   ctx.lineWidth = 1.2;
   ctx.beginPath();
-  ctx.moveTo(heroRowX + 34, heroRowY + 236);
-  ctx.lineTo(heroRowX + heroRowW - 34, heroRowY + 236);
+  ctx.moveTo(heroRowX + 34, heroRowY + 228);
+  ctx.lineTo(heroRowX + heroRowW - 34, heroRowY + 228);
   ctx.stroke();
 
   // Lower vertical divider between Score and Max Combo
   const botMidX = heroRowX + heroRowW * 0.5;
   ctx.beginPath();
-  ctx.moveTo(botMidX, heroRowY + 254);
-  ctx.lineTo(botMidX, heroRowY + heroRowH - 22);
+  ctx.moveTo(botMidX, heroRowY + 244);
+  ctx.lineTo(botMidX, heroRowY + heroRowH - 20);
   ctx.stroke();
 
   // 5c) Lower-Left: Total Score
@@ -1069,23 +1437,23 @@ export async function renderPianoResultPosterDataUrl(
   const scoreX = heroRowX + 44;
   ctx.font = `700 20px ${FONT_SANS}`;
   ctx.fillStyle = 'rgba(216, 206, 190, 0.78)';
-  ctx.fillText(pt('resultScoreLabel', loc), scoreX, heroRowY + 270);
+  ctx.fillText(pt('resultScoreLabel', loc), scoreX, heroRowY + 260, 412);
 
   const scoreStr = scoreVal.toLocaleString('en-US');
   ctx.font = `900 ${scoreStr.length > 9 ? 42 : 50}px ${FONT_NUM}`;
   ctx.fillStyle = '#fff9eb';
-  ctx.fillText(scoreStr, scoreX, heroRowY + 320, 412);
+  ctx.fillText(scoreStr, scoreX, heroRowY + 308, 412);
 
   // 5d) Lower-Right: Max Combo
   const comboX = botMidX + 44;
   ctx.font = `700 20px ${FONT_SANS}`;
   ctx.fillStyle = 'rgba(216, 206, 190, 0.78)';
-  ctx.fillText(pt('resultComboLabel', loc), comboX, heroRowY + 270);
+  ctx.fillText(pt('resultComboLabel', loc), comboX, heroRowY + 260, 400);
 
   const comboStr = input.fullCombo ? `${maxComboVal} · FC` : `${maxComboVal}`;
   ctx.font = `900 50px ${FONT_NUM}`;
   ctx.fillStyle = input.fullCombo ? '#fde047' : '#f3e5c3';
-  ctx.fillText(comboStr, comboX, heroRowY + 320, 400);
+  ctx.fillText(comboStr, comboX, heroRowY + 308, 400);
   ctx.restore();
 
   ctx.restore();
@@ -1176,6 +1544,7 @@ export async function renderPianoResultPosterDataUrl(
     ctx.shadowBlur = 12;
     ctx.fillText(String(t.value), tcx, stripY + 148, tileW - 24);
     ctx.restore();
+  }
   }
 
   // ---------------------------------------------------------------------------

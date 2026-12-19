@@ -1243,7 +1243,12 @@ export class PianoNaiwa3D {
     if (this.cravatMesh) this.cravatMesh.visible = attire === 'chopin-cravat';
   }
 
-  public update(dt: number, perf: ClassicalPianoPerformance, headYawBias: number): void {
+  public update(
+    dt: number,
+    perf: ClassicalPianoPerformance,
+    headYawBias: number,
+    privacyMode = false,
+  ): void {
     if (this.disposed || !this.active) return;
     if (!this.rig || !this.leftBassArm || !this.rightTrebleArm) {
       if (!this.loading && !this.failed) this.startLoading();
@@ -1294,8 +1299,8 @@ export class PianoNaiwa3D {
       else blinkAmt = Math.sin(p * Math.PI);
     }
 
-    const goalSmile = soulful > 0.25 ? 0 : clamp((perf.blissAmt - 0.35) / 0.55, 0, 0.85);
-    const goalMouth = clamp(goalSmile * 0.16 + perf.takeoverBlend * 0.06, 0, 0.24);
+    const goalSmile = privacyMode || soulful > 0.25 ? 0 : clamp((perf.blissAmt - 0.35) / 0.55, 0, 0.85);
+    const goalMouth = privacyMode ? 0 : clamp(goalSmile * 0.16 + perf.takeoverBlend * 0.06, 0, 0.24);
     this.smSmile += (goalSmile - this.smSmile) * approach(9.5, safeDt);
     this.smMouth += (goalMouth - this.smMouth) * approach(11.0, safeDt);
 
@@ -1324,8 +1329,8 @@ export class PianoNaiwa3D {
     this.smEyeX += (wantEyeX - this.smEyeX) * approach(16, safeDt);
     this.smEyeY += (wantEyeY - this.smEyeY) * approach(16, safeDt);
 
-    const lidClose = clamp(Math.max(blinkAmt, soulful * 0.99, this.smSmile * 0.94), 0, 1);
-    const focus = clamp(1 - Math.max(soulful, this.smSmile) * 0.88, 0.12, 1);
+    const lidClose = privacyMode ? 1 : clamp(Math.max(blinkAmt, soulful * 0.99, this.smSmile * 0.94), 0, 1);
+    const focus = privacyMode ? 0.12 : clamp(1 - Math.max(soulful, this.smSmile) * 0.88, 0.12, 1);
     this.face?.update(
       this.smEyeX * focus,
       this.smEyeY * focus,

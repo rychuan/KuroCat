@@ -37,7 +37,7 @@ import type { CatNameTagConfig } from './catNameTag';
 import { CatNameTag2D } from './catNameTag2d';
 import { computeAnchoredScreenGaze, type ScreenGazeAnchorPoint } from './obsEyeAnchor';
 import { computeBodySpotTransform, computeDesktop2DViewportTransform } from './cat2dMath';
-import { drawGoldenCrown2D } from './fishing2dCrown';
+import { drawGoldenCrown2D, type CrownArtVariant } from './fishing2dCrown';
 import { drawSantaHat2D } from './knitting2dSantaHat';
 import { drawChristmasScarf2D } from './christmasScarf2d';
 import { PlazaSprite2DRenderer } from './plazaSprite2dRenderer';
@@ -99,6 +99,8 @@ export interface Fishing2DHook {
   drawBackground: (rc: Fishing2DRenderContext) => void;
   drawHeadOverlay?: (rc: Fishing2DRenderContext) => void;
   drawForeground: (rc: Fishing2DRenderContext) => void;
+  /** Optional foreground prop layer (e.g. 2D piano cabinet & keys) kept visible behind privacy-shield paws. */
+  drawPrivacyForeground?: (rc: Fishing2DRenderContext) => void;
 }
 export {
   DEFAULT_TAIL_KEY_IDS,
@@ -356,7 +358,7 @@ export class KuroCatEngine {
   public catBreed: CatBreed = 'black';
   public customSkin: ResolvedSkin | null = null;
   private crownVisible = false;
-  private crownVariant: 'gold' | 'diamond' = 'gold';
+  private crownVariant: CrownArtVariant = 'gold';
   private santaHatVisible = false;
   private santaHatPhase = 0;
   private christmasScarfVisible = false;
@@ -400,6 +402,7 @@ export class KuroCatEngine {
     this.wakeAction();
   }
   public onTrackpad(points: readonly PadPoint[]): void {
+    if (this.deskPeripheralsHidden) return;
     if (!this.pad.enabled) return;
     const now = performance.now();
     this.pad.setContacts(points, now);
@@ -1600,6 +1603,7 @@ export class KuroCatEngine {
   }
 
   public hitTestNameTagAtClientPoint(clientX: number, clientY: number): boolean {
+    if (this.deskPeripheralsHidden) return false;
     const pt = this.clientToLogical(clientX, clientY);
     if (!pt) return false;
     return this.nameTag2d.hitTestLogical(pt.x, pt.y);
@@ -1608,6 +1612,7 @@ export class KuroCatEngine {
   private isNightLampSuppressed2D(): boolean {
     return (
       this.privacyMode ||
+      this.deskPeripheralsHidden ||
       this.peekAmount > 0.14 ||
       Boolean(this.fishing2dHook) ||
       this.treatActive ||
@@ -1615,6 +1620,15 @@ export class KuroCatEngine {
       this.tabletActive ||
       this.isAnimeSprite2DBreed()
     );
+  }
+
+  private getNightLampBase2D(): { baseX: number; baseY: number } {
+    // Sit neatly behind the 2D desk mouse with generous left-margin clearance so neither
+    // the mouse nor the warm radial glow is ever occluded or sliced by the window border (#310).
+    return {
+      baseX: Math.max(66, this.mouseBaseX + 12),
+      baseY: Math.max(150, this.mouseBaseY - 24),
+    };
   }
 
   public hitTestNightLampAtClientPoint(clientX: number, clientY: number): boolean {
@@ -1628,9 +1642,8 @@ export class KuroCatEngine {
     }
     const pt = this.clientToLogical(clientX, clientY);
     if (!pt) return false;
-    const baseX = Math.max(40, this.mouseBaseX - 2);
-    const baseY = this.mouseBaseY + 52;
-    return pt.x >= baseX - 30 && pt.x <= baseX + 32 && pt.y >= baseY - 108 && pt.y <= baseY + 8;
+    const { baseX, baseY } = this.getNightLampBase2D();
+    return pt.x >= baseX - 24 && pt.x <= baseX + 26 && pt.y >= baseY - 102 && pt.y <= baseY + 4;
   }
 
   public setNightLampHovered(hovered: boolean): void {
@@ -1655,10 +1668,9 @@ export class KuroCatEngine {
     if (rect.width < 4 || rect.height < 4) return null;
     const { offsetX, offsetY, uniformScale } = this.getViewportTransform();
     const dpr = Math.max(1, this.canvas.width / rect.width);
-    const baseX = Math.max(40, this.mouseBaseX - 2);
-    const baseY = this.mouseBaseY + 52;
+    const { baseX, baseY } = this.getNightLampBase2D();
     const topX = baseX;
-    const topY = baseY - 105;
+    const topY = baseY - 102;
     return {
       x: rect.left + (offsetX + topX * uniformScale) / dpr,
       y: rect.top + (offsetY + topY * uniformScale) / dpr,
@@ -1678,15 +1690,14 @@ export class KuroCatEngine {
     if (rect.width < 4 || rect.height < 4) return null;
     const { offsetX, offsetY, uniformScale } = this.getViewportTransform();
     const dpr = Math.max(1, this.canvas.width / rect.width);
-    const baseX = Math.max(40, this.mouseBaseX - 2);
-    const baseY = this.mouseBaseY + 52;
+    const { baseX, baseY } = this.getNightLampBase2D();
     const toClientX = (lx: number) => rect.left + (offsetX + lx * uniformScale) / dpr;
     const toClientY = (ly: number) => rect.top + (offsetY + ly * uniformScale) / dpr;
     return {
-      left: toClientX(baseX - 30),
-      top: toClientY(baseY - 106),
-      right: toClientX(baseX + 32),
-      bottom: toClientY(baseY + 8),
+      left: toClientX(baseX - 24),
+      top: toClientY(baseY - 102),
+      right: toClientX(baseX + 26),
+      bottom: toClientY(baseY + 4),
     };
   }
 
@@ -1727,7 +1738,7 @@ export class KuroCatEngine {
   }
 
   public onCatTapAtClientPoint(clientX: number, clientY: number): CatHitZone {
-    if (this.treatActive) return null;
+    if (this.treatActive || this.deskPeripheralsHidden) return null;
     const zone = this.hitTestCatZoneAtClientPoint(clientX, clientY);
     if (!zone || this.privacyMode) return zone;
     this.applyRemoteTap(zone);
@@ -1735,7 +1746,7 @@ export class KuroCatEngine {
   }
 
   public applyRemoteTap(zone: PetTapZone): void {
-    if (!zone || this.privacyMode || this.treatActive) return;
+    if (!zone || this.privacyMode || this.treatActive || this.deskPeripheralsHidden) return;
     if (zone === 'tail') {
       this.triggerTailPokeDemo();
     } else if (zone === 'nose' || zone === 'head' || zone === 'chin') {
@@ -1758,7 +1769,7 @@ export class KuroCatEngine {
   }
 
   public applyRemotePet(zone: 'head' | 'chin', _petX = 0): void {
-    if (this.privacyMode || this.treatActive) return;
+    if (this.privacyMode || this.treatActive || this.deskPeripheralsHidden) return;
     const now = performance.now();
     if (zone === 'chin' && !this.isAnimeSprite2DBreed()) {
       this.chinScratchEnergy = Math.min(1.4, Math.max(this.chinScratchEnergy + 0.42, 0.92));
@@ -1777,6 +1788,7 @@ export class KuroCatEngine {
   }
 
   public setDragging(dragging: boolean, velX = 0): void {
+    if (this.deskPeripheralsHidden && dragging) return;
     const now = performance.now();
     const wasActive = this.isDragging || now < this.scruffDemoUntil;
     this.isDragging = Boolean(dragging);
@@ -2224,6 +2236,7 @@ export class KuroCatEngine {
   }
 
   public onGamepadState(state: GamepadInputState): void {
+    if (this.deskPeripheralsHidden) return;
     if (this.fishing2dHook) return;
     const lx = Math.max(-1, Math.min(1, Number(state.lx) || 0));
     const ly = Math.max(-1, Math.min(1, Number(state.ly) || 0));
@@ -2396,6 +2409,14 @@ export class KuroCatEngine {
   private tabletActive = false;
   private gamepadActive = false;
   private fishing2dHook: Fishing2DHook | null = null;
+  private deskPeripheralsHidden = false;
+  private teaserWandVisualActive = false;
+  private teaserWandGazeX = 0;
+  private teaserWandGazeYUp = 0;
+  private teaserWandEyeCrossTarget = 0;
+  private teaserWandEyeCrossAmt = 0;
+  private teaserWandGrumpyTarget = 0;
+  private teaserWandGrumpyAmt = 0;
   private fishing2dPose: Fishing2DPose | null = null;
   private gpTarget: GamepadInputState = { lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0, buttons: 0 };
   private gpSmLx = 0;
@@ -3063,8 +3084,7 @@ export class KuroCatEngine {
   }
 
   private getNightLampHandle2D(): Vec2 {
-    const baseX = Math.max(40, this.mouseBaseX - 2);
-    const baseY = this.mouseBaseY + 52;
+    const { baseX, baseY } = this.getNightLampBase2D();
     const scale = 0.72;
     const anchorX = baseX + 18 * scale;
     const anchorY = baseY - 86 * scale;
@@ -3076,9 +3096,10 @@ export class KuroCatEngine {
     };
   }
 
-  public setCrownVisible(visible: boolean, variant: 'gold' | 'diamond' = 'gold'): void {
+  public setCrownVisible(visible: boolean, variant: CrownArtVariant = 'gold'): void {
     const next = Boolean(visible);
-    const nextVariant: 'gold' | 'diamond' = variant === 'diamond' ? 'diamond' : 'gold';
+    const nextVariant: CrownArtVariant =
+      variant === 'twin' ? 'twin' : variant === 'diamond' ? 'diamond' : 'gold';
     if (next && this.santaHatVisible) {
       this.santaHatVisible = false;
     }
@@ -3110,6 +3131,43 @@ export class KuroCatEngine {
 
   public isFishing2DSceneActive(): boolean {
     return Boolean(this.fishing2dHook && !this.treatActive);
+  }
+
+  public setDeskPeripheralsHidden(hidden: boolean): void {
+    this.deskPeripheralsHidden = hidden;
+    if (hidden) {
+      this.petEnergy = 0;
+      this.chinScratchEnergy = 0;
+      this.isDragging = false;
+      this.isCross = false;
+      this.annoy = 0;
+      this.idleAct = null;
+    }
+  }
+
+  public setTeaserWandVisuals(state: {
+    active: boolean;
+    btState?: string;
+    moodTier: 'calm' | 'heated' | 'grumpy';
+    aloof: boolean;
+    gazeX: number;
+    gazeYUp: number;
+  }): void {
+    this.teaserWandVisualActive = state.active;
+    this.teaserWandGazeX = Math.max(-1, Math.min(1, state.gazeX));
+    this.teaserWandGazeYUp = Math.max(-1, Math.min(1, state.gazeYUp));
+    this.teaserWandEyeCrossTarget = !state.active
+      ? 0
+      : state.moodTier === 'grumpy'
+        ? 1.0
+        : state.moodTier === 'heated' || state.aloof || state.btState === 'stalk'
+          ? 0.45
+          : 0;
+    this.teaserWandGrumpyTarget = state.active && state.moodTier === 'grumpy' ? 1 : 0;
+    if (state.active) {
+      this.wakeCat(performance.now(), 'gentle');
+      this.wakeAction();
+    }
   }
 
   public setFishing2DHook(hook: Fishing2DHook | null): void {
@@ -3239,6 +3297,8 @@ export class KuroCatEngine {
       this.tailRecoil > 0.02 ||
       this.tailGlanceAmount > 0.02 ||
       this.tailYowlAmount > 0.02 ||
+      this.teaserWandVisualActive ||
+      this.teaserWandEyeCrossAmt > 0.01 ||
       this.treatActive ||
       Boolean(this.fishing2dHook) ||
       this.treatPopScale > 0.01 ||
@@ -3623,6 +3683,7 @@ export class KuroCatEngine {
 
   /** Dedicated pointer-speed feed (e.g., full-window CSS-pixel/1440 space on web preview) for laser-pointer Curious mode. */
   public onPointerSpeedSample(sx: number, sy: number): void {
+    if (this.deskPeripheralsHidden) return;
     const now = performance.now();
     this.recordPointerSpeed(sx, sy, now);
   }
@@ -4064,6 +4125,7 @@ export class KuroCatEngine {
   }
 
   public onKeyDown(vk: number, repeat = false, fromDirectClick = false, synthetic = false): void {
+    if (this.deskPeripheralsHidden) return;
     if (this.fishing2dHook) return;
     if (this.privacyMode) {
       if (!repeat && !synthetic) this.onPrivacyTyping();
@@ -4300,6 +4362,7 @@ export class KuroCatEngine {
   }
 
   public onKeyUp(vk: number): void {
+    if (this.deskPeripheralsHidden) return;
     if (this.fishing2dHook) return;
     this.dafeiyu.onKeyUp(vk);
     this.animeChibi.onKeyUp(vk);
@@ -4329,6 +4392,7 @@ export class KuroCatEngine {
   }
 
   public onGlobalMouseMove(nx: number, ny: number): void {
+    if (this.deskPeripheralsHidden) return;
     if (this.fishing2dHook) return;
     const now = performance.now();
     const moveDelta = Math.hypot(nx - this.lastMouseNX, ny - this.lastMouseNY);
@@ -4431,6 +4495,7 @@ export class KuroCatEngine {
   }
 
   public onMouseDown(button: string, point?: PadPoint): void {
+    if (this.deskPeripheralsHidden) return;
     if (this.fishing2dHook) return;
     if (!this.mouseVisible && !this.tabletActive) return;
     if (this.pad.enabled && !this.tabletActive) this.pad.press(point);
@@ -4466,6 +4531,7 @@ export class KuroCatEngine {
   }
 
   public onMouseUp(button: string): void {
+    if (this.deskPeripheralsHidden) return;
     if (this.fishing2dHook) return;
     if (!this.mouseVisible && !this.tabletActive) return;
     this.wakeAction();
@@ -4482,6 +4548,7 @@ export class KuroCatEngine {
   }
 
   public onMouseWheel(delta = 0): void {
+    if (this.deskPeripheralsHidden) return;
     if (this.fishing2dHook) return;
     if (!this.mouseVisible && !this.tabletActive) return;
     const now = performance.now();
@@ -5243,8 +5310,21 @@ export class KuroCatEngine {
     }
     this.levelPrev = levelNow;
     // Moving the mouse never cancels grumpy mode; only cooling down naturally (or demo button) clears it
+    if (this.teaserWandVisualActive) {
+      this.lastInputAt = now;
+      this.asleep = false;
+      this.idleAct = null;
+    }
     const crossTarget = this.isCross ? 1 : 0;
     this.crossAmount = Math.max(0, Math.min(1, this.crossSpring.step(crossTarget, dt)));
+    const teaserCrossGoal = this.teaserWandVisualActive ? this.teaserWandEyeCrossTarget : 0;
+    this.teaserWandEyeCrossAmt +=
+      (teaserCrossGoal - this.teaserWandEyeCrossAmt) * (1 - Math.exp(-10 * dt));
+    if (this.teaserWandEyeCrossAmt < 0.004 && teaserCrossGoal === 0) this.teaserWandEyeCrossAmt = 0;
+    const teaserGrumpyGoal = this.teaserWandVisualActive ? this.teaserWandGrumpyTarget : 0;
+    this.teaserWandGrumpyAmt +=
+      (teaserGrumpyGoal - this.teaserWandGrumpyAmt) * (1 - Math.exp(-10 * dt));
+    if (this.teaserWandGrumpyAmt < 0.004 && teaserGrumpyGoal === 0) this.teaserWandGrumpyAmt = 0;
 
     // Track hearty petting end -> naturally rewards user with cozy biscuit kneading!
     if (this.hadHeartyPet && this.petEnergy < 0.14 && this.petEndedAt < now - 8000) {
@@ -6010,6 +6090,9 @@ export class KuroCatEngine {
       const mouth = this.getTreatMouth2D();
       targetGazeX = Math.tanh((this.treatTipX - mouth.x) / 76);
       targetGazeY = Math.tanh((this.treatTipY - (mouth.y - 18)) / 74);
+    } else if (this.teaserWandVisualActive) {
+      targetGazeX = this.teaserWandGazeX;
+      targetGazeY = -this.teaserWandGazeYUp;
     }
     if (this.thinkAmt > 0.005) {
       const w = this.thinkAmt * 0.82;
@@ -6550,6 +6633,8 @@ export class KuroCatEngine {
           this.fishing2dHook.drawHeadOverlay?.(dfRc);
           // Layer 4: Fishing line, bobber, real chibi arms, cork rod, spinning reel & 2D catch
           this.fishing2dHook.drawForeground(dfRc);
+        } else {
+          this.fishing2dHook.drawPrivacyForeground?.(dfRc);
         }
         ctx.restore();
         return;
@@ -6830,7 +6915,7 @@ export class KuroCatEngine {
         },
       };
       this.fishing2dHook.drawBackground(fishingRc);
-    } else if (peekP < 0.78) {
+    } else if (!this.deskPeripheralsHidden && peekP < 0.78) {
       if (this.gamepadActive) {
         this.drawGamepad2D(ctx, peekP);
       } else {
@@ -6838,6 +6923,9 @@ export class KuroCatEngine {
         if (peekP > 0.01) {
           ctx.globalAlpha = Math.max(0, 1 - peekP * 1.35);
           ctx.translate(0, peekP * 54);
+        }
+        if (!this.tabletActive && this.nightLampPresence > 0.008 && peekP < 0.25 && !fishing2dScene) {
+          this.drawNightLamp2D(ctx, peekP);
         }
         if (this.tabletActive) {
           this.drawDrawingTablet(ctx);
@@ -6868,11 +6956,6 @@ export class KuroCatEngine {
       if (peekP > 0.02 && !fishingRc) ctx.globalAlpha = Math.max(0, 1 - peekP * 1.9);
       this.drawTail(ctx);
       ctx.restore();
-    }
-
-    // Layer 2.5: Vintage pleated-silk pull-chain bedside night lamp beside the cat (2D parity)
-    if (this.nightLampPresence > 0.008 && peekP < 0.25 && !fishing2dScene) {
-      this.drawNightLamp2D(ctx, peekP);
     }
 
     // Layer 3: Exact measured spine-deformable cat silhouette (ears, cheeks, neck, pear belly, grounded hind feet, eyes & tiny whiskers)
@@ -6925,8 +7008,11 @@ export class KuroCatEngine {
       if (pawsCoverCollar) {
         drawCollarNameTag();
       }
+      if (fishingRc && this.privacyMode) {
+        this.fishing2dHook?.drawPrivacyForeground?.(fishingRc);
+      }
       // Layer 4: True-scale velvety cat paws (tapered idle legs / Plan A gamepad paws / edge-gripping peek paws / poking / grooming / hugging Churu treat / covering eyes in privacy mode!)
-      if (!fishingRc && !this.gamepadActive && this.tabletActive && peekP < 0.78) {
+      if (!fishingRc && !this.deskPeripheralsHidden && !this.gamepadActive && this.tabletActive && peekP < 0.78) {
         this.drawTabletStylus(ctx, peekP);
       }
       if (!fishingRc && this.treatPopScale > 0.01 && peekP < 0.35) {
@@ -6972,7 +7058,7 @@ export class KuroCatEngine {
     }
 
     // Layer 5: Organic bouncing 3D keycap bubbles & crisp mouse click badges (hidden while peeking, fishing, or holding gamepad)
-    if (this.showKeyBubbles && !this.privacyMode && !this.gamepadActive && !fishingRc && peekP < 0.4) {
+    if (this.showKeyBubbles && !this.privacyMode && !this.gamepadActive && !fishingRc && !this.deskPeripheralsHidden && peekP < 0.4) {
       this.drawKeyBubbles(ctx);
       this.drawMouseBadges(ctx);
     }
@@ -7015,15 +7101,16 @@ export class KuroCatEngine {
 
   private drawCatAliveFx(ctx: CanvasRenderingContext2D, now: number, breath: number): void {
     // 1) Pulsing comic anger vein (💢) beside upper head when grumpy/cross
-    if (this.crossAmount > 0.12 && !this.privacyMode) {
+    const angerMarkAmt = Math.max(this.crossAmount, this.teaserWandGrumpyAmt);
+    if (angerMarkAmt > 0.12 && !this.privacyMode) {
       const headPt = this.spinePoint(0.18, breath);
       const slamPulse = 1 + 0.24 * Math.max(0, 1 - (now - this.lastSlamAt) / 250);
-      const sc = this.crossAmount * slamPulse;
+      const sc = angerMarkAmt * slamPulse;
       ctx.save();
       ctx.translate(headPt.x - 57 + this.faceTurnX * 0.4, headPt.y - 34);
       ctx.rotate(-0.14);
       ctx.scale(sc, sc);
-      ctx.globalAlpha = Math.min(1, this.crossAmount * 1.1);
+      ctx.globalAlpha = Math.min(1, angerMarkAmt * 1.1);
       ctx.lineCap = 'round';
       const drawVein = (color: string, width: number) => {
         ctx.strokeStyle = color;
@@ -8062,10 +8149,12 @@ export class KuroCatEngine {
     const breathe = 0.96 + 0.04 * Math.sin(this.nightLampPhase);
     const glow = Math.min(1.05, pres * this.nightLampLitAmount * breathe);
 
-    const baseX = Math.max(40, this.mouseBaseX - 2);
-    const baseY = this.mouseBaseY + 52;
+    const { baseX, baseY } = this.getNightLampBase2D();
     const popScale = (0.86 + 0.14 * pres) * 0.72;
     const popRise = (1 - pres) * 5;
+    // Clamp glow radii strictly inside the left/bottom canvas boundaries so the warm halo
+    // always fades softly to zero without ever getting flat-sliced at the transparent border (#310).
+    const maxLeftLocal = Math.max(24, (baseX - 4) / popScale);
 
     ctx.save();
     ctx.globalAlpha = Math.min(1, pres * 1.15);
@@ -8074,25 +8163,31 @@ export class KuroCatEngine {
 
     // 1) Warm radial ambient halo & soft desk light pool (when lit)
     if (glow > 0.01) {
-      const poolGrad = ctx.createRadialGradient(26, 2, 4, 26, 2, 112);
-      poolGrad.addColorStop(0, `rgba(255, 204, 118, ${(0.28 * glow).toFixed(3)})`);
-      poolGrad.addColorStop(0.45, `rgba(255, 174, 78, ${(0.12 * glow).toFixed(3)})`);
+      const poolScaleX = 1.12;
+      const poolCenterX = 24;
+      const poolR = Math.max(36, Math.min(76, (baseX - 4) / (popScale * poolScaleX) + poolCenterX));
+      const poolGrad = ctx.createRadialGradient(poolCenterX, 4, 4, poolCenterX, 4, poolR);
+      poolGrad.addColorStop(0, `rgba(255, 204, 118, ${(0.26 * glow).toFixed(3)})`);
+      poolGrad.addColorStop(0.42, `rgba(255, 174, 78, ${(0.10 * glow).toFixed(3)})`);
+      poolGrad.addColorStop(0.84, `rgba(255, 150, 56, ${(0.015 * glow).toFixed(3)})`);
       poolGrad.addColorStop(1, 'rgba(255, 150, 56, 0)');
       ctx.save();
-      ctx.scale(1.18, 0.42);
+      ctx.scale(poolScaleX, 0.40);
       ctx.fillStyle = poolGrad;
       ctx.beginPath();
-      ctx.arc(22, 4, 108, 0, Math.PI * 2);
+      ctx.arc(poolCenterX, 4, poolR, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
 
-      const haloGrad = ctx.createRadialGradient(0, -108, 6, 0, -108, 92);
-      haloGrad.addColorStop(0, `rgba(255, 232, 176, ${(0.42 * glow).toFixed(3)})`);
-      haloGrad.addColorStop(0.48, `rgba(255, 188, 94, ${(0.18 * glow).toFixed(3)})`);
+      const haloR = Math.min(72, maxLeftLocal);
+      const haloGrad = ctx.createRadialGradient(0, -106, 5, 0, -106, haloR);
+      haloGrad.addColorStop(0, `rgba(255, 232, 176, ${(0.40 * glow).toFixed(3)})`);
+      haloGrad.addColorStop(0.42, `rgba(255, 188, 94, ${(0.15 * glow).toFixed(3)})`);
+      haloGrad.addColorStop(0.82, `rgba(255, 150, 52, ${(0.02 * glow).toFixed(3)})`);
       haloGrad.addColorStop(1, 'rgba(255, 150, 52, 0)');
       ctx.fillStyle = haloGrad;
       ctx.beginPath();
-      ctx.arc(0, -108, 92, 0, Math.PI * 2);
+      ctx.arc(0, -106, haloR, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -8184,18 +8279,19 @@ export class KuroCatEngine {
     ctx.translate(0, -86);
     ctx.rotate(this.lampShadeNod + this.lampPullDrop * 0.045);
 
-    // Subtle downward light cone when lit
+    // Subtle downward light cone when lit (left edge bounded cleanly inside canvas)
     if (glow > 0.01) {
-      const coneGrad = ctx.createLinearGradient(0, 0, 0, 82);
-      coneGrad.addColorStop(0, `rgba(255, 214, 130, ${(0.24 * glow).toFixed(3)})`);
-      coneGrad.addColorStop(0.65, `rgba(255, 186, 88, ${(0.08 * glow).toFixed(3)})`);
+      const coneLeft = -Math.min(44, maxLeftLocal - 6);
+      const coneGrad = ctx.createLinearGradient(0, 0, 0, 74);
+      coneGrad.addColorStop(0, `rgba(255, 214, 130, ${(0.22 * glow).toFixed(3)})`);
+      coneGrad.addColorStop(0.62, `rgba(255, 186, 88, ${(0.07 * glow).toFixed(3)})`);
       coneGrad.addColorStop(1, 'rgba(255, 170, 68, 0)');
       ctx.fillStyle = coneGrad;
       ctx.beginPath();
-      ctx.moveTo(-32, 0);
-      ctx.lineTo(32, 0);
-      ctx.lineTo(58, 82);
-      ctx.lineTo(-58, 82);
+      ctx.moveTo(-30, 0);
+      ctx.lineTo(30, 0);
+      ctx.lineTo(50, 74);
+      ctx.lineTo(coneLeft, 74);
       ctx.closePath();
       ctx.fill();
     }
@@ -9067,7 +9163,11 @@ export class KuroCatEngine {
       const curiousTilt = (idx === 0 ? -0.1 : 0.1) * (0.25 + this.typingHunch * 0.75) * (1 - scruff * 0.8);
       ctx.rotate(curiousTilt);
 
-      const suspLid = Math.max(this.tailGlanceAmount * 0.45, this.treatImpatientAmt * 0.62);
+      const suspLid = Math.max(
+        this.tailGlanceAmount * 0.45,
+        this.treatImpatientAmt * 0.62,
+        this.teaserWandEyeCrossAmt,
+      );
       const hasGrumpyLid = this.dizzyAmount < 0.2 && (cross > 0.04 || suspLid > 0.04);
       const lidEff = Math.max(cross, suspLid);
       const innerDrop = -openRy + openRy * 0.90 * lidEff;
@@ -12577,7 +12677,10 @@ export class KuroCatEngine {
       ctx.rotate(curiousTilt - side * contour.eyeTilt);
 
       const restSquint = this.dizzyAmount > 0.2 ? 0 : contour.eyeSquint;
-      const lidEff = this.dizzyAmount > 0.2 ? 0 : Math.max(cross, this.tailGlanceAmount * 0.45, this.treatImpatientAmt * 0.62);
+      const lidEff =
+        this.dizzyAmount > 0.2
+          ? 0
+          : Math.max(cross, this.tailGlanceAmount * 0.45, this.treatImpatientAmt * 0.62, this.teaserWandEyeCrossAmt);
       const hasLid = lidEff > 0.04 || restSquint > 0.02;
       const restDrop = -openRy + openRy * 1.12 * restSquint;
       const innerDrop = Math.max(restDrop, -openRy + openRy * 0.90 * lidEff);

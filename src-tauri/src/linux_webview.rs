@@ -460,7 +460,10 @@ pub(crate) struct LinuxInputRegionSpec {
     pub skill_dock_rect: Option<(i32, i32, i32, i32)>,
     pub night_lamp_rect: Option<(i32, i32, i32, i32)>,
     pub companion_gift_rect: Option<(i32, i32, i32, i32)>,
+    pub ask_bubble_rect: Option<(i32, i32, i32, i32)>,
     pub picker_rects: Option<[(i32, i32, i32, i32); 3]>,
+    pub extra_rects: Vec<(i32, i32, i32, i32)>,
+    pub visit_rects: Vec<(i32, i32, i32, i32)>,
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -585,6 +588,28 @@ pub(crate) fn build_linux_input_region_shape(
                 .clamp(1, spec.win_log_h);
             locked_rects.push((0, 0, spec.win_log_w, top_h));
         }
+        if let Some((x, y, w, h)) = spec.ask_bubble_rect {
+            if w > 0 && h > 0 {
+                let cx0 = x.clamp(0, spec.win_log_w);
+                let cy0 = y.clamp(0, spec.win_log_h);
+                let cx1 = (x + w).clamp(cx0, spec.win_log_w);
+                let cy1 = (y + h).clamp(cy0, spec.win_log_h);
+                if cx1 > cx0 && cy1 > cy0 {
+                    locked_rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
+                }
+            }
+        }
+        for &(x, y, w, h) in &spec.visit_rects {
+            if w > 0 && h > 0 {
+                let cx0 = x.clamp(0, spec.win_log_w);
+                let cy0 = y.clamp(0, spec.win_log_h);
+                let cx1 = x.saturating_add(w).clamp(cx0, spec.win_log_w);
+                let cy1 = y.saturating_add(h).clamp(cy0, spec.win_log_h);
+                if cx1 > cx0 && cy1 > cy0 {
+                    locked_rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
+                }
+            }
+        }
         return if locked_rects.is_empty() {
             LinuxInputRegionShape::Empty
         } else {
@@ -702,29 +727,17 @@ pub(crate) fn build_linux_input_region_shape(
             win_w,
             win_h,
         );
-        // Skill Dock strip: prefer dynamic hit rect (supports top / bottom / custom drag), fallback to legacy bottom strip
-        if spec.skill_dock_active {
-            if let Some((x, y, w, h)) = spec.skill_dock_rect {
-                if w > 0 && h > 0 {
-                    let cx0 = x.clamp(0, win_w);
-                    let cy0 = y.clamp(0, win_h);
-                    let cx1 = (x + w).clamp(cx0, win_w);
-                    let cy1 = (y + h).clamp(cy0, win_h);
-                    if cx1 > cx0 && cy1 > cy0 {
-                        rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
-                    }
-                }
-            } else {
-                push_clamped_norm_rect(
-                    &mut rects,
-                    pet_x0 + 0.14 * pet_w_frac,
-                    pet_y0 + 0.87 * pet_h_frac,
-                    pet_x0 + 0.86 * pet_w_frac,
-                    pet_y0 + 1.0 * pet_h_frac,
-                    win_w,
-                    win_h,
-                );
-            }
+        // Legacy bottom Skill Dock fallback when dynamic hit rect has not been reported yet
+        if spec.skill_dock_active && spec.skill_dock_rect.is_none() {
+            push_clamped_norm_rect(
+                &mut rects,
+                pet_x0 + 0.14 * pet_w_frac,
+                pet_y0 + 0.87 * pet_h_frac,
+                pet_x0 + 0.86 * pet_w_frac,
+                pet_y0 + 1.0 * pet_h_frac,
+                win_w,
+                win_h,
+            );
         }
         // Night Lamp (+ floating × 关灯 pill) and Companion Desk Gift Charm
         for extra in [spec.night_lamp_rect, spec.companion_gift_rect].into_iter().flatten() {
@@ -737,6 +750,34 @@ pub(crate) fn build_linux_input_region_shape(
                 if cx1 > cx0 && cy1 > cy0 {
                     rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
                 }
+            }
+        }
+    }
+
+    // Dynamic Skill Dock hit rect (works in normal AND edge-peek modes across top / bottom / custom)
+    if spec.skill_dock_active {
+        if let Some((x, y, w, h)) = spec.skill_dock_rect {
+            if w > 0 && h > 0 {
+                let cx0 = x.clamp(0, win_w);
+                let cy0 = y.clamp(0, win_h);
+                let cx1 = (x + w).clamp(cx0, win_w);
+                let cy1 = (y + h).clamp(cy0, win_h);
+                if cx1 > cx0 && cy1 > cy0 {
+                    rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
+                }
+            }
+        }
+    }
+
+    // AI Ask Confirmation Bubble (#272) — clickable in both normal AND unlocked edge-peek modes
+    if let Some((x, y, w, h)) = spec.ask_bubble_rect {
+        if w > 0 && h > 0 {
+            let cx0 = x.clamp(0, win_w);
+            let cy0 = y.clamp(0, win_h);
+            let cx1 = x.saturating_add(w).clamp(cx0, win_w);
+            let cy1 = y.saturating_add(h).clamp(cy0, win_h);
+            if cx1 > cx0 && cy1 > cy0 {
+                rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
             }
         }
     }
@@ -778,6 +819,30 @@ pub(crate) fn build_linux_input_region_shape(
                 if cx1 > cx0 && cy1 > cy0 {
                     rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
                 }
+            }
+        }
+    }
+
+    for &(x, y, w, h) in &spec.extra_rects {
+        if w > 0 && h > 0 {
+            let cx0 = x.clamp(0, win_w);
+            let cy0 = y.clamp(0, win_h);
+            let cx1 = x.saturating_add(w).clamp(cx0, win_w);
+            let cy1 = y.saturating_add(h).clamp(cy0, win_h);
+            if cx1 > cx0 && cy1 > cy0 {
+                rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
+            }
+        }
+    }
+
+    for &(x, y, w, h) in &spec.visit_rects {
+        if w > 0 && h > 0 {
+            let cx0 = x.clamp(0, win_w);
+            let cy0 = y.clamp(0, win_h);
+            let cx1 = x.saturating_add(w).clamp(cx0, win_w);
+            let cy1 = y.saturating_add(h).clamp(cy0, win_h);
+            if cx1 > cx0 && cy1 > cy0 {
+                rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
             }
         }
     }
@@ -902,7 +967,10 @@ mod tests {
             skill_dock_rect: None,
             night_lamp_rect: None,
             companion_gift_rect: None,
+            ask_bubble_rect: None,
             picker_rects: None,
+            extra_rects: Vec::new(),
+            visit_rects: Vec::new(),
         };
         let shape = build_linux_input_region_shape(&base);
         // Cat center, tail, and keyboard must ALWAYS be clickable
@@ -1002,6 +1070,30 @@ mod tests {
         assert!(point_in_shape(&santa_locked, 200, 20));
         assert!(!point_in_shape(&santa_locked, 200, 275));
 
+        // Interactive AI confirmation bubble (#272) remains clickable even when click-through lock is enabled
+        let ask_locked = build_linux_input_region_shape(&LinuxInputRegionSpec {
+            win_log_h: 520,
+            top_offset_log: 100,
+            locked: true,
+            ask_bubble_rect: Some((80, 14, 260, 140)),
+            ..base.clone()
+        });
+        assert!(point_in_shape(&ask_locked, 200, 120));
+        assert!(!point_in_shape(&ask_locked, 200, 320));
+
+        // Interactive AI confirmation bubble (#272) is also clickable during unlocked Edge-Peek
+        let ask_edge_peek = build_linux_input_region_shape(&LinuxInputRegionSpec {
+            win_log_h: 520,
+            top_offset_log: 100,
+            locked: false,
+            peek_edge: "right",
+            ask_bubble_rect: Some((80, 14, 260, 140)),
+            ..base.clone()
+        });
+        assert!(point_in_shape(&ask_edge_peek, 200, 120));
+        assert!(point_in_shape(&ask_edge_peek, 360, 310));
+        assert!(!point_in_shape(&ask_edge_peek, 40, 320));
+
         // When a WM enforces a min floor wider than 20% pet (e.g. 160x160 > 84x88),
         // 3D centers across the full stage while 2D anchors bottom-right.
         let stage_3d = build_linux_input_region_shape(&LinuxInputRegionSpec {
@@ -1040,5 +1132,108 @@ mod tests {
             ..base
         });
         assert_eq!(restored_locked, LinuxInputRegionShape::Empty);
+    }
+
+    #[test]
+    fn linux_input_region_merges_multiple_extra_overlay_rects() {
+        let base = LinuxInputRegionSpec {
+            win_log_w: 420,
+            win_log_h: 440,
+            full_capture: false,
+            locked: false,
+            layout: "65",
+            scale_millis: 1000,
+            peek_edge: "none",
+            banner_open: false,
+            banner_height_log: 54,
+            headroom_banner_open: false,
+            top_offset_log: 0,
+            left_offset_log: 0,
+            right_offset_log: 0,
+            is_2d_stage: false,
+            skill_dock_active: false,
+            skill_dock_rect: None,
+            night_lamp_rect: None,
+            companion_gift_rect: None,
+            ask_bubble_rect: None,
+            picker_rects: None,
+            extra_rects: vec![
+                (8, 8, 44, 30),      // top-left transparent apron overlay
+                (360, 12, 52, 36),   // top-right transparent apron overlay
+                (-10, 410, 40, 50),  // partially out-of-bounds -> clamps to (0, 410, 30, 30)
+                (120, 10, 0, 24),    // zero width -> ignored
+                (120, 10, 24, -4),   // negative height -> ignored
+                (500, 10, 30, 30),   // completely off-window -> ignored
+            ],
+            visit_rects: Vec::new(),
+        };
+        let shape = build_linux_input_region_shape(&base);
+        // Both apron overlays, clamped bottom-left overlay, and cat center must be clickable
+        assert!(point_in_shape(&shape, 20, 20));
+        assert!(point_in_shape(&shape, 385, 25));
+        assert!(point_in_shape(&shape, 10, 425));
+        assert!(point_in_shape(&shape, 200, 215));
+        // Untouched transparent gap & invalid zero/negative rects remain click-through
+        assert!(!point_in_shape(&shape, 125, 18));
+        assert!(!point_in_shape(&shape, 260, 18));
+        assert!(!point_in_shape(&shape, 35, 425));
+
+        // Click-through lock keeps input region empty (extra_rects apply in unlocked mode)
+        let locked_shape = build_linux_input_region_shape(&LinuxInputRegionSpec {
+            locked: true,
+            ..base.clone()
+        });
+        assert_eq!(locked_shape, LinuxInputRegionShape::Empty);
+    }
+
+    #[test]
+    fn linux_input_region_keeps_visit_rects_clickable_in_unlocked_and_locked_modes() {
+        let base = LinuxInputRegionSpec {
+            win_log_w: 420,
+            win_log_h: 440,
+            full_capture: false,
+            locked: false,
+            layout: "65",
+            scale_millis: 1000,
+            peek_edge: "none",
+            banner_open: false,
+            banner_height_log: 54,
+            headroom_banner_open: false,
+            top_offset_log: 0,
+            left_offset_log: 0,
+            right_offset_log: 0,
+            is_2d_stage: false,
+            skill_dock_active: false,
+            skill_dock_rect: None,
+            night_lamp_rect: None,
+            companion_gift_rect: None,
+            ask_bubble_rect: None,
+            picker_rects: None,
+            extra_rects: Vec::new(),
+            visit_rects: vec![
+                (60, 12, 300, 74),   // knock card in top transparent apron
+                (110, 396, 200, 36), // bottom invite cancel / hover pill
+                (200, 10, 0, 20),    // zero-width rect -> ignored
+                (500, 10, 40, 20),   // off-window -> ignored
+            ],
+        };
+
+        // Unlocked mode: both knock card / cancel pill AND cat center are clickable; corners stay click-through
+        let unlocked = build_linux_input_region_shape(&base);
+        assert!(point_in_shape(&unlocked, 180, 40));
+        assert!(point_in_shape(&unlocked, 200, 412));
+        assert!(point_in_shape(&unlocked, 200, 215));
+        assert!(!point_in_shape(&unlocked, 10, 10));
+        assert!(!point_in_shape(&unlocked, 405, 15));
+
+        // Locked mode: knock card & invite cancel bar MUST remain clickable while cat passes through
+        let locked = build_linux_input_region_shape(&LinuxInputRegionSpec {
+            locked: true,
+            ..base
+        });
+        assert!(point_in_shape(&locked, 180, 40));
+        assert!(point_in_shape(&locked, 200, 412));
+        assert!(!point_in_shape(&locked, 200, 215));
+        assert!(!point_in_shape(&locked, 10, 10));
     }
 }

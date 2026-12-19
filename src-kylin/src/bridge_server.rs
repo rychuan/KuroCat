@@ -482,6 +482,7 @@ pub fn build_tauri_shim_js(label: &str, token: &str) -> String {
 
   window.isTauri = true;
   window.__KUROCAT_KYLIN_V10__ = true;
+  window.__KURO_KYLIN_SHELL__ = true;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {{
     unregisterListener: unregisterEventListener
   }};
@@ -1030,6 +1031,7 @@ mod tests {
         let js = build_tauri_shim_js("menu", "deadbeef");
         assert!(js.contains("window.__TAURI_INTERNALS__"));
         assert!(js.contains("window.__TAURI_EVENT_PLUGIN_INTERNALS__"));
+        assert!(js.contains("window.__KURO_KYLIN_SHELL__ = true;"));
         assert!(js.contains("CanvasRenderingContext2D.prototype.roundRect"));
         assert!(js.contains("\"menu\""));
         assert!(js.contains("\"deadbeef\""));

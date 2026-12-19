@@ -19,7 +19,7 @@ function makeCaustics() {
   const n = 7,
     size = 256;
   const offsets = Array.from({ length: n * n }, () => [0.15 + 0.7 * random(), 0.15 + 0.7 * random()]);
-  const pixels = new Uint8Array(size * size);
+  const pixels = new Uint8Array(size * size * 4);
   for (let y = 0; y < size; y++)
     for (let x = 0; x < size; x++) {
       const u = (n * x) / size,
@@ -35,9 +35,14 @@ function makeCaustics() {
             a = d;
           } else b = Math.min(b, d);
         }
-      pixels[y * size + x] = 255 * Math.exp(-9 * (Math.sqrt(b) - Math.sqrt(a)));
+      const val = Math.round(255 * Math.exp(-9 * (Math.sqrt(b) - Math.sqrt(a))));
+      const idx = (y * size + x) * 4;
+      pixels[idx] = val;
+      pixels[idx + 1] = val;
+      pixels[idx + 2] = val;
+      pixels[idx + 3] = 255;
     }
-  const tex = new T.DataTexture(pixels, size, size, T.RedFormat);
+  const tex = new T.DataTexture(pixels, size, size, T.RGBAFormat);
   tex.wrapS = tex.wrapT = T.RepeatWrapping;
   tex.generateMipmaps = true;
   tex.magFilter = T.LinearFilter;

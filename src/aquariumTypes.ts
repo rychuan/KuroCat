@@ -10,7 +10,13 @@ import octopusUrl from './assets/aquarium/octopus.webp';
 import pufferUrl from './assets/aquarium/puffer.webp';
 import salmonUrl from './assets/aquarium/salmon.webp';
 import turtleUrl from './assets/aquarium/turtle.webp';
-import type { FishingCatchId, FishingSnapshot, FishingTreatFlavor } from './fishingTypes';
+import type {
+  CoopFishingCatchId,
+  FishingCatchId,
+  FishingSnapshot,
+  FishingTreatFlavor,
+} from './fishingTypes';
+import { COOP_FISH_DESIGN_META, resolveCoopFishSpriteDataUrl } from './coopFishMeta';
 
 export type AquariumSpeciesId =
   | 'oarfish'
@@ -24,7 +30,8 @@ export type AquariumSpeciesId =
   | 'koi'
   | 'octopus'
   | 'salmon'
-  | 'puffer';
+  | 'puffer'
+  | Exclude<CoopFishingCatchId, 'twin_bond_crown'>;
 
 export type AquariumRarity = 'common' | 'rare' | 'epic' | 'legend' | 'mythic';
 export type AquariumTimeTheme = 'day' | 'sunset' | 'night';
@@ -58,9 +65,13 @@ export interface AquariumSpeciesSpec {
   layerMinY: number;
   layerMaxY: number;
   isBottomWalker?: boolean;
+  /** True for surface-floating specimens (e.g. Sushi Boat) that bob buoyantly ON the water surface. */
+  isSurfaceFloater?: boolean;
+  /** True for the 9 Co-op Exclusive Fish unlocked only in Dual-Cat Fishing (pure-code procedural models). */
+  coopExclusive?: boolean;
 }
 
-export const AQUARIUM_MAX_SLOTS = 20;
+export const AQUARIUM_MAX_SLOTS = 24;
 export const AQUARIUM_STORAGE_KEY = 'kurocat_aquarium_v1';
 export const AQUARIUM_CHANNEL_NAME = 'kurocat-aquarium-v1';
 
@@ -402,6 +413,54 @@ export const AQUARIUM_SPECIES: readonly AquariumSpeciesSpec[] = [
     layerMinY: 0.34,
     layerMaxY: 0.68,
   },
+  ...(
+    [
+      ['yin_yang_koi', 98, 5.2, 3.6, 38, 0.22, 0.44],
+      ['kissing_gourami', 96, 4.6, 3.2, 34, 0.34, 0.56],
+      ['twin_jellyfish', 94, 3.4, 5.4, 24, 0.14, 0.38],
+      ['sunfish', 124, 3.2, 3.0, 26, 0.26, 0.54],
+      ['sushi_boat', 108, 3.6, 2.4, 28, 0.08, 0.11],
+      ['twin_electric_eel', 128, 6.8, 5.2, 46, 0.42, 0.68],
+      ['duplex_hermit_crab', 102, 3.6, 1.8, 22, 0.68, 0.86],
+      ['starlight_whale', 140, 3.8, 4.2, 36, 0.16, 0.40],
+      ['twin_seadragon', 122, 5.0, 4.8, 34, 0.24, 0.48],
+    ] as const
+  ).map(([cid, tankWidthPx, waveFreq, waveAmpPx, swimSpeed, layerMinY, layerMaxY]): AquariumSpeciesSpec => {
+    const m = COOP_FISH_DESIGN_META[cid];
+    return {
+      id: cid,
+      nameZh: m.nameZh,
+      nameEn: m.nameEn,
+      shortZh: m.shortZh,
+      shortEn: m.shortEn,
+      emoji: m.emoji,
+      get spriteUrl(): string {
+        return resolveCoopFishSpriteDataUrl(cid);
+      },
+      rarity: m.aquariumRarity,
+      rarityLabelZh: m.rarityLabelZh,
+      rarityLabelEn: m.rarityLabelEn,
+      rarityColor: m.accent,
+      minCm: m.minCm,
+      maxCm: m.maxCm,
+      treatFlavor: m.treatFlavor,
+      treatYield: m.treatYield,
+      bioZh: m.bioZh,
+      bioEn: m.bioEn,
+      pokeHintZh: m.pokeHintZh,
+      pokeHintEn: m.pokeHintEn,
+      bubbleColor: m.splashColor,
+      tankWidthPx,
+      waveFreq,
+      waveAmpPx,
+      swimSpeed,
+      layerMinY,
+      layerMaxY,
+      isBottomWalker: m.isBottomWalker,
+      isSurfaceFloater: cid === 'sushi_boat' ? true : undefined,
+      coopExclusive: true,
+    };
+  }),
 ];
 
 export const AQUARIUM_SPECIES_MAP: Record<AquariumSpeciesId, AquariumSpeciesSpec> = AQUARIUM_SPECIES.reduce(
@@ -484,6 +543,8 @@ export interface AquariumState {
   userScale: number;
   tankFish: AquariumFishEntry[];
   seededLegacy: boolean;
+  /** Monotonic reset generation; higher values authoritatively override older cached localStorage state. */
+  resetGen?: number;
 }
 
 export interface AquariumCatchEventPayload {
@@ -507,6 +568,7 @@ export const DEFAULT_AQUARIUM_STATE: AquariumState = {
   userScale: 1.0,
   tankFish: [],
   seededLegacy: false,
+  resetGen: 0,
 };
 
 export function resolveAquariumThemeByClock(now = new Date()): AquariumTimeTheme {
@@ -569,6 +631,7 @@ export function normalizeAquariumState(raw: unknown): AquariumState {
     userScale,
     tankFish: fish,
     seededLegacy: Boolean(obj.seededLegacy),
+    resetGen: Math.max(0, Math.floor(Number(obj.resetGen) || 0)),
   };
 }
 

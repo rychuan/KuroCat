@@ -23,7 +23,7 @@ const MAX_OBS_HEADER_COUNT: usize = 64;
 const MAX_OBS_LINE_BYTES: usize = 8 * 1024;
 const LOCAL_WHALE_ASSET: &str = "models/blue-fat-fish.glb";
 const MAX_WHALE_BYTES: u64 = 24 * 1024 * 1024;
-const OBS_HTML_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const OBS_HTML_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 static ACTIVE_OBS_CONNS: AtomicUsize = AtomicUsize::new(0);
 
@@ -416,6 +416,18 @@ fn guess_mime(path: &str) -> &'static str {
         "image/svg+xml"
     } else if lower.ends_with(".json") {
         "application/json; charset=utf-8"
+    } else if lower.ends_with(".glb") {
+        "model/gltf-binary"
+    } else if lower.ends_with(".gltf") {
+        "model/gltf+json"
+    } else if lower.ends_with(".mp3") {
+        "audio/mpeg"
+    } else if lower.ends_with(".wav") {
+        "audio/wav"
+    } else if lower.ends_with(".ogg") {
+        "audio/ogg"
+    } else if lower.ends_with(".wasm") {
+        "application/wasm"
     } else if lower.ends_with(".ico") {
         "image/x-icon"
     } else {
@@ -1135,5 +1147,19 @@ mod tests {
     fn formats_valid_sse_frames() {
         let frame = format_sse_frame("input", "{\"kind\":\"keyDown\",\n\"vk\":65}");
         assert_eq!(frame, "event: input\ndata: {\"kind\":\"keyDown\", \"vk\":65}\n\n");
+    }
+
+    #[test]
+    fn obs_html_csp_allows_meshopt_wasm_without_js_eval() {
+        // Naiwa 3D GLB & Meshopt-compressed Plaza 3D skins require WebAssembly.instantiate() in OBS CEF.
+        assert!(OBS_HTML_CSP.contains("script-src 'self' 'wasm-unsafe-eval'"));
+        assert!(OBS_HTML_CSP.contains("worker-src 'self' blob:"));
+        // Never re-enable arbitrary JS eval or inline script execution.
+        assert!(!OBS_HTML_CSP.contains("'unsafe-eval'"));
+        let script_src = OBS_HTML_CSP
+            .split(';')
+            .find(|d| d.trim().starts_with("script-src"))
+            .expect("script-src directive");
+        assert!(!script_src.contains("'unsafe-inline'"));
     }
 }

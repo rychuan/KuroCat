@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import type { KuroCatEngine3D } from '../catEngine3d';
+import type { CatSkinConfig } from '../catSkins';
+import type { Character3DFrameState } from '../customCharacterTypes';
 import { mix, smoothstep } from '../keyboard3d';
+import { drawRoundRect } from '../roundRectCompat';
 import {
   PIANO_KEYS,
   PIANO_WHITE_COUNT,
@@ -42,7 +45,7 @@ interface KuroCat3DInternals {
   headMount: THREE.Group;
   homePos: THREE.Vector3;
   camAnchor: THREE.Vector3;
-  desk: { deskGroup: THREE.Group };
+  desk?: { deskGroup?: THREE.Group } | null;
   bend: { x: number; z: number; squash: number; bellySwell: number };
   headRot: { pitch: number; yaw: number; roll: number };
   eyes: Array<{
@@ -79,12 +82,20 @@ interface KuroCat3DInternals {
   renderScale: number;
   lastCamKey: string;
   lastInput: number;
+  lastMouse?: number;
   elapsed: number;
+  currentSkin?: CatSkinConfig | null;
   attachLocal(local: THREE.Vector3, out: THREE.Vector3): THREE.Vector3;
   deformCatBody(): void;
   placeHeadAndCollar(): void;
   setSeatedCatVisible?(visible: boolean): void;
-  activeCustomAdapter?: { setVisible(visible: boolean): void } | null;
+  activeCustomAdapter?: {
+    id?: string;
+    root?: THREE.Group;
+    setVisible(visible: boolean): void;
+    isReady?(): boolean;
+    update?(state: Character3DFrameState): void;
+  } | null;
   catShadow?: THREE.Mesh;
   wakeRendering?: () => void;
 }
@@ -155,6 +166,13 @@ const BENCH_TOP_Y = 0.42;
 // Sit flush ON TOP of the velvet bench cushion (+0.004 clearance) so cat bottom never Z-fights the bench!
 const CAT_BASE_Y = BENCH_TOP_Y + 0.004;
 const CAT_BASE_Z = -0.20;
+
+const DEFAULT_PLAZA_FALLBACK_SKIN: CatSkinConfig = {
+  id: 'black',
+  name: '小黑猫',
+  furColor: '#141314',
+  eyeColorTop: '#d4f044',
+};
 
 // Concert Grand Piano facing the cat (-Z direction!)
 // White key front tips at z = KEY_FRONT_Z (closest to cat), fallboard behind at KEY_REAR_Z,
@@ -607,7 +625,7 @@ function renderLiveSheetMusicCanvas(
       ctx.strokeStyle = 'rgba(217, 119, 6, 0.62)';
       ctx.lineWidth = 3.5;
       ctx.beginPath();
-      ctx.roundRect(hx + 2, staffTop - 54, slotW - 4, 4 * lineGap + 120, 14);
+      drawRoundRect(ctx, hx + 2, staffTop - 54, slotW - 4, 4 * lineGap + 120, 14);
       ctx.fill();
       ctx.stroke();
     }
@@ -1155,11 +1173,17 @@ function createSculptedBowtie(
   return bowGroup;
 }
 
+export interface PianoStage3DOptions {
+  occluderOnly?: boolean;
+}
+
 export class PianoStage3D {
   private readonly engine3d: KuroCatEngine3D;
   private readonly intern: KuroCat3DInternals;
   private readonly canvas: HTMLCanvasElement;
   private readonly perf: ClassicalPianoPerformance;
+  private readonly lightweightOccluder: boolean;
+  private occluderMat: THREE.MeshBasicMaterial | null = null;
 
   private readonly root = new THREE.Group();
   private readonly keyMeshes = new Map<number, KeyMesh3D>();
@@ -1188,25 +1212,83 @@ export class PianoStage3D {
   private readonly cravatAnchors: TuxedoAnchorRef[] = [];
   private readonly builtAttires = new Set<'white-tie' | 'white-tux' | 'chopin-cravat'>();
 
-  private damperPedalMesh!: THREE.Mesh;
+  private damperPedalMesh: THREE.Mesh | null = null;
   private benchGroup!: THREE.Group;
+  private floorShadowMesh: THREE.Mesh | null = null;
+  private logoPlaneMesh: THREE.Mesh | null = null;
   private lidPivot!: THREE.Group;
-  private propStick!: THREE.Mesh;
-  private propCup!: THREE.Mesh;
+  private propStick: THREE.Mesh | null = null;
+  private propCup: THREE.Mesh | null = null;
   private propBaseLen = 1.0;
   private musicDesk!: THREE.Group;
   private sheetFront: THREE.Mesh | null = null;
   private sheetMat: THREE.MeshBasicMaterial | null = null;
   private sheetCanvas: HTMLCanvasElement | null = null;
+  private duetActive = false;
+  private duetSeatX = 0;
+  private duetOccluder = false;
+  private appliedDuetOccluder = false;
   private sheetTex: THREE.CanvasTexture | null = null;
   private sheetMaxAniso = 8;
   private lastSheetRenderKey = '';
-  private actionGroup!: THREE.Group;
-  private lampLight!: THREE.PointLight;
+  private actionGroup: THREE.Group | null = null;
+  private lampLight: THREE.PointLight | null = null;
   private currentFinish: PianoFinishId = 'ebony';
   private lastDeformKey = '';
   private performerMode: 'cat' | 'naiwa' = 'cat';
   private naiwa3d: PianoNaiwa3D | null = null;
+  private occluderAttireLights: THREE.Group | null = null;
+  private lastPlaza3DActive = false;
+  private lastPlazaAdapter: KuroCat3DInternals['activeCustomAdapter'] = null;
+  private plazaBlinkTimer = 2.6;
+  private plazaBlinkPhase = 0;
+  private readonly plazaFrameState: Character3DFrameState = {
+    elapsed: 0,
+    dt: 1 / 60,
+    rootPos: new THREE.Vector3(0, CAT_BASE_Y, CAT_BASE_Z),
+    rootRot: new THREE.Euler(0, 0, 0),
+    rootScale: 0.88,
+    leftPawWorld: new THREE.Vector3(),
+    rightPawWorld: new THREE.Vector3(),
+    leftPawActive: true,
+    rightPawActive: true,
+    leftPawDown: false,
+    rightPawDown: false,
+    leftPawMode: 'key',
+    rightPawMode: 'key',
+    tailTargetWorld: new THREE.Vector3(),
+    tailActive: false,
+    tailReach: 0,
+    lookX: 0,
+    lookY: -0.26,
+    blinkAmt: 0,
+    happyAmt: 0,
+    crossAmt: 0,
+    curiousAmt: 0,
+    sleepAmt: 0,
+    privacyAmt: 0,
+    petEnergy: 0,
+    boopAmt: 0,
+    chinAmt: 0,
+    dizzyAmt: 0,
+    scruffAmt: 0,
+    scruffSwing: 0,
+    peekEdge: 'none',
+    peekAmt: 0,
+    typingEnergy: 0,
+    squash: 0,
+    bodyBob: 0,
+    mouseActive: false,
+    mouseLeftDown: false,
+    mouseRightDown: false,
+    knitAmt: 0,
+    knitPhase: 0,
+    knitGlanceAmt: 0,
+    thinkAmt: 0,
+    thinkPhase: 0,
+    renderStyle: '3d',
+    skin: DEFAULT_PLAZA_FALLBACK_SKIN,
+  };
 
   // Camera preset & smooth damped transition states
   private cameraPreset: PianoCameraPresetId = 'recital';
@@ -1219,6 +1301,7 @@ export class PianoStage3D {
   private readonly tmpPropDir = new THREE.Vector3();
 
   private active = false;
+  private privacyMode = false;
   private savedCamAnchor = new THREE.Vector3(0.06, 0.82, 0.36);
   private savedOrbitAz = 0;
   private savedOrbitEl = 24.5;
@@ -1251,12 +1334,23 @@ export class PianoStage3D {
   private readonly tmpDeformPt = new THREE.Vector3();
   private readonly upVec = new THREE.Vector3(0, 1, 0);
 
-  constructor(engine3d: KuroCatEngine3D, canvas: HTMLCanvasElement, perf: ClassicalPianoPerformance) {
+  constructor(
+    engine3d: KuroCatEngine3D,
+    canvas: HTMLCanvasElement,
+    perf: ClassicalPianoPerformance,
+    options?: PianoStage3DOptions,
+  ) {
     this.engine3d = engine3d;
     this.intern = engine3d as unknown as KuroCat3DInternals;
     this.canvas = canvas;
     this.perf = perf;
-    this.buildPianoWorld();
+    this.lightweightOccluder = Boolean(options?.occluderOnly);
+    if (this.lightweightOccluder) {
+      this.duetOccluder = true;
+      this.buildLightweightOccluderHull();
+    } else {
+      this.buildPianoWorld();
+    }
     // Lazy-build attire meshes on demand (only build the currently selected attire instead of all 3 upfront!)
     this.ensureAttireBuilt(this.perf.attire);
     this.root.visible = false;
@@ -1267,6 +1361,122 @@ export class PianoStage3D {
     this.intern.catRoot.add(this.whiteTieRoot);
     this.intern.catRoot.add(this.whiteTuxRoot);
     this.intern.catRoot.add(this.cravatRoot);
+  }
+
+  /**
+   * Ultra-light ~12-mesh depth-only proxy hull for `PianoDuetOverlay` (`occluderOnly: true`).
+   * Matches the exact outer silhouette & coordinates of the real Concert Grand Piano & velvet bench
+   * using ONE shared `MeshBasicMaterial({ colorWrite: false, depthWrite: true })` (`renderOrder = -100`),
+   * skipping all individual keys, action hammers/dampers/strings, harp, pedals, sheet canvas,
+   * spotlights, floor shadow, logo plane, and floating note sprite pool!
+   */
+  private buildLightweightOccluderHull(): void {
+    const occluderMat = new THREE.MeshBasicMaterial({
+      colorWrite: false,
+      depthWrite: true,
+    });
+    this.occluderMat = occluderMat;
+
+    // Zero-VRAM static fill so guest cat's MeshStandardMaterial piano attire (bowtie/tux/cravat)
+    // renders with warm concert luminance matching the host cat (occluder & fur shaders ignore lights).
+    // Disabled automatically when a Plaza 3D open character (with its own ScopedAnimeLights) performs.
+    const attireLights = new THREE.Group();
+    attireLights.name = 'DuetOccluderAttireLights';
+    const attireHemi = new THREE.HemisphereLight(0xfff3dc, 0x6b5c4a, 0.85);
+    const attireKey = new THREE.DirectionalLight(0xfff0d2, 1.15);
+    attireKey.position.set(-1.2, 2.4, 2.2);
+    attireLights.add(attireHemi, attireKey);
+    this.occluderAttireLights = attireLights;
+    this.root.add(attireLights);
+
+    const makeOccluderMesh = (geo: THREE.BufferGeometry): THREE.Mesh => {
+      const mesh = new THREE.Mesh(geo, occluderMat);
+      mesh.renderOrder = -100;
+      return mesh;
+    };
+
+    // 1) Velvet Bench occluder (1-mesh box inside benchGroup so setDuetSeating scale.x = 2.34 matches 1:1!)
+    const benchGroup = new THREE.Group();
+    this.benchGroup = benchGroup;
+    const benchW = 1.16;
+    const benchD = 0.66;
+    const benchH = 0.175;
+    const benchMesh = makeOccluderMesh(new THREE.BoxGeometry(benchW, benchH, benchD));
+    benchMesh.position.set(0, BENCH_TOP_Y - benchH * 0.5, BENCH_Z);
+    benchGroup.add(benchMesh);
+    this.root.add(benchGroup);
+
+    // 2) Sweeping S-Curve Concert Grand Piano outer body hull (1 low-poly extrusion)
+    const rimHeight = CASE_TOP_Y - CASE_BOTTOM_Y;
+    const bodyGeo = new THREE.ExtrudeGeometry(createGrandOutlineShape(0), {
+      depth: rimHeight,
+      bevelEnabled: false,
+      curveSegments: 12,
+    });
+    bodyGeo.rotateX(-Math.PI * 0.5);
+    const grandBody = makeOccluderMesh(bodyGeo);
+    grandBody.position.y = CASE_BOTTOM_Y;
+    this.root.add(grandBody);
+
+    // 3) Openable Concert Grand Lid occluder (1 low-poly slab synced via applyLidAndDeskPose)
+    const lidPivot = new THREE.Group();
+    lidPivot.position.set(CASE_HALF_W, CASE_TOP_Y + 0.005, 0);
+    lidPivot.rotation.z = RECITAL_LID_ANGLE;
+    this.lidPivot = lidPivot;
+    const lidGeo = new THREE.ExtrudeGeometry(createGrandOutlineShape(0, 1.24), {
+      depth: 0.030,
+      bevelEnabled: false,
+      curveSegments: 12,
+    });
+    lidGeo.rotateX(-Math.PI * 0.5);
+    lidGeo.translate(-CASE_HALF_W, 0, 0);
+    lidPivot.add(makeOccluderMesh(lidGeo));
+    this.root.add(lidPivot);
+
+    // 4) Keybed tray + unified keyboard deck slab + cheek blocks + fallboard
+    const keybedLen = WHITE_KEY_LEN + 0.10;
+    const keybedCenterZ = KEY_REAR_Z - keybedLen * 0.5 + 0.04;
+
+    const keybedBase = makeOccluderMesh(new THREE.BoxGeometry(CASE_HALF_W * 2, 0.12, keybedLen));
+    keybedBase.position.set(0, KEYBED_Y - 0.08, keybedCenterZ);
+    this.root.add(keybedBase);
+
+    const keyDeck = makeOccluderMesh(new THREE.BoxGeometry(KEYBED_WIDTH, 0.056, WHITE_KEY_LEN));
+    keyDeck.position.set(0, KEYBED_Y, KEY_REAR_Z - 0.015 - WHITE_KEY_LEN * 0.5);
+    this.root.add(keyDeck);
+
+    const cheekGeo = new THREE.BoxGeometry(0.09, 0.18, keybedLen);
+    for (const side of [-1, 1]) {
+      const cheek = makeOccluderMesh(cheekGeo);
+      cheek.position.set(side * (KEYBED_WIDTH * 0.5 + 0.045), KEYBED_Y + 0.03, keybedCenterZ);
+      this.root.add(cheek);
+    }
+
+    const fallboard = makeOccluderMesh(new THREE.BoxGeometry(KEYBED_WIDTH + 0.06, 0.21, 0.08));
+    fallboard.position.set(0, KEYBED_Y + 0.09, KEY_REAR_Z + 0.03);
+    this.root.add(fallboard);
+
+    // 5) Music Desk occluder (1 box synced with deskOpenCur; zero sheet canvas or texture!)
+    const musicDesk = new THREE.Group();
+    musicDesk.position.set(-0.11, CASE_TOP_Y + 0.222, KEY_REAR_Z + 0.12);
+    musicDesk.rotation.set(0.24, Math.PI, 0);
+    musicDesk.add(makeOccluderMesh(new THREE.BoxGeometry(0.98, 0.465, 0.024)));
+    this.musicDesk = musicDesk;
+    this.root.add(musicDesk);
+
+    // 6) Three Concert Grand Legs (1 shared low-poly cylinder geometry)
+    const legTopY = CASE_BOTTOM_Y + 0.02;
+    const legGeo = new THREE.CylinderGeometry(0.068, 0.042, legTopY, 8);
+    const legPositions: ReadonlyArray<[number, number]> = [
+      [-0.90, 0.78],
+      [0.90, 0.78],
+      [0.48, 2.22],
+    ];
+    for (const [lx, lz] of legPositions) {
+      const leg = makeOccluderMesh(legGeo);
+      leg.position.set(lx, legTopY * 0.5, lz);
+      this.root.add(leg);
+    }
   }
 
   private ensureAttireBuilt(attire: string): void {
@@ -1364,6 +1574,7 @@ export class PianoStage3D {
     );
     floorShadow.rotation.x = -Math.PI * 0.5;
     floorShadow.position.set(0.10, FLOOR_Y + 0.002, 0.92);
+    this.floorShadowMesh = floorShadow;
     this.root.add(floorShadow);
 
     // =========================================================================
@@ -1828,6 +2039,7 @@ export class PianoStage3D {
     // Facing -Z (toward the cat!)
     logoPlane.rotation.y = Math.PI;
     logoPlane.position.set(0, KEYBED_Y + 0.122, KEY_REAR_Z - 0.014);
+    this.logoPlaneMesh = logoPlane;
     this.root.add(logoPlane);
 
     // Crimson red felt key-back strip right in front of fallboard (facing cat)
@@ -2245,6 +2457,7 @@ export class PianoStage3D {
       linkOnyx.renderOrder = 19;
       cuffGroup.add(linkOnyx);
 
+      cuffGroup.userData.isPianoAttire = true;
       cuffGroup.visible = false;
       this.root.add(cuffGroup);
       this.whiteTieCuffs.push({ side, group: cuffGroup });
@@ -2549,6 +2762,7 @@ export class PianoStage3D {
       cuffGroup.add(cLink);
 
       sleeveGroup.add(cuffGroup);
+      sleeveGroup.userData.isPianoAttire = true;
       sleeveGroup.visible = false;
       this.root.add(sleeveGroup);
 
@@ -2806,6 +3020,7 @@ export class PianoStage3D {
   }
 
   private syncFinishMaterial(): void {
+    if (this.lightweightOccluder || this.woodMats.length < 2) return;
     if (this.currentFinish === this.perf.finish) return;
     this.currentFinish = this.perf.finish;
     if (this.currentFinish === 'walnut') {
@@ -2880,36 +3095,42 @@ export class PianoStage3D {
 
   private applyLidAndDeskPose(): void {
     const curLidAngle = RECITAL_LID_ANGLE * this.lidOpenCur;
-    this.lidPivot.rotation.z = curLidAngle;
+    if (this.lidPivot) {
+      this.lidPivot.rotation.z = curLidAngle;
+    }
 
-    const showProp = this.lidOpenCur > 0.14;
-    this.propStick.visible = showProp;
-    this.propCup.visible = showProp;
-    if (showProp) {
-      this.tmpPropTop.set(
-        CASE_HALF_W + PROP_LOCAL_LID_X * Math.cos(curLidAngle),
-        CASE_TOP_Y + 0.005 + PROP_LOCAL_LID_X * Math.sin(curLidAngle) - 0.008,
-        PROP_Z,
-      );
-      this.tmpPropDir.copy(this.tmpPropTop).sub(PROP_BASE_POS);
-      const len = Math.max(0.04, this.tmpPropDir.length());
-      this.propStick.position.copy(PROP_BASE_POS).lerp(this.tmpPropTop, 0.5);
-      this.propStick.scale.set(1, len / this.propBaseLen, 1);
-      this.propStick.quaternion.setFromUnitVectors(this.upVec, this.tmpPropDir.normalize());
-      this.propCup.position.copy(this.tmpPropTop);
+    if (this.propStick && this.propCup) {
+      const showProp = this.lidOpenCur > 0.14;
+      this.propStick.visible = showProp;
+      this.propCup.visible = showProp;
+      if (showProp) {
+        this.tmpPropTop.set(
+          CASE_HALF_W + PROP_LOCAL_LID_X * Math.cos(curLidAngle),
+          CASE_TOP_Y + 0.005 + PROP_LOCAL_LID_X * Math.sin(curLidAngle) - 0.008,
+          PROP_Z,
+        );
+        this.tmpPropDir.copy(this.tmpPropTop).sub(PROP_BASE_POS);
+        const len = Math.max(0.04, this.tmpPropDir.length());
+        this.propStick.position.copy(PROP_BASE_POS).lerp(this.tmpPropTop, 0.5);
+        this.propStick.scale.set(1, len / this.propBaseLen, 1);
+        this.propStick.quaternion.setFromUnitVectors(this.upVec, this.tmpPropDir.normalize());
+        this.propCup.position.copy(this.tmpPropTop);
+      }
     }
 
     // Smoothly fold & tuck the music desk flat in front hero view so cat's bowtie/shirt/paws stay 100% clear!
-    const d = this.deskOpenCur;
-    this.musicDesk.visible = d > 0.05;
-    if (this.musicDesk.visible) {
-      this.musicDesk.position.set(
-        -0.11,
-        mix(CASE_TOP_Y - 0.02, CASE_TOP_Y + 0.222, d),
-        mix(KEY_REAR_Z + 0.16, KEY_REAR_Z + 0.12, d),
-      );
-      this.musicDesk.rotation.set(mix(1.48, 0.24, d), Math.PI, 0);
-      this.musicDesk.scale.setScalar(mix(0.42, 1.0, d));
+    if (this.musicDesk) {
+      const d = this.deskOpenCur;
+      this.musicDesk.visible = d > 0.05;
+      if (this.musicDesk.visible) {
+        this.musicDesk.position.set(
+          -0.11,
+          mix(CASE_TOP_Y - 0.02, CASE_TOP_Y + 0.222, d),
+          mix(KEY_REAR_Z + 0.16, KEY_REAR_Z + 0.12, d),
+        );
+        this.musicDesk.rotation.set(mix(1.48, 0.24, d), Math.PI, 0);
+        this.musicDesk.scale.setScalar(mix(0.42, 1.0, d));
+      }
     }
   }
 
@@ -2924,24 +3145,230 @@ export class PianoStage3D {
     this.intern.wakeRendering?.();
   }
 
-  private syncPerformerVisibility(): void {
+  private hasPlaza3DAdapter(): boolean {
+    if (this.performerMode === 'naiwa') return false;
+    const adapter = this.intern.activeCustomAdapter;
+    return Boolean(adapter && adapter.id !== 'naiwa');
+  }
+
+  private isPlaza3DPerformer(): boolean {
+    if (this.performerMode === 'naiwa') return false;
+    const adapter = this.intern.activeCustomAdapter;
+    if (!adapter || adapter.id === 'naiwa') return false;
+    return adapter.isReady?.() !== false;
+  }
+
+  private computePawKeyTarget(side: 'L' | 'R', out: THREE.Vector3): THREE.Vector3 {
+    const paw = this.perf.paws[side];
+    const effectivePawX = this.duetActive
+      ? this.duetSeatX < 0
+        ? 0.57 + paw.x * 0.40
+        : 0.03 + paw.x * 0.40
+      : paw.x;
+    const targetX = (0.5 - effectivePawX) * KEYBED_WIDTH;
+    const targetZ = KEY_REAR_Z - (paw.onBlack ? 0.22 : 0.36);
+    const hoverLift = (1 - paw.press) * 0.135;
+    const targetY = KEYBED_Y + (paw.onBlack ? 0.132 : 0.096) + hoverLift - paw.press * 0.028;
+    return out.set(targetX, targetY, targetZ);
+  }
+
+  private updatePlaza3DPerformer(safeDt: number): void {
+    const adapter = this.intern.activeCustomAdapter;
+    if (!adapter || adapter.id === 'naiwa' || adapter.isReady?.() === false) return;
+
+    const seatX = this.duetActive ? this.duetSeatX : 0;
+    const rootScale = this.duetActive ? 0.68 : 0.88;
+    if (this.benchGroup) {
+      this.benchGroup.visible = true;
+      this.benchGroup.scale.x = this.duetActive ? 2.34 : 1.0;
+    }
+    this.intern.setSeatedCatVisible?.(false);
+    adapter.setVisible(true);
+
+    // Keep underlying catRoot aligned to bench seat for consistent matrix / capture hygiene
+    this.intern.catRoot.scale.setScalar(rootScale);
+    this.intern.catRoot.position.set(seatX, CAT_BASE_Y, CAT_BASE_Z);
+    this.intern.catRoot.updateMatrix();
+    this.intern.catRoot.updateMatrixWorld(false);
+
+    if (!adapter.update) {
+      if (adapter.root) {
+        adapter.root.position.set(seatX, CAT_BASE_Y, CAT_BASE_Z);
+        adapter.root.rotation.set(0, 0, 0);
+        adapter.root.scale.setScalar(rootScale);
+        adapter.root.updateMatrixWorld(true);
+      }
+      return;
+    }
+
+    const sway = Math.sin(this.perf.swayPhase);
+    const swayEnergy = this.perf.swayEnergy;
+    const soulful = this.perf.soulfulAmt;
+    const pawBass = this.perf.paws.L; // Anatomical LEFT hand (+X, bass) -> adapter viewerRightArm / rightPawWorld
+    const pawTreble = this.perf.paws.R; // Anatomical RIGHT hand (-X, treble) -> adapter viewerLeftArm / leftPawWorld
+
+    // Natural periodic blink (phase-accumulated, zero elapsed * dynamicFreq glitches!)
+    let blinkPulse = 0;
+    if (this.plazaBlinkPhase > 0) {
+      this.plazaBlinkPhase += safeDt / 0.16;
+      if (this.plazaBlinkPhase >= 1) {
+        this.plazaBlinkPhase = 0;
+        const jitter = Math.sin(this.intern.elapsed * 1.7 + this.perf.swayPhase) * 0.5 + 0.5;
+        this.plazaBlinkTimer = 2.6 + jitter * 2.6;
+      } else {
+        blinkPulse = Math.sin(this.plazaBlinkPhase * Math.PI);
+      }
+    } else {
+      this.plazaBlinkTimer -= safeDt;
+      if (this.plazaBlinkTimer <= 0) {
+        this.plazaBlinkPhase = 0.001;
+      }
+    }
+
+    const fs = this.plazaFrameState;
+    fs.elapsed = this.intern.elapsed;
+    fs.dt = safeDt;
+    fs.rootPos.set(
+      seatX,
+      CAT_BASE_Y + Math.abs(sway) * (0.006 + swayEnergy * 0.010),
+      CAT_BASE_Z,
+    );
+    fs.rootRot.set(
+      0.032 + swayEnergy * 0.022 - soulful * 0.016,
+      -this.perf.lookX * 0.045 - sway * 0.018,
+      sway * (0.024 + swayEnergy * 0.030) +
+        this.perf.soulfulDir * 0.036 * soulful +
+        (pawBass.press - pawTreble.press) * 0.024,
+    );
+    fs.rootScale = rootScale;
+
+    this.computePawKeyTarget('R', fs.leftPawWorld);
+    this.computePawKeyTarget('L', fs.rightPawWorld);
+
+    const rootName = adapter.root?.name ?? '';
+    const isPulseTapAdapter =
+      rootName.startsWith('PlazaProcedural3D_') || rootName.startsWith('Sprite2DCharacter3D_');
+    fs.leftPawActive = true;
+    fs.rightPawActive = true;
+    fs.leftPawDown = !this.privacyMode && pawTreble.press > 0.28;
+    fs.rightPawDown = !this.privacyMode && pawBass.press > 0.28;
+    // Procedural 3D & 2D-standee adapters pulse strikes via `leftPawDown || leftPawMode === 'key'`;
+    // GLB 3D adapters use `leftPawMode === 'key'` to keep 2-bone IK hands poised over the keys.
+    fs.leftPawMode = isPulseTapAdapter ? (fs.leftPawDown ? 'key' : 'rest') : 'key';
+    fs.rightPawMode = isPulseTapAdapter ? (fs.rightPawDown ? 'key' : 'rest') : 'key';
+
+    fs.tailActive = false;
+    fs.tailReach = 0;
+
+    const avgHandNorm = (pawBass.x + pawTreble.x) * 0.5;
+    fs.lookX = Math.max(
+      -1,
+      Math.min(
+        1,
+        -this.perf.lookX * 0.52 +
+          (0.5 - avgHandNorm) * 0.55 -
+          sway * 0.14 +
+          this.headYawBiasCur * 1.4,
+      ),
+    );
+    fs.lookY = Math.max(
+      -1,
+      Math.min(1, -0.26 + soulful * 0.44 + this.perf.blissAmt * 0.14 - Math.abs(sway) * 0.06),
+    );
+
+    const autoEnergy = this.perf.catAutoPlaying
+      ? Math.min(0.4, swayEnergy * 0.45)
+      : swayEnergy * 0.25;
+    fs.blinkAmt = this.privacyMode
+      ? 1
+      : Math.max(blinkPulse, soulful > 0.32 ? Math.min(1, soulful) : 0);
+    fs.happyAmt = this.privacyMode
+      ? 0
+      : Math.max(
+          0,
+          Math.min(1, this.perf.blissAmt * 0.85 + this.perf.takeoverBlend * 0.35 + soulful * 0.25),
+        );
+    fs.crossAmt = 0;
+    fs.curiousAmt = 0;
+    fs.sleepAmt = 0;
+    fs.privacyAmt = this.privacyMode ? 1 : 0;
+    fs.petEnergy = 0;
+    fs.boopAmt = 0;
+    fs.chinAmt = 0;
+    fs.dizzyAmt = 0;
+    fs.scruffAmt = 0;
+    fs.scruffSwing = 0;
+    fs.peekEdge = 'none';
+    fs.peekAmt = 0;
+    fs.typingEnergy = Math.min(1, pawBass.press + pawTreble.press + autoEnergy);
+    fs.squash =
+      -0.08 * Math.sin(this.perf.swayPhase * 2) * swayEnergy +
+      (pawBass.press + pawTreble.press) * 0.04;
+    fs.bodyBob = Math.max(
+      0,
+      Math.min(1, 0.22 + swayEnergy * 0.48 + (pawBass.press + pawTreble.press) * 0.18),
+    );
+    fs.mouseActive = false;
+    fs.mouseLeftDown = false;
+    fs.mouseRightDown = false;
+    fs.knitAmt = 0;
+    fs.knitPhase = 0;
+    fs.knitGlanceAmt = 0;
+    fs.thinkAmt = 0;
+    fs.thinkPhase = 0;
+    fs.renderStyle = '3d';
+    fs.skin = this.intern.currentSkin ?? DEFAULT_PLAZA_FALLBACK_SKIN;
+
+    adapter.update(fs);
+    adapter.root?.updateMatrixWorld(true);
+  }
+
+  public syncPerformerVisibility(): void {
     if (!this.active) {
       this.naiwa3d?.setActive(false);
       return;
     }
     const isNaiwa = this.performerMode === 'naiwa';
-    if (this.benchGroup) this.benchGroup.visible = !isNaiwa;
-    // Hide the desk-mode Naiwa adapter during piano mode so two Naiwas never overlap!
-    this.intern.activeCustomAdapter?.setVisible(false);
-    this.intern.setSeatedCatVisible?.(!isNaiwa);
-    if (this.intern.catShadow) this.intern.catShadow.visible = !isNaiwa;
+    const isPlaza3D = this.isPlaza3DPerformer();
+    this.lastPlaza3DActive = isPlaza3D;
+    this.lastPlazaAdapter = isPlaza3D ? (this.intern.activeCustomAdapter ?? null) : null;
+
+    if (this.intern.catShadow) this.intern.catShadow.visible = false;
+
     if (isNaiwa) {
+      if (this.benchGroup) this.benchGroup.visible = false;
+      // Hide the desk-mode Naiwa adapter during piano mode so two Naiwas never overlap!
+      this.intern.activeCustomAdapter?.setVisible(false);
+      this.intern.setSeatedCatVisible?.(false);
       this.whiteTieRoot.visible = false;
       this.whiteTuxRoot.visible = false;
       this.cravatRoot.visible = false;
       for (const c of this.whiteTieCuffs) c.group.visible = false;
       for (const s of this.whiteTuxSleeves) s.group.visible = false;
+      if (this.occluderAttireLights) this.occluderAttireLights.visible = false;
+      this.naiwa3d?.setActive(true);
+    } else if (isPlaza3D) {
+      if (this.benchGroup) this.benchGroup.visible = true;
+      this.intern.activeCustomAdapter?.setVisible(true);
+      this.intern.setSeatedCatVisible?.(false);
+      // Hide cat-only piano attire so tailcoats/cuffs never clip through Plaza 3D open characters
+      this.whiteTieRoot.visible = false;
+      this.whiteTuxRoot.visible = false;
+      this.cravatRoot.visible = false;
+      for (const c of this.whiteTieCuffs) c.group.visible = false;
+      for (const s of this.whiteTuxSleeves) s.group.visible = false;
+      if (this.occluderAttireLights) this.occluderAttireLights.visible = false;
+      this.naiwa3d?.setActive(false);
     } else {
+      if (this.benchGroup) this.benchGroup.visible = true;
+      if (this.hasPlaza3DAdapter()) {
+        // Keep async-loading Plaza GLB adapter armed (`visible = true`) while showing fallback cat until ready
+        this.intern.activeCustomAdapter?.setVisible(true);
+      } else {
+        this.intern.activeCustomAdapter?.setVisible(false);
+      }
+      this.intern.setSeatedCatVisible?.(true);
+      if (this.occluderAttireLights) this.occluderAttireLights.visible = true;
       this.setCatArmsSolidOpaque(true);
       this.ensureAttireBuilt(this.perf.attire);
       this.whiteTieRoot.visible = this.perf.attire === 'white-tie';
@@ -2949,8 +3376,8 @@ export class PianoStage3D {
       this.cravatRoot.visible = this.perf.attire === 'chopin-cravat';
       for (const c of this.whiteTieCuffs) c.group.visible = this.perf.attire === 'white-tie';
       for (const s of this.whiteTuxSleeves) s.group.visible = this.perf.attire === 'white-tux';
+      this.naiwa3d?.setActive(false);
     }
-    this.naiwa3d?.setActive(isNaiwa);
   }
 
   private setCatArmsSolidOpaque(solid: boolean): void {
@@ -2987,36 +3414,202 @@ export class PianoStage3D {
     this.savedOrbitEl = this.intern.orbitElevTarget;
     this.savedRenderScale = this.intern.renderScale;
 
-    this.intern.desk.deskGroup.visible = false;
-    this.intern.desk.deskGroup.position.y = -2.4;
+    if (this.intern.desk?.deskGroup) {
+      this.intern.desk.deskGroup.visible = false;
+      this.intern.desk.deskGroup.position.y = -2.4;
+    }
     this.root.visible = true;
+    this.applyDuetOccluderState();
     this.syncPerformerVisibility();
+    if (this.isPlaza3DPerformer()) {
+      this.updatePlaza3DPerformer(0.001);
+    }
 
     // Snap cleanly into the currently selected Concert Grand camera preset!
     this.setCameraPreset(this.cameraPreset, true);
 
-    this.engine3d.setExternalRenderHook((dt) => this.stepFrame(dt));
-    this.canvas.addEventListener('pointerdown', this.onPointerDown);
-    this.canvas.addEventListener('mousedown', this.onMouseDownFallback);
-    this.canvas.addEventListener('dblclick', this.onDoubleClick);
-    window.addEventListener('pointermove', this.onPointerMove);
-    window.addEventListener('mousemove', this.onMouseMoveFallback);
-    window.addEventListener('pointerup', this.onPointerUp);
-    window.addEventListener('mouseup', this.onPointerUp);
-    window.addEventListener('pointercancel', this.onPointerUp);
-    window.addEventListener('blur', this.onWindowBlur);
+    this.engine3d.setExternalRenderHook((dt) => this.stepFrame(dt), { drivesCustomAdapter: true });
+    if (!this.lightweightOccluder) {
+      this.canvas.addEventListener('pointerdown', this.onPointerDown);
+      this.canvas.addEventListener('mousedown', this.onMouseDownFallback);
+      this.canvas.addEventListener('dblclick', this.onDoubleClick);
+      window.addEventListener('pointermove', this.onPointerMove);
+      window.addEventListener('mousemove', this.onMouseMoveFallback);
+      window.addEventListener('pointerup', this.onPointerUp);
+      window.addEventListener('mouseup', this.onPointerUp);
+      window.addEventListener('pointercancel', this.onPointerUp);
+      window.addEventListener('blur', this.onWindowBlur);
+    }
+  }
+
+  private isAttireDescendant(obj: THREE.Object3D): boolean {
+    let cur: THREE.Object3D | null = obj;
+    while (cur && cur !== this.root) {
+      if (cur.userData?.isPianoAttire) return true;
+      cur = cur.parent;
+    }
+    return false;
+  }
+
+  /**
+   * Configures or resets depth-only occlusion on the piano & bench meshes inside `this.root`.
+   * Crucially uses `renderOrder = -100` (strictly below `catRoot`'s `0`, arms' `18`, cuffs' `19`,
+   * paws' `20`, and accessories' `24-25`) with `colorWrite = false, depthWrite = true, transparent = false`
+   * so the invisible occluder populates the GPU depth buffer BEFORE the guest cat draws — clipping the
+   * guest cat's lower belly, hind paws, and tail 100% identically to the host grand piano!
+   */
+  private applyDuetOccluderState(): void {
+    if (this.lightweightOccluder) {
+      if (this.occluderMat) {
+        let changed = false;
+        if (this.occluderMat.colorWrite !== false) {
+          this.occluderMat.colorWrite = false;
+          changed = true;
+        }
+        if (!this.occluderMat.depthWrite) {
+          this.occluderMat.depthWrite = true;
+          changed = true;
+        }
+        if (this.occluderMat.transparent) {
+          this.occluderMat.transparent = false;
+          changed = true;
+        }
+        if (changed) {
+          this.occluderMat.needsUpdate = true;
+        }
+      }
+      this.appliedDuetOccluder = true;
+      return;
+    }
+    const occlude = this.duetOccluder;
+    if (this.floorShadowMesh) {
+      this.floorShadowMesh.visible = !occlude;
+    }
+    if (this.logoPlaneMesh) {
+      this.logoPlaneMesh.visible = !occlude;
+    }
+    const targetRenderOrder = occlude ? -100 : 0;
+    const targetColorWrite = !occlude;
+
+    this.root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      if (obj === this.floorShadowMesh || obj === this.logoPlaneMesh) return;
+      if (this.isAttireDescendant(obj)) return;
+      if (obj.renderOrder !== targetRenderOrder) {
+        obj.renderOrder = targetRenderOrder;
+      }
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (!m) continue;
+        let changed = false;
+        if (m.colorWrite !== targetColorWrite) {
+          m.colorWrite = targetColorWrite;
+          changed = true;
+        }
+        if (!m.depthWrite) {
+          m.depthWrite = true;
+          changed = true;
+        }
+        if (occlude && m.transparent) {
+          m.transparent = false;
+          changed = true;
+        }
+        if (changed) {
+          m.needsUpdate = true;
+        }
+      }
+    });
+
+    if (occlude) {
+      for (const slot of this.notePool) {
+        slot.sprite.visible = false;
+      }
+    }
+    this.appliedDuetOccluder = occlude;
+  }
+
+  /**
+   * Re-enforces depth-only piano occlusion, solid cat arms, and world matrices on demand
+   * (called after guest skin/appearance updates and right before shared-pose result capture).
+   */
+  public ensureDuetOccluderReady(): void {
+    if (!this.active) return;
+    if (this.intern.desk?.deskGroup) {
+      this.intern.desk.deskGroup.position.y = -2.4;
+      this.intern.desk.deskGroup.visible = false;
+    }
+    if (this.intern.catShadow) this.intern.catShadow.visible = false;
+    this.root.visible = true;
+    this.syncPerformerVisibility();
+    const isPlaza3D = this.isPlaza3DPerformer();
+    if (this.performerMode !== 'naiwa' && !isPlaza3D) {
+      this.setCatArmsSolidOpaque(true);
+    }
+    if (this.duetActive) {
+      if (this.benchGroup) this.benchGroup.scale.x = 2.34;
+      this.intern.catRoot.scale.setScalar(isPlaza3D ? 0.68 : 0.70);
+      this.intern.catRoot.position.set(this.duetSeatX, CAT_BASE_Y, CAT_BASE_Z);
+    }
+    if (isPlaza3D) {
+      this.updatePlaza3DPerformer(0.001);
+    }
+    this.applyDuetOccluderState();
+    this.root.updateMatrixWorld(true);
+    this.intern.catRoot.updateMatrixWorld(true);
+    this.intern.activeCustomAdapter?.root?.updateMatrixWorld(true);
+  }
+
+  /** Enables two-cat side-by-side concert grand seating right on the live transparent desktop stage! */
+  public setDuetSeating(active: boolean, seatX = -0.56, occluderOnly = false): void {
+    this.duetActive = active;
+    this.duetSeatX = active ? seatX : 0;
+    this.duetOccluder = this.lightweightOccluder || (active && occluderOnly);
+    if (this.benchGroup) {
+      this.benchGroup.scale.x = active ? 2.34 : 1.0;
+    }
+    if (!active) {
+      this.intern.catRoot.scale.setScalar(0.90);
+      this.intern.catRoot.position.set(0, CAT_BASE_Y, CAT_BASE_Z);
+    }
+    if (this.active) {
+      this.syncPerformerVisibility();
+      if (this.isPlaza3DPerformer()) {
+        this.updatePlaza3DPerformer(0.001);
+      } else if (this.performerMode !== 'naiwa') {
+        this.setCatArmsSolidOpaque(true);
+      }
+    }
+    this.applyDuetOccluderState();
+    this.intern.wakeRendering?.();
   }
 
   public stop(handoffToExclusive = false): void {
     if (!this.active) return;
     this.active = false;
+    this.lastPlaza3DActive = false;
+    this.lastPlazaAdapter = null;
+    this.duetActive = false;
+    this.duetSeatX = 0;
+    this.duetOccluder = this.lightweightOccluder;
+    if (!this.lightweightOccluder && this.appliedDuetOccluder) {
+      this.applyDuetOccluderState();
+    }
+    if (this.benchGroup) this.benchGroup.scale.x = 1.0;
+    this.intern.catRoot.scale.setScalar(0.90);
     this.unloadSheetMusic();
     this.setCatArmsSolidOpaque(false);
     this.engine3d.setExternalRenderHook(null);
     this.naiwa3d?.setActive(false);
     if (this.intern.activeCustomAdapter) {
       this.intern.activeCustomAdapter.setVisible(true);
-      this.intern.setSeatedCatVisible?.(false);
+      const customReady = this.intern.activeCustomAdapter.isReady?.() !== false;
+      this.intern.setSeatedCatVisible?.(!customReady);
+      if (this.intern.activeCustomAdapter.root) {
+        this.intern.activeCustomAdapter.root.position.copy(this.intern.homePos);
+        this.intern.activeCustomAdapter.root.rotation.set(0, 0, 0);
+        this.intern.activeCustomAdapter.root.scale.setScalar(0.90);
+        this.intern.activeCustomAdapter.root.updateMatrixWorld(true);
+      }
     } else {
       this.intern.setSeatedCatVisible?.(true);
     }
@@ -3026,7 +3619,7 @@ export class PianoStage3D {
     this.cravatRoot.visible = false;
     for (const c of this.whiteTieCuffs) c.group.visible = false;
     for (const s of this.whiteTuxSleeves) s.group.visible = false;
-    if (!handoffToExclusive) {
+    if (!handoffToExclusive && this.intern.desk?.deskGroup) {
       this.intern.desk.deskGroup.visible = true;
       this.intern.desk.deskGroup.position.y = 0;
     }
@@ -3041,16 +3634,18 @@ export class PianoStage3D {
       this.intern.wakeRendering?.();
     }
 
-    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
-    this.canvas.removeEventListener('mousedown', this.onMouseDownFallback);
-    this.canvas.removeEventListener('dblclick', this.onDoubleClick);
-    window.removeEventListener('pointermove', this.onPointerMove);
-    window.removeEventListener('mousemove', this.onMouseMoveFallback);
-    window.removeEventListener('pointerup', this.onPointerUp);
-    window.removeEventListener('mouseup', this.onPointerUp);
-    window.removeEventListener('pointercancel', this.onPointerUp);
-    window.removeEventListener('blur', this.onWindowBlur);
-    this.canvas.style.cursor = '';
+    if (!this.lightweightOccluder) {
+      this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+      this.canvas.removeEventListener('mousedown', this.onMouseDownFallback);
+      this.canvas.removeEventListener('dblclick', this.onDoubleClick);
+      window.removeEventListener('pointermove', this.onPointerMove);
+      window.removeEventListener('mousemove', this.onMouseMoveFallback);
+      window.removeEventListener('pointerup', this.onPointerUp);
+      window.removeEventListener('mouseup', this.onPointerUp);
+      window.removeEventListener('pointercancel', this.onPointerUp);
+      window.removeEventListener('blur', this.onWindowBlur);
+      this.canvas.style.cursor = '';
+    }
     if (this.pointerMidi !== null) {
       this.perf.releaseKey(this.pointerMidi);
       this.pointerMidi = null;
@@ -3062,6 +3657,13 @@ export class PianoStage3D {
 
   public isActive(): boolean {
     return this.active;
+  }
+
+  public setPrivacyMode(active: boolean): void {
+    const next = Boolean(active);
+    if (this.privacyMode === next) return;
+    this.privacyMode = next;
+    this.intern.wakeRendering?.();
   }
 
   /**
@@ -3125,6 +3727,14 @@ export class PianoStage3D {
         if (this.actionGroup) {
           this.actionGroup.visible = true;
         }
+      }
+      this.syncPerformerVisibility();
+      if (this.isPlaza3DPerformer()) {
+        const adapterRoot = this.intern.activeCustomAdapter?.root;
+        if (!adapterRoot || adapterRoot.position.y < BENCH_TOP_Y * 0.5) {
+          this.updatePlaza3DPerformer(0.001);
+        }
+        adapterRoot?.updateMatrixWorld(true);
       }
       this.intern.catRoot?.updateMatrixWorld(true);
       renderer.render(scene, camera);
@@ -3206,6 +3816,10 @@ export class PianoStage3D {
     for (const c of this.whiteTieCuffs) collectTree(c.group);
     for (const s of this.whiteTuxSleeves) collectTree(s.group);
     for (const t of this.noteTextures.values()) texs.add(t);
+    if (this.occluderMat) {
+      mats.add(this.occluderMat);
+      this.occluderMat = null;
+    }
 
     for (const g of geos) {
       try {
@@ -3233,6 +3847,13 @@ export class PianoStage3D {
         // ignore dispose errors
       }
     }
+    this.root.clear();
+    this.occluderAttireLights = null;
+    this.keyMeshes.clear();
+    this.actionUnits.clear();
+    this.pickTargets.length = 0;
+    this.woodMats.length = 0;
+    this.notePool.length = 0;
     this.noteTextures.clear();
     this.whiteTieCuffs.length = 0;
     this.whiteTuxSleeves.length = 0;
@@ -3251,7 +3872,7 @@ export class PianoStage3D {
    * or orbited behind the piano (|azimuth| > 78°) where the front of the music desk is visible.
    */
   private isSheetMusicVisibleFromCamera(): boolean {
-    if (!this.active) return false;
+    if (!this.active || this.duetOccluder) return false;
     if (this.cameraPreset === 'back') return true;
     if (this.deskOpenCur < 0.08) return false;
     const curAz = this.intern.sOrbitAz ? this.intern.sOrbitAz.x : this.intern.orbitAzimuthTarget;
@@ -3338,17 +3959,25 @@ export class PianoStage3D {
     if (!this.active) return;
     const safeDt = Math.min(0.05, Math.max(0.001, dt));
     // Re-enforce mechanical keyboard & mouse hidden right after KuroCatEngine3D.update(dt)
-    this.intern.desk.deskGroup.position.y = -2.4;
-    this.intern.desk.deskGroup.visible = false;
-    if (this.intern.activeCustomAdapter) {
-      this.intern.activeCustomAdapter.setVisible(false);
+    if (this.intern.desk?.deskGroup) {
+      this.intern.desk.deskGroup.position.y = -2.4;
+      this.intern.desk.deskGroup.visible = false;
+    }
+    if (typeof this.intern.lastMouse === 'number') {
+      this.intern.lastMouse = -100;
     }
     this.intern.lastInput = this.intern.elapsed; // keep cat awake while performing
     this.root.visible = true;
 
-    this.perf.step(safeDt);
-    this.syncFinishMaterial();
-    this.syncLiveSheetMusic();
+    const isPlaza3D = this.isPlaza3DPerformer();
+    const curPlazaAdapter = isPlaza3D ? (this.intern.activeCustomAdapter ?? null) : null;
+    if (isPlaza3D !== this.lastPlaza3DActive || curPlazaAdapter !== this.lastPlazaAdapter) {
+      this.syncPerformerVisibility();
+    }
+
+    if (!this.privacyMode) {
+      this.perf.step(safeDt);
+    }
 
     // Smoothly damp camera target, zoom, lid open angle, brass prop stick & music desk across presets!
     const presetSpec = CAMERA_PRESETS[this.cameraPreset];
@@ -3367,108 +3996,137 @@ export class PianoStage3D {
     this.headYawBiasCur += (presetSpec.headYawBias - this.headYawBiasCur) * camBlend;
     this.applyLidAndDeskPose();
 
-    // 1) Animate all 30 3D piano keys (cat-facing -Z front tips dip DOWN cleanly!)
-    for (const [midi, km] of this.keyMeshes) {
-      const ks = this.perf.keyStates.get(midi);
-      const press = ks?.pressAmt ?? 0;
-      const glow = ks?.glow ?? 0;
-      // Since key extends along -Z from rear pivot, negative X rotation dips the cat-facing tip DOWN!
-      km.pivot.rotation.x = -press * (km.isBlack ? 0.115 : 0.105);
-      if (glow > 0.02) {
-        const isPlayer = ks?.source === 'player';
-        km.mat.emissive.setHex(isPlayer ? 0xf5b82e : 0xd49b36);
-        km.mat.emissiveIntensity = glow * (km.isBlack ? 0.72 : 0.42);
-      } else {
-        km.mat.emissiveIntensity = 0;
+    if (this.lightweightOccluder) {
+      // Lightweight depth-only occluder mode: skip all key/hammer/damper/string/pedal/spotlight/sheet work!
+      this.applyDuetOccluderState();
+    } else {
+      this.syncFinishMaterial();
+      if (this.duetOccluder) {
+        const probe = this.benchGroup?.children[0];
+        const probeMat =
+          probe instanceof THREE.Mesh
+            ? Array.isArray(probe.material)
+              ? probe.material[0]
+              : probe.material
+            : null;
+        if (
+          !this.appliedDuetOccluder ||
+          (probe instanceof THREE.Mesh &&
+            (probe.renderOrder !== -100 ||
+              (probeMat && (probeMat.colorWrite !== false || probeMat.transparent))))
+        ) {
+          this.applyDuetOccluderState();
+        }
+      } else if (this.appliedDuetOccluder) {
+        this.applyDuetOccluderState();
       }
-    }
+      this.syncLiveSheetMusic();
 
-    // Animate right golden damper pedal depression when sustain pedal is active
-    const sustainOn = this.perf.synth.isSustainPedal();
-    if (this.damperPedalMesh) {
-      const pedDown = sustainOn ? 1 : 0;
-      this.damperPedalMesh.rotation.x = 0.08 + pedDown * 0.16;
-      this.damperPedalMesh.position.y = 0.105 - pedDown * 0.018;
-    }
-
-    // 1b) Animate all 30 1:1 Internal Grand Piano Hammers, Dampers & Resonating Strings!
-    //     Cull the entire ~210-mesh action group and skip its loop when the lid is closed in Front view.
-    const showAction = this.lidOpenCur > 0.025;
-    if (this.actionGroup) {
-      this.actionGroup.visible = showAction;
-    }
-    if (showAction) {
-      const lidClear = smoothstep(0.05, 0.35, this.lidOpenCur);
-      const pedalDamperHover = sustainOn ? 0.34 : 0.0;
-      const damperBlend = 1 - Math.exp(-safeDt * 24);
-      const hammerUpBlend = 1 - Math.exp(-safeDt * 48);
-      const hammerDownBlend = 1 - Math.exp(-safeDt * 15);
-
-      for (const [midi, act] of this.actionUnits) {
+      // 1) Animate all 30 3D piano keys (cat-facing -Z front tips dip DOWN cleanly!)
+      for (const [midi, km] of this.keyMeshes) {
         const ks = this.perf.keyStates.get(midi);
-        const pressed = ks?.pressed ?? false;
+        const press = ks?.pressAmt ?? 0;
         const glow = ks?.glow ?? 0;
-        const isPlayer = ks?.source === 'player';
-
-        // Detect fresh hammer impact (including rapid same-note restrikes in Rush E / Für Elise!)
-        const freshStrike = (pressed && !act.prevPressed) || (glow > act.prevGlow + 0.16);
-        act.prevPressed = pressed;
-        act.prevGlow = glow;
-
-        if (freshStrike) {
-          act.hammerHold = 0.055; // brief crisp impact kiss at string apex
-          act.vibeAmp = 1.0;
-        }
-
-        if (act.hammerHold > 0) {
-          act.hammerHold = Math.max(0, act.hammerHold - safeDt);
-          act.hammerHit += (1.0 - act.hammerHit) * hammerUpBlend;
+        // Since key extends along -Z from rear pivot, negative X rotation dips the cat-facing tip DOWN!
+        km.pivot.rotation.x = -press * (km.isBlack ? 0.115 : 0.105);
+        if (glow > 0.02) {
+          const isPlayer = ks?.source === 'player';
+          km.mat.emissive.setHex(isPlayer ? 0xf5b82e : 0xd49b36);
+          km.mat.emissiveIntensity = glow * (km.isBlack ? 0.72 : 0.42);
         } else {
-          act.hammerHit += (0.0 - act.hammerHit) * hammerDownBlend;
-        }
-
-        // Snap ivory felt hammer UP against the underside/top-kiss of the string on strike!
-        const hLift = act.hammerHit * lidClear;
-        act.hammerPivot.rotation.x = mix(0.16, -0.46, hLift);
-        if (hLift > 0.04) {
-          act.hammerHeadMat.emissive.setHex(isPlayer ? 0xf6be3b : 0xd9a13c);
-          act.hammerHeadMat.emissiveIntensity = 0.28 + hLift * 0.65;
-        } else {
-          act.hammerHeadMat.emissive.setHex(0x30281a);
-          act.hammerHeadMat.emissiveIntensity = 0.28;
-        }
-
-        // Lift this key's sculpted ebony damper cleanly off the string (collective subtle hover when sustain pedal is ON!)
-        const targetDamper = pressed || glow > 0.22 ? 1.0 : pedalDamperHover;
-        act.damperLift += (targetDamper - act.damperLift) * damperBlend;
-        act.damperGroup.position.y = act.damperBaseY + act.damperLift * 0.068 * lidClear;
-
-        // Phase-accumulated micro-vibration + warm metallic shimmer on the struck string
-        const decayRate = pressed || sustainOn ? 2.6 : 6.2;
-        act.vibeAmp *= Math.exp(-safeDt * decayRate);
-        if (act.vibeAmp > 0.006 || glow > 0.02) {
-          act.vibePhase = (act.vibePhase + safeDt * act.vibeFreq) % (Math.PI * 2);
-          const disp = Math.sin(act.vibePhase) * 0.0085 * act.vibeAmp * lidClear;
-          act.stringMesh.position.set(
-            act.stringBasePos.x + disp,
-            act.stringBasePos.y + Math.abs(disp) * 0.45,
-            act.stringBasePos.z,
-          );
-          const shimmer = Math.max(glow, act.vibeAmp);
-          act.stringMat.emissive.setHex(
-            isPlayer ? 0xfde047 : act.isBass ? 0xf59e0b : 0xf6d57a,
-          );
-          act.stringMat.emissiveIntensity = shimmer * 1.15;
-        } else {
-          act.vibeAmp = 0;
-          act.stringMesh.position.copy(act.stringBasePos);
-          act.stringMat.emissiveIntensity = 0;
+          km.mat.emissiveIntensity = 0;
         }
       }
-    }
 
-    // Concert spotlight subtly breathes warmer during active phrasing
-    this.lampLight.intensity = 1.65 + this.perf.swayEnergy * 0.35 + this.perf.takeoverBlend * 0.25;
+      // Animate right golden damper pedal depression when sustain pedal is active
+      const sustainOn = this.perf.synth.isSustainPedal();
+      if (this.damperPedalMesh) {
+        const pedDown = sustainOn ? 1 : 0;
+        this.damperPedalMesh.rotation.x = 0.08 + pedDown * 0.16;
+        this.damperPedalMesh.position.y = 0.105 - pedDown * 0.018;
+      }
+
+      // 1b) Animate all 30 1:1 Internal Grand Piano Hammers, Dampers & Resonating Strings!
+      //     Cull the entire ~210-mesh action group and skip its loop when the lid is closed in Front view.
+      const showAction = this.lidOpenCur > 0.025;
+      if (this.actionGroup) {
+        this.actionGroup.visible = showAction;
+      }
+      if (showAction) {
+        const lidClear = smoothstep(0.05, 0.35, this.lidOpenCur);
+        const pedalDamperHover = sustainOn ? 0.34 : 0.0;
+        const damperBlend = 1 - Math.exp(-safeDt * 24);
+        const hammerUpBlend = 1 - Math.exp(-safeDt * 48);
+        const hammerDownBlend = 1 - Math.exp(-safeDt * 15);
+
+        for (const [midi, act] of this.actionUnits) {
+          const ks = this.perf.keyStates.get(midi);
+          const pressed = ks?.pressed ?? false;
+          const glow = ks?.glow ?? 0;
+          const isPlayer = ks?.source === 'player';
+
+          // Detect fresh hammer impact (including rapid same-note restrikes in Rush E / Für Elise!)
+          const freshStrike = (pressed && !act.prevPressed) || (glow > act.prevGlow + 0.16);
+          act.prevPressed = pressed;
+          act.prevGlow = glow;
+
+          if (freshStrike) {
+            act.hammerHold = 0.055; // brief crisp impact kiss at string apex
+            act.vibeAmp = 1.0;
+          }
+
+          if (act.hammerHold > 0) {
+            act.hammerHold = Math.max(0, act.hammerHold - safeDt);
+            act.hammerHit += (1.0 - act.hammerHit) * hammerUpBlend;
+          } else {
+            act.hammerHit += (0.0 - act.hammerHit) * hammerDownBlend;
+          }
+
+          // Snap ivory felt hammer UP against the underside/top-kiss of the string on strike!
+          const hLift = act.hammerHit * lidClear;
+          act.hammerPivot.rotation.x = mix(0.16, -0.46, hLift);
+          if (hLift > 0.04) {
+            act.hammerHeadMat.emissive.setHex(isPlayer ? 0xf6be3b : 0xd9a13c);
+            act.hammerHeadMat.emissiveIntensity = 0.28 + hLift * 0.65;
+          } else {
+            act.hammerHeadMat.emissive.setHex(0x30281a);
+            act.hammerHeadMat.emissiveIntensity = 0.28;
+          }
+
+          // Lift this key's sculpted ebony damper cleanly off the string (collective subtle hover when sustain pedal is ON!)
+          const targetDamper = pressed || glow > 0.22 ? 1.0 : pedalDamperHover;
+          act.damperLift += (targetDamper - act.damperLift) * damperBlend;
+          act.damperGroup.position.y = act.damperBaseY + act.damperLift * 0.068 * lidClear;
+
+          // Phase-accumulated micro-vibration + warm metallic shimmer on the struck string
+          const decayRate = pressed || sustainOn ? 2.6 : 6.2;
+          act.vibeAmp *= Math.exp(-safeDt * decayRate);
+          if (act.vibeAmp > 0.006 || glow > 0.02) {
+            act.vibePhase = (act.vibePhase + safeDt * act.vibeFreq) % (Math.PI * 2);
+            const disp = Math.sin(act.vibePhase) * 0.0085 * act.vibeAmp * lidClear;
+            act.stringMesh.position.set(
+              act.stringBasePos.x + disp,
+              act.stringBasePos.y + Math.abs(disp) * 0.45,
+              act.stringBasePos.z,
+            );
+            const shimmer = Math.max(glow, act.vibeAmp);
+            act.stringMat.emissive.setHex(
+              isPlayer ? 0xfde047 : act.isBass ? 0xf59e0b : 0xf6d57a,
+            );
+            act.stringMat.emissiveIntensity = shimmer * 1.15;
+          } else {
+            act.vibeAmp = 0;
+            act.stringMesh.position.copy(act.stringBasePos);
+            act.stringMat.emissiveIntensity = 0;
+          }
+        }
+      }
+
+      // Concert spotlight subtly breathes warmer during active phrasing
+      if (this.lampLight) {
+        this.lampLight.intensity = 1.65 + this.perf.swayEnergy * 0.35 + this.perf.takeoverBlend * 0.25;
+      }
+    }
 
     // CRITICAL: Always hide catEngine3d's giant 2.15x1.75 desktop shadow plane in piano mode!
     // Otherwise it sits coplanar with the crimson velvet bench top (Y=0.42) and causes bench flickering!
@@ -3476,6 +4134,7 @@ export class PianoStage3D {
 
     if (this.performerMode === 'naiwa') {
       // Standing 3D Naiwa pianist mode: keep cat body & bench hidden and drive Naiwa IK + 3-toe fingers!
+      this.intern.activeCustomAdapter?.setVisible(false);
       this.intern.setSeatedCatVisible?.(false);
       if (this.benchGroup) this.benchGroup.visible = false;
       this.whiteTieRoot.visible = false;
@@ -3483,7 +4142,15 @@ export class PianoStage3D {
       this.cravatRoot.visible = false;
       for (const c of this.whiteTieCuffs) c.group.visible = false;
       for (const s of this.whiteTuxSleeves) s.group.visible = false;
-      this.naiwa3d?.update(safeDt, this.perf, this.headYawBiasCur);
+      this.naiwa3d?.update(safeDt, this.perf, this.headYawBiasCur, this.privacyMode);
+    } else if (isPlaza3D) {
+      // Skin Plaza 3D open character (`procedural_3d` / `glb_3d`) seated on the concert grand bench!
+      this.whiteTieRoot.visible = false;
+      this.whiteTuxRoot.visible = false;
+      this.cravatRoot.visible = false;
+      for (const c of this.whiteTieCuffs) c.group.visible = false;
+      for (const s of this.whiteTuxSleeves) s.group.visible = false;
+      this.updatePlaza3DPerformer(safeDt);
     } else {
       // 2) Poised, Dignified 3D Cat Pianist Sway, Calm Head & Occasional Soulful Closed Eyes!
       const sway = Math.sin(this.perf.swayPhase);
@@ -3506,7 +4173,15 @@ export class PianoStage3D {
       this.intern.deformCatBody();
       this.intern.placeHeadAndCollar();
       // Keep cat seated solidly ON TOP of the velvet bench (zero vertical slicing / bench flicker!)
-      this.intern.catRoot.position.set(0, CAT_BASE_Y, CAT_BASE_Z);
+      if (this.duetActive) {
+        if (this.benchGroup) this.benchGroup.scale.x = 2.34;
+        this.intern.catRoot.scale.setScalar(0.70);
+        this.intern.catRoot.position.set(this.duetSeatX, CAT_BASE_Y, CAT_BASE_Z);
+      } else {
+        if (this.benchGroup) this.benchGroup.scale.x = 1.0;
+        this.intern.catRoot.scale.setScalar(0.90);
+        this.intern.catRoot.position.set(0, CAT_BASE_Y, CAT_BASE_Z);
+      }
       // O(1) root matrix update for attachLocal(); KuroCatEngine3D updates child matrices right after hook!
       this.intern.catRoot.updateMatrix();
       this.intern.catRoot.updateMatrixWorld(false);
@@ -3520,8 +4195,8 @@ export class PianoStage3D {
       // with subtle warm blush and occasional happy arc on bright non-soulful peaks.
       // Eyes stay focused serenely on the piano keys (tracking the active melody register,
       // NEVER distracted by the user's desktop mouse cursor!).
-      const showSoulfulClosed = soulful > 0.32;
-      const showHappy = !showSoulfulClosed && this.perf.blissAmt > 0.58;
+      const showSoulfulClosed = this.privacyMode || soulful > 0.32;
+      const showHappy = !this.privacyMode && !showSoulfulClosed && this.perf.blissAmt > 0.58;
       const pianoPupilX = Math.max(-0.26, Math.min(0.26, -this.perf.lookX * 0.28));
       const pianoPupilY = -0.15 + soulful * 0.08;
       for (const eye of this.intern.eyes) {
@@ -3535,33 +4210,32 @@ export class PianoStage3D {
           pupilCenter.set(pianoPupilX, pianoPupilY);
         }
       }
-      this.intern.blushMat.opacity = showSoulfulClosed
-        ? 0.28 * soulful
-        : showHappy
-          ? 0.40
-          : this.perf.takeoverBlend * 0.24;
+      this.intern.blushMat.opacity = this.privacyMode
+        ? 0.24
+        : showSoulfulClosed
+          ? 0.28 * soulful
+          : showHappy
+            ? 0.40
+            : this.perf.takeoverBlend * 0.24;
 
       // 3) Pose Real 3D Cat Arms, Paws & White French Cuffs onto the Cat-Facing Piano Keys!
       //    Ensure arm shader stays 100% solid opaque (even across mid-song breed switches!)
       this.setCatArmsSolidOpaque(true);
       //    Anatomical alignment: cat faces +Z -> cat's LEFT arm is arm.s > 0 (+X, bass),
       //    cat's RIGHT arm is arm.s < 0 (-X, treble)! Zero crossed arms!
+      const armScale = this.duetActive ? 0.70 / 0.90 : 1.0;
       for (const arm of this.intern.arms) {
         const side: 'L' | 'R' = arm.s > 0 ? 'L' : 'R';
         const paw = this.perf.paws[side];
-        const targetX = (0.5 - paw.x) * KEYBED_WIDTH;
-        const targetZ = KEY_REAR_Z - (paw.onBlack ? 0.22 : 0.36);
         const hoverLift = (1 - paw.press) * 0.135;
-        const targetY = KEYBED_Y + (paw.onBlack ? 0.132 : 0.096) + hoverLift - paw.press * 0.028;
-
-        this.tmpTarget.set(targetX, targetY, targetZ);
+        this.computePawKeyTarget(side, this.tmpTarget);
         // Anchor solid opaque shoulder slightly deeper inside ribcage so zero gap or X-ray appears from any angle
         this.tmpPianoShoulderLocal.set(arm.s * 0.27, 0.88, 0.31);
         this.intern.attachLocal(this.tmpPianoShoulderLocal, arm.shoulder);
         arm.hand.copy(this.tmpTarget);
 
-        this.tmpOff1.set(arm.s * 0.10, 0.04, 0.18);
-        this.tmpOff2.set(arm.s * 0.04, 0.095 + hoverLift * 0.32, 0.08);
+        this.tmpOff1.set(arm.s * 0.10 * armScale, 0.04 * armScale, 0.18 * armScale);
+        this.tmpOff2.set(arm.s * 0.04 * armScale, (0.095 + hoverLift * 0.32) * armScale, 0.08 * armScale);
         arm.c1.copy(arm.shoulder).lerp(arm.hand, 0.36).add(this.tmpOff1);
         arm.c2.copy(arm.shoulder).lerp(arm.hand, 0.72).add(this.tmpOff2);
 
@@ -3576,11 +4250,11 @@ export class PianoStage3D {
           );
         };
 
-        arm.limb.update(evalArm, (u) => mix(0.108, 0.080, smoothstep(0.0, 0.88, u)));
+        arm.limb.update(evalArm, (u) => mix(0.108, 0.080, smoothstep(0.0, 0.88, u)) * armScale);
 
         arm.paw.position.copy(arm.hand);
         const sq = paw.squash * 0.016;
-        arm.paw.scale.set(0.122 + sq, 0.082 - sq, 0.118 + sq);
+        arm.paw.scale.set((0.122 + sq) * armScale, (0.082 - sq) * armScale, (0.118 + sq) * armScale);
         arm.paw.rotation.set(0.22 - (1 - paw.press) * 0.16, arm.s * -0.10, 0);
 
         // Sync active arm attire (Option 1: pure-white French cuffs ONLY; Option 2: full continuous Bézier cream sleeves!)
@@ -3592,23 +4266,32 @@ export class PianoStage3D {
             this.tmpCuffDir.copy(this.tmpCuffAhead).sub(this.tmpCuffPos).normalize();
             cuffEntry.group.position.copy(this.tmpCuffPos);
             cuffEntry.group.quaternion.setFromUnitVectors(this.upVec, this.tmpCuffDir);
+            cuffEntry.group.scale.setScalar(armScale);
           }
         } else if (this.perf.attire === 'white-tux') {
           const sleeveRig = this.whiteTuxSleeves.find((s) => s.side === side);
           if (sleeveRig) {
-            updateDynamicSleeveGeometry(sleeveRig.tubeGeo, evalArm, 0.0, 0.80, 0.128, 0.096);
+            updateDynamicSleeveGeometry(sleeveRig.tubeGeo, evalArm, 0.0, 0.80, 0.128 * armScale, 0.096 * armScale);
             sleeveRig.shoulderCap.position.copy(arm.shoulder);
+            sleeveRig.shoulderCap.scale.setScalar(armScale);
             evalArm(0.80, this.tmpCuffPos);
             evalArm(0.92, this.tmpCuffAhead);
             this.tmpCuffDir.copy(this.tmpCuffAhead).sub(this.tmpCuffPos).normalize();
             sleeveRig.cuffGroup.position.copy(this.tmpCuffPos);
             sleeveRig.cuffGroup.quaternion.setFromUnitVectors(this.upVec, this.tmpCuffDir);
+            sleeveRig.cuffGroup.scale.setScalar(armScale);
           }
         }
       }
     }
 
     // 4) Sync Floating 3D Musical Note Sprites rising gracefully above the keyboard & open harp!
+    if (this.lightweightOccluder || this.duetOccluder) {
+      if (!this.lightweightOccluder) {
+        for (const slot of this.notePool) slot.sprite.visible = false;
+      }
+      return;
+    }
     const activeCount = Math.min(this.notePool.length, this.perf.particles.length);
     for (let i = 0; i < this.notePool.length; i++) {
       const slot = this.notePool[i];

@@ -487,6 +487,7 @@ function buildCustomFurMaterial3D(
     #ifdef CAT_BODY
       uniform vec4 uBend;
       uniform vec3 uHeadRot;
+      uniform vec4 uTorsoStretch;
     #endif
     varying vec3 vRest;
     #ifdef NECK_RUFF
@@ -537,6 +538,31 @@ function buildCustomFurMaterial3D(
         float swell = 1.0 + uBend.w * smoothstep(1.30, 0.65, y0) * smoothstep(0.0, 0.25, y0);
 
         vec3 pDef = vec3(x0 * swell, y0, z0 * swell);
+
+        // Head-safe torso compacting / elongation, rump lift & butt wiggle (strictly 0.0 for y0 >= 1.14 => ZERO head deformation!)
+        float torsoT = clamp((1.14 - y0) / 1.14, 0.0, 1.0);
+        if (torsoT > 0.0001) {
+          float rumpW = smoothstep(0.0, 1.0, torsoT);
+          float compactW = smoothstep(0.0, 0.42, torsoT);
+          float waistArch = sin(torsoT * 3.14159265);
+          float slimMul = 1.0 - uTorsoStretch.z * compactW;
+          pDef.x *= slimMul;
+          pDef.z *= slimMul;
+          pDef.y -= uTorsoStretch.x * rumpW;
+          pDef.z -= uTorsoStretch.y * (rumpW + 0.18 * waistArch);
+          float wig = uTorsoStretch.w * rumpW;
+          if (abs(wig) > 0.0001) {
+            pDef.x += wig;
+            pDef.z -= abs(wig) * 0.18;
+            float rAng = wig * 0.42;
+            float rc = cos(rAng), rs = sin(rAng);
+            float rx = pDef.x * rc - pDef.z * rs;
+            float rz = pDef.x * rs + pDef.z * rc;
+            pDef.x = mix(pDef.x, rx, rumpW);
+            pDef.z = mix(pDef.z, rz, rumpW);
+          }
+          localNrm.y += uTorsoStretch.y * 0.25 * rumpW * localNrm.z;
+        }
 
         if (headW > 0.001) {
           float ax = uHeadRot.x * headW;
@@ -1295,6 +1321,7 @@ export class CustomParts3DStage {
     }
 
     if (!hasAnyCustomParts3D(safeParts)) {
+      this.loadGeneration += 1;
       this.restoreAllPartMaterials();
       (this.engine as unknown as Engine3DPartsInternals).wakeRendering?.();
       return Promise.resolve();
@@ -1303,32 +1330,46 @@ export class CustomParts3DStage {
     this.updateContourUniforms(skin);
 
     const gen = ++this.loadGeneration;
-    const loads: Promise<void>[] = [];
+    const pending: Array<{ partId: CatPart2DId; url: string }> = [];
 
     for (const partId of CAT_PART_2D_ORDER) {
       const url = safeParts[partId]?.croppedDataUrl;
       if (!url) continue;
       if (this.texCache.get(partId)?.url === url) continue;
-      loads.push(this.loadAndBuildPartTexture(partId, url, gen));
+      pending.push({ partId, url });
     }
 
     // Bind any already-cached parts immediately without waiting for network/decode
     this.bindMaterialsToMeshes(skin);
     (this.engine as unknown as Engine3DPartsInternals).wakeRendering?.();
 
-    if (loads.length === 0) return Promise.resolve();
+    if (pending.length === 0) return Promise.resolve();
 
-    return Promise.all(loads).then(() => {
-      if (this.disposed || gen !== this.loadGeneration) return;
-      this.updateContourUniforms(this.lastSkin || skin);
-      this.bindMaterialsToMeshes(this.lastSkin || skin);
-      (this.engine as unknown as Engine3DPartsInternals).wakeRendering?.();
-    });
+    // Load & dilate 1 part at a time so WebView2's 40 MB V8 heap never peaks with 7 concurrent
+    // dilateCanvasToOpaque Int32Array + Uint8ClampedArray allocations simultaneously.
+    return (async () => {
+      for (let i = 0; i < pending.length; i++) {
+        if (this.disposed || gen !== this.loadGeneration) return;
+        const item = pending[i];
+        await this.loadAndBuildPartTexture(item.partId, item.url, gen);
+        if (this.disposed || gen !== this.loadGeneration) return;
+        const activeSkin = this.lastSkin || skin;
+        this.updateContourUniforms(activeSkin);
+        this.bindMaterialsToMeshes(activeSkin);
+        (this.engine as unknown as Engine3DPartsInternals).wakeRendering?.();
+        if (i + 1 < pending.length) {
+          await new Promise<void>((r) => setTimeout(r, 0));
+        }
+      }
+    })();
   }
 
   private loadAndBuildPartTexture(partId: CatPart2DId, dataUrl: string, gen: number): Promise<void> {
     return new Promise((resolve) => {
       const img = new Image();
+      if (dataUrl.startsWith('http://') || dataUrl.startsWith('https://')) {
+        img.crossOrigin = 'anonymous';
+      }
       img.onload = () => {
         if (this.disposed || gen !== this.loadGeneration) {
           resolve();
@@ -1357,7 +1398,10 @@ export class CustomParts3DStage {
         }
         resolve();
       };
-      img.onerror = () => resolve();
+      img.onerror = () => {
+        console.warn('3D part image load failed:', partId);
+        resolve();
+      };
       img.src = dataUrl;
     });
   }

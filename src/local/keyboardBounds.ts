@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import type * as THREE from 'three';
 
 export interface BoardFrame {
   width: number;
@@ -18,13 +18,13 @@ export function projectKeyboardClientBounds(
   boardGroup: THREE.Object3D,
   camera: THREE.Camera,
   rect: CanvasClientRect,
+  point: THREE.Vector3,
 ): DOMRect {
   if (rect.width < 4 || rect.height < 4) return new DOMRect(0, 0, 0, 0);
   boardGroup.updateMatrixWorld(true);
   const hw = frame.width * 0.5;
   const hd = frame.depth * 0.5;
   const top = frame.height + 0.02;
-  const point = new THREE.Vector3();
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
@@ -57,13 +57,13 @@ export function projectKeyboardFrontBezelClientBounds(
   deskVisible: boolean,
   camera: THREE.Camera,
   rect: CanvasClientRect,
+  point: THREE.Vector3,
 ): DOMRect | null {
   if (rect.width < 4 || rect.height < 4 || !boardGroup.visible || !deskVisible) return null;
   if (!(frame.width > 0) || !(frame.depth > 0) || !(frame.height > 0)) return null;
   boardGroup.updateMatrixWorld(true);
   const hw = frame.width * 0.5;
   const hd = frame.depth * 0.5;
-  const point = new THREE.Vector3();
   const projectFace = (z: number): DOMRect | null => {
     let minX = Infinity;
     let maxX = -Infinity;

@@ -249,11 +249,13 @@ function hasStrictFishingProgressGain(
     (merged.goldRodUnlocked && !baseline.goldRodUnlocked) ||
     (merged.diamondCrownUnlocked && !baseline.diamondCrownUnlocked) ||
     (merged.diamondRodUnlocked && !baseline.diamondRodUnlocked) ||
+    (merged.twinCrownUnlocked && !baseline.twinCrownUnlocked) ||
     merged.dexCounts.drumstick > baseline.dexCounts.drumstick ||
     merged.dexCounts.salmon > baseline.dexCounts.salmon ||
     merged.dexCounts.lobster > baseline.dexCounts.lobster ||
     merged.dexCounts.crown > baseline.dexCounts.crown ||
-    merged.dexCounts.diamond_crown > baseline.dexCounts.diamond_crown
+    merged.dexCounts.diamond_crown > baseline.dexCounts.diamond_crown ||
+    merged.dexCounts.twin_bond_crown > baseline.dexCounts.twin_bond_crown
   );
 }
 
@@ -385,19 +387,29 @@ function syncFishingSnapshotToHost(immediate = false): void {
 }
 
 function applyCrownVisibilityToEngines(): void {
-  const showDiamond = Boolean(
-    fishingSnapshot.diamondCrownUnlocked && fishingSnapshot.wearDiamondCrown,
+  const showTwin = Boolean(
+    fishingSnapshot.twinCrownUnlocked && fishingSnapshot.wearTwinCrown,
   );
-  const showGold = Boolean(!showDiamond && fishingSnapshot.crownUnlocked && fishingSnapshot.wearCrown);
-  const visible = showDiamond || showGold;
-  const variant: 'gold' | 'diamond' = showDiamond ? 'diamond' : 'gold';
+  const showDiamond = Boolean(
+    !showTwin && fishingSnapshot.diamondCrownUnlocked && fishingSnapshot.wearDiamondCrown,
+  );
+  const showGold = Boolean(
+    !showTwin && !showDiamond && fishingSnapshot.crownUnlocked && fishingSnapshot.wearCrown,
+  );
+  const visible = showTwin || showDiamond || showGold;
+  const variant: 'gold' | 'diamond' | 'twin' = showTwin
+    ? 'twin'
+    : showDiamond
+      ? 'diamond'
+      : 'gold';
   engine3d?.setCrownVisible(visible, variant);
   engine?.setCrownVisible(visible, variant);
 }
 
 function isSantaHatActive(): boolean {
   const crownActive = Boolean(
-    (fishingSnapshot.diamondCrownUnlocked && fishingSnapshot.wearDiamondCrown) ||
+    (fishingSnapshot.twinCrownUnlocked && fishingSnapshot.wearTwinCrown) ||
+      (fishingSnapshot.diamondCrownUnlocked && fishingSnapshot.wearDiamondCrown) ||
       (fishingSnapshot.crownUnlocked && fishingSnapshot.wearCrown),
   );
   return Boolean(knittingState.santaHatUnlocked && knittingState.wearSantaHat && !crownActive);
@@ -511,10 +523,11 @@ function mergeExternalKnittingState(raw: Partial<KnittingPersistedState> | null 
   if (
     next.wearSantaHat &&
     next.santaHatUnlocked &&
-    (fishingSnapshot.wearCrown || fishingSnapshot.wearDiamondCrown)
+    (fishingSnapshot.wearCrown || fishingSnapshot.wearDiamondCrown || fishingSnapshot.wearTwinCrown)
   ) {
     fishingSnapshot.wearCrown = false;
     fishingSnapshot.wearDiamondCrown = false;
+    fishingSnapshot.wearTwinCrown = false;
     applyCrownVisibilityToEngines();
     fishingController?.applySnapshotFromStore(fishingSnapshot);
     syncFishingSnapshotToHost(true);
@@ -544,6 +557,7 @@ function mergeExternalFishingSnapshot(raw: Partial<FishingSnapshot> | null | und
     'goldRodUnlocked' in raw ||
     'diamondCrownUnlocked' in raw ||
     'diamondRodUnlocked' in raw ||
+    'twinCrownUnlocked' in raw ||
     'treatBag' in raw ||
     'typingTotalKeys' in raw;
   const incoming = hasFullProgressFields
@@ -572,7 +586,8 @@ function mergeExternalFishingSnapshot(raw: Partial<FishingSnapshot> | null | und
   if (
     knittingHydrated &&
     ((fishingSnapshot.crownUnlocked && fishingSnapshot.wearCrown) ||
-      (fishingSnapshot.diamondCrownUnlocked && fishingSnapshot.wearDiamondCrown)) &&
+      (fishingSnapshot.diamondCrownUnlocked && fishingSnapshot.wearDiamondCrown) ||
+      (fishingSnapshot.twinCrownUnlocked && fishingSnapshot.wearTwinCrown)) &&
     knittingState.wearSantaHat
   ) {
     knittingState = { ...knittingState, wearSantaHat: false };
@@ -746,7 +761,10 @@ function buildFishingCallbacks(): DesktopFishingCallbacks {
     onWearCrownChange(wear) {
       const visible = Boolean(fishingSnapshot.crownUnlocked && wear);
       fishingSnapshot.wearCrown = visible;
-      if (visible) fishingSnapshot.wearDiamondCrown = false;
+      if (visible) {
+        fishingSnapshot.wearDiamondCrown = false;
+        fishingSnapshot.wearTwinCrown = false;
+      }
       if (visible && knittingState.wearSantaHat) {
         knittingState = { ...knittingState, wearSantaHat: false };
         syncKnittingStateToHost(true);
@@ -758,7 +776,25 @@ function buildFishingCallbacks(): DesktopFishingCallbacks {
     onWearDiamondCrownChange(wear) {
       const visible = Boolean(fishingSnapshot.diamondCrownUnlocked && wear);
       fishingSnapshot.wearDiamondCrown = visible;
-      if (visible) fishingSnapshot.wearCrown = false;
+      if (visible) {
+        fishingSnapshot.wearCrown = false;
+        fishingSnapshot.wearTwinCrown = false;
+      }
+      if (visible && knittingState.wearSantaHat) {
+        knittingState = { ...knittingState, wearSantaHat: false };
+        syncKnittingStateToHost(true);
+        applySantaHatVisibilityToEngines(false);
+      }
+      applyCrownVisibilityToEngines();
+      syncFishingSnapshotToHost(true);
+    },
+    onWearTwinCrownChange(wear) {
+      const visible = Boolean(fishingSnapshot.twinCrownUnlocked && wear);
+      fishingSnapshot.wearTwinCrown = visible;
+      if (visible) {
+        fishingSnapshot.wearCrown = false;
+        fishingSnapshot.wearDiamondCrown = false;
+      }
       if (visible && knittingState.wearSantaHat) {
         knittingState = { ...knittingState, wearSantaHat: false };
         syncKnittingStateToHost(true);
@@ -1290,10 +1326,13 @@ function activateRenderEngine(prevSkinForHandover?: typeof currentSkin): void {
                 if (reason === 'unlocked' || reason === 'hat' || reason === 'scarf') {
                   if (
                     knittingState.wearSantaHat &&
-                    (fishingSnapshot.wearCrown || fishingSnapshot.wearDiamondCrown)
+                    (fishingSnapshot.wearCrown ||
+                      fishingSnapshot.wearDiamondCrown ||
+                      fishingSnapshot.wearTwinCrown)
                   ) {
                     fishingSnapshot.wearCrown = false;
                     fishingSnapshot.wearDiamondCrown = false;
+                    fishingSnapshot.wearTwinCrown = false;
                     applyCrownVisibilityToEngines();
                     fishingController?.applySnapshotFromStore(fishingSnapshot);
                     syncFishingSnapshotToHost(true);
@@ -1774,7 +1813,10 @@ const bridge = {
     if (!fishingSnapshot.crownUnlocked) return;
     const next = Boolean(wear);
     fishingSnapshot.wearCrown = next;
-    if (next) fishingSnapshot.wearDiamondCrown = false;
+    if (next) {
+      fishingSnapshot.wearDiamondCrown = false;
+      fishingSnapshot.wearTwinCrown = false;
+    }
     if (next && knittingState.wearSantaHat) {
       knittingState = { ...knittingState, wearSantaHat: false };
       syncKnittingStateToHost(true);
@@ -1792,7 +1834,10 @@ const bridge = {
     if (!fishingSnapshot.diamondCrownUnlocked) return;
     const next = Boolean(wear);
     fishingSnapshot.wearDiamondCrown = next;
-    if (next) fishingSnapshot.wearCrown = false;
+    if (next) {
+      fishingSnapshot.wearCrown = false;
+      fishingSnapshot.wearTwinCrown = false;
+    }
     if (next && knittingState.wearSantaHat) {
       knittingState = { ...knittingState, wearSantaHat: false };
       syncKnittingStateToHost(true);
@@ -1806,13 +1851,38 @@ const bridge = {
     }
   },
 
+  setWearTwinCrown(wear: boolean): void {
+    if (!fishingSnapshot.twinCrownUnlocked) return;
+    const next = Boolean(wear);
+    fishingSnapshot.wearTwinCrown = next;
+    if (next) {
+      fishingSnapshot.wearCrown = false;
+      fishingSnapshot.wearDiamondCrown = false;
+    }
+    if (next && knittingState.wearSantaHat) {
+      knittingState = { ...knittingState, wearSantaHat: false };
+      syncKnittingStateToHost(true);
+      applySantaHatVisibilityToEngines(false);
+    }
+    applyCrownVisibilityToEngines();
+    if (fishingController?.setWearTwinCrown) {
+      fishingController.setWearTwinCrown(next);
+    } else {
+      syncFishingSnapshotToHost(true);
+    }
+  },
+
   setWearSantaHat(wear: boolean): void {
     if (!knittingState.santaHatUnlocked) return;
     const next = Boolean(wear);
     knittingState = { ...knittingState, wearSantaHat: next };
-    if (next && (fishingSnapshot.wearCrown || fishingSnapshot.wearDiamondCrown)) {
+    if (
+      next &&
+      (fishingSnapshot.wearCrown || fishingSnapshot.wearDiamondCrown || fishingSnapshot.wearTwinCrown)
+    ) {
       fishingSnapshot.wearCrown = false;
       fishingSnapshot.wearDiamondCrown = false;
+      fishingSnapshot.wearTwinCrown = false;
       applyCrownVisibilityToEngines();
       fishingController?.applySnapshotFromStore(fishingSnapshot);
       syncFishingSnapshotToHost(true);

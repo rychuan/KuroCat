@@ -57,7 +57,10 @@ pub(crate) struct LinuxInputRegionSpec {
     pub skill_dock_rect: Option<(i32, i32, i32, i32)>,
     pub night_lamp_rect: Option<(i32, i32, i32, i32)>,
     pub companion_gift_rect: Option<(i32, i32, i32, i32)>,
+    pub ask_bubble_rect: Option<(i32, i32, i32, i32)>,
     pub picker_rects: Option<[(i32, i32, i32, i32); 3]>,
+    pub visit_rects: Vec<(i32, i32, i32, i32)>,
+    pub extra_rects: Vec<(i32, i32, i32, i32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +100,24 @@ fn push_clamped_norm_rect(
     let rect = norm_box_to_logical_rect([nx0, ny0, nx1, ny1], win_log_w, win_log_h);
     if rect.2 > 0 && rect.3 > 0 {
         rects.push(rect);
+    }
+}
+
+fn push_clamped_logical_rect(
+    rects: &mut Vec<(i32, i32, i32, i32)>,
+    rect: (i32, i32, i32, i32),
+    win_log_w: i32,
+    win_log_h: i32,
+) {
+    let (x, y, w, h) = rect;
+    if w > 0 && h > 0 {
+        let cx0 = x.clamp(0, win_log_w);
+        let cy0 = y.clamp(0, win_log_h);
+        let cx1 = x.saturating_add(w).clamp(cx0, win_log_w);
+        let cy1 = y.saturating_add(h).clamp(cy0, win_log_h);
+        if cx1 > cx0 && cy1 > cy0 {
+            rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
+        }
     }
 }
 
@@ -174,6 +195,17 @@ pub(crate) fn build_linux_input_region_shape(
                 .clamp(1, spec.win_log_h);
             locked_rects.push((0, 0, spec.win_log_w, top_h));
         }
+        if let Some(ask_rect) = spec.ask_bubble_rect {
+            push_clamped_logical_rect(&mut locked_rects, ask_rect, spec.win_log_w, spec.win_log_h);
+        }
+        for &visit_rect in &spec.visit_rects {
+            push_clamped_logical_rect(
+                &mut locked_rects,
+                visit_rect,
+                spec.win_log_w,
+                spec.win_log_h,
+            );
+        }
         return if locked_rects.is_empty() {
             LinuxInputRegionShape::Empty
         } else {
@@ -235,15 +267,16 @@ pub(crate) fn build_linux_input_region_shape(
             (stage_x0_frac, stage_y0_frac, stage_w_frac, stage_h_frac)
         };
 
-        let (cat_cx, cat_rx, tail_max_x, desk_min_x, desk_max_x, desk_max_y) = match spec.layout {
-            "108" => (0.51, 0.21, 0.85, 0.04, 0.96, 0.95),
-            "98" => (0.495, 0.23, 0.875, 0.05, 0.96, 0.94),
-            _ => (0.48, 0.25, 0.90, 0.06, 0.95, 0.94),
-        };
+        let (cat_cx, cat_rx, head_rx, tail_max_x, desk_min_x, desk_max_x, desk_max_y) =
+            match spec.layout {
+                "108" => (0.51, 0.21, 0.175, 0.85, 0.04, 0.96, 0.95),
+                "98" => (0.495, 0.23, 0.195, 0.875, 0.05, 0.96, 0.94),
+                _ => (0.48, 0.25, 0.215, 0.90, 0.06, 0.95, 0.94),
+            };
         push_oval_scanline_bands(
             &mut rects,
             cat_cx,
-            0.49,
+            0.50,
             cat_rx,
             0.27,
             pet_x0,
@@ -253,6 +286,20 @@ pub(crate) fn build_linux_input_region_shape(
             win_w,
             win_h,
             10,
+        );
+        push_oval_scanline_bands(
+            &mut rects,
+            cat_cx,
+            0.28,
+            head_rx,
+            0.165,
+            pet_x0,
+            pet_y0,
+            pet_w_frac,
+            pet_h_frac,
+            win_w,
+            win_h,
+            8,
         );
         push_clamped_norm_rect(
             &mut rects,
@@ -272,41 +319,34 @@ pub(crate) fn build_linux_input_region_shape(
             win_w,
             win_h,
         );
-        if spec.skill_dock_active {
-            if let Some((x, y, w, h)) = spec.skill_dock_rect {
-                if w > 0 && h > 0 {
-                    let cx0 = x.clamp(0, win_w);
-                    let cy0 = y.clamp(0, win_h);
-                    let cx1 = (x + w).clamp(cx0, win_w);
-                    let cy1 = (y + h).clamp(cy0, win_h);
-                    if cx1 > cx0 && cy1 > cy0 {
-                        rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
-                    }
-                }
-            } else {
-                push_clamped_norm_rect(
-                    &mut rects,
-                    pet_x0 + 0.14 * pet_w_frac,
-                    pet_y0 + 0.87 * pet_h_frac,
-                    pet_x0 + 0.86 * pet_w_frac,
-                    pet_y0 + 1.0 * pet_h_frac,
-                    win_w,
-                    win_h,
-                );
-            }
+        if spec.skill_dock_active && spec.skill_dock_rect.is_none() {
+            push_clamped_norm_rect(
+                &mut rects,
+                pet_x0 + 0.14 * pet_w_frac,
+                pet_y0 + 0.87 * pet_h_frac,
+                pet_x0 + 0.86 * pet_w_frac,
+                pet_y0 + 1.0 * pet_h_frac,
+                win_w,
+                win_h,
+            );
         }
-        for extra in [spec.night_lamp_rect, spec.companion_gift_rect].into_iter().flatten() {
-            let (x, y, w, h) = extra;
-            if w > 0 && h > 0 {
-                let cx0 = x.clamp(0, win_w);
-                let cy0 = y.clamp(0, win_h);
-                let cx1 = (x + w).clamp(cx0, win_w);
-                let cy1 = (y + h).clamp(cy0, win_h);
-                if cx1 > cx0 && cy1 > cy0 {
-                    rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
-                }
-            }
+        for extra in [spec.night_lamp_rect, spec.companion_gift_rect]
+            .into_iter()
+            .flatten()
+        {
+            push_clamped_logical_rect(&mut rects, extra, win_w, win_h);
         }
+    }
+
+    if spec.skill_dock_active {
+        if let Some(dock_rect) = spec.skill_dock_rect {
+            push_clamped_logical_rect(&mut rects, dock_rect, win_w, win_h);
+        }
+    }
+
+    // AI Ask Confirmation Bubble (#272) — clickable in both normal AND unlocked edge-peek modes
+    if let Some(ask_rect) = spec.ask_bubble_rect {
+        push_clamped_logical_rect(&mut rects, ask_rect, win_w, win_h);
     }
 
     if spec.banner_open {
@@ -337,17 +377,17 @@ pub(crate) fn build_linux_input_region_shape(
     }
 
     if let Some(picker_rects) = spec.picker_rects {
-        for &(x, y, w, h) in &picker_rects {
-            if w > 0 && h > 0 {
-                let cx0 = x.clamp(0, win_w);
-                let cy0 = y.clamp(0, win_h);
-                let cx1 = (x + w).clamp(cx0, win_w);
-                let cy1 = (y + h).clamp(cy0, win_h);
-                if cx1 > cx0 && cy1 > cy0 {
-                    rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
-                }
-            }
+        for &picker_rect in &picker_rects {
+            push_clamped_logical_rect(&mut rects, picker_rect, win_w, win_h);
         }
+    }
+
+    for &visit_rect in &spec.visit_rects {
+        push_clamped_logical_rect(&mut rects, visit_rect, win_w, win_h);
+    }
+
+    for &extra_rect in &spec.extra_rects {
+        push_clamped_logical_rect(&mut rects, extra_rect, win_w, win_h);
     }
 
     if rects.is_empty() {
@@ -381,7 +421,10 @@ mod tests {
             skill_dock_rect: None,
             night_lamp_rect: None,
             companion_gift_rect: None,
+            ask_bubble_rect: None,
             picker_rects: None,
+            visit_rects: Vec::new(),
+            extra_rects: Vec::new(),
         }
     }
 
@@ -425,5 +468,74 @@ mod tests {
         // Expanded drawer starting at top_offset_log (90) covers y=90..270.
         assert!(rects_contain(&rects, 40, 110));
         assert!(rects_contain(&rects, 40, 250));
+    }
+
+    #[test]
+    fn ask_bubble_and_visit_rects_stay_clickable_when_locked_and_edge_peeking() {
+        let mut locked_spec = sample_spec(false, 54, 100);
+        locked_spec.locked = true;
+        locked_spec.ask_bubble_rect = Some((80, 14, 260, 140));
+        locked_spec.visit_rects = vec![(12, 160, 180, 72)];
+        locked_spec.extra_rects = vec![(360, 12, 50, 34)];
+
+        let LinuxInputRegionShape::Rects(locked_rects) =
+            build_linux_input_region_shape(&locked_spec)
+        else {
+            panic!("expected Rects when ask_bubble_rect and visit_rects are active under lock");
+        };
+        assert!(rects_contain(&locked_rects, 200, 120)); // ask bubble clickable under lock
+        assert!(rects_contain(&locked_rects, 100, 190)); // visit knock card clickable under lock
+        assert!(!rects_contain(&locked_rects, 380, 25)); // extra_rects stay click-through under lock
+        assert!(!rects_contain(&locked_rects, 200, 340)); // cat body stays click-through under lock
+
+        let mut peek_spec = sample_spec(false, 54, 100);
+        peek_spec.peek_edge = "right";
+        peek_spec.ask_bubble_rect = Some((80, 14, 260, 140));
+        peek_spec.visit_rects = vec![(12, 160, 180, 72)];
+        peek_spec.extra_rects = vec![(360, 12, 50, 34)];
+
+        let LinuxInputRegionShape::Rects(peek_rects) = build_linux_input_region_shape(&peek_spec)
+        else {
+            panic!("expected Rects for unlocked edge-peek");
+        };
+        assert!(rects_contain(&peek_rects, 200, 120)); // ask bubble clickable in edge-peek
+        assert!(rects_contain(&peek_rects, 100, 190)); // visit overlay clickable in edge-peek
+        assert!(rects_contain(&peek_rects, 380, 25)); // extra overlay clickable in edge-peek
+        assert!(rects_contain(&peek_rects, 360, 310)); // peeking cat clickable
+        assert!(!rects_contain(&peek_rects, 40, 360)); // transparent left area click-through
+    }
+
+    #[test]
+    fn extra_and_visit_rects_clamp_bounds_and_ignore_invalid_rects() {
+        let mut spec = sample_spec(false, 54, 0);
+        spec.visit_rects = vec![
+            (8, 8, 44, 30),
+            (-10, 410, 40, 50), // clamps to (0, 410, 30, 30)
+            (120, 10, 0, 24),   // zero width -> ignored
+        ];
+        spec.extra_rects = vec![
+            (360, 12, 52, 36),
+            (120, 10, 24, -4),  // negative height -> ignored
+            (500, 10, 30, 30),  // off-window -> ignored
+        ];
+
+        let LinuxInputRegionShape::Rects(rects) = build_linux_input_region_shape(&spec) else {
+            panic!("expected Rects for unlocked normal window");
+        };
+        assert!(rects_contain(&rects, 20, 20));
+        assert!(rects_contain(&rects, 10, 425));
+        assert!(rects_contain(&rects, 385, 25));
+        assert!(!rects_contain(&rects, 125, 18));
+        assert!(!rects_contain(&rects, 260, 18));
+        assert!(!rects_contain(&rects, 35, 425));
+
+        // When locked with only extra_rects (no ask/visit/banners), region is Empty.
+        let mut locked_extra_only = sample_spec(false, 54, 0);
+        locked_extra_only.locked = true;
+        locked_extra_only.extra_rects = vec![(8, 8, 44, 30)];
+        assert_eq!(
+            build_linux_input_region_shape(&locked_extra_only),
+            LinuxInputRegionShape::Empty
+        );
     }
 }

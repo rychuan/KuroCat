@@ -143,6 +143,7 @@ pub(crate) fn looks_like_password_field_label(raw: &str) -> bool {
     }
 
     if trimmed.contains("密码")
+        || trimmed.contains("密碼")
         || trimmed.contains("口令")
         || trimmed.contains("パスワード")
         || trimmed.contains("비밀번호")
@@ -372,22 +373,28 @@ pub(crate) fn should_skip_uia_for_game(
     game_active && !is_browser_like && !focused_is_embedded_web
 }
 
-/// Pure Windows idle-backoff policy for cross-process COM UIA password probing (#282):
-/// when the foreground + focused HWND pair is unchanged and was confirmed non-password,
-/// progressively throttle UIA (`560ms` -> `2000ms` @ 5s OS idle -> paused completely @ 30s OS idle)
-/// so an unattended PC waiting to turn off its display never endures continuous COM UIA IPC.
-/// Any focus change or fresh key/mouse input resets `system_idle_ms` / `recent_input` immediately.
+/// Pure Windows idle-backoff & steady-typing throttle policy for cross-process COM UIA password
+/// probing (#282):
+/// - Any focus/HWND change, confirmed password hit, or fresh focus-navigation input (click, Tab,
+///   Enter, Escape, Win, Ctrl/Alt shortcut) probes immediately on the next 140ms tick.
+/// - Steady ordinary character typing inside the exact same already-confirmed non-password control
+///   throttles COM UIA to 900ms (preventing 7 Hz cross-process UIA storms in chat/OA/doc editors).
+/// - Quiet/idle periods progressively back off (`560ms` -> `2000ms` @ 5s OS idle -> paused @ 30s).
 #[cfg(any(windows, test))]
-pub(crate) fn should_skip_windows_idle_uia_probe(
+pub(crate) fn should_skip_windows_uia_probe(
     prev_pair: (isize, isize),
     focus_pair: (isize, isize),
     prev_pwd: bool,
     elapsed_since_check: Duration,
-    recent_input_1200ms: bool,
+    recent_focus_nav_1200ms: bool,
+    recent_typing_1200ms: bool,
     system_idle_ms: u64,
 ) -> bool {
-    if prev_pwd || prev_pair != focus_pair || recent_input_1200ms {
+    if prev_pwd || prev_pair != focus_pair || recent_focus_nav_1200ms {
         return false;
+    }
+    if recent_typing_1200ms {
+        return elapsed_since_check < Duration::from_millis(900);
     }
     if system_idle_ms >= 30_000 {
         return true;
@@ -400,11 +407,32 @@ pub(crate) fn should_skip_windows_idle_uia_probe(
     elapsed_since_check < ttl
 }
 
+#[cfg(any(windows, test))]
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn should_skip_windows_idle_uia_probe(
+    prev_pair: (isize, isize),
+    focus_pair: (isize, isize),
+    prev_pwd: bool,
+    elapsed_since_check: Duration,
+    recent_input_1200ms: bool,
+    system_idle_ms: u64,
+) -> bool {
+    should_skip_windows_uia_probe(
+        prev_pair,
+        focus_pair,
+        prev_pwd,
+        elapsed_since_check,
+        recent_input_1200ms,
+        false,
+        system_idle_ms,
+    )
+}
+
 #[cfg(windows)]
 mod win_impl {
     use super::{
         looks_like_password_field_label, should_skip_uia_for_game,
-        should_skip_windows_idle_uia_probe,
+        should_skip_windows_uia_probe,
     };
     pub(super) use super::SlowPidBreaker;
     use std::time::{Duration, Instant};
@@ -445,10 +473,10 @@ mod win_impl {
     const SEMANTIC_CACHE_TTL: Duration = Duration::from_millis(1200);
     const SEMANTIC_CACHE_TTL_ACTIVE_INPUT: Duration = Duration::from_millis(350);
     const EM_PROBE_TTL: Duration = Duration::from_millis(900);
-    const EMBEDDED_FALLBACK_TTL_IDLE: Duration = Duration::from_millis(900);
+    const EMBEDDED_FALLBACK_TTL_IDLE: Duration = Duration::from_millis(2500);
     const EMBEDDED_FALLBACK_TTL_ACTIVE: Duration = Duration::from_millis(450);
     const NEGATIVE_EXE_CACHE_TTL: Duration = Duration::from_secs(2);
-    const WOKEN_HWND_TTL: Duration = Duration::from_secs(3);
+    const WOKEN_HWND_TTL: Duration = Duration::from_secs(30);
     const THS_LATCH_DEBOUNCE: Duration = Duration::from_millis(1800);
     const PRIVACY_DEBUG_MAX_BYTES: u64 = 256 * 1024;
     const MAX_WOKEN_HWNDS: usize = 64;
@@ -627,16 +655,90 @@ mod win_impl {
         )
     }
 
-    pub(super) fn is_browser_window_class(class_name: &str) -> bool {
+    fn is_browser_exclusive_window_class(class_name: &str) -> bool {
         let lower = class_name.to_ascii_lowercase();
-        lower.starts_with("chrome_widgetwin")
-            || lower == "mozillawindowclass"
+        lower == "mozillawindowclass"
             || lower == "360se6_frame"
             || lower.starts_with("qqbrowser_widgetwin")
             || lower == "se_sogouexplorerframe"
+    }
+
+    pub(super) fn is_browser_window_class(class_name: &str) -> bool {
+        let lower = class_name.to_ascii_lowercase();
+        lower.starts_with("chrome_widgetwin")
+            || is_browser_exclusive_window_class(&lower)
             || lower == "chrome_renderwidgethosthwnd"
             || lower == "cefbrowserwindow"
             || lower == "internet explorer_server"
+    }
+
+    /// Distinguishes real web browsers from Electron / CEF desktop apps that also use
+    /// `Chrome_WidgetWin_1` / `Chrome_RenderWidgetHostHWND` (such as 泛微 e-mobile, DingTalk,
+    /// Feishu, VS Code, Notion, Slack). Only real web browsers get cross-origin OOPIF DOM tree
+    /// rescue and the lenient 350ms browser slow-breaker; Electron/CEF desktop apps stay on the
+    /// strict 14ms/40ms circuit breaker so heavy OA/IM DOMs can never suffer typing lag.
+    pub(super) fn is_real_browser_process(exe_name: &str, fg_cls: &str, focus_cls: &str) -> bool {
+        if is_browser_exe(exe_name) {
+            return true;
+        }
+        if is_browser_exclusive_window_class(fg_cls) || is_browser_exclusive_window_class(focus_cls) {
+            return true;
+        }
+        exe_name.trim().is_empty()
+            && (is_browser_window_class(fg_cls) || is_browser_window_class(focus_cls))
+    }
+
+    /// Heavy enterprise OA / Electron & WPS office desktop clients (e.g. 泛微 Weaver e-mobile /
+    /// e-message, WPS Office) whose main workspace DOMs/canvases suffer severe typing lag once
+    /// external UIA / `WM_GETOBJECT` activates Chromium `kAXModeComplete` or freezes their UI loop.
+    /// Their main workspace skips cross-process UIA completely (zero `WM_GETOBJECT`), while native
+    /// Win32 `ES_PASSWORD` dialogs and login/authentication windows (matched by window caption)
+    /// remain protected.
+    pub(super) fn is_enterprise_oa_or_office_exe(exe_path_or_name: &str) -> bool {
+        let lower = exe_path_or_name.trim().replace('/', "\\").to_ascii_lowercase();
+        let exe_name = lower.rsplit('\\').next().unwrap_or("");
+        if exe_name.is_empty() {
+            return false;
+        }
+        let stem = exe_name.strip_suffix(".exe").unwrap_or(exe_name);
+        matches!(
+            exe_name,
+            "wps.exe" | "et.exe" | "wpp.exe" | "wpsoffice.exe" | "wpscloudsvr.exe"
+        ) || stem.starts_with("e-mobile")
+            || stem.starts_with("emobile")
+            || stem.starts_with("e-message")
+            || stem.starts_with("emessage")
+            || stem.starts_with("weaver")
+            || stem.starts_with("e-cology")
+            || stem.starts_with("ecology")
+            || stem.starts_with("e-office")
+            || stem.starts_with("eoffice")
+    }
+
+    pub(super) fn title_looks_like_login_or_auth(title: &str) -> bool {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let lower = trimmed.to_lowercase();
+        trimmed.contains("登录")
+            || trimmed.contains("登入")
+            || trimmed.contains("密码")
+            || trimmed.contains("密碼")
+            || trimmed.contains("验证")
+            || trimmed.contains("驗證")
+            || trimmed.contains("认证")
+            || trimmed.contains("認證")
+            || trimmed.contains("解锁")
+            || trimmed.contains("解鎖")
+            || lower.contains("login")
+            || lower.contains("log in")
+            || lower.contains("sign in")
+            || lower.contains("signin")
+            || lower.contains("password")
+            || lower.contains("passcode")
+            || lower.contains("authenticate")
+            || lower.contains("unlock")
     }
 
     fn is_direct_web_render_class(class_name: &str) -> bool {
@@ -1498,10 +1600,15 @@ mod win_impl {
                     last_click_pt,
                 );
 
-                // One-shot wake (retried at most every 3s while still stuck on an outer container
-                // so newly mounted cross-origin iframes like QQ `ptlogin_iframe` are woken too)
-                // + immediate UIA re-check.
-                if run_standard_fallback && self.maybe_wake_accessibility_once(target_hwnd) {
+                // One-shot wake (at most once per renderer HWND per 30s) + immediate UIA re-check.
+                // For non-browser Electron/CEF desktop apps, only wake on a fresh focus-navigation
+                // event (click / Tab / Enter), never during continuous ordinary typing.
+                let allow_wake =
+                    is_browser_like || crate::input_hook::has_recent_focus_nav(1500);
+                if run_standard_fallback
+                    && allow_wake
+                    && self.maybe_wake_accessibility_once(target_hwnd)
+                {
                     if GetForegroundWindow() != snap.fg {
                         return false;
                     }
@@ -1524,14 +1631,15 @@ mod win_impl {
                 // Throttled fallback block (MSAA `accFocus` descent + browser OOPIF `HasKeyboardFocus`
                 // descendant check + strict `ElementFromPoint` rescue for early-clicked loading iframes).
                 // Keying by `last_click_pt` guarantees clicking onto or off a password input bypasses
-                // any stale cache on the very next tick!
+                // any stale cache immediately, while ordinary character typing inside an already-checked
+                // non-password composer NEVER re-runs `FindFirst(TreeScope_Descendants)` at 7 Hz!
                 let cache_key = (snap.fg as isize, target_hwnd as isize, last_click_pt);
-                let recent_interaction = crate::input_hook::has_recent_key_or_click(260);
+                let recent_focus_nav = crate::input_hook::has_recent_focus_nav(350);
                 if let Some((prev_key, at, cached)) = self.last_embedded_fallback {
                     let ttl = if cached {
                         EMBEDDED_FALLBACK_TTL_ACTIVE
-                    } else if recent_interaction {
-                        Duration::from_millis(120)
+                    } else if recent_focus_nav {
+                        Duration::from_millis(140)
                     } else {
                         EMBEDDED_FALLBACK_TTL_IDLE
                     };
@@ -1785,17 +1893,13 @@ mod win_impl {
         }
         let fg_pid = snap.fg_pid;
         let focus_pid = snap.focus_pid;
-        let fg_is_browser_cls =
-            is_browser_window_class(&snap.fg_cls_name) || is_browser_window_class(&snap.cls_name);
 
         let mut fg_exe_name = String::new();
-        let mut is_browser_fg = fg_is_browser_cls;
         if fg_pid != 0 {
             fg_exe_name = det.resolve_exe_name_cached(fg_pid);
-            if is_browser_exe(&fg_exe_name) {
-                is_browser_fg = true;
-            }
         }
+        let is_browser_fg =
+            is_real_browser_process(&fg_exe_name, &snap.fg_cls_name, &snap.cls_name);
 
         // Maintain active 同花顺 OSR login latch across same-PID WPF Popup dropdowns (empty title)
         // and brief 1.8s focus flickers; immediately clear if the titled main trading window opens (#80).
@@ -1819,19 +1923,22 @@ mod win_impl {
         if fg_pid != 0
             && (should_skip_uia_for_exe(&fg_exe_name)
                 || (is_office_exe(&fg_exe_name) && !focused_is_embedded_web)
+                || (is_enterprise_oa_or_office_exe(&fg_exe_name)
+                    && !title_looks_like_login_or_auth(&get_window_title_truncated(snap.fg)))
                 || det.slow_breaker.is_tripped(fg_pid, now))
         {
             return false;
         }
 
-        let mut is_browser_focus = fg_is_browser_cls;
+        let mut is_browser_focus = is_browser_fg;
         if focus_pid != 0 && focus_pid != fg_pid {
             let focus_exe = det.resolve_exe_name_cached(focus_pid);
-            if is_browser_exe(&focus_exe) {
-                is_browser_focus = true;
-            }
+            is_browser_focus =
+                is_real_browser_process(&focus_exe, &snap.fg_cls_name, &snap.cls_name);
             if should_skip_uia_for_exe(&focus_exe)
                 || (is_office_exe(&focus_exe) && !focused_is_embedded_web)
+                || (is_enterprise_oa_or_office_exe(&focus_exe)
+                    && !title_looks_like_login_or_auth(&get_window_title_truncated(snap.fg)))
                 || det.slow_breaker.is_tripped(focus_pid, now)
             {
                 return false;
@@ -1856,19 +1963,21 @@ mod win_impl {
         if snap.needs_em_probe && det.probe_em_password_char_cached(snap.hwnd_focus) {
             return true;
         }
-        // Progressive idle backoff (#282): when the same non-password window/control stays focused,
-        // throttle UIA from 140ms -> 560ms (1.2s..5s) -> 2s (5s..30s) -> paused completely (>=30s
-        // OS idle) until focus changes or fresh keyboard/mouse input arrives.
+        // Progressive idle backoff (#282) + steady-typing throttle: when the same non-password
+        // window/control stays focused, ordinary letter typing throttles UIA to 900ms while any
+        // focus-changing click/Tab/Enter/shortcut still probes immediately on the next 140ms tick.
         let focus_pair = (snap.fg as isize, snap.hwnd_focus as isize);
         if let Some((prev_pair, checked_at, prev_pwd)) = det.last_idle_uia {
-            let recent_input = crate::input_hook::has_recent_key_or_click(1200);
+            let recent_nav = crate::input_hook::has_recent_focus_nav(1200);
+            let recent_typing = crate::input_hook::has_recent_key_or_click(1200);
             let sys_idle_ms = crate::input_hook::windows_idle_ms().unwrap_or(0);
-            if should_skip_windows_idle_uia_probe(
+            if should_skip_windows_uia_probe(
                 prev_pair,
                 focus_pair,
                 prev_pwd,
                 now.duration_since(checked_at),
-                recent_input,
+                recent_nav,
+                recent_typing,
                 sys_idle_ms,
             ) {
                 return false;
@@ -2377,38 +2486,92 @@ pub(crate) fn is_atspi_password_role_or_label(role_name: &str, accessible_name: 
     false
 }
 
-/// Strict native Linux authentication / password prompt window classifier (polkit, pinentry,
-/// gcr-prompter, ssh-askpass, kwallet unlock) used alongside AT-SPI2 so password prompts are
-/// still shielded even on minimal X11 setups where `at-spi2-core` is disabled.
+/// Strict dedicated Linux authentication / polkit / keyring / askpass agent process or
+/// `WM_CLASS` matcher (covers UOS/Deepin DDE, KylinOS/UKUI, GNOME, KDE, MATE, XFCE, LXQt/LXDE,
+/// Hyprland, Sway, Pantheon, pinentry, ssh-askpass, kdesu/gksu).
+/// Safe for matching both focused windows AND visible mapped top-most overlay windows, because
+/// these agents only map a viewable window while actively prompting for credentials.
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn is_linux_password_prompt_window(wm_class: &str, wm_name: &str) -> bool {
-    let cls = wm_class.trim().to_ascii_lowercase();
-    let title = wm_name.trim().to_lowercase();
-    if cls.is_empty() && title.is_empty() {
+pub(crate) fn is_linux_password_prompt_process(ident: &str) -> bool {
+    let cls = ident.trim().to_ascii_lowercase();
+    if cls.is_empty() {
         return false;
     }
     const PROMPT_CLASSES: &[&str] = &[
+        // 统信 UOS / Deepin (DDE)
+        "dde-polkit-agent",
+        "dde-polkit-agen", // Linux /proc/<pid>/comm 15-char truncation of dde-polkit-agent
+        "deepin-polkit-agent",
+        "deepin-polkit-a",
+        "polkit-dde",
+        "uos-polkit",
+        "deepin-authenticate",
+        "deepin-authenti",
+        "dde-authority",
+        "dde-lock",
+        "deepin-keyring",
+        "dde-keyring",
+        // 银河麒麟 KylinOS / UKUI
+        "ukui-polkit",
+        "polkit-ukui",
+        "kylin-polkit",
+        "ukui-screensaver-dialog",
+        "biometric-authentication",
+        "biometric-authe",
+        // GNOME / KDE / MATE / LXQt / LXDE / XFCE / Hyprland / Sway / Pantheon
         "gcr-prompter",
-        "polkit-gnome-authentication-agent",
-        "polkit-kde-authentication-agent",
-        "polkit-mate-authentication-agent",
-        "lxqt-policykit-agent",
+        "polkit-gnome",
+        "polkit-kde",
+        "polkit-mate",
+        "mate-polkit",
+        "lxqt-policykit",
+        "lxpolkit",
         "xfce-polkit",
+        "hyprpolkitagent",
+        "soteria",
+        "pantheon-agent-polkit",
+        "polkit-dumb-agent",
+        "polkit-agent",
         "pinentry",
         "ssh-askpass",
         "ksshaskpass",
         "gnome-keyring-prompt",
+        "gnome-keyring-p",
         "seahorse-prompt",
         "kwalletd",
+        "kdesu",
+        "kdesudo",
+        "gksu",
+        "gksudo",
     ];
-    if PROMPT_CLASSES.iter().any(|p| cls.contains(p)) {
+    PROMPT_CLASSES.iter().any(|p| cls.contains(p))
+}
+
+/// Strict native Linux authentication / password prompt window classifier (polkit, pinentry,
+/// gcr-prompter, ssh-askpass, kwallet unlock, UOS/DDE & Kylin/UKUI auth dialogs) used alongside
+/// AT-SPI2 so password prompts are still shielded even when `at-spi2-core` / Qt accessibility is
+/// disabled by default (e.g. UOS 20 / Deepin / KylinOS V10 / minimal X11).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn is_linux_password_prompt_info(
+    wm_class: &str,
+    wm_name: &str,
+    proc_name: &str,
+) -> bool {
+    if is_linux_password_prompt_process(wm_class) || is_linux_password_prompt_process(proc_name) {
         return true;
+    }
+    let cls = wm_class.trim().to_ascii_lowercase();
+    let proc_l = proc_name.trim().to_ascii_lowercase();
+    let title = wm_name.trim().to_lowercase();
+    if title.is_empty() {
+        return false;
     }
     // Strict title fallback ONLY for standalone dialog apps (never browsers/terminals/IDEs/chat)
     const NEVER_TITLE_CLASSES: &[&str] = &[
         "firefox",
         "chrome",
         "chromium",
+        "browser",
         "brave",
         "edge",
         "vivaldi",
@@ -2418,6 +2581,13 @@ pub(crate) fn is_linux_password_prompt_window(wm_class: &str, wm_name: &str) -> 
         "alacritty",
         "konsole",
         "gnome-terminal",
+        "deepin-terminal",
+        "mate-terminal",
+        "xfce4-terminal",
+        "qterminal",
+        "wezterm",
+        "tilix",
+        "foot",
         "xterm",
         "wechat",
         "qq",
@@ -2426,30 +2596,71 @@ pub(crate) fn is_linux_password_prompt_window(wm_class: &str, wm_name: &str) -> 
         "slack",
         "kurocat",
     ];
-    if NEVER_TITLE_CLASSES.iter().any(|b| cls.contains(b)) {
+    if NEVER_TITLE_CLASSES
+        .iter()
+        .any(|b| cls.contains(b) || proc_l.contains(b))
+    {
         return false;
     }
-    title == "authentication required"
-        || title == "authenticate"
-        || title == "unlock keyring"
-        || title == "需要身份验证"
-        || title == "解锁密钥环"
-        || title == "autenticação necessária"
-        || title == "autenticar"
-        || title == "desbloquear chaveiro"
-        || title == "se requiere autenticación"
-        || title == "authentifizierung erforderlich"
-        || title == "authentification requise"
-        || title.starts_with("enter password for")
+    matches!(
+        title.as_str(),
+        "authentication required"
+            | "authenticate"
+            | "authentication"
+            | "administrator authentication"
+            | "unlock keyring"
+            | "enter password"
+            | "需要身份验证"
+            | "身份验证"
+            | "认证"
+            | "管理员认证"
+            | "权限认证"
+            | "权限验证"
+            | "需要验证"
+            | "需要授权"
+            | "授权"
+            | "密码验证"
+            | "验证密码"
+            | "请输入密码"
+            | "用户认证"
+            | "用户验证"
+            | "解锁密钥环"
+            | "解锁登录密钥环"
+            | "需要身分驗證"
+            | "身分驗證"
+            | "認證"
+            | "管理員認證"
+            | "權限驗證"
+            | "解鎖鑰匙圈"
+            | "請輸入密碼"
+            | "認証が必要です"
+            | "認証"
+            | "パスワードを入力"
+            | "인증 필요"
+            | "인증"
+            | "비밀번호 입력"
+            | "autenticação necessária"
+            | "autenticar"
+            | "desbloquear chaveiro"
+            | "se requiere autenticación"
+            | "authentifizierung erforderlich"
+            | "authentification requise"
+    ) || title.starts_with("enter password for")
         || title.starts_with("unlock login keyring")
+        || title.starts_with("authenticate ")
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn is_linux_password_prompt_window(wm_class: &str, wm_name: &str) -> bool {
+    is_linux_password_prompt_info(wm_class, wm_name, "")
 }
 
 #[cfg(target_os = "linux")]
 mod linux_impl {
     use super::{
         is_atspi_password_role_id, is_atspi_password_role_or_label, is_atspi_text_entry_role_id,
-        is_atspi_text_entry_role_name, is_linux_password_prompt_window,
-        looks_like_password_field_label, ATSPI_GDBUS_CONN_FLAGS,
+        is_atspi_text_entry_role_name, is_linux_password_prompt_info,
+        is_linux_password_prompt_process, looks_like_password_field_label, ATSPI_GDBUS_CONN_FLAGS,
     };
     use std::ffi::{c_char, c_int, c_void, CStr, CString};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -2759,6 +2970,88 @@ mod linux_impl {
         out
     }
 
+    unsafe fn read_gvariant_str_or_path(api: &GioDbusApi, val: *mut c_void) -> Option<String> {
+        if val.is_null() {
+            return None;
+        }
+        let is_s = (api.variant_is_of_type)(val, b"s\0".as_ptr() as *const c_char) != 0;
+        let is_o = (api.variant_is_of_type)(val, b"o\0".as_ptr() as *const c_char) != 0;
+        if !is_s && !is_o {
+            return None;
+        }
+        let ptr = (api.variant_get_string)(val, std::ptr::null_mut());
+        if ptr.is_null() {
+            return None;
+        }
+        Some(CStr::from_ptr(ptr).to_string_lossy().into_owned())
+    }
+
+    /// Queries the AT-SPI2 owning application's `Name` (`org.a11y.atspi.Accessible.GetApplication()`),
+    /// used on Wayland / Qt5-DTK when a polkit password input exposes a plain text/entry role
+    /// without a password label.
+    unsafe fn query_atspi_application_name(
+        api: &GioDbusApi,
+        conn: *mut c_void,
+        sender: *const c_char,
+        path: *const c_char,
+    ) -> Option<String> {
+        let mut err: *mut c_void = std::ptr::null_mut();
+        let reply = (api.conn_call_sync)(
+            conn,
+            sender,
+            path,
+            b"org.a11y.atspi.Accessible\0".as_ptr() as *const c_char,
+            b"GetApplication\0".as_ptr() as *const c_char,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            G_DBUS_CALL_FLAGS_NONE,
+            150,
+            std::ptr::null_mut(),
+            &mut err,
+        );
+        if !err.is_null() {
+            (api.error_free)(err);
+        }
+        if reply.is_null() {
+            return None;
+        }
+        let app_ref = if (api.variant_n_children)(reply) >= 1 {
+            let tup = (api.variant_get_child_value)(reply, 0);
+            let pair = if !tup.is_null() && (api.variant_n_children)(tup) >= 2 {
+                let s_val = (api.variant_get_child_value)(tup, 0);
+                let p_val = (api.variant_get_child_value)(tup, 1);
+                let s_str = read_gvariant_str_or_path(api, s_val);
+                let p_str = read_gvariant_str_or_path(api, p_val);
+                if !s_val.is_null() {
+                    (api.variant_unref)(s_val);
+                }
+                if !p_val.is_null() {
+                    (api.variant_unref)(p_val);
+                }
+                s_str.zip(p_str)
+            } else {
+                None
+            };
+            if !tup.is_null() {
+                (api.variant_unref)(tup);
+            }
+            pair
+        } else {
+            None
+        };
+        (api.variant_unref)(reply);
+        let (app_sender, app_path) = app_ref?;
+        let app_sender_c = CString::new(app_sender).ok()?;
+        let app_path_c = CString::new(app_path).ok()?;
+        query_atspi_accessible_prop(
+            api,
+            conn,
+            app_sender_c.as_ptr(),
+            app_path_c.as_ptr(),
+            b"Name\0",
+        )
+    }
+
     unsafe fn evaluate_atspi_focus(
         api: &GioDbusApi,
         conn: *mut c_void,
@@ -2817,7 +3110,12 @@ mod linux_impl {
                         b"Description\0",
                     )
                     .unwrap_or_default();
-                    looks_like_password_field_label(&desc)
+                    if looks_like_password_field_label(&desc) {
+                        true
+                    } else {
+                        query_atspi_application_name(api, conn, sender_name, object_path)
+                            .is_some_and(|app_name| is_linux_password_prompt_process(&app_name))
+                    }
                 }
             } else {
                 false
@@ -3126,6 +3424,28 @@ mod linux_impl {
         });
     }
 
+    fn read_linux_proc_name(pid: u32) -> String {
+        if let Ok(exe_path) = std::fs::read_link(format!("/proc/{pid}/exe")) {
+            if let Some(name) = exe_path.file_name().and_then(|s| s.to_str()) {
+                let clean = name.strip_suffix(" (deleted)").unwrap_or(name).trim();
+                if !clean.is_empty() {
+                    return clean.to_string();
+                }
+            }
+        }
+        if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+            let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+            let argv0 = String::from_utf8_lossy(&raw[..end]);
+            let base = argv0.rsplit('/').next().unwrap_or("").trim();
+            if !base.is_empty() {
+                return base.to_string();
+            }
+        }
+        std::fs::read_to_string(format!("/proc/{pid}/comm"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    }
+
     pub fn is_focused_password_field() -> bool {
         if crate::input_hook::is_linux_display_sleeping() {
             return false;
@@ -3142,8 +3462,20 @@ mod linux_impl {
         {
             return false;
         }
-        if let Some(info) = crate::input_hook::linux_hook::query_active_window_info() {
-            if is_linux_password_prompt_window(&info.wm_class, &info.wm_name) {
+        for cand in crate::input_hook::linux_hook::query_privacy_window_candidates() {
+            let proc_name = cand
+                .info
+                .pid
+                .map(read_linux_proc_name)
+                .unwrap_or_default();
+            if cand.is_focused {
+                if is_linux_password_prompt_info(&cand.info.wm_class, &cand.info.wm_name, &proc_name)
+                {
+                    return true;
+                }
+            } else if is_linux_password_prompt_process(&cand.info.wm_class)
+                || is_linux_password_prompt_process(&proc_name)
+            {
                 return true;
             }
         }
@@ -3476,6 +3808,7 @@ mod tests {
     fn linux_atspi_role_and_native_auth_prompt_classifiers_work_safely() {
         use super::{
             is_atspi_password_role_id, is_atspi_password_role_or_label, is_atspi_text_entry_role_id,
+            is_linux_password_prompt_info, is_linux_password_prompt_process,
             is_linux_password_prompt_window, ATSPI_GDBUS_CONN_FLAGS, ATSPI_ROLE_COMBO_BOX,
             ATSPI_ROLE_ENTRY, ATSPI_ROLE_PASSWORD_TEXT, ATSPI_ROLE_TEXT,
         };
@@ -3498,6 +3831,7 @@ mod tests {
         assert!(is_atspi_password_role_or_label("password-text", ""));
         assert!(is_atspi_password_role_or_label("password", ""));
         assert!(is_atspi_password_role_or_label("entry", "请输入密码"));
+        assert!(is_atspi_password_role_or_label("entry", "請輸入密碼"));
         assert!(is_atspi_password_role_or_label("entry", "Digite sua senha"));
         assert!(is_atspi_password_role_or_label("text", "loginPassword"));
         assert!(is_atspi_password_role_or_label("combo-box", "Senha"));
@@ -3507,8 +3841,26 @@ mod tests {
         assert!(is_linux_password_prompt_window("gcr-prompter Gcr-prompter", "Unlock Keyring"));
         assert!(is_linux_password_prompt_window("polkit-gnome-authentication-agent-1", "Authenticate"));
         assert!(is_linux_password_prompt_window("pinentry-gtk-2", "PIN Entry"));
+        // 统信 UOS (Deepin / DDE) & 银河麒麟 (KylinOS / UKUI) polkit authentication prompts
+        assert!(is_linux_password_prompt_window("dde-polkit-agent dde-polkit-agent", ""));
+        assert!(is_linux_password_prompt_window("dde-polkit-agent", "认证"));
+        assert!(is_linux_password_prompt_window("deepin-polkit-agent", "身份验证"));
+        assert!(is_linux_password_prompt_window("polkit-ukui-authentication-agent-1", "认证"));
+        assert!(is_linux_password_prompt_window("ukui-polkit", "权限验证"));
+        assert!(is_linux_password_prompt_window("hyprpolkitagent", "Authentication Required"));
+        assert!(is_linux_password_prompt_info("", "", "dde-polkit-agent"));
+        assert!(is_linux_password_prompt_info("", "", "dde-polkit-agen")); // 15-char /proc/comm
+        assert!(is_linux_password_prompt_info("dialog", "", "polkit-ukui-authentication-agent-1"));
+        assert!(is_linux_password_prompt_window("dialog", "认证"));
+        assert!(is_linux_password_prompt_window("dialog", "身份验证"));
+        assert!(is_linux_password_prompt_window("dialog", "管理员认证"));
         assert!(is_linux_password_prompt_window("dialog", "Authentication Required"));
         assert!(is_linux_password_prompt_window("dialog", "Autenticação necessária"));
+        // Ordinary apps (including UOS Device Manager main window itself, browsers & terminals) must NOT false-trigger
+        assert!(!is_linux_password_prompt_process("deepin-devicemanager"));
+        assert!(!is_linux_password_prompt_window("deepin-devicemanager deepin-devicemanager", "设备管理器"));
+        assert!(!is_linux_password_prompt_info("deepin-terminal", "认证", "deepin-terminal"));
+        assert!(!is_linux_password_prompt_info("deepin-browser", "身份验证", "browser"));
         assert!(!is_linux_password_prompt_window("Navigator firefox", "Authentication Required"));
         assert!(!is_linux_password_prompt_window("brave-browser Brave-browser", "Autenticação necessária"));
         assert!(!is_linux_password_prompt_window("kitty kitty", "sudo"));
@@ -4152,5 +4504,87 @@ mod tests {
             false,
             30_000
         ));
+
+        // Steady ordinary typing (no click/Tab/Enter) on the same non-password control throttles
+        // COM UIA from 140ms to 900ms, while fresh click/Tab/Enter probes immediately at 100ms!
+        assert!(super::should_skip_windows_uia_probe(
+            same,
+            same,
+            false,
+            Duration::from_millis(899),
+            false,
+            true,
+            0
+        ));
+        assert!(!super::should_skip_windows_uia_probe(
+            same,
+            same,
+            false,
+            Duration::from_millis(900),
+            false,
+            true,
+            0
+        ));
+        assert!(!super::should_skip_windows_uia_probe(
+            same,
+            same,
+            false,
+            Duration::from_millis(100),
+            true,
+            true,
+            0
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn electron_oa_apps_are_not_misclassified_as_browsers_and_protect_emobile_workspace() {
+        // Real web browsers keep OOPIF rescue & gentle browser breaker
+        assert!(super::win_impl::is_real_browser_process(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            "Chrome_WidgetWin_1",
+            "Chrome_RenderWidgetHostHWND"
+        ));
+        assert!(super::win_impl::is_real_browser_process(
+            "msedge.exe",
+            "Chrome_WidgetWin_1",
+            "Chrome_WidgetWin_1"
+        ));
+        assert!(super::win_impl::is_real_browser_process(
+            "",
+            "Chrome_WidgetWin_1",
+            "Chrome_WidgetWin_1"
+        ));
+        // Electron / CEF desktop apps MUST NOT be misclassified as browsers just because of Chrome_WidgetWin_1!
+        assert!(!super::win_impl::is_real_browser_process(
+            r"C:\Program Files\Weaver\e-mobile\e-mobile.exe",
+            "Chrome_WidgetWin_1",
+            "Chrome_RenderWidgetHostHWND"
+        ));
+        assert!(!super::win_impl::is_real_browser_process(
+            "DingTalk.exe",
+            "Chrome_WidgetWin_1",
+            "Chrome_RenderWidgetHostHWND"
+        ));
+        assert!(!super::win_impl::is_real_browser_process(
+            "Code.exe",
+            "Chrome_WidgetWin_1",
+            "Chrome_RenderWidgetHostHWND"
+        ));
+
+        // 泛微 e-mobile / e-message & WPS Office workspace UIA skip, while login screens stay protected
+        assert!(super::win_impl::is_enterprise_oa_or_office_exe("e-mobile.exe"));
+        assert!(super::win_impl::is_enterprise_oa_or_office_exe(r"D:\Weaver\E-Mobile7\E-Mobile7.exe"));
+        assert!(super::win_impl::is_enterprise_oa_or_office_exe("emobile.exe"));
+        assert!(super::win_impl::is_enterprise_oa_or_office_exe("e-message.exe"));
+        assert!(super::win_impl::is_enterprise_oa_or_office_exe("wps.exe"));
+        assert!(super::win_impl::is_enterprise_oa_or_office_exe("et.exe"));
+        assert!(!super::win_impl::is_enterprise_oa_or_office_exe("chrome.exe"));
+        assert!(!super::win_impl::is_enterprise_oa_or_office_exe("WeChat.exe"));
+
+        assert!(super::win_impl::title_looks_like_login_or_auth("e-mobile 登录"));
+        assert!(super::win_impl::title_looks_like_login_or_auth("Sign in - Weaver"));
+        assert!(!super::win_impl::title_looks_like_login_or_auth("e-mobile"));
+        assert!(!super::win_impl::title_looks_like_login_or_auth("工作台 - 泛微协同办公"));
     }
 }

@@ -29,6 +29,7 @@ export default defineConfig({
         skillHost: path.resolve(repoRoot, 'skill-host.html'),
         aquarium: path.resolve(repoRoot, 'aquarium.html'),
         pianoMenu: path.resolve(repoRoot, 'piano-menu.html'),
+        visitGuest: path.resolve(repoRoot, 'visit-guest.html'),
       },
     },
   },

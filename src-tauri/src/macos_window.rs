@@ -36,7 +36,7 @@ struct Display {
     visible_frame: NSRect,
 }
 
-struct DisplayMenu(Submenu<tauri::Wry>);
+struct DisplayMenu(std::sync::Mutex<Submenu<tauri::Wry>>);
 
 fn displays(mtm: MainThreadMarker) -> Vec<Display> {
     // AppKit returns the primary display first.
@@ -393,6 +393,8 @@ fn collect_screen_rect_pairs(
         .collect()
 }
 
+const COMPANION_PET_LABELS: [&str; 2] = ["visit-guest", "aquarium"];
+
 fn apply_main_window_level_on_main(
     app: &AppHandle,
     native: &NSWindow,
@@ -401,12 +403,28 @@ fn apply_main_window_level_on_main(
 ) {
     let menu_open = menu_open_override.unwrap_or_else(|| {
         let state = app.state::<AppState>();
-        state.menu_open.load(Ordering::Acquire) || state.wardrobe_open.load(Ordering::Acquire)
+        state.menu_open.load(Ordering::Acquire)
+            || state.wardrobe_open.load(Ordering::Acquire)
+            || state.piano_menu_open.load(Ordering::Acquire)
     });
     let yielded = YIELDED_BELOW_RDP.load(Ordering::Acquire);
     let (main_level, _) = crate::macos_window_levels(always_on_top, menu_open, yielded);
     let _ = (NSNormalWindowLevel, NSFloatingWindowLevel, NSStatusWindowLevel);
     native.setLevel(main_level);
+}
+
+fn sync_companion_levels_on_main(
+    app: &AppHandle,
+    always_on_top: bool,
+    panel_open_override: Option<bool>,
+) {
+    for label in COMPANION_PET_LABELS {
+        if let Some(win) = app.get_webview_window(label) {
+            let _ = with_native_window(&win, |_, native| {
+                apply_main_window_level_on_main(app, native, always_on_top, panel_open_override);
+            });
+        }
+    }
 }
 
 fn sync_main_level_on_main(app: &AppHandle, panel_open_override: Option<bool>) {
@@ -425,6 +443,52 @@ fn sync_main_level_on_main(app: &AppHandle, panel_open_override: Option<bool>) {
             apply_main_window_level_on_main(app, native, always_on_top, panel_open_override);
         });
     }
+    sync_companion_levels_on_main(app, always_on_top, panel_open_override);
+    if app.state::<AppState>().visit_guest_open.load(Ordering::Acquire) {
+        crate::visit_guest_window::enforce_stack_z_order_if_needed(app);
+    }
+}
+
+fn order_window_relative_on_main(win: &WebviewWindow, other: &WebviewWindow, above: bool) {
+    use objc2::msg_send;
+    let Some(other_num) = with_native_window(other, |_, other_native| {
+        if !other_native.isVisible() {
+            return 0isize;
+        }
+        unsafe {
+            let num: isize = msg_send![other_native, windowNumber];
+            num
+        }
+    }) else {
+        return;
+    };
+    if other_num <= 0 {
+        return;
+    }
+    // NSWindowAbove = 1, NSWindowBelow = -1 (NSWindowOrderingMode : NSInteger).
+    let mode: isize = if above { 1 } else { -1 };
+    let _ = with_native_window(win, |_, native| {
+        if !native.isVisible() {
+            return;
+        }
+        unsafe {
+            let _: () = msg_send![native, orderWindow: mode, relativeTo: other_num];
+        }
+    });
+}
+
+/// Orders `win` immediately above (`above == true`, `NSWindowAbove`) or immediately below
+/// (`above == false`, `NSWindowBelow`) `other` via AppKit `[NSWindow orderWindow:relativeTo:]`.
+pub fn order_window_relative(win: &WebviewWindow, other: &WebviewWindow, above: bool) {
+    if MainThreadMarker::new().is_some() {
+        order_window_relative_on_main(win, other, above);
+        return;
+    }
+    let win_c = win.clone();
+    let other_c = other.clone();
+    let _ = win.app_handle().run_on_main_thread(move || {
+        order_window_relative_on_main(&win_c, &other_c, above);
+    });
 }
 
 /// Restores `"main"` back to `NSStatusWindowLevel` (when `always_on_top && !yielded_rdp` and
@@ -1042,34 +1106,64 @@ pub fn ensure_space_change_watcher_on_main() {
                     return;
                 };
                 let app = main_win.app_handle();
-                {
+                let (visit_open, aq_open) = {
                     let state = app.state::<AppState>();
                     if state.paused_guard.load(Ordering::Acquire)
                         || state.dragging.load(Ordering::Acquire)
                     {
                         return;
                     }
-                }
+                    (
+                        state.visit_guest_open.load(Ordering::Acquire),
+                        state.aquarium_open.load(Ordering::Acquire),
+                    )
+                };
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let prev_ms = LAST_SPACE_BOUNCE_MS.load(Ordering::Relaxed);
+                let can_bounce = now_ms.saturating_sub(prev_ms) >= 1_000;
+                let mut did_bounce = false;
                 let _ = with_native_window(main_win, |_, native| {
                     if native.isOnActiveSpace() {
                         return;
                     }
                     apply_fullscreen_behavior_on_main(app, native, on_top, yield_fs);
                     native.orderFrontRegardless();
-                    if !native.isOnActiveSpace() {
-                        let now_ms = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_millis() as u64)
-                            .unwrap_or(0);
-                        let prev_ms = LAST_SPACE_BOUNCE_MS.load(Ordering::Relaxed);
-                        if now_ms.saturating_sub(prev_ms) >= 1_000 {
-                            LAST_SPACE_BOUNCE_MS.store(now_ms, Ordering::Relaxed);
-                            native.orderOut(None);
-                            apply_fullscreen_behavior_on_main(app, native, on_top, yield_fs);
-                            native.orderFrontRegardless();
-                        }
+                    if !native.isOnActiveSpace() && can_bounce {
+                        did_bounce = true;
+                        native.orderOut(None);
+                        apply_fullscreen_behavior_on_main(app, native, on_top, yield_fs);
+                        native.orderFrontRegardless();
                     }
                 });
+                for (is_open, label) in [(visit_open, "visit-guest"), (aq_open, "aquarium")] {
+                    if !is_open {
+                        continue;
+                    }
+                    if let Some(comp_win) = app.get_webview_window(label) {
+                        let _ = with_native_window(&comp_win, |_, native| {
+                            if native.isOnActiveSpace() {
+                                return;
+                            }
+                            apply_fullscreen_behavior_on_main(app, native, on_top, yield_fs);
+                            native.orderFrontRegardless();
+                            if !native.isOnActiveSpace() && can_bounce {
+                                did_bounce = true;
+                                native.orderOut(None);
+                                apply_fullscreen_behavior_on_main(app, native, on_top, yield_fs);
+                                native.orderFrontRegardless();
+                            }
+                        });
+                    }
+                }
+                if did_bounce {
+                    LAST_SPACE_BOUNCE_MS.store(now_ms, Ordering::Relaxed);
+                }
+                if visit_open {
+                    crate::visit_guest_window::enforce_stack_z_order_if_needed(app);
+                }
             });
         });
         // NSWorkspace's notification center retains this observer for the app's lifetime.
@@ -1610,6 +1704,10 @@ fn sync_rdp_yield_level_on_main(win: &WebviewWindow) {
     let _ = with_native_window(win, |_, native| {
         apply_main_window_level_on_main(app, native, always_on_top, None);
     });
+    sync_companion_levels_on_main(app, always_on_top, None);
+    if app.state::<AppState>().visit_guest_open.load(Ordering::Acquire) {
+        crate::visit_guest_window::enforce_stack_z_order_if_needed(app);
+    }
 }
 
 /// Smoothly yields KuroCat from `NSStatusWindowLevel` down to `NSNormalWindowLevel` while a
@@ -1647,41 +1745,51 @@ pub fn ensure_display_watcher(app: &AppHandle) {
 }
 
 pub fn create_display_menu(app: &AppHandle) -> tauri::Result<Submenu<tauri::Wry>> {
-    let menu = Submenu::with_id(app, "mac_display_menu", "选择显示器", true)?;
-    app.manage(DisplayMenu(menu.clone()));
+    let lang = app.state::<AppState>().settings.lock().unwrap().language.clone();
+    let menu = Submenu::with_id(
+        app,
+        "mac_display_menu",
+        crate::i18n::t(&lang, "tray.display_menu"),
+        true,
+    )?;
+    if let Some(existing) = app.try_state::<DisplayMenu>() {
+        *existing.0.lock().unwrap() = menu.clone();
+    } else {
+        app.manage(DisplayMenu(std::sync::Mutex::new(menu.clone())));
+    }
     refresh_menu(app)?;
     ensure_display_watcher(app);
     Ok(menu)
 }
 
 pub fn refresh_menu(app: &AppHandle) -> tauri::Result<()> {
-    let Some(menu) = app.try_state::<DisplayMenu>() else {
+    let Some(menu_state) = app.try_state::<DisplayMenu>() else {
         return Ok(());
     };
+    let menu = menu_state.0.lock().unwrap().clone();
     let Some(mtm) = MainThreadMarker::new() else {
         return Ok(());
     };
-    let preferred = app
-        .state::<AppState>()
-        .settings
-        .lock()
-        .unwrap()
-        .display_id
-        .clone();
+    let (preferred, lang) = {
+        let state = app.state::<AppState>();
+        let s = state.settings.lock().unwrap();
+        (s.display_id.clone(), s.language.clone())
+    };
     let connected = displays(mtm);
     let selected = preferred
         .as_deref()
         .and_then(|id| target_display(&connected, Some(id)));
 
-    for index in (0..menu.0.items()?.len()).rev() {
-        menu.0.remove_at(index)?;
+    for index in (0..menu.items()?.len()).rev() {
+        menu.remove_at(index)?;
     }
     for (index, display) in connected.iter().enumerate() {
-        let label = if index == 0 {
-            format!("{}（主显示器）", display.name)
+        let role = if index == 0 {
+            crate::i18n::t(&lang, "menu.display_primary")
         } else {
-            format!("{}（显示器 {}）", display.name, index + 1)
+            crate::i18n::tf(&lang, "menu.display_nth", &[("n", (index + 1).to_string())])
         };
+        let label = format!("{} ({})", display.name, role);
         let item = CheckMenuItem::with_id(
             app,
             format!("{DISPLAY_ITEM_PREFIX}{}", display.id),
@@ -1690,17 +1798,17 @@ pub fn refresh_menu(app: &AppHandle) -> tauri::Result<()> {
             selected.is_some_and(|selected| selected.id == display.id),
             None::<&str>,
         )?;
-        menu.0.append(&item)?;
+        menu.append(&item)?;
     }
     let free = CheckMenuItem::with_id(
         app,
         FREE_PLACEMENT_ITEM,
-        "自由摆放",
+        crate::i18n::t(&lang, "menu.display_free"),
         true,
         preferred.is_none(),
         None::<&str>,
     )?;
-    menu.0.append(&free)
+    menu.append(&free)
 }
 
 pub fn restore_pinned_position(app: &AppHandle) {
@@ -2068,14 +2176,7 @@ pub fn clamp_drag_origin(
     (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
 }
 
-fn query_drag_snapshot_on_main(app: &AppHandle) -> Option<DragSnapshot> {
-    let owned_fallback;
-    let window: &WebviewWindow = if let Some(cached) = MAIN_WEBVIEW_WINDOW.get() {
-        cached
-    } else {
-        owned_fallback = app.get_webview_window("main")?;
-        &owned_fallback
-    };
+fn query_window_drag_snapshot_on_main(window: &WebviewWindow) -> Option<DragSnapshot> {
     with_native_window(window, |mtm, native| {
         let frame = native.frame();
         let screens: Vec<ScreenRects> = NSScreen::screens(mtm)
@@ -2126,6 +2227,34 @@ fn query_drag_snapshot_on_main(app: &AppHandle) -> Option<DragSnapshot> {
     .flatten()
 }
 
+fn query_drag_snapshot_on_main(app: &AppHandle) -> Option<DragSnapshot> {
+    let owned_fallback;
+    let window: &WebviewWindow = if let Some(cached) = MAIN_WEBVIEW_WINDOW.get() {
+        cached
+    } else {
+        owned_fallback = app.get_webview_window("main")?;
+        &owned_fallback
+    };
+    query_window_drag_snapshot_on_main(window)
+}
+
+pub fn drag_snapshot_for_window(window: &WebviewWindow) -> Option<DragSnapshot> {
+    if MainThreadMarker::new().is_some() {
+        return query_window_drag_snapshot_on_main(window);
+    }
+    if let Some(main_win) = cached_main_if_same(window) {
+        return run_on_main_sync(main_win.app_handle(), move |_| {
+            query_window_drag_snapshot_on_main(main_win)
+        })
+        .flatten();
+    }
+    let win = window.clone();
+    run_on_main_sync(window.app_handle(), move |_| {
+        query_window_drag_snapshot_on_main(&win)
+    })
+    .flatten()
+}
+
 pub fn drag_snapshot(app: &AppHandle) -> Option<DragSnapshot> {
     if MainThreadMarker::new().is_some() {
         return query_drag_snapshot_on_main(app);
@@ -2147,6 +2276,39 @@ pub fn drag_snapshot(app: &AppHandle) -> Option<DragSnapshot> {
     rx.recv_timeout(std::time::Duration::from_millis(250))
         .ok()
         .flatten()
+}
+
+pub fn set_window_origin_for_window(window: &WebviewWindow, x: f64, y: f64) {
+    if !x.is_finite() || !y.is_finite() {
+        return;
+    }
+    if MainThreadMarker::new().is_some() {
+        let _ = with_native_window(window, |_, native| {
+            native.setFrameOrigin(NSPoint::new(x, y));
+            if window.label() == "main" {
+                crate::invalidate_macos_window_geom_cache();
+            }
+        });
+        return;
+    }
+    if let Some(main_win) = cached_main_if_same(window) {
+        let _ = main_win.app_handle().run_on_main_thread(move || {
+            let _ = with_native_window(main_win, |_, native| {
+                native.setFrameOrigin(NSPoint::new(x, y));
+                crate::invalidate_macos_window_geom_cache();
+            });
+        });
+        return;
+    }
+    let win = window.clone();
+    let _ = window.app_handle().run_on_main_thread(move || {
+        let _ = with_native_window(&win, |_, native| {
+            native.setFrameOrigin(NSPoint::new(x, y));
+            if win.label() == "main" {
+                crate::invalidate_macos_window_geom_cache();
+            }
+        });
+    });
 }
 
 pub fn set_window_origin(app: &AppHandle, x: f64, y: f64) {

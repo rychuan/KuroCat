@@ -536,6 +536,8 @@ export class FurShaderSystem {
       // GPU body+head deformation uniforms (eliminates 4,745-vert CPU deformation + computeVertexNormals + PCIe upload every frame!)
       uBend: { value: new THREE.Vector4(0, 0, 0, 0) }, // (x, z, squash, bellySwell)
       uHeadRot: { value: new THREE.Vector3(-0.04, 0, 0) }, // (pitch, yaw, roll) Euler YXZ
+      // Head-safe torso-only elongation, rump lift, compacting & butt wiggle (strictly 0.0 for y0 >= 1.14 so head & collar stay 100% still & undeformed!)
+      uTorsoStretch: { value: new THREE.Vector4(0, 0, 0, 0) }, // (stretchY, rumpLiftZ, waistSlim, rumpWiggleX)
       // Optional procedural plush velvet-fur enhancement (0 = completely bypassed, zero cost for default skins)
       uPlushAmt: { value: 0 },
       uPlushSilver: { value: 0.85 },
@@ -544,6 +546,8 @@ export class FurShaderSystem {
       uPlushShellThickness: { value: 0.044 },
       // 1.0 in Piano Mode -> 100% solid opaque arms with zero alpha fade / X-ray over piano keys
       uArmOpaque: { value: 0 },
+      // 0..1 Visit Chin-Rest ("把头放在另一只猫头上"): tucks torso cleanly under a plump rounded chin cushion
+      uChinRest: { value: 0 },
     };
   }
 
@@ -564,14 +568,22 @@ export class FurShaderSystem {
     pitch: number,
     yaw: number,
     roll: number,
+    torsoStretchY = 0,
+    torsoRumpLift = 0,
+    torsoSlim = 0,
+    rumpWiggleX = 0,
+    chinRest = 0,
   ): void {
     (this.uniforms.uBend.value as THREE.Vector4).set(bx, bz, squash, bellySwell);
     (this.uniforms.uHeadRot.value as THREE.Vector3).set(pitch, yaw, roll);
+    (this.uniforms.uTorsoStretch.value as THREE.Vector4).set(torsoStretchY, torsoRumpLift, torsoSlim, rumpWiggleX);
+    this.uniforms.uChinRest.value = chinRest;
   }
 
-  public createMaterial(part: FurPart, side = 0): THREE.ShaderMaterial {
+  public createMaterial(part: FurPart, side = 0, skipBodyDeform = false): THREE.ShaderMaterial {
     const defines: Record<string, number> = { [part]: 1 };
     if (side < 0) defines.LEFT = 1;
+    if (skipBodyDeform) defines.NO_BODY_DEFORM = 1;
 
     const vertexShader = `
       #include <morphtarget_pars_vertex>
@@ -583,9 +595,11 @@ export class FurShaderSystem {
         attribute vec4 quadPart;
         varying vec4 vQuadPart;
       #endif
-      #ifdef CAT_BODY
+      #if defined(CAT_BODY) && !defined(NO_BODY_DEFORM)
         uniform vec4 uBend;
         uniform vec3 uHeadRot;
+        uniform vec4 uTorsoStretch;
+        uniform float uChinRest;
       #endif
       varying vec3 vRest;
       varying vec3 vNormal;
@@ -614,7 +628,7 @@ export class FurShaderSystem {
         vec3 localPos = transformed;
         vec3 localNrm = objectNormal;
 
-        #ifdef CAT_BODY
+        #if defined(CAT_BODY) && !defined(NO_BODY_DEFORM)
           const float HEAD_CY = 1.56;
           const float BODY_H = 1.98;
           const float W_HEAD = 0.9446710; // pow(smoothstep(0.14, 1.75, 1.56), 1.45) — exact match to catEngine3d.spineWeight(HEAD_CY)
@@ -624,6 +638,7 @@ export class FurShaderSystem {
           float y0 = position.y;
           float z0 = position.z;
 
+          float chinRest = clamp(uChinRest, 0.0, 1.0);
           float headW = smoothstep(1.14, 1.44, y0);
           float sSpine = smoothstep(0.14, 1.75, y0);
           float wTorso = pow(max(0.0, sSpine), 1.45);
@@ -633,6 +648,38 @@ export class FurShaderSystem {
           float swell = 1.0 + uBend.w * (1.0 - smoothstep(0.65, 1.30, y0)) * smoothstep(0.0, 0.25, y0);
 
           vec3 pDef = vec3(x0 * swell, y0, z0 * swell);
+
+          // Straight Chin-Rest ("正着把头放第一只猫头上，身体正常垂下"): keep 100% natural undeformed upright body + gentle plush cheek cushion
+          if (chinRest > 0.001) {
+            float cheekSquish = exp(-pow((y0 - 1.44) / 0.14, 2.0));
+            pDef.x *= 1.0 + 0.03 * cheekSquish * chinRest;
+          }
+
+          // Head-safe torso compacting / elongation, rump lift & butt wiggle (strictly 0.0 for y0 >= 1.14 => ZERO head movement/deformation!)
+          float torsoT = clamp((1.14 - y0) / 1.14, 0.0, 1.0);
+          if (torsoT > 0.0001) {
+            float rumpW = smoothstep(0.0, 1.0, torsoT);
+            float compactW = smoothstep(0.0, 0.42, torsoT);
+            float waistArch = sin(torsoT * 3.14159265);
+            float slimMul = 1.0 - uTorsoStretch.z * compactW;
+            pDef.x *= slimMul;
+            pDef.z *= slimMul;
+            pDef.y -= uTorsoStretch.x * rumpW;
+            pDef.z -= uTorsoStretch.y * (rumpW + 0.18 * waistArch);
+            // Iconic cat butt-wiggle: ONLY the raised rump sways & rolls side-to-side while head stays rock-still!
+            float wig = uTorsoStretch.w * rumpW;
+            if (abs(wig) > 0.0001) {
+              pDef.x += wig;
+              pDef.z -= abs(wig) * 0.18;
+              float rAng = wig * 0.42;
+              float rc = cos(rAng), rs = sin(rAng);
+              float rx = pDef.x * rc - pDef.z * rs;
+              float rz = pDef.x * rs + pDef.z * rc;
+              pDef.x = mix(pDef.x, rx, rumpW);
+              pDef.z = mix(pDef.z, rz, rumpW);
+            }
+            localNrm.y += uTorsoStretch.y * 0.25 * rumpW * localNrm.z;
+          }
 
           if (headW > 0.001) {
             float ax = uHeadRot.x * headW;
@@ -1236,6 +1283,7 @@ export class FurShaderSystem {
       #ifdef CAT_BODY
         uniform vec4 uBend;
         uniform vec3 uHeadRot;
+        uniform vec4 uTorsoStretch;
       #endif
       uniform float uPlushAmt;
       uniform float uPlushShellThickness;
@@ -1283,6 +1331,7 @@ export class FurShaderSystem {
           float y0 = localPos.y;
           float z0 = localPos.z;
 
+          float chinRest = clamp(uChinRest, 0.0, 1.0);
           float headW = smoothstep(1.14, 1.44, y0);
           float sSpine = smoothstep(0.14, 1.75, y0);
           float wTorso = pow(max(0.0, sSpine), 1.45);
@@ -1292,6 +1341,38 @@ export class FurShaderSystem {
           float swell = 1.0 + uBend.w * (1.0 - smoothstep(0.65, 1.30, y0)) * smoothstep(0.0, 0.25, y0);
 
           vec3 pDef = vec3(x0 * swell, y0, z0 * swell);
+
+          // Straight Chin-Rest ("正着把头放第一只猫头上，身体正常垂下"): keep 100% natural undeformed upright body + gentle plush cheek cushion
+          if (chinRest > 0.001) {
+            float cheekSquish = exp(-pow((y0 - 1.44) / 0.14, 2.0));
+            pDef.x *= 1.0 + 0.03 * cheekSquish * chinRest;
+          }
+
+          // Head-safe torso compacting / elongation, rump lift & butt wiggle (strictly 0.0 for y0 >= 1.14 => ZERO head movement/deformation!)
+          float torsoT = clamp((1.14 - y0) / 1.14, 0.0, 1.0);
+          if (torsoT > 0.0001) {
+            float rumpW = smoothstep(0.0, 1.0, torsoT);
+            float compactW = smoothstep(0.0, 0.42, torsoT);
+            float waistArch = sin(torsoT * 3.14159265);
+            float slimMul = 1.0 - uTorsoStretch.z * compactW;
+            pDef.x *= slimMul;
+            pDef.z *= slimMul;
+            pDef.y -= uTorsoStretch.x * rumpW;
+            pDef.z -= uTorsoStretch.y * (rumpW + 0.18 * waistArch);
+            // Iconic cat butt-wiggle: ONLY the raised rump sways & rolls side-to-side while head stays rock-still!
+            float wig = uTorsoStretch.w * rumpW;
+            if (abs(wig) > 0.0001) {
+              pDef.x += wig;
+              pDef.z -= abs(wig) * 0.18;
+              float rAng = wig * 0.42;
+              float rc = cos(rAng), rs = sin(rAng);
+              float rx = pDef.x * rc - pDef.z * rs;
+              float rz = pDef.x * rs + pDef.z * rc;
+              pDef.x = mix(pDef.x, rx, rumpW);
+              pDef.z = mix(pDef.z, rz, rumpW);
+            }
+            localNrm.y += uTorsoStretch.y * 0.25 * rumpW * localNrm.z;
+          }
 
           if (headW > 0.001) {
             float ax = uHeadRot.x * headW;
