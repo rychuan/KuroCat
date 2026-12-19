@@ -10792,6 +10792,8 @@ fn start_hit_test_loop(
                     || (over_headroom_banner
                         && (cy < pet_y || (!over_cat && !mac_over_lamp_or_gift)));
                 if is_drag
+                    // The scale surface must reach WKWebView before the native pet-drag fallback.
+                    || local::scale_grip::cursor_over(rx, ry)
                     || effective_locked
                     || hover_fade_active
                     || is_menu

@@ -294,6 +294,17 @@ mod tests {
     }
 
     #[test]
+    fn the_whole_front_bezel_claims_left_middle_and_right() {
+        let _guard = HIT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_scale_grip_hit_rect(Some(vec![0.10, 0.80, 0.80, 0.10]));
+        assert!(cursor_over(0.11, 0.85), "left edge");
+        assert!(cursor_over(0.50, 0.85), "middle");
+        assert!(cursor_over(0.89, 0.85), "right edge");
+        assert!(!cursor_over(0.95, 0.85), "outside the band");
+        set_scale_grip_hit_rect(None);
+    }
+
+    #[test]
     fn an_unusable_or_cleared_grip_box_claims_nothing() {
         let _guard = HIT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_scale_grip_hit_rect(Some(vec![0.60, 0.80, 0.05, 0.05]));

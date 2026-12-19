@@ -1,5 +1,5 @@
 /**
- * Scale grip v5: the whole front bezel is a transparent, element-measured scale surface.
+ * Scale grip v6: full-width bezel dragging, native-fallback exclusion, and a 14px minimum band.
  *
  * Pure half: position, drag projection, latest-wins preview queue, drag session (commit order,
  * cancel semantics) — plain Node, no DOM/Tauri.
@@ -36,9 +36,14 @@ const {
 const LAYOUTS = ['65', '98', '108', 'macbook'];
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-test('scale grip v5: front bezel rect is preserved and clipped to the window', () => {
+test('scale grip v6: full-width front bezel expands upward to at least 14px', () => {
   const band = { left: 80, top: 390, right: 350, bottom: 399, width: 270, height: 9 };
-  assert.deepEqual(computeGripRect(band, 420, 440), band);
+  assert.deepEqual(computeGripRect(band, 420, 440), { ...band, top: 385, height: 14 });
+  assert.deepEqual(
+    computeGripRect({ left: 10, top: 20, right: 110, bottom: 22, width: 100, height: 2 }, 200, 100),
+    { left: 10, top: 8, right: 110, bottom: 22, width: 100, height: 14 },
+  );
+  assert.equal(SCALE_GRIP.minHitHeightPx, 14);
   assert.deepEqual(
     computeGripRect({ left: -10, top: 420, right: 500, bottom: 450, width: 510, height: 30 }, 420, 440),
     { left: 0, top: 420, right: 420, bottom: 440, width: 420, height: 20 },
@@ -49,7 +54,7 @@ test('scale grip v5: front bezel rect is preserved and clipped to the window', (
   );
 });
 
-test('scale grip v5: drag uses the window-diagonal projection, 1% steps, 0.20–2.00', () => {
+test('scale grip v6: drag uses the window-diagonal projection, 1% steps, 0.20–2.00', () => {
   const { width: bw, height: bh } = baseSizeForLayout('65');
   assert.equal(bw, 420);
   assert.equal(bh, 440);
@@ -70,7 +75,7 @@ test('scale grip v5: drag uses the window-diagonal projection, 1% steps, 0.20–
   assert.equal(scaleFromDrag(0.5, dx1pct * 10, 0, bw, bh), 0.6);
 });
 
-test('scale grip v5: gripShouldShow is persistent and exclusive modes always win', () => {
+test('scale grip v6: gripShouldShow is persistent and exclusive modes always win', () => {
   const clear = {
     clickThroughLocked: false,
     dragInFlight: false,
@@ -109,7 +114,7 @@ test('scale grip v5: gripShouldShow is persistent and exclusive modes always win
   }
 });
 
-test('scale grip v5: the preview queue is single-flight and keeps only the latest scale', async () => {
+test('scale grip v6: the preview queue is single-flight and keeps only the latest scale', async () => {
   const frames = [];
   const sent = [];
   let release = null;
@@ -175,7 +180,7 @@ function makeHost(overrides = {}) {
   return { host, log, commitCalls, slider: () => slider };
 }
 
-test('scale grip v5: pointerup awaits the final preview, then commits once', async () => {
+test('scale grip v6: pointerup awaits the final preview, then commits once', async () => {
   const frames = [];
   const sent = [];
   const log = [];
@@ -223,7 +228,7 @@ test('scale grip v5: pointerup awaits the final preview, then commits once', asy
   assert.deepEqual(commitCalls, [], 'the overridden commit logs instead of the default recorder');
 });
 
-test('scale grip v5: cancel restores the start scale through previews, never commits', async () => {
+test('scale grip v6: cancel restores the start scale through previews, never commits', async () => {
   const sent = [];
   const { host, commitCalls, slider } = makeHost({
     preview: async (scale) => {
@@ -243,7 +248,7 @@ test('scale grip v5: cancel restores the start scale through previews, never com
   assert.equal(session.active(), false);
 });
 
-test('scale grip v5: a click without movement writes nothing', async () => {
+test('scale grip v6: a click without movement writes nothing', async () => {
   const sent = [];
   const { host, commitCalls } = makeHost({
     preview: async (scale) => {
@@ -467,7 +472,7 @@ async function assertGripMatchesBezel(bezel, viewport, stageFrame) {
   });
 }
 
-test('scale grip v5: non-macOS never attaches (no DOM, no listeners, no hit rect)', async () => {
+test('scale grip v6: non-macOS never attaches (no DOM, no listeners, no hit rect)', async () => {
   await withFakeDom(async (dom) => {
     const before = dom.created.length;
     const handle = attachScaleGrip({ ...gripOptions().options, enabled: false });
@@ -480,7 +485,7 @@ test('scale grip v5: non-macOS never attaches (no DOM, no listeners, no hit rect
   assert.ok(src.includes('enabled: isMacPlatform()'), 'main must gate the grip on macOS');
 });
 
-test('scale grip v5: initially visible and claimed without pointermove; blockers release it', async () => {
+test('scale grip v6: initially visible and claimed without pointermove; blockers release it', async () => {
   await withFakeDom(async (dom) => {
     const { options, reports, state } = gripOptions();
     const handle = attachScaleGrip(options);
@@ -490,11 +495,11 @@ test('scale grip v5: initially visible and claimed without pointermove; blockers
     const claimed = reports[0];
     assert.ok(claimed, 'the first report claims the box without any pointer event');
     assert.ok(Math.abs(claimed[0] - 80 / 420) < 1e-9);
-    assert.ok(Math.abs(claimed[1] - 390 / 440) < 1e-9);
+    assert.ok(Math.abs(claimed[1] - 385 / 440) < 1e-9);
     assert.ok(Math.abs(claimed[2] * 420 - 270) < 1e-9, 'claim spans the whole bezel');
-    assert.ok(Math.abs(claimed[3] * 440 - 9) < 1e-9, 'claim is only the bezel height');
+    assert.ok(Math.abs(claimed[3] * 440 - 14) < 1e-9, 'claim meets the minimum height');
     assert.equal(root.style.width, '270px');
-    assert.equal(root.style.height, '9px');
+    assert.equal(root.style.height, '14px');
     assert.equal(root.attrs['aria-valuenow'], '100', 'ARIA value remains available');
     assert.equal(root.children.length, 0, 'transparent surface has no visible child');
     assert.equal(dom.created.some((el) => el.tag === 'svg'), false);
@@ -513,7 +518,7 @@ test('scale grip v5: initially visible and claimed without pointermove; blockers
   });
 });
 
-test('scale grip v5: stage ResizeObserver refreshes projection and normalized hit rect immediately', async () => {
+test('scale grip v6: stage ResizeObserver refreshes projection and normalized hit rect immediately', async () => {
   await withFakeDom(async (dom) => {
     let bounds = { left: 80, top: 390, right: 350, bottom: 399, width: 270, height: 9 };
     const { options, reports } = gripOptions({ getBounds: () => bounds });
@@ -529,9 +534,9 @@ test('scale grip v5: stage ResizeObserver refreshes projection and normalized hi
     dom.resizeObservers[0].callback();
     const styleRect = computeGripRect(bounds, 420, 440);
     assert.equal(root.style.left, '70px');
-    assert.equal(root.style.top, '385px');
+    assert.equal(root.style.top, '381px');
     assert.equal(root.style.width, '275px');
-    assert.equal(root.style.height, '10px');
+    assert.equal(root.style.height, '14px');
     const actualBox = root.getBoundingClientRect();
     assert.equal(actualBox.left, styleRect.left + 6, 'deliberately differs from the style rect');
     assert.equal(actualBox.top, styleRect.top + 8);
@@ -554,7 +559,7 @@ test('scale grip v5: stage ResizeObserver refreshes projection and normalized hi
   });
 });
 
-test('scale grip v5: cancel paths restore without saving and keep the persistent claim', async () => {
+test('scale grip v6: cancel paths restore without saving and keep the persistent claim', async () => {
   await withFakeDom(async (dom) => {
     const { options, reports, commits, previews, state } = gripOptions();
     const handle = attachScaleGrip(options);
@@ -617,7 +622,7 @@ test('scale grip v5: cancel paths restore without saving and keep the persistent
   });
 });
 
-test('scale grip v5: right-click / blocked press start nothing; click and double-click semantics', async () => {
+test('scale grip v6: right-click / blocked press start nothing; click and double-click semantics', async () => {
   await withFakeDom(async (dom) => {
     const { options, commits, previews, menus, state } = gripOptions();
     const handle = attachScaleGrip(options);
@@ -659,7 +664,7 @@ test('scale grip v5: right-click / blocked press start nothing; click and double
   });
 });
 
-test('scale grip v5: transparent bezel surface, real element hit rect, and right-click forwarding', () => {
+test('scale grip v6: transparent bezel surface, real element hit rect, and right-click forwarding', () => {
   const grip = read('src/local/scaleGrip.ts');
   const css = read('src/local/overrides.css');
   const main = read('src/main.ts');
@@ -673,6 +678,7 @@ test('scale grip v5: transparent bezel surface, real element hit rect, and right
   assert.ok(!grip.includes('hovered') && !grip.includes('hideTimer') && !grip.includes('fadeMs'));
   assert.ok(!grip.includes("window.addEventListener('pointermove'"));
   assert.ok(grip.includes('new ResizeObserver'), 'stage resize observer is required');
+  assert.ok(grip.includes('Math.max(bounds.height, SCALE_GRIP.minHitHeightPx)'), 'minimum hit height is required');
   assert.ok(grip.includes('root.getBoundingClientRect()'), 'native rect must measure the actual element');
   assert.ok(grip.includes('root.addEventListener(\'contextmenu\', onGripContextMenu)'));
   assert.ok(grip.includes('options.openContextMenu(e.clientX, e.clientY)'));
@@ -682,7 +688,7 @@ test('scale grip v5: transparent bezel surface, real element hit rect, and right
   assert.ok(read('src/catEngine3d.ts').includes('public getKeyboardFrontBezelClientBounds(): DOMRect | null'));
 });
 
-test('scale grip v5: source contracts — one commit chain, no 3D preview scale, no dedicated save', () => {
+test('scale grip v6: source contracts — one commit chain, no 3D preview scale, no dedicated save', () => {
   const main = read('src/main.ts');
   const grip = read('src/local/scaleGrip.ts');
   const rust = read('src-tauri/src/local/scale_grip.rs');
@@ -717,6 +723,11 @@ test('scale grip v5: source contracts — one commit chain, no 3D preview scale,
   assert.ok(rust.includes('preview_top_left_resize'), 'preview helper missing');
   assert.ok(rust.includes('resize_window_anchored_top_left'), 'commit helper missing');
   assert.ok(rust.includes('top_left_resize_frame'), 'shared frame helper missing');
+  const macFallback = lib.slice(lib.indexOf('// macOS unfocused first-click drag'), lib.indexOf('let state_changed', lib.indexOf('// macOS unfocused first-click drag')));
+  assert.ok(
+    macFallback.includes('|| local::scale_grip::cursor_over(rx, ry)'),
+    'macOS native pet-drag fallback must exclude the scale surface',
+  );
   const preview = lib.slice(lib.indexOf('async fn preview_scale('));
   const previewBody = preview.slice(0, preview.indexOf('\n}\n') + 3);
   assert.ok(!previewBody.includes('save_settings'), 'preview must not save');
@@ -754,7 +765,7 @@ test('scale grip v5: source contracts — one commit chain, no 3D preview scale,
   assert.ok(main.includes("listen<AppSettings>('kuro-settings'"), 'settings event subscription missing');
 });
 
-test('scale grip v5: 2D and 3D hit rects equal every real front bezel band', async () => {
+test('scale grip v6: 2D and 3D hit rects equal every real front bezel band', async () => {
   const THREE = await import('three');
   const { createServer } = await import('vite');
   const prevDocument = globalThis.document;
@@ -826,7 +837,7 @@ test('scale grip v5: 2D and 3D hit rects equal every real front bezel band', asy
       const base = baseSizeForLayout(layoutId);
       const viewports = [
         { width: 280, height: 220 },
-        ...[0.5, 1, 2].map((scale) => ({
+        ...[0.2, 0.5, 1, 2].map((scale) => ({
           width: Math.max(100, Math.round(base.width * scale)),
           height: Math.max(100, Math.round(base.height * scale)),
           scale,
@@ -859,6 +870,13 @@ test('scale grip v5: 2D and 3D hit rects equal every real front bezel band', asy
           assert.ok(bezel3d.width > full3d.width * 0.75, '3D band must span the keyboard width');
           assert.ok(bezel3d.height < full3d.height * 0.65, '3D band must not include the key deck');
           assert.ok(bezel3d.bottom >= full3d.bottom - full3d.height * 0.35, '3D band is the front face');
+          const hit3d = computeGripRect(bezel3d, viewport.width, viewport.height);
+          assert.ok(hit3d.height >= SCALE_GRIP.minHitHeightPx, '3D small windows keep a usable band');
+          assert.equal(
+            hit3d.width,
+            Math.max(0, Math.min(bezel3d.right, viewport.width) - Math.max(bezel3d.left, 0)),
+            '3D keeps full bezel width',
+          );
           await assertGripMatchesBezel(bezel3d, viewport);
 
           const logical = layoutId === '108'
@@ -904,19 +922,31 @@ test('scale grip v5: 2D and 3D hit rects equal every real front bezel band', asy
           assert.ok(bezel2d.width > full2d.width * 0.75, '2D band must span the keyboard width');
           assert.ok(bezel2d.height < full2d.height * 0.65, '2D band must not include the key deck');
           assert.ok(bezel2d.bottom >= full2d.bottom - full2d.height * 0.35, '2D band is the front lip');
+          const hit2d = computeGripRect(bezel2d, viewport.width, viewport.height);
+          assert.ok(hit2d.height >= SCALE_GRIP.minHitHeightPx, '2D small windows keep a usable band');
+          assert.equal(
+            hit2d.width,
+            Math.max(0, Math.min(bezel2d.right, viewport.width) - Math.max(bezel2d.left, 0)),
+            '2D keeps full bezel width',
+          );
           await assertGripMatchesBezel(bezel2d, viewport);
-          if (layoutId === '65' && orientation === 'viewer' && viewport.scale === 1) {
-            await assertGripMatchesBezel(bezel2d, viewport, {
-              left: 20,
-              top: 30,
-              width: viewport.width - 20,
-              height: viewport.height - 30,
-            });
+          if (layoutId === '65' && orientation === 'viewer' && [0.2, 0.5, 1].includes(viewport.scale)) {
+            if (viewport.scale === 1) {
+              await assertGripMatchesBezel(bezel2d, viewport, {
+                left: 20,
+                top: 30,
+                width: viewport.width - 20,
+                height: viewport.height - 30,
+              });
+            }
             measurements.push({
               layoutId,
+              scale: viewport.scale,
               viewport: { width: viewport.width, height: viewport.height },
               bezel2d,
               bezel3d,
+              hit2d,
+              hit3d,
               full2d,
               full3d,
             });
@@ -924,8 +954,8 @@ test('scale grip v5: 2D and 3D hit rects equal every real front bezel band', asy
         }
       }
     }
-    assert.equal(measurements.length, 1);
-    console.log('front bezel 65@100%', JSON.stringify(measurements[0]));
+    assert.equal(measurements.length, 3);
+    console.log('front bezel hits 65@20/50/100%', JSON.stringify(measurements));
 
     desk.rebuildBoard('65', 'cat', false);
     scene.updateMatrixWorld(true);

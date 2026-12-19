@@ -7,6 +7,7 @@
  */
 
 export const SCALE_GRIP = {
+  minHitHeightPx: 14,
   minScale: 0.2,
   maxScale: 2.0,
   step: 0.01,
@@ -38,8 +39,9 @@ export interface GripBounds {
 }
 
 export function computeGripRect(bounds: GripBounds, winW: number, winH: number): GripBounds {
+  const height = Math.max(bounds.height, SCALE_GRIP.minHitHeightPx);
   const left = clamp(bounds.left, 0, winW);
-  const top = clamp(bounds.top, 0, winH);
+  const top = clamp(bounds.bottom - height, 0, winH);
   const right = clamp(bounds.right, 0, winW);
   const bottom = clamp(bounds.bottom, 0, winH);
   return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
