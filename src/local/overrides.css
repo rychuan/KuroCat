@@ -128,13 +128,13 @@
  * there — this file must stay reachable from `src/main.ts` only.
  */
 
-/* ---- persistent scale grip on the keyboard's bottom-right corner -------------- */
+/* ---- transparent scale surface on the keyboard's front bezel ----------------- */
 
 .local-scale-grip {
   position: fixed;
   z-index: 2147483000;
-  width: 32px;
-  height: 32px;
+  width: 0;
+  height: 0;
   padding: 0;
   border: 0;
   background: transparent;
@@ -150,20 +150,4 @@
 .local-scale-grip.is-visible {
   opacity: 1;
   pointer-events: auto;
-}
-
-.local-scale-grip-icon {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 18px;
-  height: 18px;
-  transform: translate(-50%, -50%);
-  color: #22c55e;
-  filter: drop-shadow(0 0 1px rgba(5, 46, 22, 0.95)) drop-shadow(0 1px 1px rgba(0, 0, 0, 0.8));
-  pointer-events: none;
-}
-
-.local-scale-grip:hover .local-scale-grip-icon {
-  color: #4ade80;
 }

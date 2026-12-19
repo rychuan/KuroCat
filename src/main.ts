@@ -9296,13 +9296,13 @@ async function bootstrap(): Promise<void> {
     attachAngerPlateSettings(),
   ]);
 
-  // Hover scale grip on the keyboard's bottom-right corner (src/local/scaleGrip.ts).
+  // Transparent scale grip over the keyboard's front bezel (src/local/scaleGrip.ts).
   // macOS only: Windows/Linux keep the original slider until their native path is equivalent.
   attachScaleGrip({
     enabled: isMacPlatform(),
     getBounds: () => {
       const target = active3d && engine3d ? engine3d : engine;
-      const b = target?.getKeyboardClientBounds?.() ?? null;
+      const b = target?.getKeyboardFrontBezelClientBounds?.() ?? null;
       return b
         ? { left: b.left, top: b.top, right: b.right, bottom: b.bottom, width: b.width, height: b.height }
         : null;
@@ -9336,6 +9336,7 @@ async function bootstrap(): Promise<void> {
     reportHitRect: (rect) => {
       void invoke('set_scale_grip_hit_rect', { rect }).catch(() => {});
     },
+    openContextMenu: (x, y) => openContextMenu(x, y),
   });
 
   try {

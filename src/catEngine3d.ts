@@ -6698,7 +6698,7 @@ export class KuroCatEngine3D {
 
   /**
    * The keyboard slab's screen-space bounding box (CSS px, window client coords), matching the 2D
-   * engine's `getKeyboardClientBounds`. The hover scale grip pins itself just outside this box.
+   * engine's `getKeyboardClientBounds`.
    */
   public getKeyboardClientBounds(): DOMRect {
     const rect = this.canvas.getBoundingClientRect();
@@ -6735,6 +6735,49 @@ export class KuroCatEngine3D {
       Math.max(0, maxX - minX),
       Math.max(0, maxY - minY),
     );
+  }
+
+  public getKeyboardFrontBezelClientBounds(): DOMRect | null {
+    const rect = this.canvas.getBoundingClientRect();
+    if (
+      rect.width < 4 ||
+      rect.height < 4 ||
+      !this.desk.boardGroup.visible ||
+      !this.desk.deskGroup.visible
+    ) {
+      return null;
+    }
+    const frame = this.desk.getBoardFrameLocal();
+    if (!(frame.width > 0) || !(frame.depth > 0) || !(frame.height > 0)) return null;
+    this.desk.boardGroup.updateMatrixWorld(true);
+    const hw = frame.width * 0.5;
+    const hd = frame.depth * 0.5;
+    const projectFace = (z: number): DOMRect | null => {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const x of [-hw, hw]) {
+        for (const y of [0, frame.height]) {
+          const p = this.tmpV2
+            .set(x, y, z)
+            .applyMatrix4(this.desk.boardGroup.matrixWorld)
+            .project(this.camera);
+          const px = rect.left + (p.x * 0.5 + 0.5) * rect.width;
+          const py = rect.top + (-p.y * 0.5 + 0.5) * rect.height;
+          minX = Math.min(minX, px);
+          maxX = Math.max(maxX, px);
+          minY = Math.min(minY, py);
+          maxY = Math.max(maxY, py);
+        }
+      }
+      if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+      return new DOMRect(minX, minY, Math.max(0, maxX - minX), Math.max(0, maxY - minY));
+    };
+    const near = projectFace(hd);
+    const far = projectFace(-hd);
+    if (!near || !far) return null;
+    return near.top + near.bottom >= far.top + far.bottom ? near : far;
   }
 
   private getSmallStageAtten(): number {

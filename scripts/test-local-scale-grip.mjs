@@ -1,5 +1,5 @@
 /**
- * Scale grip v4: a centered SVG expand icon and an element-measured native hit claim.
+ * Scale grip v5: the whole front bezel is a transparent, element-measured scale surface.
  *
  * Pure half: position, drag projection, latest-wins preview queue, drag session (commit order,
  * cancel semantics) — plain Node, no DOM/Tauri.
@@ -25,7 +25,7 @@ const {
   SCALE_GRIP,
   attachScaleGrip,
   baseSizeForLayout,
-  computeGripPosition,
+  computeGripRect,
   createGripSession,
   createLatestPreviewQueue,
   gripShouldShow,
@@ -34,44 +34,22 @@ const {
 } = await import('../src/local/scaleGrip.ts');
 
 const LAYOUTS = ['65', '98', '108', 'macbook'];
-const HIT = SCALE_GRIP.hitPx;
-
-function expectedPosition(right, bottom, winW, winH) {
-  return {
-    left: Math.max(0, Math.min(right - HIT / 2, winW - HIT)),
-    top: Math.max(0, Math.min(bottom - HIT / 2, winH - HIT)),
-  };
-}
-
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-test('scale grip v4: 32px hit area straddles the keyboard corner and stays inside the window', () => {
-  const cases = [
-    { id: '2d/65/280', right: 246, bottom: 187, winW: 280, winH: 220 },
-    { id: '2d/98/280', right: 258, bottom: 191, winW: 280, winH: 220 },
-    { id: '2d/108/280', right: 264, bottom: 195, winW: 280, winH: 220 },
-    { id: '2d/macbook/280', right: 246, bottom: 187, winW: 280, winH: 220 },
-    { id: '2d/65/420', right: 372, bottom: 372, winW: 420, winH: 440 },
-    { id: '2d/98/420', right: 390, bottom: 380, winW: 420, winH: 440 },
-    { id: '2d/108/420', right: 402, bottom: 386, winW: 420, winH: 440 },
-  ];
-  assert.equal(HIT, 32);
-  for (const c of cases) {
-    const got = computeGripPosition({ right: c.right, bottom: c.bottom }, c.winW, c.winH);
-    assert.deepEqual(got, expectedPosition(c.right, c.bottom, c.winW, c.winH), c.id);
-    assert.ok(got.left >= 0 && got.top >= 0, `${c.id} escaped the top/left edge`);
-    assert.ok(got.left + HIT <= c.winW, `${c.id} escaped the right edge`);
-    assert.ok(got.top + HIT <= c.winH, `${c.id} escaped the bottom edge`);
-    assert.ok(got.left <= c.right && c.right <= got.left + HIT, `${c.id} misses the keyboard corner x`);
-    assert.ok(got.top <= c.bottom && c.bottom <= got.top + HIT, `${c.id} misses the keyboard corner y`);
-  }
-  const flush = computeGripPosition({ right: 280, bottom: 220 }, 280, 220);
-  assert.deepEqual(flush, { left: 280 - HIT, top: 220 - HIT });
-  const corner = computeGripPosition({ right: -10, bottom: -10 }, 280, 220);
-  assert.deepEqual(corner, { left: 0, top: 0 });
+test('scale grip v5: front bezel rect is preserved and clipped to the window', () => {
+  const band = { left: 80, top: 390, right: 350, bottom: 399, width: 270, height: 9 };
+  assert.deepEqual(computeGripRect(band, 420, 440), band);
+  assert.deepEqual(
+    computeGripRect({ left: -10, top: 420, right: 500, bottom: 450, width: 510, height: 30 }, 420, 440),
+    { left: 0, top: 420, right: 420, bottom: 440, width: 420, height: 20 },
+  );
+  assert.deepEqual(
+    computeGripRect({ left: -30, top: -20, right: -10, bottom: -5, width: 20, height: 15 }, 420, 440),
+    { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
+  );
 });
 
-test('scale grip v4: drag uses the window-diagonal projection, 1% steps, 0.20–2.00', () => {
+test('scale grip v5: drag uses the window-diagonal projection, 1% steps, 0.20–2.00', () => {
   const { width: bw, height: bh } = baseSizeForLayout('65');
   assert.equal(bw, 420);
   assert.equal(bh, 440);
@@ -92,7 +70,7 @@ test('scale grip v4: drag uses the window-diagonal projection, 1% steps, 0.20–
   assert.equal(scaleFromDrag(0.5, dx1pct * 10, 0, bw, bh), 0.6);
 });
 
-test('scale grip v4: gripShouldShow is persistent and exclusive modes always win', () => {
+test('scale grip v5: gripShouldShow is persistent and exclusive modes always win', () => {
   const clear = {
     clickThroughLocked: false,
     dragInFlight: false,
@@ -131,7 +109,7 @@ test('scale grip v4: gripShouldShow is persistent and exclusive modes always win
   }
 });
 
-test('scale grip v4: the preview queue is single-flight and keeps only the latest scale', async () => {
+test('scale grip v5: the preview queue is single-flight and keeps only the latest scale', async () => {
   const frames = [];
   const sent = [];
   let release = null;
@@ -197,7 +175,7 @@ function makeHost(overrides = {}) {
   return { host, log, commitCalls, slider: () => slider };
 }
 
-test('scale grip v4: pointerup awaits the final preview, then commits once', async () => {
+test('scale grip v5: pointerup awaits the final preview, then commits once', async () => {
   const frames = [];
   const sent = [];
   const log = [];
@@ -245,7 +223,7 @@ test('scale grip v4: pointerup awaits the final preview, then commits once', asy
   assert.deepEqual(commitCalls, [], 'the overridden commit logs instead of the default recorder');
 });
 
-test('scale grip v4: cancel restores the start scale through previews, never commits', async () => {
+test('scale grip v5: cancel restores the start scale through previews, never commits', async () => {
   const sent = [];
   const { host, commitCalls, slider } = makeHost({
     preview: async (scale) => {
@@ -265,7 +243,7 @@ test('scale grip v4: cancel restores the start scale through previews, never com
   assert.equal(session.active(), false);
 });
 
-test('scale grip v4: a click without movement writes nothing', async () => {
+test('scale grip v5: a click without movement writes nothing', async () => {
   const sent = [];
   const { host, commitCalls } = makeHost({
     preview: async (scale) => {
@@ -321,8 +299,8 @@ function makeFakeDom() {
           const offset = el.rectOffset ?? {};
           const left = (Number.parseFloat(el.style.left) || 0) + (offset.left ?? 0);
           const top = (Number.parseFloat(el.style.top) || 0) + (offset.top ?? 0);
-          const width = HIT + (offset.width ?? 0);
-          const height = HIT + (offset.height ?? 0);
+          const width = (Number.parseFloat(el.style.width) || 0) + (offset.width ?? 0);
+          const height = (Number.parseFloat(el.style.height) || 0) + (offset.height ?? 0);
           return { left, top, right: left + width, bottom: top + height, width, height };
         }
         return { left: 0, top: 0, right: 420, bottom: 440, width: 420, height: 440 };
@@ -439,10 +417,11 @@ function gripOptions(overrides = {}) {
   const reports = [];
   const commits = [];
   const previews = [];
+  const menus = [];
   const state = { canShow: true, scale: 1 };
   const options = {
     enabled: true,
-    getBounds: () => ({ left: 200, top: 280, right: 400, bottom: 380, width: 200, height: 100 }),
+    getBounds: () => ({ left: 80, top: 390, right: 350, bottom: 399, width: 270, height: 9 }),
     getScale: () => state.scale,
     getBaseSize: () => ({ width: 420, height: 440 }),
     canShow: () => state.canShow,
@@ -454,12 +433,41 @@ function gripOptions(overrides = {}) {
     },
     setSliderDragging: () => {},
     reportHitRect: (rect) => reports.push(rect),
+    openContextMenu: (x, y) => menus.push([x, y]),
     ...overrides,
   };
-  return { options, reports, commits, previews, state };
+  return { options, reports, commits, previews, menus, state };
 }
 
-test('scale grip v4: non-macOS never attaches (no DOM, no listeners, no hit rect)', async () => {
+async function assertGripMatchesBezel(bezel, viewport, stageFrame) {
+  await withFakeDom(async (dom) => {
+    dom.window.innerWidth = viewport.width;
+    dom.window.innerHeight = viewport.height;
+    const frame = stageFrame ?? { left: 0, top: 0, width: viewport.width, height: viewport.height };
+    dom.setStageFrame(frame);
+    const { options, reports } = gripOptions({ getBounds: () => bezel });
+    const handle = attachScaleGrip(options);
+    const root = dom.created.find((el) => el.attrs.role === 'slider');
+    const expected = computeGripRect(bezel, viewport.width, viewport.height);
+    assert.equal(root.style.left, `${expected.left}px`);
+    assert.equal(root.style.top, `${expected.top}px`);
+    assert.equal(root.style.width, `${expected.width}px`);
+    assert.equal(root.style.height, `${expected.height}px`);
+    assert.equal(root.children.length, 0);
+    const actual = reports[0];
+    const wanted = [
+      (expected.left - frame.left) / frame.width,
+      (expected.top - frame.top) / frame.height,
+      expected.width / frame.width,
+      expected.height / frame.height,
+    ];
+    assert.ok(actual, 'front bezel must be claimed');
+    actual.forEach((value, index) => assert.ok(Math.abs(value - wanted[index]) < 1e-9));
+    handle.dispose();
+  });
+}
+
+test('scale grip v5: non-macOS never attaches (no DOM, no listeners, no hit rect)', async () => {
   await withFakeDom(async (dom) => {
     const before = dom.created.length;
     const handle = attachScaleGrip({ ...gripOptions().options, enabled: false });
@@ -472,7 +480,7 @@ test('scale grip v4: non-macOS never attaches (no DOM, no listeners, no hit rect
   assert.ok(src.includes('enabled: isMacPlatform()'), 'main must gate the grip on macOS');
 });
 
-test('scale grip v4: initially visible and claimed without pointermove; blockers release it', async () => {
+test('scale grip v5: initially visible and claimed without pointermove; blockers release it', async () => {
   await withFakeDom(async (dom) => {
     const { options, reports, state } = gripOptions();
     const handle = attachScaleGrip(options);
@@ -481,12 +489,15 @@ test('scale grip v4: initially visible and claimed without pointermove; blockers
     assert.equal(root.classList.contains('is-visible'), true, 'visible on attach');
     const claimed = reports[0];
     assert.ok(claimed, 'the first report claims the box without any pointer event');
-    assert.ok(Math.abs(claimed[0] - 384 / 420) < 1e-9);
-    assert.ok(Math.abs(claimed[1] - 364 / 440) < 1e-9);
-    assert.ok(Math.abs(claimed[2] * 420 - 32) < 1e-9, 'claimed width is 32 CSS px');
-    assert.ok(Math.abs(claimed[3] * 440 - 32) < 1e-9, 'claimed height is 32 CSS px');
+    assert.ok(Math.abs(claimed[0] - 80 / 420) < 1e-9);
+    assert.ok(Math.abs(claimed[1] - 390 / 440) < 1e-9);
+    assert.ok(Math.abs(claimed[2] * 420 - 270) < 1e-9, 'claim spans the whole bezel');
+    assert.ok(Math.abs(claimed[3] * 440 - 9) < 1e-9, 'claim is only the bezel height');
+    assert.equal(root.style.width, '270px');
+    assert.equal(root.style.height, '9px');
     assert.equal(root.attrs['aria-valuenow'], '100', 'ARIA value remains available');
-    assert.equal(dom.created.some((el) => el.classSet.has('local-scale-grip-label')), false);
+    assert.equal(root.children.length, 0, 'transparent surface has no visible child');
+    assert.equal(dom.created.some((el) => el.tag === 'svg'), false);
     assert.equal(dom.windowListeners['pointermove:capture']?.length ?? 0, 0, 'no hover listener');
 
     state.canShow = false;
@@ -502,9 +513,9 @@ test('scale grip v4: initially visible and claimed without pointermove; blockers
   });
 });
 
-test('scale grip v4: stage ResizeObserver refreshes projection and normalized hit rect immediately', async () => {
+test('scale grip v5: stage ResizeObserver refreshes projection and normalized hit rect immediately', async () => {
   await withFakeDom(async (dom) => {
-    let bounds = { left: 200, top: 280, right: 400, bottom: 380, width: 200, height: 100 };
+    let bounds = { left: 80, top: 390, right: 350, bottom: 399, width: 270, height: 9 };
     const { options, reports } = gripOptions({ getBounds: () => bounds });
     const handle = attachScaleGrip(options);
     const root = dom.created.find((el) => el.attrs.role === 'slider');
@@ -512,15 +523,18 @@ test('scale grip v4: stage ResizeObserver refreshes projection and normalized hi
     assert.equal(dom.resizeObservers[0].target, dom.stage);
     assert.equal(dom.intervals.length, 1, '1s heartbeat remains as a fallback');
 
-    bounds = { ...bounds, right: 390, bottom: 370 };
+    bounds = { left: 70, top: 385, right: 345, bottom: 395, width: 275, height: 10 };
     dom.setStageFrame({ left: 20, top: 40, width: 400, height: 400 });
     root.rectOffset = { left: 6, top: 8 };
     dom.resizeObservers[0].callback();
-    assert.equal(root.style.left, '374px');
-    assert.equal(root.style.top, '354px');
+    const styleRect = computeGripRect(bounds, 420, 440);
+    assert.equal(root.style.left, '70px');
+    assert.equal(root.style.top, '385px');
+    assert.equal(root.style.width, '275px');
+    assert.equal(root.style.height, '10px');
     const actualBox = root.getBoundingClientRect();
-    assert.equal(actualBox.left, 380, 'deliberately differs from the computed style point');
-    assert.equal(actualBox.top, 362);
+    assert.equal(actualBox.left, styleRect.left + 6, 'deliberately differs from the style rect');
+    assert.equal(actualBox.top, styleRect.top + 8);
     const rect = reports.at(-1);
     const expected = [
       (actualBox.left - 20) / 400,
@@ -530,17 +544,17 @@ test('scale grip v4: stage ResizeObserver refreshes projection and normalized hi
     ];
     rect.forEach((value, index) => assert.ok(Math.abs(value - expected[index]) < 1e-9));
 
-    bounds = { ...bounds, right: 470, bottom: 400 };
+    bounds = { left: 100, top: 390, right: 470, bottom: 400, width: 370, height: 10 };
     dom.window.innerWidth = 500;
     dom.window.dispatch('resize');
-    assert.equal(root.style.left, '454px', 'window resize refreshes without hover');
+    assert.equal(root.style.left, '100px', 'window resize refreshes without hover');
     assert.ok(reports.at(-1));
     handle.dispose();
     assert.equal(dom.resizeObservers[0].disconnected, true);
   });
 });
 
-test('scale grip v4: cancel paths restore without saving and keep the persistent claim', async () => {
+test('scale grip v5: cancel paths restore without saving and keep the persistent claim', async () => {
   await withFakeDom(async (dom) => {
     const { options, reports, commits, previews, state } = gripOptions();
     const handle = attachScaleGrip(options);
@@ -603,9 +617,9 @@ test('scale grip v4: cancel paths restore without saving and keep the persistent
   });
 });
 
-test('scale grip v4: right-click / blocked press start nothing; click and double-click semantics', async () => {
+test('scale grip v5: right-click / blocked press start nothing; click and double-click semantics', async () => {
   await withFakeDom(async (dom) => {
-    const { options, commits, previews, state } = gripOptions();
+    const { options, commits, previews, menus, state } = gripOptions();
     const handle = attachScaleGrip(options);
     const root = dom.created.find((el) => el.attrs.role === 'slider');
 
@@ -616,6 +630,9 @@ test('scale grip v4: right-click / blocked press start nothing; click and double
     root.dispatch('pointerdown', { button: 0, pointerId: 4, clientX: 300, clientY: 300 });
     assert.equal(isScaleGripDragging(), false, 'blocked press never drags');
     state.canShow = true;
+
+    root.dispatch('contextmenu', { clientX: 111, clientY: 222 });
+    assert.deepEqual(menus, [[111, 222]], 'right-click reaches the existing settings menu');
 
     // plain click, no movement: no settings write
     root.dispatch('pointerdown', { button: 0, pointerId: 5, clientX: 300, clientY: 300 });
@@ -642,36 +659,30 @@ test('scale grip v4: right-click / blocked press start nothing; click and double
   });
 });
 
-test('scale grip v4: centered 18px SVG expand icon and element-measured hit rect', () => {
+test('scale grip v5: transparent bezel surface, real element hit rect, and right-click forwarding', () => {
   const grip = read('src/local/scaleGrip.ts');
   const css = read('src/local/overrides.css');
+  const main = read('src/main.ts');
   const rootBlock = css.match(/(?:^|\n)\.local-scale-grip \{([\s\S]*?)\}/)?.[1] ?? '';
-  const iconBlock = css.match(/\.local-scale-grip-icon \{([\s\S]*?)\}/)?.[1] ?? '';
-  assert.ok(rootBlock.includes('width: 32px') && rootBlock.includes('height: 32px'));
-  assert.ok(!rootBlock.includes('backdrop-filter'));
-  assert.ok(!rootBlock.includes('border-radius'));
-  assert.ok(!rootBlock.includes('transition'));
-  assert.ok(iconBlock.includes('width: 18px') && iconBlock.includes('height: 18px'));
-  assert.ok(iconBlock.includes('left: 50%') && iconBlock.includes('top: 50%'));
-  assert.ok(iconBlock.includes('transform: translate(-50%, -50%)'), 'icon center equals hit-box center');
-  assert.ok(iconBlock.includes('color: #22c55e'));
-  assert.ok(iconBlock.includes('drop-shadow'), 'dark outline works on light keyboards');
-  assert.ok(css.includes('color: #4ade80'), 'hover brightens the icon');
-  assert.ok(!css.includes('local-scale-grip-label'));
-  assert.ok(!css.includes('local-scale-grip-icon::before') && !css.includes('local-scale-grip-icon::after'));
-  assert.ok(grip.includes("createElementNS('http://www.w3.org/2000/svg', 'svg')"));
-  assert.ok(grip.includes("icon.setAttribute('viewBox', '0 0 24 24')"));
-  assert.ok(grip.includes("'M15 3h6v6'") && grip.includes("'M9 21H3v-6'"), 'two diagonal expand arrows');
-  assert.ok(!grip.includes('percentText') && !grip.includes('textContent'));
+  assert.ok(rootBlock.includes('background: transparent'));
+  assert.ok(!rootBlock.includes('color:') && !rootBlock.includes('filter:') && !rootBlock.includes('backdrop-filter'));
+  assert.ok(!rootBlock.includes('border-radius') && !rootBlock.includes('transition'));
+  assert.ok(!css.includes('local-scale-grip-icon') && !css.includes('local-scale-grip-label'));
+  assert.ok(!grip.includes('createElementNS') && !grip.includes('textContent') && !grip.includes('innerHTML'));
+  assert.ok(!grip.includes('computeGripPosition') && !grip.includes('SCALE_GRIP.hitPx'));
   assert.ok(!grip.includes('hovered') && !grip.includes('hideTimer') && !grip.includes('fadeMs'));
   assert.ok(!grip.includes("window.addEventListener('pointermove'"));
   assert.ok(grip.includes('new ResizeObserver'), 'stage resize observer is required');
   assert.ok(grip.includes('root.getBoundingClientRect()'), 'native rect must measure the actual element');
-  assert.ok(!grip.includes('SCALE_GRIP.hitPx / frame.width'), 'native rect must not be recomputed from point');
-  assert.equal(SCALE_GRIP.iconPx, 18);
+  assert.ok(grip.includes('root.addEventListener(\'contextmenu\', onGripContextMenu)'));
+  assert.ok(grip.includes('options.openContextMenu(e.clientX, e.clientY)'));
+  assert.ok(main.includes('openContextMenu: (x, y) => openContextMenu(x, y)'));
+  assert.ok(main.includes('getKeyboardFrontBezelClientBounds'));
+  assert.ok(read('src/catEngine.ts').includes('public getKeyboardFrontBezelClientBounds(): DOMRect | null'));
+  assert.ok(read('src/catEngine3d.ts').includes('public getKeyboardFrontBezelClientBounds(): DOMRect | null'));
 });
 
-test('scale grip v4: source contracts — one commit chain, no 3D preview scale, no dedicated save', () => {
+test('scale grip v5: source contracts — one commit chain, no 3D preview scale, no dedicated save', () => {
   const main = read('src/main.ts');
   const grip = read('src/local/scaleGrip.ts');
   const rust = read('src-tauri/src/local/scale_grip.rs');
@@ -743,13 +754,26 @@ test('scale grip v4: source contracts — one commit chain, no 3D preview scale,
   assert.ok(main.includes("listen<AppSettings>('kuro-settings'"), 'settings event subscription missing');
 });
 
-test('scale grip v4: hit area covers every real keyboard corner; plate NDC survives resize', async () => {
+test('scale grip v5: 2D and 3D hit rects equal every real front bezel band', async () => {
   const THREE = await import('three');
   const { createServer } = await import('vite');
   const prevDocument = globalThis.document;
   const prevPath2D = globalThis.Path2D;
+  const prevDOMRect = globalThis.DOMRect;
   globalThis.Path2D = class Path2DStub {
     constructor() {}
+  };
+  globalThis.DOMRect = class DOMRectStub {
+    constructor(x = 0, y = 0, width = 0, height = 0) {
+      this.x = x;
+      this.y = y;
+      this.left = x;
+      this.top = y;
+      this.width = width;
+      this.height = height;
+      this.right = x + width;
+      this.bottom = y + height;
+    }
   };
   const gradient = { addColorStop() {} };
   const fakeContext = (canvas) => {
@@ -790,14 +814,14 @@ test('scale grip v4: hit area covers every real keyboard corner; plate NDC survi
   });
   try {
     const { KeyboardAndMouse3D } = await vite.ssrLoadModule('/src/keyboard3d.ts');
-    const { boardNdcRect, createPlateScratch, ndcRectToPx } = await vite.ssrLoadModule(
-      '/src/local/angerPlate.ts',
-    );
+    const { KuroCatEngine3D } = await vite.ssrLoadModule('/src/catEngine3d.ts');
+    const { KuroCatEngine } = await vite.ssrLoadModule('/src/catEngine.ts');
+    const { boardNdcRect, createPlateScratch } = await vite.ssrLoadModule('/src/local/angerPlate.ts');
     const scene = new THREE.Scene();
     const desk = new KeyboardAndMouse3D(scene);
     const scratch = createPlateScratch(THREE);
+    const measurements = [];
 
-    const rows = [];
     for (const layoutId of LAYOUTS) {
       const base = baseSizeForLayout(layoutId);
       const viewports = [
@@ -805,6 +829,7 @@ test('scale grip v4: hit area covers every real keyboard corner; plate NDC survi
         ...[0.5, 1, 2].map((scale) => ({
           width: Math.max(100, Math.round(base.width * scale)),
           height: Math.max(100, Math.round(base.height * scale)),
+          scale,
         })),
       ];
       for (const orientation of ['viewer', 'cat']) {
@@ -812,27 +837,96 @@ test('scale grip v4: hit area covers every real keyboard corner; plate NDC survi
         scene.updateMatrixWorld(true);
         for (const viewport of viewports) {
           const camera = defaultCamera(THREE, layoutId, viewport);
-          const ndc = boardNdcRect(camera, desk.boardGroup, scratch);
-          const px = ndcRectToPx(ndc, viewport.width, viewport.height);
-          const right = px.left + px.width;
-          const bottom = px.top + px.height;
-          const grip = computeGripPosition({ right, bottom }, viewport.width, viewport.height);
-          const id = `${layoutId}/${orientation}/${viewport.width}x${viewport.height}`;
-          assert.deepEqual(grip, expectedPosition(right, bottom, viewport.width, viewport.height), id);
-          assert.ok(grip.left >= 0 && grip.top >= 0, id);
-          assert.ok(grip.left + HIT <= viewport.width, id);
-          assert.ok(grip.top + HIT <= viewport.height, id);
-          assert.ok(grip.left <= right && right <= grip.left + HIT, `${id}: corner x not covered`);
-          assert.ok(grip.top <= bottom && bottom <= grip.top + HIT, `${id}: corner y not covered`);
-          rows.push({ layoutId, orientation, viewport, right, bottom, grip });
+          const canvas3d = {
+            getBoundingClientRect: () => ({
+              left: 0,
+              top: 0,
+              right: viewport.width,
+              bottom: viewport.height,
+              width: viewport.width,
+              height: viewport.height,
+            }),
+          };
+          const engine3d = Object.assign(Object.create(KuroCatEngine3D.prototype), {
+            canvas: canvas3d,
+            desk,
+            camera,
+            tmpV2: new THREE.Vector3(),
+          });
+          const full3d = engine3d.getKeyboardClientBounds();
+          const bezel3d = engine3d.getKeyboardFrontBezelClientBounds();
+          assert.ok(bezel3d, `3D ${layoutId}/${orientation}/${viewport.width} missing bezel`);
+          assert.ok(bezel3d.width > full3d.width * 0.75, '3D band must span the keyboard width');
+          assert.ok(bezel3d.height < full3d.height * 0.65, '3D band must not include the key deck');
+          assert.ok(bezel3d.bottom >= full3d.bottom - full3d.height * 0.35, '3D band is the front face');
+          await assertGripMatchesBezel(bezel3d, viewport);
+
+          const logical = layoutId === '108'
+            ? { x: 290, y: 356, width: 398, height: 96, tilt: 2.4 }
+            : layoutId === '98'
+              ? { x: 254, y: 355, width: 342, height: 96, tilt: 2.8 }
+              : { x: 214, y: 353, width: 266, height: layoutId === 'macbook' ? 88 : 74, tilt: 3.4 };
+          const canvas2d = {
+            width: viewport.width,
+            height: viewport.height,
+            clientWidth: viewport.width,
+            clientHeight: viewport.height,
+            parentElement: { clientWidth: viewport.width, clientHeight: viewport.height },
+            getBoundingClientRect: () => ({
+              left: 0,
+              top: 0,
+              right: viewport.width,
+              bottom: viewport.height,
+              width: viewport.width,
+              height: viewport.height,
+            }),
+          };
+          const engine2d = Object.assign(Object.create(KuroCatEngine.prototype), {
+            canvas: canvas2d,
+            embedded: false,
+            renderScale: 1,
+            logicalW: base.width,
+            logicalH: base.height,
+            keyboardLayout: layoutId,
+            keyboardOrientation: orientation,
+            kbCenterX: logical.x,
+            kbCenterY: logical.y,
+            kbWidth: logical.width,
+            kbHeight: logical.height,
+            kbTiltRad: (logical.tilt * Math.PI) / 180,
+            kbBounce: 0,
+            deskHopY: 0,
+            gamepadActive: false,
+          });
+          const full2d = engine2d.getKeyboardClientBounds();
+          const bezel2d = engine2d.getKeyboardFrontBezelClientBounds();
+          assert.ok(bezel2d, `2D ${layoutId}/${orientation}/${viewport.width} missing bezel`);
+          assert.ok(bezel2d.width > full2d.width * 0.75, '2D band must span the keyboard width');
+          assert.ok(bezel2d.height < full2d.height * 0.65, '2D band must not include the key deck');
+          assert.ok(bezel2d.bottom >= full2d.bottom - full2d.height * 0.35, '2D band is the front lip');
+          await assertGripMatchesBezel(bezel2d, viewport);
+          if (layoutId === '65' && orientation === 'viewer' && viewport.scale === 1) {
+            await assertGripMatchesBezel(bezel2d, viewport, {
+              left: 20,
+              top: 30,
+              width: viewport.width - 20,
+              height: viewport.height - 30,
+            });
+            measurements.push({
+              layoutId,
+              viewport: { width: viewport.width, height: viewport.height },
+              bezel2d,
+              bezel3d,
+              full2d,
+              full3d,
+            });
+          }
         }
       }
     }
-    assert.equal(rows.length, LAYOUTS.length * 2 * 4);
+    assert.equal(measurements.length, 1);
+    console.log('front bezel 65@100%', JSON.stringify(measurements[0]));
 
-    // Proportional resize (100% -> 150%) keeps the board's NDC rect and scales CSS pixels exactly
-    // 1.5×. That only holds while the camera distance is NOT multiplied by the scale — the v1
-    // double-zoom bug moved the NDC rect itself.
     desk.rebuildBoard('65', 'cat', false);
     scene.updateMatrixWorld(true);
     const small = { width: 420, height: 440 };
@@ -840,25 +934,24 @@ test('scale grip v4: hit area covers every real keyboard corner; plate NDC survi
     const ndcSmall = boardNdcRect(defaultCamera(THREE, '65', small), desk.boardGroup, scratch);
     const ndcLarge = boardNdcRect(defaultCamera(THREE, '65', large), desk.boardGroup, scratch);
     for (const key of ['left', 'right', 'top', 'bottom']) {
-      assert.ok(
-        Math.abs(ndcSmall[key] - ndcLarge[key]) < 1e-9,
-        `${key} NDC moved: ${ndcSmall[key]} vs ${ndcLarge[key]}`,
-      );
+      assert.ok(Math.abs(ndcSmall[key] - ndcLarge[key]) < 1e-9, `${key} NDC moved`);
     }
-    const pxSmall = ndcRectToPx(ndcSmall, small.width, small.height);
-    const pxLarge = ndcRectToPx(ndcLarge, large.width, large.height);
-    assert.ok(Math.abs(pxLarge.width / pxSmall.width - 1.5) < 1e-9, 'CSS width scales 1.5×');
-    assert.ok(Math.abs(pxLarge.height / pxSmall.height - 1.5) < 1e-9, 'CSS height scales 1.5×');
 
-    // Reverse-proof the geometry test: the v1 double zoom divided the camera distance by 1.5,
-    // which moves the NDC rect (the assertion above would catch it).
-    const zoomed = defaultCamera(THREE, '65', large, 1.5);
-    const ndcZoomed = boardNdcRect(zoomed, desk.boardGroup, scratch);
-    assert.ok(Math.abs(ndcZoomed.left - ndcSmall.left) > 1e-4, 'camera zoom must move the NDC rect');
+    const engine2d = Object.assign(Object.create(KuroCatEngine.prototype), { gamepadActive: true });
+    assert.equal(engine2d.getKeyboardFrontBezelClientBounds(), null);
+    desk.boardGroup.visible = false;
+    const engine3d = Object.assign(Object.create(KuroCatEngine3D.prototype), {
+      canvas: {
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 420, height: 440 }),
+      },
+      desk,
+    });
+    assert.equal(engine3d.getKeyboardFrontBezelClientBounds(), null);
   } finally {
     await vite.close();
     globalThis.document = prevDocument;
     globalThis.Path2D = prevPath2D;
+    globalThis.DOMRect = prevDOMRect;
   }
 });
 

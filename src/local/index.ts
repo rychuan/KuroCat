@@ -171,11 +171,11 @@ export {
 export { BELLY_TAP, BellyTapTracker, bellyDblclickSuppressed, bellyPeekEdge, resolveBellyPeekEdge } from './bellyTap';
 export type { BellyTapZone } from './bellyTap';
 
-// Persistent scale grip on the keyboard's bottom-right corner.
+// Transparent scale surface over the keyboard's front bezel.
 export {
   attachScaleGrip,
   baseSizeForLayout,
-  computeGripPosition,
+  computeGripRect,
   createGripSession,
   createLatestPreviewQueue,
   gripShouldShow,
@@ -185,7 +185,6 @@ export {
 } from './scaleGrip';
 export type {
   GripBounds,
-  GripPoint,
   GripSession,
   GripSessionHost,
   GripShowState,

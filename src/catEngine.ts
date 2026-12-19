@@ -301,6 +301,7 @@ const MAC_DEEP_SLEEP_HIBERNATE_AFTER_MS = 75_000; // >=75s on macOS -> 2 FPS ram
 const MAC_DEEP_SLEEP_ZERO_FPS_AFTER_MS = 120_000; // >=2min uninterrupted deep sleep on macOS -> 0 FPS freeze (#161)
 const KEYBOARD_HIT_HALF_WIDTH_RATIO = 0.54;
 const KEYBOARD_HIT_HALF_HEIGHT_RATIO = 0.56;
+const KEYBOARD_FRONT_LIP_HEIGHT = 5.5;
 // A tail pat is a one-shot gesture (lift 24px, then slap down). Replaying it for every keystroke of a typing
 // burst makes the tip buzz at the keystroke rate (~18 reversals/s), so only the first key of a burst lifts off.
 const TAIL_PAT_WINDUP_GAP_MS = 260;
@@ -1249,6 +1250,39 @@ export class KuroCatEngine {
       2 * boundX * scaleX,
       2 * boundY * scaleY,
     );
+  }
+
+  public getKeyboardFrontBezelClientBounds(): DOMRect | null {
+    if (this.gamepadActive) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width < 4 || rect.height < 4 || !(this.canvas.width > 0) || !(this.canvas.height > 0)) return null;
+    const { offsetX, offsetY, uniformScale } = this.getViewportTransform();
+    if (!(uniformScale > 0.001) || !(this.kbWidth > 0) || !(this.kbHeight > 0)) return null;
+    const scaleX = rect.width / this.canvas.width;
+    const scaleY = rect.height / this.canvas.height;
+    const halfH = this.kbHeight / 2;
+    const frontHalfW = (this.kbWidth * this.deskWidthScale(halfH)) / 2;
+    const centerY = this.kbCenterY + this.kbBounce * 1.1 + this.deskHopY;
+    const cos = Math.cos(this.kbTiltRad);
+    const sin = Math.sin(this.kbTiltRad);
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const x of [-frontHalfW, frontHalfW]) {
+      for (const y of [halfH, halfH + KEYBOARD_FRONT_LIP_HEIGHT]) {
+        const canvasX = offsetX + (this.kbCenterX + x * cos - y * sin) * uniformScale;
+        const canvasY = offsetY + (centerY + x * sin + y * cos) * uniformScale;
+        const clientX = rect.left + canvasX * scaleX;
+        const clientY = rect.top + canvasY * scaleY;
+        minX = Math.min(minX, clientX);
+        maxX = Math.max(maxX, clientX);
+        minY = Math.min(minY, clientY);
+        maxY = Math.max(maxY, clientY);
+      }
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+    return new DOMRect(minX, minY, Math.max(0, maxX - minX), Math.max(0, maxY - minY));
   }
 
   public hitTestKeyAtClientPoint(clientX: number, clientY: number): KeySpec | null {
@@ -10908,7 +10942,7 @@ export class KuroCatEngine {
         ctx.shadowOffsetY = 5;
       }
       ctx.fillStyle = '#191a1e';
-      this.trapezoidPath(ctx, topHalfW, botHalfW, -halfH + 3.5, halfH + 5.5, 6.5);
+      this.trapezoidPath(ctx, topHalfW, botHalfW, -halfH + 3.5, halfH + KEYBOARD_FRONT_LIP_HEIGHT, 6.5);
       ctx.fill();
       ctx.restore();
 

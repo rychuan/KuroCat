@@ -1,15 +1,12 @@
 /**
- * Persistent green expand icon embedded in the keyboard's bottom-right corner.
+ * Transparent scale surface over the keyboard's front bezel band.
  *
- * The fixed 32×32 CSS px hit area straddles the corner and stays claimed whenever no exclusive
- * mode is active, so native click-through never depends on a hover event it cannot receive.
- * Dragging keeps the v2 native top-left preview queue and single settings commit; cancellation
- * restores the start scale without saving. Other platforms do not attach the grip.
+ * The native claim measures the same DOM rect as the pointer surface and stays claimed whenever
+ * no exclusive mode is active. Dragging keeps the native top-left preview queue and single settings
+ * commit; cancellation restores the start scale without saving. Other platforms do not attach.
  */
 
 export const SCALE_GRIP = {
-  hitPx: 32,
-  iconPx: 18,
   minScale: 0.2,
   maxScale: 2.0,
   step: 0.01,
@@ -40,23 +37,12 @@ export interface GripBounds {
   height: number;
 }
 
-export interface GripPoint {
-  left: number;
-  top: number;
-}
-
-export function computeGripPosition(
-  bounds: Pick<GripBounds, 'right' | 'bottom'>,
-  winW: number,
-  winH: number,
-  hitPx = SCALE_GRIP.hitPx,
-): GripPoint {
-  const maxLeft = Math.max(0, winW - hitPx);
-  const maxTop = Math.max(0, winH - hitPx);
-  return {
-    left: clamp(bounds.right - hitPx / 2, 0, maxLeft),
-    top: clamp(bounds.bottom - hitPx / 2, 0, maxTop),
-  };
+export function computeGripRect(bounds: GripBounds, winW: number, winH: number): GripBounds {
+  const left = clamp(bounds.left, 0, winW);
+  const top = clamp(bounds.top, 0, winH);
+  const right = clamp(bounds.right, 0, winW);
+  const bottom = clamp(bounds.bottom, 0, winH);
+  return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
 }
 
 /**
@@ -314,6 +300,8 @@ export interface ScaleGripOptions {
   setSliderDragging: (active: boolean) => void;
   /** Pet-stage-normalized grip box for the native click-through hit test. */
   reportHitRect?: (rect: [number, number, number, number] | null) => void;
+  /** Right-click follows the same settings-menu path as the canvas. */
+  openContextMenu: (clientX: number, clientY: number) => void;
 }
 
 export interface ScaleGripHandle {
@@ -336,22 +324,6 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
   root.setAttribute('aria-label', 'Scale');
   root.setAttribute('aria-valuemin', String(Math.round(SCALE_GRIP.minScale * 100)));
   root.setAttribute('aria-valuemax', String(Math.round(SCALE_GRIP.maxScale * 100)));
-
-  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  icon.setAttribute('class', 'local-scale-grip-icon');
-  icon.setAttribute('viewBox', '0 0 24 24');
-  icon.setAttribute('fill', 'none');
-  icon.setAttribute('stroke', 'currentColor');
-  icon.setAttribute('stroke-width', '2');
-  icon.setAttribute('stroke-linecap', 'round');
-  icon.setAttribute('stroke-linejoin', 'round');
-  icon.setAttribute('aria-hidden', 'true');
-  for (const d of ['M15 3h6v6', 'm21 3-7 7', 'm3 21 7-7', 'M9 21H3v-6']) {
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', d);
-    icon.appendChild(path);
-  }
-  root.append(icon);
   document.body.appendChild(root);
 
   let activePointer: number | null = null;
@@ -368,17 +340,27 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
     } catch {
       return null;
     }
-    if (!bounds || !(bounds.width > 4) || !(bounds.height > 4)) return null;
+    if (
+      !bounds ||
+      !Object.values(bounds).every(Number.isFinite) ||
+      !(bounds.width > 0) ||
+      !(bounds.height > 0)
+    ) {
+      return null;
+    }
     return bounds;
   };
 
-  const position = (): GripPoint | null => {
+  const position = (): GripBounds | null => {
     const bounds = readBounds();
     if (!bounds) return null;
-    const point = computeGripPosition(bounds, window.innerWidth, window.innerHeight);
-    root.style.left = `${point.left}px`;
-    root.style.top = `${point.top}px`;
-    return point;
+    const rect = computeGripRect(bounds, window.innerWidth, window.innerHeight);
+    if (!(rect.width > 0) || !(rect.height > 0)) return null;
+    root.style.left = `${rect.left}px`;
+    root.style.top = `${rect.top}px`;
+    root.style.width = `${rect.width}px`;
+    root.style.height = `${rect.height}px`;
+    return rect;
   };
 
   const pushHitRect = (claim: boolean): void => {
@@ -539,6 +521,12 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
     cancelAndRefresh();
   };
 
+  const onGripContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (safeCanShow()) options.openContextMenu(e.clientX, e.clientY);
+  };
+
   const onGripDoubleClick = (e: MouseEvent): void => {
     e.preventDefault();
     e.stopPropagation();
@@ -561,6 +549,7 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
   root.addEventListener('pointerup', onGripPointerUp);
   root.addEventListener('pointercancel', onGripPointerCancel);
   root.addEventListener('lostpointercapture', onLostPointerCapture);
+  root.addEventListener('contextmenu', onGripContextMenu);
   root.addEventListener('dblclick', onGripDoubleClick);
 
   const stage = document.getElementById('pet-stage');
