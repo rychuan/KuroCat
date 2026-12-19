@@ -651,7 +651,13 @@ test('scale grip v6: transparent bezel surface, real element hit rect, and right
   assert.ok(main.includes('openContextMenu: (x, y) => openContextMenu(x, y)'));
   assert.ok(main.includes('getKeyboardFrontBezelClientBounds'));
   assert.ok(read('src/catEngine.ts').includes('public getKeyboardFrontBezelClientBounds(): DOMRect | null'));
-  assert.ok(read('src/catEngine3d.ts').includes('public getKeyboardFrontBezelClientBounds(): DOMRect | null'));
+  const engine3d = read('src/catEngine3d.ts');
+  const keyboardBounds = read('src/local/keyboardBounds.ts');
+  assert.ok(engine3d.includes('public getKeyboardFrontBezelClientBounds(): DOMRect | null'));
+  assert.ok(engine3d.includes('projectKeyboardClientBounds(') && engine3d.includes('projectKeyboardFrontBezelClientBounds('));
+  assert.ok(keyboardBounds.includes('export function projectKeyboardClientBounds('));
+  assert.ok(keyboardBounds.includes('export function projectKeyboardFrontBezelClientBounds('));
+  assert.ok(!engine3d.includes('const projectFace ='), 'catEngine3d 还残留前唇投影实现');
 });
 
 test('scale grip v6: source contracts — one commit chain, no 3D preview scale, no dedicated save', () => {

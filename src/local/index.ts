@@ -167,11 +167,15 @@ export {
   petPunchEligible,
 } from './levelUpPunch';
 
+export { projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds } from './keyboardBounds';
+export type { BoardFrame, CanvasClientRect } from './keyboardBounds';
 export { computePawReach, reachKeyTopLocal } from './pawReach';
 export type { PawReach, ReachKey } from './pawReach';
 export { attachAngerPlateMenu } from './angerPlateMenu';
 export type { AngerPlateMenuHandle, AngerPlateMenuHost, AngerPlateMenuSettings } from './angerPlateMenu';
 export { copyOrcaBridgeSetup } from './orcaBridgeSetup';
+export { bellyTapEligible3d, triggerBellyPeek3d } from './bellyPeek3d';
+export type { BellyPeek3dHost, BellyTapEligibility } from './bellyPeek3d';
 export { attachBellyPeekRequest } from './bellyPeekWiring';
 export type { BellyPeekTarget, BellyPeekWiringOptions } from './bellyPeekWiring';
 

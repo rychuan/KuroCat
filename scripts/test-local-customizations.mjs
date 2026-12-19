@@ -528,11 +528,13 @@ test('the anger plate is configurable from the menu, and the settings survive an
       lost(`config.rs 的 ${field} 没有 serde 默认值（旧的 settings.json 会加载失败）`),
     );
   }
+  const plateSettings = read('src-tauri/src/local/plate_settings.rs');
+  assert.ok(config.includes('pub use crate::local::plate_settings::{'), lost('config.rs 没有 re-export 本地字牌设置'));
   for (const field of ['anger_plate_scale', 'anger_plate_shake']) {
     assert.match(
-      config,
+      plateSettings,
       new RegExp(`fn deserialize_${field}<`),
-      lost(`config.rs 的 ${field} 没有自己的反序列化器（手改的 null 会重置整份设置）`),
+      lost(`plate_settings.rs 的 ${field} 没有自己的反序列化器`),
     );
     assert.match(
       config,
@@ -540,9 +542,9 @@ test('the anger plate is configurable from the menu, and the settings survive an
       lost(`config.rs 加载时不再归一化 ${field}（手改的值会原样进来）`),
     );
   }
-  assert.match(config, /fn default_anger_plate_enabled\(\) -> bool \{\s*true\s*\}/, lost('字牌默认不是开着的'));
-  assert.match(config, /fn default_anger_plate_scale\(\) -> f32 \{\s*1\.0\s*\}/, lost('尺寸默认不是 1.0'));
-  assert.match(config, /fn default_anger_plate_shake\(\) -> u8 \{\s*1\s*\}/, lost('强度默认不是中档'));
+  assert.match(plateSettings, /fn default_anger_plate_enabled\(\) -> bool \{\s*true\s*\}/, lost('字牌默认不是开着的'));
+  assert.match(plateSettings, /fn default_anger_plate_scale\(\) -> f32 \{\s*1\.0\s*\}/, lost('尺寸默认不是 1.0'));
+  assert.match(plateSettings, /fn default_anger_plate_shake\(\) -> u8 \{\s*1\s*\}/, lost('强度默认不是中档'));
   assert.match(config, /anger_plate_enabled: default_anger_plate_enabled\(\)/, lost('Default::default 没填字牌的开关'));
   assert.match(config, /anger_plate_scale: default_anger_plate_scale\(\)/, lost('Default::default 没填字牌的尺寸'));
   assert.match(config, /anger_plate_shake: default_anger_plate_shake\(\)/, lost('Default::default 没填字牌的强度'));
@@ -556,7 +558,7 @@ test('the anger plate is configurable from the menu, and the settings survive an
     lost('config.rs 的 anger_plate_hold_sec 没有 serde 默认值（旧的 settings.json 会加载失败）'),
   );
   assert.match(
-    config,
+    plateSettings,
     /fn default_anger_plate_hold_sec\(\) -> f32 \{\s*3\.0\s*\}/,
     lost('持续默认不是 3 秒（3.48 秒总长）'),
   );
@@ -571,9 +573,9 @@ test('the anger plate is configurable from the menu, and the settings survive an
     lost('config.rs 加载时不再把持续时长归到 2/3/5 三档（手改的值会原样进来）'),
   );
   assert.match(
-    config,
+    plateSettings,
     /pub const ANGER_PLATE_HOLD_TIERS: \[f32; 3\] = \[2\.0, 3\.0, 5\.0\]/,
-    lost('config.rs 的三档持续不是 2 / 3 / 5 秒'),
+    lost('plate_settings.rs 的三档持续不是 2 / 3 / 5 秒'),
   );
 
   // 3) The menu side: one marker in `menuMain.ts`, with all controls owned by the local module.

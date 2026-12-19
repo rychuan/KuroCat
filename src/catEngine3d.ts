@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BELLY_TAP, BellyTapTracker, type AngerPlateRunFacts } from './local'
+import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BellyTapTracker, bellyTapEligible3d, triggerBellyPeek3d, projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -6599,18 +6599,19 @@ export class KuroCatEngine3D {
     // in the pair turns into a peek. Already peeking keeps the existing tap behaviour: the second
     // click reaches the upstream `dblclick` and restores the window (the 350ms suppression window
     // has already expired), and every other pose owns the gesture instead.
-    const eligible =
-      !this.privacyMode &&
-      !this.asleep &&
-      !this.treatActive &&
-      !this.externalRenderHook &&
-      !this.desk.isGamepadActive() &&
-      !this.isDragging &&
-      this.currentSkin?.id !== 'naiwa' &&
-      this.peekEdge === 'none' &&
-      this.boopAmt <= 0.01 &&
-      this.tailRecoil <= 0.02 &&
-      this.scruffAmt <= 0.01;
+    const eligible = bellyTapEligible3d({
+      privacyMode: this.privacyMode,
+      asleep: this.asleep,
+      treatActive: this.treatActive,
+      externalRenderHook: this.externalRenderHook,
+      gamepadActive: this.desk.isGamepadActive(),
+      isDragging: this.isDragging,
+      skinId: this.currentSkin?.id,
+      peekEdge: this.peekEdge,
+      boopAmt: this.boopAmt,
+      tailRecoil: this.tailRecoil,
+      scruffAmt: this.scruffAmt,
+    });
     if (this.bellyTap.tap(this.elapsed, clientX, clientY, zone, eligible)) {
       this.triggerBellyPeek(clientX);
       return zone;
@@ -6621,17 +6622,18 @@ export class KuroCatEngine3D {
 
   /** Round 105: snap to the clicked half at the quick spring rate, then restore the drag feel. */
   private triggerBellyPeek(clientX: number): void {
-    this.sPeek.hz = BELLY_TAP.quickHz;
-    if (typeof window !== 'undefined') {
-      if (this.bellyPeekTimer !== null) window.clearTimeout(this.bellyPeekTimer);
-      this.bellyPeekTimer = window.setTimeout(() => {
-        this.bellyPeekTimer = null;
-        this.sPeek.hz = BELLY_TAP.normalHz;
-        this.wakeRendering();
-      }, BELLY_TAP.quickRestoreMs);
-    }
-    // Round 111: main asks Rust which half of the cursor's screen to peek to, then sets the edge.
-    this.onBellyPeekRequest?.(clientX);
+    triggerBellyPeek3d(
+      {
+        sPeek: this.sPeek,
+        getTimer: () => this.bellyPeekTimer,
+        setTimer: (timer) => {
+          this.bellyPeekTimer = timer;
+        },
+        onRequest: this.onBellyPeekRequest,
+        wakeRendering: () => this.wakeRendering(),
+      },
+      clientX,
+    );
   }
 
   public applyRemoteTap(zone: PetTapZone): void {
@@ -6701,83 +6703,22 @@ export class KuroCatEngine3D {
    * engine's `getKeyboardClientBounds`.
    */
   public getKeyboardClientBounds(): DOMRect {
-    const rect = this.canvas.getBoundingClientRect();
-    if (rect.width < 4 || rect.height < 4) return new DOMRect(0, 0, 0, 0);
-    const frame = this.desk.getBoardFrameLocal();
-    this.desk.boardGroup.updateMatrixWorld(true);
-    const hw = frame.width * 0.5;
-    const hd = frame.depth * 0.5;
-    const top = frame.height + 0.02;
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const x of [-hw, hw]) {
-      for (const y of [0, top]) {
-        for (const z of [-hd, hd]) {
-          const p = this.tmpV2
-            .set(x, y, z)
-            .applyMatrix4(this.desk.boardGroup.matrixWorld)
-            .project(this.camera);
-          const px = (p.x * 0.5 + 0.5) * rect.width;
-          const py = (-p.y * 0.5 + 0.5) * rect.height;
-          if (px < minX) minX = px;
-          if (px > maxX) maxX = px;
-          if (py < minY) minY = py;
-          if (py > maxY) maxY = py;
-        }
-      }
-    }
-    if (!Number.isFinite(minX) || !Number.isFinite(minY)) return new DOMRect(0, 0, 0, 0);
-    return new DOMRect(
-      rect.left + minX,
-      rect.top + minY,
-      Math.max(0, maxX - minX),
-      Math.max(0, maxY - minY),
+    return projectKeyboardClientBounds(
+      this.desk.getBoardFrameLocal(),
+      this.desk.boardGroup,
+      this.camera,
+      this.canvas.getBoundingClientRect(),
     );
   }
 
   public getKeyboardFrontBezelClientBounds(): DOMRect | null {
-    const rect = this.canvas.getBoundingClientRect();
-    if (
-      rect.width < 4 ||
-      rect.height < 4 ||
-      !this.desk.boardGroup.visible ||
-      !this.desk.deskGroup.visible
-    ) {
-      return null;
-    }
-    const frame = this.desk.getBoardFrameLocal();
-    if (!(frame.width > 0) || !(frame.depth > 0) || !(frame.height > 0)) return null;
-    this.desk.boardGroup.updateMatrixWorld(true);
-    const hw = frame.width * 0.5;
-    const hd = frame.depth * 0.5;
-    const projectFace = (z: number): DOMRect | null => {
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minY = Infinity;
-      let maxY = -Infinity;
-      for (const x of [-hw, hw]) {
-        for (const y of [0, frame.height]) {
-          const p = this.tmpV2
-            .set(x, y, z)
-            .applyMatrix4(this.desk.boardGroup.matrixWorld)
-            .project(this.camera);
-          const px = rect.left + (p.x * 0.5 + 0.5) * rect.width;
-          const py = rect.top + (-p.y * 0.5 + 0.5) * rect.height;
-          minX = Math.min(minX, px);
-          maxX = Math.max(maxX, px);
-          minY = Math.min(minY, py);
-          maxY = Math.max(maxY, py);
-        }
-      }
-      if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
-      return new DOMRect(minX, minY, Math.max(0, maxX - minX), Math.max(0, maxY - minY));
-    };
-    const near = projectFace(hd);
-    const far = projectFace(-hd);
-    if (!near || !far) return null;
-    return near.top + near.bottom >= far.top + far.bottom ? near : far;
+    return projectKeyboardFrontBezelClientBounds(
+      this.desk.getBoardFrameLocal(),
+      this.desk.boardGroup,
+      this.desk.deskGroup.visible,
+      this.camera,
+      this.canvas.getBoundingClientRect(),
+    );
   }
 
   private getSmallStageAtten(): number {

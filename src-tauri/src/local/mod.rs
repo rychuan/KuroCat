@@ -12,3 +12,4 @@ pub mod obs_gate;
 pub mod orca_jump;
 pub mod peek_return;
 pub mod scale_grip;
+pub mod plate_settings;

@@ -17,6 +17,7 @@ const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
 const strip = (code) => code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 const { BELLY_TAP, BellyTapTracker, bellyDblclickSuppressed, bellyPeekEdge, resolveBellyPeekEdge } = await import('../src/local/bellyTap.ts');
+const { bellyTapEligible3d, triggerBellyPeek3d } = await import('../src/local/bellyPeek3d.ts');
 
 test('round 105: 300 ms / 16 px body double-tap boundaries', () => {
   assert.equal(BELLY_TAP.maxIntervalSec, 0.3);
@@ -81,18 +82,19 @@ test('round 105: the single body tap keeps its immediate feedback (no delayed re
 
 test('round 105: peek let-offs are wired and clear the pending pair', () => {
   const engine = strip(read('src/catEngine3d.ts'));
-  const tap = engine.slice(engine.indexOf('public onCatTapAtClientPoint('), engine.indexOf('private triggerBellyPeek('));
+  const eligibility = strip(read('src/local/bellyPeek3d.ts'));
+  assert.ok(engine.includes('bellyTapEligible3d({'), '引擎没有调用本地资格判定');
   for (const token of [
-    '!this.asleep',
-    '!this.desk.isGamepadActive()',
-    '!this.isDragging',
-    "this.currentSkin?.id !== 'naiwa'",
-    "this.peekEdge === 'none'",
-    'this.boopAmt <= 0.01',
-    'this.tailRecoil',
-    'this.scruffAmt',
+    '!state.asleep',
+    '!state.gamepadActive',
+    '!state.isDragging',
+    "state.skinId !== 'naiwa'",
+    "state.peekEdge === 'none'",
+    'state.boopAmt <= 0.01',
+    'state.tailRecoil',
+    'state.scruffAmt',
   ]) {
-    assert.ok(tap.includes(token), `双击资格没有排除 ${token}`);
+    assert.ok(eligibility.includes(token), `双击资格没有排除 ${token}`);
   }
   assert.match(engine, /public setDragging\(dragging: boolean, velX = 0\): void \{\s*if \(dragging\) this\.bellyTap\.cancel\(\);/, '拖拽没有取消候选');
   assert.match(engine, /public triggerBoopDemo\(\): void \{[\s\S]*?this\.bellyTap\.cancel\(\);/, 'boop 没有清候选');
@@ -100,15 +102,11 @@ test('round 105: peek let-offs are wired and clear the pending pair', () => {
 });
 
 test('round 105: the double-click peek is quick but does not fire a level-up punch', async () => {
-  const engine = strip(read('src/catEngine3d.ts'));
-  const start = engine.indexOf('private triggerBellyPeek(');
-  const end = engine.indexOf('\n  }', start);
-  const body = engine.slice(start, end);
+  const body = strip(read('src/local/bellyPeek3d.ts'));
   assert.ok(body.includes('BELLY_TAP.quickHz'), '没有切到双击专用弹簧频率');
-  assert.ok(!body.includes('this.setPeekEdge('), 'engine 仍在自己设 edge');
   assert.ok(body.includes('BELLY_TAP.quickRestoreMs'), '没有恢复计时');
   assert.ok(body.includes('BELLY_TAP.normalHz'), '没有恢复拖拽频率');
-  assert.ok(body.includes('this.onBellyPeekRequest?.(clientX)'), '没有把点击交给主窗口');
+  assert.ok(body.includes('host.onRequest?.(clientX)'), '没有把点击交给主窗口');
   for (const forbidden of ['levelUpPunch', 'levelUpPunchOnRise', 'sDeskHop', 'sSquash.kick', 'isCross = true']) {
     assert.ok(!body.includes(forbidden), `双击收边触发了 ${forbidden}`);
   }
@@ -371,7 +369,7 @@ test('round 110/112: peek uses the cursor screen first (logging removed)', () =>
     engine.includes('public onBellyPeekRequest: ((clientX: number) => void) | null'),
     '回调没有加可选 clientX/windowW',
   );
-  assert.ok(engine.includes('this.onBellyPeekRequest?.(clientX);'), 'triggerBellyPeek 没有交 clientX');
+  assert.ok(strip(read('src/local/bellyPeek3d.ts')).includes('host.onRequest?.(clientX)'), '本地触发没有交 clientX');
 
   const wiring = strip(read('src/local/bellyPeekWiring.ts'));
   assert.ok(wiring.includes("invoke('set_peek_edge', { edge })"), '收边模块的 set_peek_edge 参数不是只有 edge');
@@ -406,7 +404,7 @@ test('round 111: peek direction comes from the cursor screen, with clientX as fa
   const trigger = engine.slice(triggerStart, engine.indexOf('\n  }', triggerStart));
   assert.ok(!trigger.includes('bellyPeekEdge'), 'triggerBellyPeek 还在用 clientX 判方向');
   assert.ok(!trigger.includes('this.setPeekEdge('), 'triggerBellyPeek 还在自己设 edge');
-  assert.ok(trigger.includes('this.onBellyPeekRequest?.(clientX)'), '没有把 clientX 交给 main');
+  assert.ok(strip(read('src/local/bellyPeek3d.ts')).includes('host.onRequest?.(clientX)'), '本地触发没有交 clientX');
 
   const wiring = strip(read('src/local/bellyPeekWiring.ts'));
   const cbStart = wiring.indexOf('target.onBellyPeekRequest = (clientX) => {');
@@ -427,4 +425,65 @@ test('main small wiring stays at local module call sites', () => {
   assert.ok(!main.includes('target.onBellyPeekRequest = (clientX) => {'), '收边实现仍内联在 main.ts');
   assert.ok(strip(read('src/local/orcaBridgeSetup.ts')).includes('export async function copyOrcaBridgeSetup('));
   assert.ok(strip(read('src/local/bellyPeekWiring.ts')).includes('export function attachBellyPeekRequest('));
+});
+
+test('bellyPeek3d: pure eligibility and quick-trigger host behavior stay identical', () => {
+  const clear = {
+    privacyMode: false,
+    asleep: false,
+    treatActive: false,
+    externalRenderHook: null,
+    gamepadActive: false,
+    isDragging: false,
+    skinId: 'black',
+    peekEdge: 'none',
+    boopAmt: 0,
+    tailRecoil: 0,
+    scruffAmt: 0,
+  };
+  assert.equal(bellyTapEligible3d(clear), true);
+  for (const [key, value] of [
+    ['privacyMode', true],
+    ['asleep', true],
+    ['treatActive', true],
+    ['externalRenderHook', () => {}],
+    ['gamepadActive', true],
+    ['isDragging', true],
+    ['skinId', 'naiwa'],
+    ['peekEdge', 'left'],
+    ['boopAmt', 0.02],
+    ['tailRecoil', 0.03],
+    ['scruffAmt', 0.02],
+  ]) {
+    assert.equal(bellyTapEligible3d({ ...clear, [key]: value }), false, `${key} 没有拦住双击`);
+  }
+
+  const prevWindow = globalThis.window;
+  let callback;
+  const requests = [];
+  let wakes = 0;
+  const host = {
+    sPeek: { hz: 0 },
+    timer: null,
+    getTimer() { return this.timer; },
+    setTimer(value) { this.timer = value; },
+    onRequest: (x) => requests.push(x),
+    wakeRendering: () => { wakes += 1; },
+  };
+  globalThis.window = {
+    setTimeout: (fn) => { callback = fn; return 7; },
+    clearTimeout: () => {},
+  };
+  try {
+    triggerBellyPeek3d(host, 123);
+    assert.equal(host.sPeek.hz, BELLY_TAP.quickHz);
+    assert.equal(host.timer, 7);
+    assert.deepEqual(requests, [123]);
+    callback();
+    assert.equal(host.sPeek.hz, BELLY_TAP.normalHz);
+    assert.equal(host.timer, null);
+    assert.equal(wakes, 1);
+  } finally {
+    globalThis.window = prevWindow;
+  }
 });
