@@ -1,5 +1,5 @@
 /**
- * Scale grip v3: a persistent green arrow and a permanent allowed-mode hit claim.
+ * Scale grip v4: a centered SVG expand icon and an element-measured native hit claim.
  *
  * Pure half: position, drag projection, latest-wins preview queue, drag session (commit order,
  * cancel semantics) — plain Node, no DOM/Tauri.
@@ -45,7 +45,7 @@ function expectedPosition(right, bottom, winW, winH) {
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-test('scale grip v3: 32px hit area straddles the keyboard corner and stays inside the window', () => {
+test('scale grip v4: 32px hit area straddles the keyboard corner and stays inside the window', () => {
   const cases = [
     { id: '2d/65/280', right: 246, bottom: 187, winW: 280, winH: 220 },
     { id: '2d/98/280', right: 258, bottom: 191, winW: 280, winH: 220 },
@@ -71,7 +71,7 @@ test('scale grip v3: 32px hit area straddles the keyboard corner and stays insid
   assert.deepEqual(corner, { left: 0, top: 0 });
 });
 
-test('scale grip v3: drag uses the window-diagonal projection, 1% steps, 0.20–2.00', () => {
+test('scale grip v4: drag uses the window-diagonal projection, 1% steps, 0.20–2.00', () => {
   const { width: bw, height: bh } = baseSizeForLayout('65');
   assert.equal(bw, 420);
   assert.equal(bh, 440);
@@ -92,7 +92,7 @@ test('scale grip v3: drag uses the window-diagonal projection, 1% steps, 0.20–
   assert.equal(scaleFromDrag(0.5, dx1pct * 10, 0, bw, bh), 0.6);
 });
 
-test('scale grip v3: gripShouldShow is persistent and exclusive modes always win', () => {
+test('scale grip v4: gripShouldShow is persistent and exclusive modes always win', () => {
   const clear = {
     clickThroughLocked: false,
     dragInFlight: false,
@@ -131,7 +131,7 @@ test('scale grip v3: gripShouldShow is persistent and exclusive modes always win
   }
 });
 
-test('scale grip v3: the preview queue is single-flight and keeps only the latest scale', async () => {
+test('scale grip v4: the preview queue is single-flight and keeps only the latest scale', async () => {
   const frames = [];
   const sent = [];
   let release = null;
@@ -197,7 +197,7 @@ function makeHost(overrides = {}) {
   return { host, log, commitCalls, slider: () => slider };
 }
 
-test('scale grip v3: pointerup awaits the final preview, then commits once', async () => {
+test('scale grip v4: pointerup awaits the final preview, then commits once', async () => {
   const frames = [];
   const sent = [];
   const log = [];
@@ -245,7 +245,7 @@ test('scale grip v3: pointerup awaits the final preview, then commits once', asy
   assert.deepEqual(commitCalls, [], 'the overridden commit logs instead of the default recorder');
 });
 
-test('scale grip v3: cancel restores the start scale through previews, never commits', async () => {
+test('scale grip v4: cancel restores the start scale through previews, never commits', async () => {
   const sent = [];
   const { host, commitCalls, slider } = makeHost({
     preview: async (scale) => {
@@ -265,7 +265,7 @@ test('scale grip v3: cancel restores the start scale through previews, never com
   assert.equal(session.active(), false);
 });
 
-test('scale grip v3: a click without movement writes nothing', async () => {
+test('scale grip v4: a click without movement writes nothing', async () => {
   const sent = [];
   const { host, commitCalls } = makeHost({
     preview: async (scale) => {
@@ -316,7 +316,17 @@ function makeFakeDom() {
       remove: () => {},
       setPointerCapture: () => {},
       releasePointerCapture: () => {},
-      getBoundingClientRect: () => ({ left: 0, top: 0, right: 420, bottom: 440, width: 420, height: 440 }),
+      getBoundingClientRect: () => {
+        if (el.attrs.role === 'slider') {
+          const offset = el.rectOffset ?? {};
+          const left = (Number.parseFloat(el.style.left) || 0) + (offset.left ?? 0);
+          const top = (Number.parseFloat(el.style.top) || 0) + (offset.top ?? 0);
+          const width = HIT + (offset.width ?? 0);
+          const height = HIT + (offset.height ?? 0);
+          return { left, top, right: left + width, bottom: top + height, width, height };
+        }
+        return { left: 0, top: 0, right: 420, bottom: 440, width: 420, height: 440 };
+      },
       dispatch: (type, event = {}) => {
         for (const fn of el.listeners[type] ?? []) fn({ ...event, preventDefault() {}, stopPropagation() {} });
       },
@@ -337,6 +347,7 @@ function makeFakeDom() {
   const documentElement = makeElement('html');
   const document_ = {
     createElement: (tag) => makeElement(tag),
+    createElementNS: (_namespace, tag) => makeElement(tag),
     body,
     documentElement,
     getElementById: (id) => (id === 'pet-stage' ? stage : null),
@@ -448,7 +459,7 @@ function gripOptions(overrides = {}) {
   return { options, reports, commits, previews, state };
 }
 
-test('scale grip v3: non-macOS never attaches (no DOM, no listeners, no hit rect)', async () => {
+test('scale grip v4: non-macOS never attaches (no DOM, no listeners, no hit rect)', async () => {
   await withFakeDom(async (dom) => {
     const before = dom.created.length;
     const handle = attachScaleGrip({ ...gripOptions().options, enabled: false });
@@ -461,7 +472,7 @@ test('scale grip v3: non-macOS never attaches (no DOM, no listeners, no hit rect
   assert.ok(src.includes('enabled: isMacPlatform()'), 'main must gate the grip on macOS');
 });
 
-test('scale grip v3: initially visible and claimed without pointermove; blockers release it', async () => {
+test('scale grip v4: initially visible and claimed without pointermove; blockers release it', async () => {
   await withFakeDom(async (dom) => {
     const { options, reports, state } = gripOptions();
     const handle = attachScaleGrip(options);
@@ -491,7 +502,7 @@ test('scale grip v3: initially visible and claimed without pointermove; blockers
   });
 });
 
-test('scale grip v3: stage ResizeObserver refreshes projection and normalized hit rect immediately', async () => {
+test('scale grip v4: stage ResizeObserver refreshes projection and normalized hit rect immediately', async () => {
   await withFakeDom(async (dom) => {
     let bounds = { left: 200, top: 280, right: 400, bottom: 380, width: 200, height: 100 };
     const { options, reports } = gripOptions({ getBounds: () => bounds });
@@ -503,11 +514,20 @@ test('scale grip v3: stage ResizeObserver refreshes projection and normalized hi
 
     bounds = { ...bounds, right: 390, bottom: 370 };
     dom.setStageFrame({ left: 20, top: 40, width: 400, height: 400 });
+    root.rectOffset = { left: 6, top: 8 };
     dom.resizeObservers[0].callback();
     assert.equal(root.style.left, '374px');
     assert.equal(root.style.top, '354px');
+    const actualBox = root.getBoundingClientRect();
+    assert.equal(actualBox.left, 380, 'deliberately differs from the computed style point');
+    assert.equal(actualBox.top, 362);
     const rect = reports.at(-1);
-    const expected = [(374 - 20) / 400, (354 - 40) / 400, 32 / 400, 32 / 400];
+    const expected = [
+      (actualBox.left - 20) / 400,
+      (actualBox.top - 40) / 400,
+      actualBox.width / 400,
+      actualBox.height / 400,
+    ];
     rect.forEach((value, index) => assert.ok(Math.abs(value - expected[index]) < 1e-9));
 
     bounds = { ...bounds, right: 470, bottom: 400 };
@@ -520,7 +540,7 @@ test('scale grip v3: stage ResizeObserver refreshes projection and normalized hi
   });
 });
 
-test('scale grip v3: cancel paths restore without saving and keep the persistent claim', async () => {
+test('scale grip v4: cancel paths restore without saving and keep the persistent claim', async () => {
   await withFakeDom(async (dom) => {
     const { options, reports, commits, previews, state } = gripOptions();
     const handle = attachScaleGrip(options);
@@ -583,7 +603,7 @@ test('scale grip v3: cancel paths restore without saving and keep the persistent
   });
 });
 
-test('scale grip v3: right-click / blocked press start nothing; click and double-click semantics', async () => {
+test('scale grip v4: right-click / blocked press start nothing; click and double-click semantics', async () => {
   await withFakeDom(async (dom) => {
     const { options, commits, previews, state } = gripOptions();
     const handle = attachScaleGrip(options);
@@ -622,7 +642,7 @@ test('scale grip v3: right-click / blocked press start nothing; click and double
   });
 });
 
-test('scale grip v3: source and CSS lock the persistent 16px green arrow without a card or percentage', () => {
+test('scale grip v4: centered 18px SVG expand icon and element-measured hit rect', () => {
   const grip = read('src/local/scaleGrip.ts');
   const css = read('src/local/overrides.css');
   const rootBlock = css.match(/(?:^|\n)\.local-scale-grip \{([\s\S]*?)\}/)?.[1] ?? '';
@@ -631,20 +651,27 @@ test('scale grip v3: source and CSS lock the persistent 16px green arrow without
   assert.ok(!rootBlock.includes('backdrop-filter'));
   assert.ok(!rootBlock.includes('border-radius'));
   assert.ok(!rootBlock.includes('transition'));
-  assert.ok(iconBlock.includes('width: 16px') && iconBlock.includes('height: 16px'));
-  assert.ok(iconBlock.includes('left: 0') && iconBlock.includes('top: 0'), 'arrow ends at the keyboard corner');
+  assert.ok(iconBlock.includes('width: 18px') && iconBlock.includes('height: 18px'));
+  assert.ok(iconBlock.includes('left: 50%') && iconBlock.includes('top: 50%'));
+  assert.ok(iconBlock.includes('transform: translate(-50%, -50%)'), 'icon center equals hit-box center');
   assert.ok(iconBlock.includes('color: #22c55e'));
   assert.ok(iconBlock.includes('drop-shadow'), 'dark outline works on light keyboards');
-  assert.ok(css.includes('color: #4ade80'), 'hover brightens the arrow');
+  assert.ok(css.includes('color: #4ade80'), 'hover brightens the icon');
   assert.ok(!css.includes('local-scale-grip-label'));
+  assert.ok(!css.includes('local-scale-grip-icon::before') && !css.includes('local-scale-grip-icon::after'));
+  assert.ok(grip.includes("createElementNS('http://www.w3.org/2000/svg', 'svg')"));
+  assert.ok(grip.includes("icon.setAttribute('viewBox', '0 0 24 24')"));
+  assert.ok(grip.includes("'M15 3h6v6'") && grip.includes("'M9 21H3v-6'"), 'two diagonal expand arrows');
   assert.ok(!grip.includes('percentText') && !grip.includes('textContent'));
   assert.ok(!grip.includes('hovered') && !grip.includes('hideTimer') && !grip.includes('fadeMs'));
   assert.ok(!grip.includes("window.addEventListener('pointermove'"));
   assert.ok(grip.includes('new ResizeObserver'), 'stage resize observer is required');
-  assert.equal(SCALE_GRIP.arrowPx, 16);
+  assert.ok(grip.includes('root.getBoundingClientRect()'), 'native rect must measure the actual element');
+  assert.ok(!grip.includes('SCALE_GRIP.hitPx / frame.width'), 'native rect must not be recomputed from point');
+  assert.equal(SCALE_GRIP.iconPx, 18);
 });
 
-test('scale grip v3: source contracts — one commit chain, no 3D preview scale, no dedicated save', () => {
+test('scale grip v4: source contracts — one commit chain, no 3D preview scale, no dedicated save', () => {
   const main = read('src/main.ts');
   const grip = read('src/local/scaleGrip.ts');
   const rust = read('src-tauri/src/local/scale_grip.rs');
@@ -716,7 +743,7 @@ test('scale grip v3: source contracts — one commit chain, no 3D preview scale,
   assert.ok(main.includes("listen<AppSettings>('kuro-settings'"), 'settings event subscription missing');
 });
 
-test('scale grip v3: hit area covers every real keyboard corner; plate NDC survives resize', async () => {
+test('scale grip v4: hit area covers every real keyboard corner; plate NDC survives resize', async () => {
   const THREE = await import('three');
   const { createServer } = await import('vite');
   const prevDocument = globalThis.document;

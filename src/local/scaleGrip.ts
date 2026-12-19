@@ -1,5 +1,5 @@
 /**
- * Persistent green resize arrow embedded in the keyboard's bottom-right corner.
+ * Persistent green expand icon embedded in the keyboard's bottom-right corner.
  *
  * The fixed 32×32 CSS px hit area straddles the corner and stays claimed whenever no exclusive
  * mode is active, so native click-through never depends on a hover event it cannot receive.
@@ -9,7 +9,7 @@
 
 export const SCALE_GRIP = {
   hitPx: 32,
-  arrowPx: 16,
+  iconPx: 18,
   minScale: 0.2,
   maxScale: 2.0,
   step: 0.01,
@@ -337,9 +337,20 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
   root.setAttribute('aria-valuemin', String(Math.round(SCALE_GRIP.minScale * 100)));
   root.setAttribute('aria-valuemax', String(Math.round(SCALE_GRIP.maxScale * 100)));
 
-  const icon = document.createElement('span');
-  icon.className = 'local-scale-grip-icon';
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  icon.setAttribute('class', 'local-scale-grip-icon');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('fill', 'none');
+  icon.setAttribute('stroke', 'currentColor');
+  icon.setAttribute('stroke-width', '2');
+  icon.setAttribute('stroke-linecap', 'round');
+  icon.setAttribute('stroke-linejoin', 'round');
   icon.setAttribute('aria-hidden', 'true');
+  for (const d of ['M15 3h6v6', 'm21 3-7 7', 'm3 21 7-7', 'M9 21H3v-6']) {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', d);
+    icon.appendChild(path);
+  }
   root.append(icon);
   document.body.appendChild(root);
 
@@ -370,20 +381,26 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
     return point;
   };
 
-  const pushHitRect = (point: GripPoint | null, claim: boolean): void => {
+  const pushHitRect = (claim: boolean): void => {
     const report = options.reportHitRect;
     if (!report) return;
     let rect: [number, number, number, number] | null = null;
-    if (point && claim) {
-      const stage = document.getElementById('pet-stage');
-      const frame = stage?.getBoundingClientRect();
-      if (frame && frame.width > 0 && frame.height > 0) {
-        rect = [
-          (point.left - frame.left) / frame.width,
-          (point.top - frame.top) / frame.height,
-          SCALE_GRIP.hitPx / frame.width,
-          SCALE_GRIP.hitPx / frame.height,
-        ];
+    if (claim) {
+      const box = root.getBoundingClientRect();
+      const frame = document.getElementById('pet-stage')?.getBoundingClientRect();
+      if (frame && frame.width > 0 && frame.height > 0 && box.width > 0 && box.height > 0) {
+        const left = clamp(box.left, 0, window.innerWidth);
+        const top = clamp(box.top, 0, window.innerHeight);
+        const right = clamp(box.right, 0, window.innerWidth);
+        const bottom = clamp(box.bottom, 0, window.innerHeight);
+        if (right > left && bottom > top) {
+          rect = [
+            (left - frame.left) / frame.width,
+            (top - frame.top) / frame.height,
+            (right - left) / frame.width,
+            (bottom - top) / frame.height,
+          ];
+        }
       }
     }
     const same =
@@ -416,7 +433,7 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
     const visible = canShow && point !== null;
     applyVisible(visible);
     if (visible) syncAria();
-    pushHitRect(point, visible);
+    pushHitRect(visible);
   };
 
   /** Position must be read after the native resize lands, i.e. on the next frame. */
@@ -568,7 +585,7 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
       session.dispose();
       draggingFlag = false;
       options.setSliderDragging(false);
-      pushHitRect(null, false);
+      pushHitRect(false);
       root.remove();
     },
   };

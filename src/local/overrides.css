@@ -154,10 +154,11 @@
 
 .local-scale-grip-icon {
   position: absolute;
-  left: 0;
-  top: 0;
-  width: 16px;
-  height: 16px;
+  left: 50%;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  transform: translate(-50%, -50%);
   color: #22c55e;
   filter: drop-shadow(0 0 1px rgba(5, 46, 22, 0.95)) drop-shadow(0 1px 1px rgba(0, 0, 0, 0.8));
   pointer-events: none;
@@ -165,27 +166,4 @@
 
 .local-scale-grip:hover .local-scale-grip-icon {
   color: #4ade80;
-}
-
-.local-scale-grip-icon::before {
-  content: '';
-  position: absolute;
-  left: 1px;
-  top: 7px;
-  width: 12px;
-  height: 2px;
-  border-radius: 1px;
-  background: currentColor;
-  transform: rotate(45deg);
-}
-
-.local-scale-grip-icon::after {
-  content: '';
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 7px;
-  height: 7px;
-  border-right: 2px solid currentColor;
-  border-bottom: 2px solid currentColor;
 }
