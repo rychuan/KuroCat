@@ -21,6 +21,7 @@ export { GAMEPAD_BTN, type GamepadInputState } from './gamepadTypes';
 export type MouseStyle = 'classic' | 'critter';
 import { GAMEPAD_BTN, type GamepadInputState } from './gamepadTypes';
 import { t } from './i18n';
+import { computePawReach, reachKeyTopLocal } from './local';
 
 export class Spring1D {
   public x: number;
@@ -2568,35 +2569,12 @@ export class KeyboardAndMouse3D {
    * (a mousing right paw reaches left-side keys just like 2D).
    */
   private updatePawReach(): void {
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minZ = Infinity;
-    let maxZ = -Infinity;
-    for (const k of this.keys.values()) {
-      if (k.x < minX) minX = k.x;
-      if (k.x > maxX) maxX = k.x;
-      if (k.z < minZ) minZ = k.z;
-      if (k.z > maxZ) maxZ = k.z;
-    }
-    if (!Number.isFinite(minX)) {
-      this.pawReachMinX = -this.boardWidth * 0.5;
-      this.pawReachMaxX = this.boardWidth * 0.5;
-      this.pawReachMinZ = -this.boardD * 0.5;
-      this.pawReachMaxZ = this.boardD * 0.5;
-      this.pawSplitX = 0.05;
-      return;
-    }
-    // A small bezel past the outer key centres, never past the chassis outline.
-    const bezel = 0.02;
-    const halfW = this.boardWidth * 0.5 - 0.012;
-    const halfD = this.boardD * 0.5 - 0.012;
-    this.pawReachMinX = clamp(minX - bezel, -halfW, 0);
-    this.pawReachMaxX = clamp(maxX + bezel, 0, halfW);
-    this.pawReachMinZ = clamp(minZ - bezel, -halfD, 0);
-    this.pawReachMaxZ = clamp(maxZ + bezel, 0, halfD);
-    const f = this.keys.get('f');
-    const j = this.keys.get('j');
-    this.pawSplitX = f && j ? (f.x + j.x) * 0.5 : 0.05;
+    const reach = computePawReach(this.keys.values(), this.boardWidth, this.boardD, this.keys.get('f'), this.keys.get('j'));
+    this.pawReachMinX = reach.minX;
+    this.pawReachMaxX = reach.maxX;
+    this.pawReachMinZ = reach.minZ;
+    this.pawReachMaxZ = reach.maxZ;
+    this.pawSplitX = reach.splitX;
   }
 
   /**
@@ -2634,18 +2612,8 @@ export class KeyboardAndMouse3D {
     const k = this.keys.get(id);
     this.deskGroup.updateMatrixWorld(false);
     this.boardGroup.updateMatrixWorld(false);
-    if (!k) {
-      const cx = clamp(pawSide * 0.26, this.pawReachMinX, this.pawReachMaxX);
-      const cz = (this.pawReachMinZ + this.pawReachMaxZ) * 0.5;
-      return out.set(cx, this.boardH + 0.008 + this.capH, cz).applyMatrix4(this.boardGroup.matrixWorld);
-    }
-    const clampedX = clamp(k.x, this.pawReachMinX, this.pawReachMaxX);
-    const clampedZ = clamp(k.z, this.pawReachMinZ, this.pawReachMaxZ);
-    const wasClamped = Math.abs(clampedX - k.x) > 1e-4 || Math.abs(clampedZ - k.z) > 1e-4;
-    const pressDrop = k.depth * (wasClamped ? 0.65 : 1.0);
-    return out
-      .set(clampedX, this.boardH + 0.008 + this.capH - pressDrop, clampedZ)
-      .applyMatrix4(this.boardGroup.matrixWorld);
+    const target = reachKeyTopLocal(k, pawSide * 0.26, this.getPawReach(), this.boardH, this.capH);
+    return out.set(target.x, target.y, target.z).applyMatrix4(this.boardGroup.matrixWorld);
   }
 
   /**
@@ -2656,18 +2624,8 @@ export class KeyboardAndMouse3D {
     const k = this.keys.get(id);
     this.deskGroup.updateMatrixWorld(false);
     this.boardGroup.updateMatrixWorld(false);
-    if (!k) {
-      const cx = clamp(0.72, this.pawReachMinX, this.pawReachMaxX);
-      const cz = (this.pawReachMinZ + this.pawReachMaxZ) * 0.5;
-      return out.set(cx, this.boardH + 0.008 + this.capH, cz).applyMatrix4(this.boardGroup.matrixWorld);
-    }
-    const clampedX = clamp(k.x, this.pawReachMinX, this.pawReachMaxX);
-    const clampedZ = clamp(k.z, this.pawReachMinZ, this.pawReachMaxZ);
-    const wasClamped = Math.abs(clampedX - k.x) > 1e-4 || Math.abs(clampedZ - k.z) > 1e-4;
-    const pressDrop = k.depth * (wasClamped ? 0.65 : 1.0);
-    return out
-      .set(clampedX, this.boardH + 0.008 + this.capH - pressDrop, clampedZ)
-      .applyMatrix4(this.boardGroup.matrixWorld);
+    const target = reachKeyTopLocal(k, 0.72, this.getPawReach(), this.boardH, this.capH);
+    return out.set(target.x, target.y, target.z).applyMatrix4(this.boardGroup.matrixWorld);
   }
 
   public isRightEdgeTailKey(id: string): boolean {

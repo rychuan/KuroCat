@@ -5539,31 +5539,31 @@ test('anger plate: the measured clamp reaches the menu readout — relay, withdr
     // clears it), and re-draws the readout. The readout shows the measured size only when the
     // measurement was clamped AND taken at the slider's current value — drag elsewhere and the
     // thumb is the truth again. The tooltip is the two-number sentence from our strings module.
-    const menuMain = read('src/menuMain.ts');
+    const menuControls = read('src/local/angerPlateMenu.ts');
     assert.match(
-      menuMain,
+      menuControls,
       /listen<AngerPlateFitPayload \| null>\(ANGER_PLATE_FIT_EVENT,/,
-      'menuMain.ts 不再监听 ANGER_PLATE_FIT_EVENT（宠物量出的答案到不了菜单）',
+      '本地字牌模块不再监听 ANGER_PLATE_FIT_EVENT',
     );
-    assert.match(menuMain, /angerPlateFit = ev\.payload \?\? null/, 'menuMain.ts 不再把 null 当作「答案作废」');
+    assert.match(menuControls, /fit = ev\.payload \?\? null/, '本地字牌模块不再把 null 当作「答案作废」');
     assert.match(
-      menuMain,
-      /angerPlateFit\?\.clamped && angerPlateFit\.requested === value/,
+      menuControls,
+      /fit\?\.clamped && fit\.requested === value/,
       'menuMain.ts 的「只在测量值等于当前滑块值时生效」守卫没了（拖到别处读数还在撒谎）',
     );
     assert.match(
-      menuMain,
-      /angerPlateScaleValueEl\.textContent = angerPlateScaleText\(measured \? measured\.scale : value\)/,
+      menuControls,
+      /scaleValueEl\.textContent = scaleText\(measured \? measured\.scale : value\)/,
       'menuMain.ts 的读数不再显示实际画出来的尺寸',
     );
     assert.match(
-      menuMain,
-      /angerPlateScaleValueEl\.title = measured \? angerPlateClampedHint\(measured\.scale, measured\.requested\) : ''/,
+      menuControls,
+      /scaleValueEl\.title = measured \? angerPlateClampedHint\(measured\.scale, measured\.requested\) : ''/,
       'menuMain.ts 的读数不再带两个数字的提示',
     );
     assert.match(
-      menuMain,
-      /angerPlateScaleValueEl\.classList\.toggle\('is-muted', Boolean\(measured\)\)/,
+      menuControls,
+      /scaleValueEl\.classList\.toggle\('is-muted', Boolean\(measured\)\)/,
       'menuMain.ts 不再给被钳制的读数加 is-muted',
     );
     // …and the class is visible because upstream's own stylesheet styles it — no CSS of ours is

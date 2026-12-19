@@ -9,26 +9,7 @@ import './style.css';
 // window. One entry point per local stylesheet is what keeps that from coming back
 // (`scripts/test-local-customizations.mjs` fails if any src/local/*.css is imported twice).
 import './local/menu-overrides.css';
-import {
-  ANGER_PLATE_EDITOR_COPY,
-  angerPlateClampedHint,
-  angerPlateHint,
-  angerPlateLabel,
-  ANGER_PLATE_FIT_EVENT,
-  ANGER_PLATE_HOLD_RANGE,
-  ANGER_PLATE_SCALE_RANGE,
-  clampAngerPlateHoldSec,
-  clampAngerPlateOffset,
-  clampAngerPlateScale, headphoneAutoLabel,
-  initAngerPlateEditor,
-  normalizeAngerPlateContent,
-  orcaBridgeLabel,
-  type AngerPlateContentSettings,
-  type AngerPlateEditor,
-  type AngerPlateFitPayload,
-  type AngerPlateHintKey,
-  type AngerPlateLabelKey,
-} from './local';
+import { attachAngerPlateMenu, headphoneAutoLabel, orcaBridgeLabel, type AngerPlateContentSettings, type AngerPlateMenuHandle } from './local';
 import { copyTextToClipboard } from './clipboardText';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
@@ -423,7 +404,7 @@ let settingsPatchSeq = 0;
 /** Round 46: a content save is awaiting `update_settings`; pushes must not replace its content field. */
 let angerPlateContentInFlight = false;
 /** Round 42: the plate content editor, created after the first settings load. */
-let angerPlateEditor: AngerPlateEditor | null = null;
+let angerPlateMenu: AngerPlateMenuHandle | null = null;
 let padUnavailable = false;
 let adminStatus: AdminStatus = { supported: false, elevated: false, macInputDiag: false };
 let waylandGrantInFlight = false;
@@ -494,12 +475,6 @@ const btnUpdateChangelogEl = document.getElementById('btn-update-changelog') as 
 const lockKbdEl = document.getElementById('lock-kbd') as HTMLElement | null;
 const emotionHotkeysKbdEl = document.getElementById('emotion-hotkeys-kbd') as HTMLElement | null;
 // The anger plate's controls (`menu.html`, the emotions card; LOCAL_FORK.md #23).
-const angerPlateScaleEl = document.getElementById('anger-plate-scale') as HTMLInputElement | null;
-const angerPlateOffsetXEl = document.getElementById('anger-plate-offset-x') as HTMLInputElement | null;
-const angerPlateOffsetYEl = document.getElementById('anger-plate-offset-y') as HTMLInputElement | null;
-const angerPlateOffsetResetEl = document.getElementById('anger-plate-offset-reset') as HTMLButtonElement | null;
-const angerPlateOffsetClampedEl = document.getElementById('anger-plate-offset-clamped');
-const angerPlateScaleValueEl = document.getElementById('anger-plate-scale-value') as HTMLSpanElement | null;
 const btnPauseHotkeyEl = document.getElementById('btn-pause-hotkey') as HTMLButtonElement | null;
 const btnPauseHotkeyClearEl = document.getElementById('btn-pause-hotkey-clear') as HTMLButtonElement | null;
 const pauseHotkeyHintEl = document.getElementById('pause-hotkey-hint') as HTMLDivElement | null;
@@ -917,155 +892,6 @@ function updateScaleSliderVisual(scaleVal: number): void {
   }
   if (scaleValueEl) {
     scaleValueEl.textContent = `${pctNum}%`;
-  }
-}
-
-// The anger plate's controls (LOCAL_FORK.md #23). The copy lives in `src/local/strings.ts`,
-// never in `locales/*.json`: `menu.html` ships `data-anger-plate-text="…"` placeholders and this
-// fills them, exactly like the 「Orca 桥」 hint span. The long explanations are the same copy in a
-// `title` (an attribute cannot be a `data-i18n` lookup), so they get their own `data-anger-plate-hint`
-// key and this one function fills both. 「持续」 is the computed one: its sentence names the hold *and*
-// the lifetime, so it is rebuilt from the selected tier every time the row is redrawn.
-function fillAngerPlateLabels(): void {
-  const holdSec = clampAngerPlateHoldSec(settings.angerPlateHoldSec ?? ANGER_PLATE_HOLD_RANGE.default);
-  document.querySelectorAll<HTMLElement>('[data-anger-plate-text]').forEach((el) => {
-    const key = el.dataset.angerPlateText as AngerPlateLabelKey | undefined;
-    if (key) el.textContent = angerPlateLabel(key);
-  });
-  document.querySelectorAll<HTMLElement>('[data-anger-plate-hint]').forEach((el) => {
-    const key = el.dataset.angerPlateHint as AngerPlateHintKey | undefined;
-    if (key) el.title = angerPlateHint(key, undefined, holdSec);
-  });
-  // Round 67: the position row's unit lives in its title (the row is one line: `位置 x: [ ] y: [ ] ↺`).
-  // Round 69: the ↺ reset carries `data-anger-plate-title="reset"`, so it is filled by this same pass.
-  document.querySelectorAll<HTMLElement>('[data-anger-plate-title]').forEach((el) => {
-    const key = el.dataset.angerPlateTitle as AngerPlateLabelKey | undefined;
-    if (key) el.title = angerPlateLabel(key);
-  });
-  angerPlateScaleEl?.setAttribute('aria-label', angerPlateLabel('scale'));
-  // Round 69: the position row's reset is the ↺ icon button now — the glyph is the markup and the word
-  // is this `aria-label` (its `title` comes from `data-anger-plate-title="reset"` just above).
-  angerPlateOffsetResetEl?.setAttribute('aria-label', angerPlateLabel('reset'));
-}
-
-/** `1.0×` / `0.85×` / `1.4×` — one decimal at least, two when the slider's 0.05 step needs it. */
-function angerPlateScaleText(value: number): string {
-  return `${value.toFixed(2).replace(/(\.\d)0$/, '$1')}×`;
-}
-
-/**
- * What the **pet window measured** for the size slider (round 33): `{ scale, requested, clamped }`,
- * `null` while there is no valid measurement. It arrives on `ANGER_PLATE_FIT_EVENT` — the pet
- * computes the clamp on a visible frame, in its own engine context — and is withdrawn on `null` when
- * the pet window is resized (the answer then belongs to a window size that no longer exists).
- */
-let angerPlateFit: AngerPlateFitPayload | null = null;
-
-function updateAngerPlateScaleVisual(value: number): void {
-  const { min, max } = ANGER_PLATE_SCALE_RANGE;
-  const fillPct = ((value - min) / (max - min)) * 100;
-  if (angerPlateScaleEl) angerPlateScaleEl.style.setProperty('--pct', `${fillPct.toFixed(1)}%`);
-  // The readout tells the truth about the screen, not the thumb (round 33): when the pet measured
-  // that this window cannot give the slider what it asks for, the readout shows the size that is
-  // really drawn, turns muted, and carries the reason as its tooltip. A measurement only counts for
-  // the slider value it was taken at — drag elsewhere and the readout follows the thumb again.
-  const measured = angerPlateFit?.clamped && angerPlateFit.requested === value ? angerPlateFit : null;
-  if (angerPlateScaleValueEl) {
-    angerPlateScaleValueEl.textContent = angerPlateScaleText(measured ? measured.scale : value);
-    angerPlateScaleValueEl.title = measured ? angerPlateClampedHint(measured.scale, measured.requested) : '';
-    angerPlateScaleValueEl.classList.toggle('is-muted', Boolean(measured));
-  }
-}
-
-/**
- * Round 66: the position row. The two inputs carry **percent of a keyboard width** (−50…50) while
- * the settings store −0.50…0.50; the effective/clamped answer comes from the pet (`angerPlateFit`),
- * because only the pet knows how much room the window really has.
- */
-function updateAngerPlateOffsetVisual(): void {
-  const x = clampAngerPlateOffset(settings.angerPlateOffsetX ?? 0);
-  const y = clampAngerPlateOffset(settings.angerPlateOffsetY ?? 0);
-  if (angerPlateOffsetXEl && document.activeElement !== angerPlateOffsetXEl) {
-    angerPlateOffsetXEl.value = String(Math.round(x * 100));
-  }
-  if (angerPlateOffsetYEl && document.activeElement !== angerPlateOffsetYEl) {
-    angerPlateOffsetYEl.value = String(Math.round(y * 100));
-  }
-  const clamped = Boolean(angerPlateFit?.offsetClamped);
-  if (angerPlateOffsetClampedEl) {
-    angerPlateOffsetClampedEl.classList.toggle('hidden', !clamped);
-    if (clamped && angerPlateFit) {
-      const effX = Math.round(angerPlateFit.effectiveOffsetX * 100);
-      const effY = Math.round(angerPlateFit.effectiveOffsetY * 100);
-      angerPlateOffsetClampedEl.title = `实际位置 ${effX}% / ${effY}% KW`;
-    } else {
-      if (typeof angerPlateOffsetClampedEl.removeAttribute === 'function') {
-        angerPlateOffsetClampedEl.removeAttribute('title');
-      }
-    }
-  }
-}
-
-/** Reads the four settings out of `settings` and draws them. Called from `syncUI`. */
-function syncAngerPlateControls(): void {
-  fillAngerPlateLabels();
-  setToggleSwitch('sw-anger-plate', settings.angerPlateEnabled !== false);
-  setToggleSwitch('sw-anger-plate-arcs', settings.angerPlateArcsEnabled !== false);
-  setToggleSwitch('sw-anger-plate-level-badge', settings.angerPlateLevelBadge !== false);
-  const scale = clampAngerPlateScale(settings.angerPlateScale ?? 1);
-  // Never fight the pointer: while the owner drags, the slider is the source of truth.
-  if (angerPlateScaleEl && document.activeElement !== angerPlateScaleEl) {
-    angerPlateScaleEl.value = String(scale);
-  }
-  updateAngerPlateScaleVisual(scale);
-  updateAngerPlateOffsetVisual();
-  // 「持续」: 2 / 3 / 5 seconds of hold (the pop and the fade are not settings).
-  const hold = clampAngerPlateHoldSec(settings.angerPlateHoldSec ?? ANGER_PLATE_HOLD_RANGE.default);
-  document.querySelectorAll<HTMLElement>('[data-angerhold]').forEach((btn) => {
-    btn.classList.toggle('active', Number(btn.dataset.angerhold) === hold);
-  });
-  // Round 42: the content editor redraws from the same `settings` snapshot — unless it has a dirty
-  // (or focused) draft, in which case it keeps what the owner is typing (`sync` decides).
-  angerPlateEditor?.sync();
-}
-
-/**
- * Round 42/46: save the editor's content block through the same `update_settings` path every other
- * control uses. It answers the block the **server** accepted (or `null` on failure) so the editor can
- * render from the authoritative value instead of re-reading a `settings` snapshot a concurrent
- * `kuro-settings` push may have rolled back.
- *
- * The new block is written into the local `settings` **before** the request: another control's patch
- * issued while this one is in flight then carries the new content instead of the old one. The
- * `kuro-settings` handler preserves this field for the same window (see `angerPlateContentInFlight`).
- */
-async function saveAngerPlateContent(
-  content: AngerPlateContentSettings,
-): Promise<AngerPlateContentSettings | null> {
-  const previous = settings.angerPlateContent;
-  settings = { ...settings, angerPlateContent: content };
-  if (!inTauriMode) return content;
-  const seq = ++settingsPatchSeq;
-  angerPlateContentInFlight = true;
-  try {
-    const updated = await invoke<AppSettings>('update_settings', { patch: settings });
-    if (seq !== settingsPatchSeq) {
-      // A later patch superseded this one; it carried our content (written above), so the local view
-      // is already right and the editor can keep showing it.
-      return content;
-    }
-    settings = updated;
-    syncUI();
-    return normalizeAngerPlateContent(updated.angerPlateContent);
-  } catch (err) {
-    if (seq === settingsPatchSeq) {
-      settings = { ...settings, angerPlateContent: previous };
-      syncUI();
-    }
-    console.error('Failed to save anger plate content:', err);
-    return null;
-  } finally {
-    angerPlateContentInFlight = false;
   }
 }
 
@@ -2293,7 +2119,7 @@ function syncUI(): void {
     // live in `src/local/strings.ts` and `src/local/angerPlate.ts`.
     if (btn.dataset.headphonemode === 'auto') btn.textContent = headphoneAutoLabel();
   });
-  syncAngerPlateControls();
+  angerPlateMenu?.sync();
 
   const companionEnabled = settings.companionMode !== 'quiet';
   setToggleSwitch('sw-companion-enabled', companionEnabled);
@@ -2726,14 +2552,6 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
-      // …and its hold tiers: 2 / 3 / 5 **seconds of hold**, not seconds of total lifetime — the
-      // 220 ms pop and the 260 ms fade are added on top (2.48 / 3.48 / 5.48 s). The tooltip says so.
-      const angerHoldAttr = target.dataset.angerhold;
-      if (angerHoldAttr === '2' || angerHoldAttr === '3' || angerHoldAttr === '5') {
-        void applySettingsPatch({ angerPlateHoldSec: clampAngerPlateHoldSec(Number(angerHoldAttr)) });
-        return;
-      }
-
       const tabletAttr = target.dataset.tabletmode;
       if (tabletAttr === 'auto' || tabletAttr === 'mouse' || tabletAttr === 'tablet') {
         void applySettingsPatch({ tabletMode: tabletAttr });
@@ -2914,18 +2732,6 @@ async function bootstrap(): Promise<void> {
         }
         case 'toggle-expression-hotkeys':
           void applySettingsPatch({ expressionHotkeys: !(settings.expressionHotkeys !== false) });
-          break;
-        // The anger plate's switch (`LOCAL_FORK.md` #23): off means no mount and no bake at all.
-        case 'toggle-anger-plate':
-          void applySettingsPatch({ angerPlateEnabled: settings.angerPlateEnabled === false });
-          break;
-        // Round 65: the arcs have their own switch; the plate itself keeps running either way.
-        case 'toggle-anger-plate-arcs':
-          void applySettingsPatch({ angerPlateArcsEnabled: settings.angerPlateArcsEnabled === false });
-          break;
-        // Round 85: the left-middle LV badge has its own switch; the level keeps ticking without it.
-        case 'toggle-anger-plate-level-badge':
-          void applySettingsPatch({ angerPlateLevelBadge: settings.angerPlateLevelBadge === false });
           break;
         case 'toggle-top':
           void applySettingsPatch({ alwaysOnTop: !settings.alwaysOnTop });
@@ -3725,13 +3531,6 @@ async function bootstrap(): Promise<void> {
     },
   });
   await setActiveLocaleAsync(settings.language, resolvedBackendLocale);
-  // Round 42: bind the plate content editor once the markup and the resolved locale are both ready.
-  angerPlateEditor = initAngerPlateEditor({
-    getContent: () => settings.angerPlateContent,
-    getLocale: getActiveLocale,
-    saveContent: saveAngerPlateContent,
-    copy: ANGER_PLATE_EDITOR_COPY,
-  });
   document.documentElement.dir = localeDirection(getActiveLocale());
   onLocaleLoaded(() => {
     syncUI();
@@ -4093,51 +3892,27 @@ async function bootstrap(): Promise<void> {
 
   if (!inTauri) return;
 
-  // The anger plate's size slider (`LOCAL_FORK.md` #23): the readout follows the thumb live, the
-  // setting is written on `change` — same split as the window-scale slider, so dragging writes once.
-  if (angerPlateScaleEl) {
-    const slider = angerPlateScaleEl;
-    slider.addEventListener('input', () => {
-      updateAngerPlateScaleVisual(clampAngerPlateScale(slider.value));
-    });
-    const commitPlateScale = () => {
-      void applySettingsPatch({ angerPlateScale: clampAngerPlateScale(slider.value) });
-    };
-    slider.addEventListener('change', commitPlateScale);
-  }
-  // Round 66: the two position numbers. `input` keeps the local preview on the ±50 grid; `change`
-  // saves once. 「归零」 writes both offsets to 0 in one patch — it is not the content restore.
-  if (angerPlateOffsetXEl) {
-    const el = angerPlateOffsetXEl;
-    el.addEventListener('input', () => {
-      const n = Number(el.value);
-      if (Number.isFinite(n)) el.value = String(Math.max(-50, Math.min(50, Math.round(n))));
-    });
-    el.addEventListener('change', () => {
-      void applySettingsPatch({ angerPlateOffsetX: clampAngerPlateOffset(Number(el.value) / 100) });
-    });
-  }
-  if (angerPlateOffsetYEl) {
-    const el = angerPlateOffsetYEl;
-    el.addEventListener('input', () => {
-      const n = Number(el.value);
-      if (Number.isFinite(n)) el.value = String(Math.max(-50, Math.min(50, Math.round(n))));
-    });
-    el.addEventListener('change', () => {
-      void applySettingsPatch({ angerPlateOffsetY: clampAngerPlateOffset(Number(el.value) / 100) });
-    });
-  }
-  angerPlateOffsetResetEl?.addEventListener('click', () => {
-    void applySettingsPatch({ angerPlateOffsetX: 0, angerPlateOffsetY: 0 });
+  angerPlateMenu = attachAngerPlateMenu({
+    getSettings: () => settings,
+    setSettings: (next) => {
+      settings = next;
+    },
+    updateSettings: (next) => invoke<AppSettings>('update_settings', { patch: next }),
+    applySettingsPatch: (patch) => {
+      void applySettingsPatch(patch);
+    },
+    nextSettingsPatchSeq: () => ++settingsPatchSeq,
+    getSettingsPatchSeq: () => settingsPatchSeq,
+    setContentInFlight: (active) => {
+      angerPlateContentInFlight = active;
+    },
+    syncUI: () => syncUI(),
+    setToggleSwitch,
+    getLocale: getActiveLocale,
+    inTauriMode,
+    listenEvents: inTauri,
   });
-  // …and what the pet then did with it (round 33): re-draw the readout against the new measurement.
-  void listen<AngerPlateFitPayload | null>(ANGER_PLATE_FIT_EVENT, (ev) => {
-    angerPlateFit = ev.payload ?? null;
-    updateAngerPlateScaleVisual(
-      clampAngerPlateScale(angerPlateScaleEl?.value ?? settings.angerPlateScale ?? 1),
-    );
-    updateAngerPlateOffsetVisual();
-  });
+  if (!inTauri) return;
 
   await listen<AppSettings>('kuro-settings', (ev) => {
     const prevWinDisplayId = settings.windowsDisplayId ?? null;

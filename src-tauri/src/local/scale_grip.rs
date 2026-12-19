@@ -1,6 +1,6 @@
 //! LOCAL FORK — the persistent scale grip's native half (macOS P0).
 //!
-//! Owner (2026-12-18, plan-29 v2): dragging the grip on the keyboard's bottom-right corner resizes
+//! Owner (2026-12-18, plan-29 v2): dragging anywhere along the keyboard's front bezel resizes
 //! the REAL window with its top-left pinned. Previews and the final commit share this module's
 //! top-left AppKit frame math; only the commit goes through `update_settings`, so normalize, save,
 //! `kuro-settings`, tray/menu reposition and the aquarium all run exactly once on release.

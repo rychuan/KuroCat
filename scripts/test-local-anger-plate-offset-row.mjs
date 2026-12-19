@@ -326,8 +326,8 @@ test('anger plate: the position row is one line — x / y inputs and the reset b
     '重置按钮还挂着 data-anger-plate-text（填充会把 ↺ 写成「重置」）',
   );
   assert.match(
-    read('src/menuMain.ts'),
-    /angerPlateOffsetResetEl\?\.setAttribute\('aria-label', angerPlateLabel\('reset'\)\)/,
+    read('src/local/angerPlateMenu.ts'),
+    /offsetResetEl\?\.setAttribute\('aria-label', angerPlateLabel\('reset'\)\)/,
     'menuMain.ts 不再给 ↺ 补 aria-label（读屏只剩一个符号）',
   );
   // …and the old text-button rule is gone with the glyph (no orphan style left behind).
@@ -374,26 +374,26 @@ test('anger plate: the position row is one line — x / y inputs and the reset b
 test('anger plate: resetting writes both offsets to 0 and the inputs follow', () => {
   // The one-click reset is a normal settings patch (not the content editor's two-step restore), and
   // the row's visual writer copies both values back into the numbers — 0 included.
-  const menu = read('src/menuMain.ts');
+  const menu = read('src/local/angerPlateMenu.ts');
   assert.match(
     menu,
-    /angerPlateOffsetResetEl\?\.addEventListener\('click', \(\) => \{\s*void applySettingsPatch\(\{ angerPlateOffsetX: 0, angerPlateOffsetY: 0 \}\);/,
+    /offsetResetEl\?\.addEventListener\('click', \(\) => \{\s*host\.applySettingsPatch\(\{ angerPlateOffsetX: 0, angerPlateOffsetY: 0 \}\);/,
   );
   assert.ok(!/angerPlateOffsetResetEl[\s\S]{0,300}restoreAngerPlateContent/.test(menu), '重置接上了内容还原');
-  assert.match(menu, /angerPlateOffsetXEl\.value = String\(Math\.round\(x \* 100\)\)/, 'X 输入框不回显设置');
-  assert.match(menu, /angerPlateOffsetYEl\.value = String\(Math\.round\(y \* 100\)\)/, 'Y 输入框不回显设置');
-  assert.match(menu, /angerPlateOffsetX: clampAngerPlateOffset\(Number\(el\.value\) \/ 100\)/);
-  assert.match(menu, /angerPlateOffsetY: clampAngerPlateOffset\(Number\(el\.value\) \/ 100\)/);
+  assert.match(menu, /offsetXEl\.value = String\(Math\.round\(x \* 100\)\)/, 'X 输入框不回显设置');
+  assert.match(menu, /offsetYEl\.value = String\(Math\.round\(y \* 100\)\)/, 'Y 输入框不回显设置');
+  assert.match(menu, /angerPlateOffsetX: clampAngerPlateOffset\(Number\(offsetXEl\.value\) \/ 100\)/);
+  assert.match(menu, /angerPlateOffsetY: clampAngerPlateOffset\(Number\(offsetYEl\.value\) \/ 100\)/);
   // Round 73 (cleanup lock): the save rides the CHANGE event explicitly — the payload regexes above
   // would also match an `input`-event handler, which would save on every keystroke instead of once.
   assert.match(
     menu,
-    /angerPlateOffsetXEl[\s\S]{0,400}el\.addEventListener\('change', \(\) => \{\s*void applySettingsPatch\(\{ angerPlateOffsetX: clampAngerPlateOffset/,
+    /offsetXEl[\s\S]{0,400}offsetXEl\.addEventListener\('change', \(\) => \{\s*host\.applySettingsPatch\(\{ angerPlateOffsetX: clampAngerPlateOffset/,
     'X 框的 change 接线没了（保存不再由 change 触发）',
   );
   assert.match(
     menu,
-    /angerPlateOffsetYEl[\s\S]{0,400}el\.addEventListener\('change', \(\) => \{\s*void applySettingsPatch\(\{ angerPlateOffsetY: clampAngerPlateOffset/,
+    /offsetYEl[\s\S]{0,400}offsetYEl\.addEventListener\('change', \(\) => \{\s*host\.applySettingsPatch\(\{ angerPlateOffsetY: clampAngerPlateOffset/,
     'Y 框的 change 接线没了（保存不再由 change 触发）',
   );
   assert.ok(!/angerPlateOffsetResetEl[\s\S]{0,300}is-armed/.test(menu), '重置变成了两步确认');

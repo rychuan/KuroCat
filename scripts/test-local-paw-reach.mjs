@@ -264,4 +264,10 @@ test('round 121: catEngine3d picks paws through the desk split, no private 0.05'
   assert.ok(!desk.includes('pawSide < 0 ? -1.10 : -0.42'), '旧左右爪 X 窗口仍在');
   assert.ok(!desk.includes('Math.min(k.z, this.boardMaxPawZ)'), '旧 Z 钳制仍在');
   assert.ok(!desk.includes('pawSide < 0 ? this.pawReachMinX : this.pawSplitX'), '右爪仍被分界线夹住');
+  assert.ok(desk.includes('computePawReach(this.keys.values()'), 'reach 计算没有下沉到 pawReach.ts');
+  assert.ok((desk.match(/reachKeyTopLocal\(k,/g) ?? []).length === 2, '爪/尾巴没有共用 reachKeyTopLocal');
+  const local = read('src/local/pawReach.ts');
+  assert.ok(local.includes('export function computePawReach('));
+  assert.ok(local.includes('export function reachKeyTopLocal('));
+  assert.ok(!desk.includes('const wasClamped ='), 'keyboard3d.ts 还残留目标钳制算术');
 });

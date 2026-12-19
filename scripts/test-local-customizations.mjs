@@ -576,19 +576,21 @@ test('the anger plate is configurable from the menu, and the settings survive an
     lost('config.rs 的三档持续不是 2 / 3 / 5 秒'),
   );
 
-  // 3) The menu side: one marker in `menuMain.ts`, and the handlers it is budgeted for.
+  // 3) The menu side: one marker in `menuMain.ts`, with all controls owned by the local module.
   const menuMainMarkers = (menuMain.match(/LOCAL-FORK:/g) ?? []).length;
   assert.equal(menuMainMarkers, 1, lost(`src/menuMain.ts 的 LOCAL-FORK: 标记变成了 ${menuMainMarkers} 处（应为 1）`));
-  assert.ok(menuMain.includes("case 'toggle-anger-plate':"), lost('menuMain.ts 没有处理字牌开关'));
-  assert.ok(menuMain.includes('angerPlateScale:'), lost('menuMain.ts 不再写回尺寸'));
-  assert.ok(!menuMain.includes('angerPlateShake:'), lost('menuMain.ts 还在写回隐藏的强度字段'));
-  assert.ok(menuMain.includes('angerPlateHoldSec:'), lost('menuMain.ts 不再写回持续时长（第三个按钮点了没反应）'));
-  assert.ok(
-    menuMain.includes('[data-angerhold]'),
-    lost('menuMain.ts 的事件代理里没有 [data-angerhold]（持续三个按钮点不动）'),
-  );
-  assert.ok(menuMain.includes('clampAngerPlateHoldSec('), lost('menuMain.ts 不再用 clampAngerPlateHoldSec 钳制持续时长'));
-  assert.ok(menuMain.includes('angerPlateLabel('), lost('menuMain.ts 不再用 src/local/strings.ts 的文案'));
+  const menuControls = read('src/local/angerPlateMenu.ts');
+  assert.ok(menuMain.includes('attachAngerPlateMenu('), lost('menuMain.ts 没有挂接本地字牌控件'));
+  assert.ok(menuControls.includes("target.dataset.action === 'toggle-anger-plate'"), lost('本地字牌模块没有处理开关'));
+  assert.ok(menuControls.includes('angerPlateScale:'), lost('本地字牌模块不再写回尺寸'));
+  assert.ok(!menuControls.includes('angerPlateShake:'), lost('本地字牌模块还在写回隐藏的强度字段'));
+  assert.ok(menuControls.includes('angerPlateHoldSec:'), lost('本地字牌模块不再写回持续时长'));
+  assert.ok(menuControls.includes('[data-angerhold]'), lost('本地字牌模块没有委托持续按钮'));
+  assert.ok(menuControls.includes('clampAngerPlateHoldSec('), lost('本地字牌模块不再钳制持续时长'));
+  assert.ok(menuControls.includes('angerPlateLabel('), lost('本地字牌模块不再用 src/local/strings.ts 的文案'));
+  for (const symbol of ['fillAngerPlateLabels', 'updateAngerPlateScaleVisual', 'updateAngerPlateOffsetVisual', 'saveAngerPlateContent', 'syncAngerPlateControls', 'initAngerPlateEditor']) {
+    assert.ok(!menuMain.includes(symbol), lost(`menuMain.ts 还残留字牌实现 ${symbol}`));
+  }
   assert.deepEqual(
     [...menuMain.matchAll(/from '\.\/local\/[^']+'/g)].map((m) => m[0]),
     [],
@@ -718,9 +720,9 @@ test('the anger plate menu rows keep their labels readable in the menu window', 
   // 「持续」's tooltip is the computed one — it has to receive the selected tier, otherwise the
   // sentence would say 「停留 3 秒」 while the row says 5.
   assert.match(
-    menuMain,
+    read('src/local/angerPlateMenu.ts'),
     /el\.title\s*=\s*angerPlateHint\(key,\s*undefined,\s*holdSec\)/,
-    lost('src/menuMain.ts 不再把当前档位的持续时长交给 angerPlateHint()（提示会写死一个数字）'),
+    lost('本地字牌模块不再把当前档位的持续时长交给 angerPlateHint()'),
   );
   // The copy may not drift into a locale catalog (the anger-key check above covers the same ground
   // for every catalog; this one names the tooltips explicitly).
@@ -1277,36 +1279,29 @@ test('every anger plate editor style is scoped to #anger-plate-block', () => {
 
 test('the anger plate editor is bound from the local barrel, not from a deep local import', () => {
   const menuMain = read('src/menuMain.ts');
-  assert.ok(menuMain.includes('initAngerPlateEditor'), lost('menuMain.ts 没有初始化字牌内容编辑器'));
-  assert.ok(
-    menuMain.includes('saveAngerPlateContent'),
-    lost('menuMain.ts 没有把保存接回 update_settings'),
-  );
+  const menuControls = read('src/local/angerPlateMenu.ts');
+  assert.ok(menuMain.includes('attachAngerPlateMenu('), lost('menuMain.ts 没有挂接本地字牌编辑器'));
+  assert.ok(menuControls.includes('initAngerPlateEditor'), lost('本地字牌模块没有初始化内容编辑器'));
+  assert.ok(menuControls.includes('saveContent'), lost('本地字牌模块没有把保存接回 update_settings'));
   assert.ok(
     read('src/local/index.ts').includes("from './angerPlateEditor'"),
     lost('src/local/index.ts 没有导出 angerPlateEditor（menuMain 只能从 ./local 进）'),
   );
-  // No new command/event: the editor saves through the existing `update_settings`.
   assert.ok(
     !menuMain.includes("invoke('anger_plate_content'") && !menuMain.includes('invoke("anger_plate_content"'),
     lost('menuMain.ts 新增了字牌内容专用命令（应该复用 update_settings）'),
   );
-  // Round 46 narrowing: the copy bundle lives in src/local/angerPlateMenuCopy.ts, and the save's
-  // in-flight guard stays in the push handler (a push during update_settings must not roll content back).
-  assert.ok(menuMain.includes('ANGER_PLATE_EDITOR_COPY'), lost('menuMain.ts 没有用本地的 ANGER_PLATE_EDITOR_COPY'));
+  assert.ok(menuControls.includes('ANGER_PLATE_EDITOR_COPY'), lost('本地字牌模块没有用本地文案包'));
   assert.ok(
-    !menuMain.includes('angerPlateEditorLabel('),
-    lost('字牌编辑器的文案装配又回到 menuMain.ts（应留在 src/local/angerPlateMenuCopy.ts）'),
+    !menuControls.includes('angerPlateEditorLabel('),
+    lost('字牌编辑器的文案装配又回到 angerPlateMenu.ts（应留在 angerPlateMenuCopy.ts）'),
   );
   assert.ok(
     read('src/local/angerPlateMenuCopy.ts').includes('ANGER_PLATE_EDITOR_COPY'),
     lost('src/local/angerPlateMenuCopy.ts 里没有 ANGER_PLATE_EDITOR_COPY'),
   );
-  for (const needle of [
-    'angerPlateContentInFlight = true',
-    'angerPlateContentInFlight = false',
-    'keepContent = angerPlateContentInFlight',
-  ]) {
-    assert.ok(menuMain.includes(needle), lost(`menuMain.ts 的保存 in-flight 保护缺了 ${needle}（推送会盖回旧内容）`));
+  for (const needle of ['setContentInFlight(true)', 'setContentInFlight(false)']) {
+    assert.ok(menuControls.includes(needle), lost(`本地字牌模块的保存 in-flight 保护缺了 ${needle}`));
   }
+  assert.ok(menuMain.includes('keepContent = angerPlateContentInFlight'), lost('menuMain.ts 推送时没有 keepContent 保护'));
 });

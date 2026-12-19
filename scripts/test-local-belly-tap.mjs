@@ -145,12 +145,13 @@ test('round 105: the double-click peek is quick but does not fire a level-up pun
 });
 
 test('round 105: main routes the gesture through set_peek_edge and setAllPeekEdge', () => {
-  const main = strip(read('src/main.ts'));
-  const start = main.indexOf('target.onBellyPeekRequest =');
-  assert.ok(start >= 0, 'main 没有接 onBellyPeekRequest');
-  const block = main.slice(start, main.indexOf('};', start));
-  assert.ok(block.includes('setAllPeekEdge(edge)'), '没有同步两个引擎的 peekEdge');
+  const wiring = strip(read('src/local/bellyPeekWiring.ts'));
+  const start = wiring.indexOf('target.onBellyPeekRequest =');
+  assert.ok(start >= 0, '本地收边模块没有接 onBellyPeekRequest');
+  const block = wiring.slice(start, wiring.indexOf('};', start));
+  assert.ok(block.includes('options.setEdge(edge)'), '没有通过 setAllPeekEdge 同步两个引擎');
   assert.ok(block.includes("invoke('set_peek_edge', { edge })"), '没有调用 set_peek_edge');
+  assert.ok(strip(read('src/main.ts')).includes('attachBellyPeekRequest(target,'), 'main 没有挂接收边模块');
 });
 
 test('round 105: both peek routes call the one shared Rust snap function', () => {
@@ -280,10 +281,11 @@ test('round 112: peek diagnostics are gone and the command params stay minimal',
   assert.ok(!moduleRaw.includes('/tmp/kurocat-peek.log'), '日志路径还在');
 
   const main = read('src/main.ts');
-  const visible = (main.match(/console\.error\('\[peek\]', e\)/g) ?? []).length;
+  const wiring = read('src/local/bellyPeekWiring.ts');
+  const visible = ((main + wiring).match(/console\.error\('\[peek\]', e\)/g) ?? []).length;
   assert.equal(visible, 3, `前端 [peek] 错误日志是 ${visible} 处，应为 3`);
   // Only `edge` is sent; the old clientX/windowW debug args are gone.
-  assert.match(main, /invoke\('set_peek_edge', \{ edge \}\)\.catch\(\(e\) => console\.error\('\[peek\]', e\)\)/);
+  assert.match(wiring, /invoke\('set_peek_edge', \{ edge \}\)\.catch\(\(e\) => console\.error\('\[peek\]', e\)\)/);
   assert.equal(
     (main.match(/invoke\('set_peek_edge', \{ edge: 'none' \}\)\.catch\(\(e\) => console\.error\('\[peek\]', e\)\)/g) ?? [])
       .length,
@@ -312,10 +314,12 @@ test('round 109: a belly double-tap suppresses the browser dblclick; peek entrie
   assert.equal(bellyDblclickSuppressed(351, 350), false);
 
   const main = strip(read('src/main.ts'));
+  const wiring = strip(read('src/local/bellyPeekWiring.ts'));
   assert.ok(
-    main.includes('bellyPeekSuppressUntil = performance.now() + BELLY_TAP.dblclickSuppressMs;'),
-    '肚子收边没有打开 350ms 抑制窗',
+    wiring.includes('options.suppress(options.now() + BELLY_TAP.dblclickSuppressMs)'),
+    '收边模块没有打开 350ms 抑制窗',
   );
+  assert.ok(main.includes('bellyPeekSuppressUntil = until;'), 'main 没有接收抑制窗截止时间');
   const dblStart = main.indexOf('const handleCanvasDblClick = () => {');
   const dbl = main.slice(dblStart, main.indexOf('canvas3dDblClickListener = handleCanvasDblClick;', dblStart));
   assert.ok(
@@ -369,9 +373,9 @@ test('round 110/112: peek uses the cursor screen first (logging removed)', () =>
   );
   assert.ok(engine.includes('this.onBellyPeekRequest?.(clientX);'), 'triggerBellyPeek 没有交 clientX');
 
-  const main = strip(read('src/main.ts'));
-  assert.ok(main.includes("invoke('set_peek_edge', { edge })"), 'main 的 set_peek_edge 参数不是只有 edge');
-  assert.ok(main.includes('target.onBellyPeekRequest = (clientX) =>'), 'main 回调没有接 clientX');
+  const wiring = strip(read('src/local/bellyPeekWiring.ts'));
+  assert.ok(wiring.includes("invoke('set_peek_edge', { edge })"), '收边模块的 set_peek_edge 参数不是只有 edge');
+  assert.ok(wiring.includes('target.onBellyPeekRequest = (clientX) =>'), '收边模块回调没有接 clientX');
 });
 
 test('round 111: peek direction comes from the cursor screen, with clientX as fallback', () => {
@@ -404,13 +408,23 @@ test('round 111: peek direction comes from the cursor screen, with clientX as fa
   assert.ok(!trigger.includes('this.setPeekEdge('), 'triggerBellyPeek 还在自己设 edge');
   assert.ok(trigger.includes('this.onBellyPeekRequest?.(clientX)'), '没有把 clientX 交给 main');
 
-  const main = strip(read('src/main.ts'));
-  const cbStart = main.indexOf('target.onBellyPeekRequest = (clientX) => {');
-  assert.ok(cbStart >= 0, 'main 回调没有接 clientX');
-  const cb = main.slice(cbStart, main.indexOf('\n  };', cbStart));
-  const suppressAt = cb.indexOf('bellyPeekSuppressUntil = performance.now()');
+  const wiring = strip(read('src/local/bellyPeekWiring.ts'));
+  const cbStart = wiring.indexOf('target.onBellyPeekRequest = (clientX) => {');
+  assert.ok(cbStart >= 0, '收边模块回调没有接 clientX');
+  const cb = wiring.slice(cbStart, wiring.indexOf('\n  };', cbStart));
+  const suppressAt = cb.indexOf('options.suppress(options.now()');
   const invokeAt = cb.indexOf("invoke<string>('peek_edge_for_cursor')");
   assert.ok(suppressAt >= 0 && invokeAt >= 0 && suppressAt < invokeAt, '抑制窗没有在 await 之前生效');
-  assert.ok(cb.includes('resolveBellyPeekEdge(raw, clientX, window.innerWidth)'), 'main 没有用命令结果/兜底');
+  assert.ok(cb.includes('resolveBellyPeekEdge(raw, clientX, options.windowWidth())'), '收边模块没有用命令结果/兜底');
   assert.ok(cb.includes("applyEdge('')"), '命令失败没有兜底');
+});
+
+test('main small wiring stays at local module call sites', () => {
+  const main = strip(read('src/main.ts'));
+  assert.ok(main.includes('attachBellyPeekRequest(target,'));
+  assert.ok(main.includes('copyOrcaBridgeSetup()'));
+  assert.ok(!main.includes('async function copyOrcaBridgeSetup('), '复制实现仍内联在 main.ts');
+  assert.ok(!main.includes('target.onBellyPeekRequest = (clientX) => {'), '收边实现仍内联在 main.ts');
+  assert.ok(strip(read('src/local/orcaBridgeSetup.ts')).includes('export async function copyOrcaBridgeSetup('));
+  assert.ok(strip(read('src/local/bellyPeekWiring.ts')).includes('export function attachBellyPeekRequest('));
 });

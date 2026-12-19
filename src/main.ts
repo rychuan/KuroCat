@@ -6,7 +6,7 @@ import './pet.css';
 // `.agent-bubble` rules back to upstream's pet.css. The menu window's rules live in
 // src/local/menu-overrides.css, imported by src/menuMain.ts.
 import './local/overrides.css';
-import { BELLY_TAP, attachAngerPlateSettings, attachBubbleStack, attachMediaHeadphones, attachScaleGrip, baseSizeForLayout, bellyDblclickSuppressed, headphoneAutoLabel, isScaleGripDragging, orcaBridgeLabel, reportBubbleHitRect, resolveBellyPeekEdge } from './local';
+import { attachAngerPlateSettings, attachBellyPeekRequest, attachBubbleStack, attachMediaHeadphones, attachScaleGrip, baseSizeForLayout, bellyDblclickSuppressed, copyOrcaBridgeSetup, headphoneAutoLabel, isScaleGripDragging, reportBubbleHitRect } from './local';
 import { copyTextToClipboard as copyPlainTextToClipboard } from './clipboardText';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
@@ -2412,19 +2412,14 @@ function attachEngine3DAfterRender(target: KuroCatEngine3D): void {
   target.onAfterRender = () => {
     win7AfterRenderHook?.(true);
   };
-  // Round 105: a belly double-click moves the native window through the same `set_peek_edge`
-  // command the menu uses; the engine has already updated both engines' visual state.
-  target.onBellyPeekRequest = (clientX) => {
-    // Round 109: the suppression starts immediately; the direction waits for Rust.
-    bellyPeekSuppressUntil = performance.now() + BELLY_TAP.dblclickSuppressMs;
-    const applyEdge = (raw: string) => {
-      // Round 111: the cursor screen's half wins; "" (or a failure) falls back to the window half.
-      const edge = resolveBellyPeekEdge(raw, clientX, window.innerWidth);
-      setAllPeekEdge(edge);
-      void invoke('set_peek_edge', { edge }).catch((e) => console.error('[peek]', e));
-    };
-    void invoke<string>('peek_edge_for_cursor').then(applyEdge).catch(() => applyEdge(''));
-  };
+  attachBellyPeekRequest(target, {
+    now: () => performance.now(),
+    windowWidth: () => window.innerWidth,
+    suppress: (until) => {
+      bellyPeekSuppressUntil = until;
+    },
+    setEdge: setAllPeekEdge,
+  });
 }
 
 function setAllPeekEdge(edge: PeekEdge): void {
@@ -7179,36 +7174,6 @@ async function copyAgentHooksConfig(): Promise<void> {
     }
   } catch (err) {
     console.error('Failed to copy Agent hooks config:', err);
-  }
-}
-
-/** Copies the `orca plugin dev load` commands for the bridge KuroCat materialized in app data. */
-async function copyOrcaBridgeSetup(): Promise<void> {
-  const hint = document.getElementById('orca-copy-hint');
-  try {
-    const setup = await invoke<string>('get_orca_bridge_setup');
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(setup);
-    } else {
-      const ta = document.createElement('textarea');
-      ta.value = setup;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
-    if (hint) {
-      hint.textContent = t('menu.copied_hint');
-      hint.classList.add('copied');
-      setTimeout(() => {
-        hint.textContent = orcaBridgeLabel();
-        hint.classList.remove('copied');
-      }, 1800);
-    }
-  } catch (err) {
-    console.error('Failed to copy Orca bridge setup:', err);
   }
 }
 

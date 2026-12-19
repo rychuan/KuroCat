@@ -167,6 +167,14 @@ export {
   petPunchEligible,
 } from './levelUpPunch';
 
+export { computePawReach, reachKeyTopLocal } from './pawReach';
+export type { PawReach, ReachKey } from './pawReach';
+export { attachAngerPlateMenu } from './angerPlateMenu';
+export type { AngerPlateMenuHandle, AngerPlateMenuHost, AngerPlateMenuSettings } from './angerPlateMenu';
+export { copyOrcaBridgeSetup } from './orcaBridgeSetup';
+export { attachBellyPeekRequest } from './bellyPeekWiring';
+export type { BellyPeekTarget, BellyPeekWiringOptions } from './bellyPeekWiring';
+
 // Round 105: double-click the belly to Edge-Peek.
 export { BELLY_TAP, BellyTapTracker, bellyDblclickSuppressed, bellyPeekEdge, resolveBellyPeekEdge } from './bellyTap';
 export type { BellyTapZone } from './bellyTap';
@@ -178,7 +186,6 @@ export {
   computeGripRect,
   createGripSession,
   createLatestPreviewQueue,
-  gripShouldShow,
   isScaleGripDragging,
   SCALE_GRIP,
   scaleFromDrag,
@@ -187,7 +194,6 @@ export type {
   GripBounds,
   GripSession,
   GripSessionHost,
-  GripShowState,
   PreviewQueue,
   ScaleGripHandle,
   ScaleGripOptions,

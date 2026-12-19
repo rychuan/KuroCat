@@ -28,7 +28,6 @@ const {
   computeGripRect,
   createGripSession,
   createLatestPreviewQueue,
-  gripShouldShow,
   isScaleGripDragging,
   scaleFromDrag,
 } = await import('../src/local/scaleGrip.ts');
@@ -36,14 +35,19 @@ const {
 const LAYOUTS = ['65', '98', '108', 'macbook'];
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-test('scale grip v6: full-width front bezel expands upward to at least 14px', () => {
+test('scale grip v6: full-width front bezel expands downward without covering more keys', () => {
   const band = { left: 80, top: 390, right: 350, bottom: 399, width: 270, height: 9 };
-  assert.deepEqual(computeGripRect(band, 420, 440), { ...band, top: 385, height: 14 });
+  assert.deepEqual(computeGripRect(band, 420, 440), { ...band, bottom: 404, height: 14 });
   assert.deepEqual(
     computeGripRect({ left: 10, top: 20, right: 110, bottom: 22, width: 100, height: 2 }, 200, 100),
-    { left: 10, top: 8, right: 110, bottom: 22, width: 100, height: 14 },
+    { left: 10, top: 20, right: 110, bottom: 34, width: 100, height: 14 },
   );
   assert.equal(SCALE_GRIP.minHitHeightPx, 14);
+  assert.deepEqual(
+    computeGripRect({ left: 10, top: 90, right: 90, bottom: 94, width: 80, height: 4 }, 100, 100),
+    { left: 10, top: 90, right: 90, bottom: 100, width: 80, height: 10 },
+    'window bottom clamps expansion instead of pushing the band back into keys',
+  );
   assert.deepEqual(
     computeGripRect({ left: -10, top: 420, right: 500, bottom: 450, width: 510, height: 30 }, 420, 440),
     { left: 0, top: 420, right: 420, bottom: 440, width: 420, height: 20 },
@@ -73,45 +77,6 @@ test('scale grip v6: drag uses the window-diagonal projection, 1% steps, 0.20–
   assert.equal(scaleFromDrag(1, 5000, 0, bw, bh), 2.0);
   assert.equal(scaleFromDrag(1, -5000, 0, bw, bh), 0.2);
   assert.equal(scaleFromDrag(0.5, dx1pct * 10, 0, bw, bh), 0.6);
-});
-
-test('scale grip v6: gripShouldShow is persistent and exclusive modes always win', () => {
-  const clear = {
-    clickThroughLocked: false,
-    dragInFlight: false,
-    nativeDragActive: false,
-    peekEdge: false,
-    fishing: false,
-    cafe: false,
-    piano: false,
-    treat: false,
-    tailPicker: false,
-    privacy: false,
-    contextMenu: false,
-  };
-  assert.equal(gripShouldShow(clear), true);
-  assert.equal(gripShouldShow({ ...clear, hovered: false }), true, 'hover is irrelevant');
-  const blockers = [
-    'clickThroughLocked',
-    'dragInFlight',
-    'nativeDragActive',
-    'peekEdge',
-    'fishing',
-    'cafe',
-    'piano',
-    'treat',
-    'tailPicker',
-    'privacy',
-    'contextMenu',
-  ];
-  for (const flag of blockers) {
-    assert.equal(gripShouldShow({ ...clear, [flag]: true }), false, `${flag} hides the grip`);
-    assert.equal(
-      gripShouldShow({ ...clear, [flag]: true, dragging: true }),
-      false,
-      `${flag} must also cancel an in-flight drag (v1 wrongly let dragging win)`,
-    );
-  }
 });
 
 test('scale grip v6: the preview queue is single-flight and keeps only the latest scale', async () => {
@@ -495,7 +460,7 @@ test('scale grip v6: initially visible and claimed without pointermove; blockers
     const claimed = reports[0];
     assert.ok(claimed, 'the first report claims the box without any pointer event');
     assert.ok(Math.abs(claimed[0] - 80 / 420) < 1e-9);
-    assert.ok(Math.abs(claimed[1] - 385 / 440) < 1e-9);
+    assert.ok(Math.abs(claimed[1] - 390 / 440) < 1e-9);
     assert.ok(Math.abs(claimed[2] * 420 - 270) < 1e-9, 'claim spans the whole bezel');
     assert.ok(Math.abs(claimed[3] * 440 - 14) < 1e-9, 'claim meets the minimum height');
     assert.equal(root.style.width, '270px');
@@ -534,7 +499,7 @@ test('scale grip v6: stage ResizeObserver refreshes projection and normalized hi
     dom.resizeObservers[0].callback();
     const styleRect = computeGripRect(bounds, 420, 440);
     assert.equal(root.style.left, '70px');
-    assert.equal(root.style.top, '381px');
+    assert.equal(root.style.top, '385px');
     assert.equal(root.style.width, '275px');
     assert.equal(root.style.height, '14px');
     const actualBox = root.getBoundingClientRect();
@@ -675,10 +640,11 @@ test('scale grip v6: transparent bezel surface, real element hit rect, and right
   assert.ok(!css.includes('local-scale-grip-icon') && !css.includes('local-scale-grip-label'));
   assert.ok(!grip.includes('createElementNS') && !grip.includes('textContent') && !grip.includes('innerHTML'));
   assert.ok(!grip.includes('computeGripPosition') && !grip.includes('SCALE_GRIP.hitPx'));
+  assert.ok(!grip.includes('gripShouldShow') && !read('src/local/index.ts').includes('gripShouldShow'));
   assert.ok(!grip.includes('hovered') && !grip.includes('hideTimer') && !grip.includes('fadeMs'));
   assert.ok(!grip.includes("window.addEventListener('pointermove'"));
   assert.ok(grip.includes('new ResizeObserver'), 'stage resize observer is required');
-  assert.ok(grip.includes('Math.max(bounds.height, SCALE_GRIP.minHitHeightPx)'), 'minimum hit height is required');
+  assert.ok(grip.includes('Math.max(0, SCALE_GRIP.minHitHeightPx - bounds.height)'), 'downward expansion is required');
   assert.ok(grip.includes('root.getBoundingClientRect()'), 'native rect must measure the actual element');
   assert.ok(grip.includes('root.addEventListener(\'contextmenu\', onGripContextMenu)'));
   assert.ok(grip.includes('options.openContextMenu(e.clientX, e.clientY)'));
@@ -837,7 +803,7 @@ test('scale grip v6: 2D and 3D hit rects equal every real front bezel band', asy
       const base = baseSizeForLayout(layoutId);
       const viewports = [
         { width: 280, height: 220 },
-        ...[0.2, 0.5, 1, 2].map((scale) => ({
+        ...[0.2, 0.35, 0.5, 1, 2].map((scale) => ({
           width: Math.max(100, Math.round(base.width * scale)),
           height: Math.max(100, Math.round(base.height * scale)),
           scale,
@@ -870,8 +836,17 @@ test('scale grip v6: 2D and 3D hit rects equal every real front bezel band', asy
           assert.ok(bezel3d.width > full3d.width * 0.75, '3D band must span the keyboard width');
           assert.ok(bezel3d.height < full3d.height * 0.65, '3D band must not include the key deck');
           assert.ok(bezel3d.bottom >= full3d.bottom - full3d.height * 0.35, '3D band is the front face');
+          let bottomKeyFrontY = -Infinity;
+          for (const k of desk.keys.values()) {
+            const p = new THREE.Vector3(k.x, desk.boardH + desk.capH, k.z + k.scaleZ * 0.5)
+              .applyMatrix4(desk.boardGroup.matrixWorld)
+              .project(camera);
+            bottomKeyFrontY = Math.max(bottomKeyFrontY, (-p.y * 0.5 + 0.5) * viewport.height);
+          }
           const hit3d = computeGripRect(bezel3d, viewport.width, viewport.height);
-          assert.ok(hit3d.height >= SCALE_GRIP.minHitHeightPx, '3D small windows keep a usable band');
+          assert.ok(bottomKeyFrontY - hit3d.top <= 2, `3D overlaps bottom keys by ${bottomKeyFrontY - hit3d.top}px`);
+          assert.equal(hit3d.top, Math.max(0, bezel3d.top), '3D never expands upward into keycaps');
+          assert.ok(hit3d.bottom >= bezel3d.bottom && hit3d.height >= bezel3d.height);
           assert.equal(
             hit3d.width,
             Math.max(0, Math.min(bezel3d.right, viewport.width) - Math.max(bezel3d.left, 0)),
@@ -923,14 +898,15 @@ test('scale grip v6: 2D and 3D hit rects equal every real front bezel band', asy
           assert.ok(bezel2d.height < full2d.height * 0.65, '2D band must not include the key deck');
           assert.ok(bezel2d.bottom >= full2d.bottom - full2d.height * 0.35, '2D band is the front lip');
           const hit2d = computeGripRect(bezel2d, viewport.width, viewport.height);
-          assert.ok(hit2d.height >= SCALE_GRIP.minHitHeightPx, '2D small windows keep a usable band');
+          assert.equal(hit2d.top, Math.max(0, bezel2d.top), '2D never expands upward into keycaps');
+          assert.ok(hit2d.bottom >= bezel2d.bottom && hit2d.height >= bezel2d.height);
           assert.equal(
             hit2d.width,
             Math.max(0, Math.min(bezel2d.right, viewport.width) - Math.max(bezel2d.left, 0)),
             '2D keeps full bezel width',
           );
           await assertGripMatchesBezel(bezel2d, viewport);
-          if (layoutId === '65' && orientation === 'viewer' && [0.2, 0.5, 1].includes(viewport.scale)) {
+          if (layoutId === '65' && orientation === 'viewer' && [0.2, 0.35, 0.5, 1].includes(viewport.scale)) {
             if (viewport.scale === 1) {
               await assertGripMatchesBezel(bezel2d, viewport, {
                 left: 20,
@@ -947,6 +923,8 @@ test('scale grip v6: 2D and 3D hit rects equal every real front bezel band', asy
               bezel3d,
               hit2d,
               hit3d,
+              bottomKeyFrontY,
+              keyOverlap3d: Math.max(0, bottomKeyFrontY - hit3d.top),
               full2d,
               full3d,
             });
@@ -954,8 +932,8 @@ test('scale grip v6: 2D and 3D hit rects equal every real front bezel band', asy
         }
       }
     }
-    assert.equal(measurements.length, 3);
-    console.log('front bezel hits 65@20/50/100%', JSON.stringify(measurements));
+    assert.equal(measurements.length, 4);
+    console.log('front bezel hits 65@20/35/50/100%', JSON.stringify(measurements));
 
     desk.rebuildBoard('65', 'cat', false);
     scene.updateMatrixWorld(true);

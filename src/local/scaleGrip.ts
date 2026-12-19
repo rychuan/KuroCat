@@ -39,11 +39,11 @@ export interface GripBounds {
 }
 
 export function computeGripRect(bounds: GripBounds, winW: number, winH: number): GripBounds {
-  const height = Math.max(bounds.height, SCALE_GRIP.minHitHeightPx);
+  const extra = Math.max(0, SCALE_GRIP.minHitHeightPx - bounds.height);
   const left = clamp(bounds.left, 0, winW);
-  const top = clamp(bounds.bottom - height, 0, winH);
+  const top = clamp(bounds.top, 0, winH);
   const right = clamp(bounds.right, 0, winW);
-  const bottom = clamp(bounds.bottom, 0, winH);
+  const bottom = clamp(bounds.bottom + extra, 0, winH);
   return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
 }
 
@@ -64,36 +64,6 @@ export function scaleFromDrag(
   const raw = startScale + (dx * baseW + dy * baseH) / denom;
   const stepped = Math.round(raw / SCALE_GRIP.step) * SCALE_GRIP.step;
   return clamp(Number(stepped.toFixed(2)), SCALE_GRIP.minScale, SCALE_GRIP.maxScale);
-}
-
-export interface GripShowState {
-  clickThroughLocked: boolean;
-  dragInFlight: boolean;
-  nativeDragActive: boolean;
-  peekEdge: boolean;
-  fishing: boolean;
-  cafe: boolean;
-  piano: boolean;
-  treat: boolean;
-  tailPicker: boolean;
-  privacy: boolean;
-  contextMenu: boolean;
-}
-
-export function gripShouldShow(state: GripShowState): boolean {
-  return !(
-    state.clickThroughLocked ||
-    state.dragInFlight ||
-    state.nativeDragActive ||
-    state.peekEdge ||
-    state.fishing ||
-    state.cafe ||
-    state.piano ||
-    state.treat ||
-    state.tailPicker ||
-    state.privacy ||
-    state.contextMenu
-  );
 }
 
 let draggingFlag = false;
