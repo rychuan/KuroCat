@@ -127,6 +127,7 @@ const {
   angerLevelShakeRamp,
   angerLevelTyping,
   angerLevelWantsOutburst,
+  angerLevelChargeSec,
   setAngerLevelChargeSec,
   angerLevelTailPoke,
   angerLevelTailSync,
@@ -3690,7 +3691,7 @@ function makeFakeCanvas2DContext() {
       // Snapshot the source canvas's size **at blit time**: since round 26 `paintBake` releases the
       // supersample canvas (`width = height = 0`) right after this call, so reading `img.width`
       // afterwards measures the release, not the drawing.
-      calls.push(['drawImage', img, ...a, { w: img?.width, h: img?.height }]);
+      calls.push(['drawImage', img, ...a, { w: img?.width, h: img?.height, alpha: target.globalAlpha }]);
     },
     // Round 34: `paintBake` reads one pixel off the texture canvas to force the raster *before* the
     // supersample canvas is released. The last blitted source's width at that moment is the proof of
@@ -6546,7 +6547,10 @@ test('anger plate: 3/6/9 tail clicks show Lv.1/2/3 badges without overlapping th
     m.overlay.getContext('2d').calls.length = 0;
     stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, cross, dt, TEXT, 0, run);
     const badgeCanvases = new Set([...m.badgePool.values()].map((bake) => bake.canvas));
-    assert.equal(m.overlay.getContext('2d').calls.filter((call) => call[0] === 'drawImage' && badgeCanvases.has(call[1])).length, 0, 'cd2afa4: raw level 归零仍绘制 badge');
+    const badgeBlits = m.overlay.getContext('2d').calls.filter((call) => call[0] === 'drawImage' && badgeCanvases.has(call[1]));
+    assert.equal(badgeBlits.length, 1, 'raw level 归零让 badge 先于主牌消失');
+    const plateBlit = m.overlay.getContext('2d').calls.filter((call) => call[0] === 'drawImage' && call[1] === (m.copy ?? m.canvas)).at(-1);
+    assert.equal(badgeBlits[0].at(-1).alpha, plateBlit.at(-1).alpha, 'raw level 归零后主牌与 badge alpha 不一致');
   } finally {
     globalThis.window = prevWindow;
     setAngerPlateSettings(null);
@@ -6554,12 +6558,186 @@ test('anger plate: 3/6/9 tail clicks show Lv.1/2/3 badges without overlapping th
   }
 });
 
-test('anger plate: cd2afa4 has no later fixed-frame lifecycle or shift state', () => {
+test('anger plate: R1/R3 share one run and one italic effect set without the retired fixed frame', () => {
   const source = read('src/local/angerPlate.ts');
-  for (const banned of ['displayLevel', 'outgoingLevel', 'pendingLevel', 'frameLayout', 'frameInk', 'for (const badgeText of PLATE_BADGE_TEXTS)', 'draw.x += shift.dx']) {
-    assert.ok(!source.includes(banned), `后续固定框/统一画布/平移逻辑被重新引入：${banned}`);
+  for (const banned of ['displayLevel', 'outgoingLevel', 'pendingLevel', 'frameLayout', 'frameInk', 'for (const badgeText of PLATE_BADGE_TEXTS)']) {
+    assert.ok(!source.includes(banned), `退回旧固定框方案：${banned}`);
   }
-  assert.match(source, /const level = mount\.rawLevel/);
+  assert.match(source, /export function plateBadgeFont\(size: number\): string \{\s*return plateFont\(size\);/);
+  assert.match(source, /badgeScaleLadder\(\)\.slice\(0, 1\)/, 'badge 又按空间/等级降字号');
+  assert.match(source, /mount\.badgeLevel = mount\.pendingBadgeLevel/, 'Lv 没有与主行同帧切换');
+  assert.match(source, /mount\.outgoingBadgeLevel = mount\.badgeLevel/, 'crossfade 没有携带旧 Lv');
+});
+
+test('anger plate: R3 badge uses the plate italic and every effect at 0.80, never a level ladder', async () => {
+  assert.equal(plateBadgeFont(80), plateFont(80));
+  const source = read('src/local/angerPlate.ts');
+  for (const retired of ['padFactor: 0.2', 'skewDeg: 0', 'charRotDeg: 1', 'sizeJitter: 0.03', 'waveAmp: 0.02', 'baselineRiseFactor: 0,']) {
+    assert.ok(!source.includes(retired), `badge 的独立视觉参数还在：${retired}`);
+  }
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom(makeFakeHost(420, 440));
+  const prevWindow = globalThis.window;
+  globalThis.window = { innerWidth: 420, innerHeight: 440, devicePixelRatio: 1 };
+  setAngerPlateSettings({ angerPlateLevelBadge: true });
+  try {
+    const rows = [];
+    for (const level of [1, 2, 3]) {
+      const stage = ownerStage(THREE, 420, 440, 1);
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 0);
+      stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, level);
+      const m = stage.mount();
+      const bake = [...m.badgePool.values()][0];
+      const blit = m.overlay.getContext('2d').calls.find((call) => call[0] === 'drawImage' && call[1] === bake.canvas);
+      const k = m.draw.width / m.canvasW;
+      assert.ok(bake && blit, `Lv.${level} 没画 badge`);
+      assert.equal(bake.layout.baseSize, m.layout.baseSize * 0.8);
+      assert.equal(bake.layout.skewDeg, BAKE.skewDeg, 'badge 没有主牌倾斜风格');
+      assert.equal(bake.layout.extrudeSteps, plateExtrudeSteps(bake.layout.baseSize), 'badge 没有主牌挤出参数');
+      assert.ok(Math.abs(blit[4] - bake.canvasW * k) <= 1e-6 && Math.abs(blit[5] - bake.canvasH * k) <= 1e-6, 'badge 绘制缩放与主牌不同');
+      const paintCanvas = bake.canvas.getContext('2d').calls.find((call) => call[0] === 'drawImage')?.[1] ?? bake.canvas;
+      const fonts = paintCanvas.getContext('2d').calls.filter((call) => call[0] === 'strokeText').map((call) => call[7]);
+      assert.ok(fonts.length > 0 && fonts.every((font) => font === plateFont(Number(/(\d+(?:\.\d+)?)px/.exec(font)?.[1]))), `badge 描边不是主牌斜体：${JSON.stringify(fonts.slice(0, 3))}`);
+      rows.push({ level, base: bake.layout.baseSize, canvasW: bake.canvasW, blitW: blit[4] });
+    }
+    assert.equal(new Set(rows.map((row) => row.base)).size, 1, '三级 badge 字号不同');
+    assert.ok(rows[2].canvasW > rows[0].canvasW, 'Lv.3 MAX 没有按文字自然加宽');
+    for (const offsetX of [-0.5, 0.5]) {
+      setAngerPlateSettings({ angerPlateScale: 1.4, angerPlateOffsetX: offsetX, angerPlateLevelBadge: true });
+      for (const level of [1, 2, 3]) {
+        const stage = ownerStage(THREE, 280, 220, 1.4);
+        globalThis.window = { innerWidth: 280, innerHeight: 220, devicePixelRatio: 1 };
+        stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 0);
+        stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, level);
+        const m = stage.mount();
+        const bake = [...m.badgePool.values()][0];
+        const blit = m.overlay.getContext('2d').calls.find((call) => call[0] === 'drawImage' && call[1] === bake.canvas);
+        assert.ok(blit, `${offsetX}/Lv.${level}: 靠边时 badge 被缩没`);
+        assert.equal(bake.layout.baseSize, m.layout.baseSize * 0.8, `${offsetX}/Lv.${level}: 被降阶梯`);
+      }
+    }
+  } finally {
+    globalThis.window = prevWindow;
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: R1 row and Lv crossfade in one phase, with no early Lv or independent fade', async () => {
+  const THREE = await import('three');
+  const rows = [TEXT, '短!!', '激・逆鱗爆発!!'];
+  const dom = installCountingCanvasDom(makeFakeHost(420, 440));
+  const prevWindow = globalThis.window;
+  globalThis.window = { innerWidth: 420, innerHeight: 440, devicePixelRatio: 1 };
+  setAngerPlateTextSource(() => rows);
+  setAngerPlateSettings({ angerPlateLevelBadge: true, angerPlateHoldSec: 5 });
+  try {
+    const stage = ownerStage(THREE, 420, 440, 1);
+    const m = stage.mount;
+    const step = (level, dt = 1 / 60, cross = 3.5) => stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, cross, dt, TEXT, level);
+    const blit = (source) => m().overlay.getContext('2d').calls.filter((call) => call[0] === 'drawImage' && call[1] === source).at(-1) ?? null;
+    const badge = (level, line) => {
+      for (const bake of m().badgePool.values()) {
+        if (bake.line === line && bake.key.startsWith(`${level}\0`)) {
+          const call = blit(bake.canvas);
+          if (call) return { bake, blit: call };
+        }
+      }
+      return null;
+    };
+    step(0, 1 / 60, -100);
+    for (let i = 0; i < rows.length + 1; i += 1) {
+      runIdle();
+      step(0, 1 / 60, -100);
+    }
+    step(1);
+    for (let i = 0; i < 30; i += 1) step(1);
+    step(2);
+    assert.equal(m().transitionAt, m().advance.age, '主行与 Lv 没有同帧启动 120ms crossfade');
+    assert.equal(m().badgeLevel, 2);
+    assert.equal(m().outgoingBadgeLevel, 1);
+    const oldPlate = blit(m().outgoingSource);
+    const newPlate = blit(m().copy ?? m().canvas);
+    const oldBadge = badge(1, m().outgoingLine);
+    const newBadge = badge(2, m().line);
+    assert.ok(oldPlate && newPlate && oldBadge && newBadge, 'crossfade 缺少旧/新主牌或 badge');
+    const fadeT = (m().advance.age - m().transitionAt) / 0.12;
+    assert.equal(oldBadge.blit.at(-1).alpha, oldPlate.at(-1).alpha, '旧 Lv 与旧主牌 alpha 不同');
+    assert.equal(newBadge.blit.at(-1).alpha, newPlate.at(-1).alpha, '新 Lv 与新主牌 alpha 不同');
+    assert.ok(Math.abs(oldPlate.at(-1).alpha - m().advance.phase.opacity * (1 - fadeT)) < 1e-9);
+    assert.ok(Math.abs(newPlate.at(-1).alpha - m().advance.phase.opacity * fadeT) < 1e-9);
+    for (let i = 0; i < 9; i += 1) step(2);
+    assert.equal(m().transitionAt, -1);
+    assert.equal(m().badgeLevel, 2);
+
+    const delayed = ownerStage(THREE, 420, 440, 1);
+    const dm = delayed.mount;
+    const delayedStep = (level, dt = 1 / 60, cross = 8.5) => stepAngerPlate(THREE, delayed.scene, delayed.camera, delayed.board, cross, dt, TEXT, level);
+    delayedStep(0, 1 / 60, -100);
+    delayedStep(1);
+    delayedStep(2);
+    assert.ok(dm().pendingRow, '下一行未烘焙时没有 pendingRow');
+    assert.equal(dm().transitionAt, -1);
+    assert.equal(dm().badgeLevel, 1, '主行未切换时新 Lv 提前出现');
+  } finally {
+    idleQueue.length = 0;
+    globalThis.window = prevWindow;
+    setAngerPlateTextSource(null);
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
+test('anger plate: R1 start, 2s early exit, fade and hide keep exactly one alpha per frame', async () => {
+  const THREE = await import('three');
+  const dom = installCountingCanvasDom(makeFakeHost(420, 440));
+  const prevWindow = globalThis.window;
+  globalThis.window = { innerWidth: 420, innerHeight: 440, devicePixelRatio: 1 };
+  setAngerPlateTextSource(() => [TEXT]);
+  setAngerPlateSettings({ angerPlateLevelBadge: true, angerPlateHoldSec: 3 });
+  try {
+    const stage = ownerStage(THREE, 420, 440, 1);
+    const m = stage.mount;
+    const run = makePlateRun();
+    const step = (level, dt = 1 / 60, cross = 3.5) => stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, cross, dt, TEXT, level, run);
+    const assertPair = () => {
+      const calls = m().overlay.getContext('2d').calls;
+      const plate = calls.filter((call) => call[0] === 'drawImage' && call[1] === (m().copy ?? m().canvas)).at(-1);
+      const badges = [...m().badgePool.values()];
+      const badge = calls.filter((call) => call[0] === 'drawImage' && badges.some((bake) => bake.canvas === call[1])).at(-1);
+      assert.ok(plate && badge, '可见帧只剩主牌或只剩 badge');
+      assert.equal(badge.at(-1).alpha, plate.at(-1).alpha, '主牌与 badge alpha 不同');
+    };
+    step(0, 1 / 60, -100);
+    step(3);
+    assertPair();
+    for (let i = 0; i < 120; i += 1) {
+      m().overlay.getContext('2d').calls.length = 0;
+      step(3);
+      assertPair();
+    }
+    run.silentSec = angerLevelChargeSec();
+    let fading = 0;
+    for (let i = 0; i < 20 && m().visible; i += 1) {
+      m().overlay.getContext('2d').calls.length = 0;
+      step(0);
+      if (m().visible) {
+        assertPair();
+        fading += 1;
+      } else {
+        assert.equal(m().overlay.getContext('2d').calls.filter((call) => call[0] === 'drawImage').length, 0, '隐藏帧仍绘制主牌或 badge');
+      }
+    }
+    assert.ok(fading > 0, '没有覆盖提前淡出帧');
+    assert.equal(m().visible, false);
+    assert.equal(m().badgeLevel, 0);
+    assert.equal(m().badgePool.size, 0);
+  } finally {
+    globalThis.window = prevWindow;
+    setAngerPlateTextSource(null);
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
 });
 
 // ------------------------------------------------------------------------------------------------

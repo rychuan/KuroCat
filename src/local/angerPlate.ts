@@ -181,9 +181,9 @@ export function plateFont(size: number): string {
   return `italic 900 ${size}px ${ANGER_PLATE_FONT_STACK}`;
 }
 
-/** Round 92: the badge's own upright cut of the same face — `900`, no italic. */
+/** The badge uses the plate's exact italic face and weight. */
 export function plateBadgeFont(size: number): string {
-  return `900 ${size}px ${ANGER_PLATE_FONT_STACK}`;
+  return plateFont(size);
 }
 
 /**
@@ -1357,7 +1357,7 @@ export function drawPlate(
   params: AngerPlateBakeParams = ANGER_PLATE_BAKE,
   palette: AngerPlatePalette = ANGER_PLATE_PALETTE,
   seed: number = layout.seed ^ 0x9e3779b9,
-  /** Round 92: the font string per size; the badge passes its upright `plateBadgeFont`. */
+  /** The font string per size; the badge passes `plateBadgeFont` (the same italic face). */
   fontFor: (size: number) => string = plateFont,
 ): void {
   const rnd = mulberry32(seed);
@@ -2686,9 +2686,15 @@ interface PlateMount {
   runLevel: number;
   /** Float tier 0…2, ramped toward the level's tier at one tier per 150 ms. */
   shakeTier: number;
-  /** Round 85: the raw level this frame (badge source) and the previous frame's (upgrade detector). */
+  /** Round 85: the raw level this frame (upgrade detector) and the previous frame's. */
   rawLevel: number;
   rawLevelPrev: number;
+  /** Level currently shown by the main plate and its badge, held until the shared hide. */
+  badgeLevel: number;
+  /** Previous level used only during the shared row cross-fade. */
+  outgoingBadgeLevel: number;
+  /** Level waiting for the main row's next cross-fade. */
+  pendingBadgeLevel: number;
   /**
    * Round 101: the run age (seconds) of the last LV1→LV2 / LV2→LV3 rise; the punch envelope and the
    * arc burst both read this scalar. `-1` between events / after a hide.
@@ -2876,6 +2882,9 @@ function hideMount(mount: PlateMount): void {
   mount.transitionAt = -1;
   mount.rawLevel = 0;
   mount.rawLevelPrev = 0;
+  mount.badgeLevel = 0;
+  mount.outgoingBadgeLevel = 0;
+  mount.pendingBadgeLevel = 0;
   mount.upgradePunchAt = -1;
   mount.outgoingLine = null;
   for (const bake of mount.badgePool.values()) {
@@ -3522,7 +3531,7 @@ function badgeBakeFor(mount: PlateMount, level: number, line: AngerPlateLine, ba
   };
   let raw = 0;
   for (const ch of Array.from(text)) raw += measure(ch, baseSize);
-  const canvasW = Math.max(8, Math.ceil(raw * 1.12 + baseSize * 0.5));
+  const canvasW = Math.max(8, Math.ceil(raw * 1.12 + baseSize * (2 * ANGER_PLATE_BAKE.padFactor + 0.5)));
   const canvasH = Math.max(8, Math.ceil(baseSize * 1.8));
   const canvas = document.createElement('canvas');
   canvas.width = canvasW;
@@ -3535,12 +3544,6 @@ function badgeBakeFor(mount: PlateMount, level: number, line: AngerPlateLine, ba
     canvasH,
     baseSizeMax: baseSize,
     baseSizeMin: Math.max(6, baseSize * 0.5),
-    padFactor: 0.2,
-    skewDeg: 0,
-    charRotDeg: 1,
-    sizeJitter: 0.03,
-    waveAmp: 0.02,
-    baselineRiseFactor: 0,
   };
   const layout = layoutPlate(text, measure, params);
   const palette = platePaletteForLine(line);
@@ -3602,10 +3605,10 @@ function layoutBadge(
   boxW: number,
   boxH: number,
   draw: PlateDraw,
+  level: number,
 ): BadgeFrameDraw | null {
-  const level = mount.rawLevel;
   if (level < 1 || !(k > 0)) return null;
-  for (const scale of badgeScaleLadder()) {
+  for (const scale of badgeScaleLadder().slice(0, 1)) {
     // The ladder value is the badge font as a fraction of the plate's own base size (0.85 baseline,
     // then 0.75 / 0.65 when space is short). The host scale `k` is still the plate's, so the badge
     // shares the whole component's transform.
@@ -3620,15 +3623,13 @@ function layoutBadge(
     const top = badgeTopForInkContact(platePaintTop, bake.paintBottom * k);
     const rect = { left, top, right: left + width, bottom: top + height };
     const screen = { left: rect.left + draw.x, top: rect.top + draw.y, right: rect.right + draw.x, bottom: rect.bottom + draw.y };
-    // The badge follows the plate's ink right edge; if it does not fit horizontally, the next
-    // (smaller) ladder step tries (never hide, never crop).
-    if (screen.left < 0 || screen.right > boxW) continue;
-    if (screen.top >= 0 && screen.bottom <= boxH) {
+    if (screen.left >= 0 && screen.right <= boxW && screen.top >= 0 && screen.bottom <= boxH) {
       return { bake, left, top, width, height, rect };
     }
-    // Vertical only: translate the whole component so the badge stays inside.
+    // Move the whole component before considering an extreme no-fit case; never shrink by level.
     const shift = badgeShiftIntoBox(screen, boxW, boxH);
-    if (Math.abs(shift.dy) < boxH) {
+    if (Math.abs(shift.dx) < boxW && Math.abs(shift.dy) < boxH) {
+      draw.x += shift.dx;
       draw.y += shift.dy;
       return { bake, left, top, width, height, rect };
     }
@@ -3710,7 +3711,7 @@ function drawOverlay(
   // Round 95: lay the badge out before the FX frame so the arcs can wrap the whole component.
   const badgeDraw =
     settings.levelBadge && mount.line
-      ? layoutBadge(mount, mount.line, layoutNow ? layoutNow.baseSize : 0, sx, plateInk, platePaintTopLocal, boxW, boxH, draw)
+      ? layoutBadge(mount, mount.line, layoutNow ? layoutNow.baseSize : 0, sx, plateInk, platePaintTopLocal, boxW, boxH, draw, mount.badgeLevel)
       : null;
   let outgoingBadgeDraw: BadgeFrameDraw | null = null;
   if (badgeDraw && mount.transitionAt >= 0 && mount.outgoingLine) {
@@ -3725,6 +3726,7 @@ function drawOverlay(
       boxW,
       boxH,
       probeDraw,
+      mount.outgoingBadgeLevel,
     );
   }
   const union = plateComponentUnion(plateInk, badgeDraw ? badgeDraw.rect : null);
@@ -4051,6 +4053,9 @@ export function stepAngerPlate(
       shakeTier: 0,
       rawLevel: 0,
       rawLevelPrev: 0,
+      badgeLevel: 0,
+      outgoingBadgeLevel: 0,
+      pendingBadgeLevel: 0,
       upgradePunchAt: -1,
       runRowIndex: -1,
       pendingRow: null,
@@ -4166,20 +4171,24 @@ export function stepAngerPlate(
   // genuine rise is what queues the next row and the badge's 200 ms pop. `level` can reset to 0
   // mid-run; only a rise is an event.
   const rawLevel = Math.max(0, Math.min(3, Math.round(level) || 0));
-  if (startsNow) mount.rawLevelPrev = rawLevel;
+  if (startsNow) {
+    mount.rawLevelPrev = rawLevel;
+    mount.badgeLevel = rawLevel;
+  }
   if (rawLevel > mount.rawLevelPrev) {
     // Round 101: only 1→2 and 2→3 punch; LV0→1 already owns the plate's opening pop.
     if (mount.rawLevelPrev >= 1 && advance.age >= 0) mount.upgradePunchAt = advance.age;
     mount.rawLevelPrev = rawLevel;
-    {
-      const rows = mountRows(text);
-      if (rows.length > 1) {
-        const at = rows.findIndex((candidate) => candidate.key === mount.key);
-        const next = rows[at >= 0 ? (at + 1) % rows.length : 0];
-        if (next && next.key !== mount.key) mount.pendingRow = next;
-      }
+    const rows = mountRows(text);
+    const at = rows.findIndex((candidate) => candidate.key === mount.key);
+    const next = rows.length > 1 ? rows[at >= 0 ? (at + 1) % rows.length : 0] : null;
+    if (next && next.key !== mount.key) {
+      mount.pendingRow = next;
+      mount.pendingBadgeLevel = rawLevel;
+    } else {
+      mount.outgoingBadgeLevel = mount.badgeLevel;
+      mount.badgeLevel = rawLevel;
     }
-
   } else if (rawLevel < mount.rawLevelPrev) {
     mount.rawLevelPrev = rawLevel;
   }
@@ -4254,12 +4263,15 @@ export function stepAngerPlate(
       if (mount.key !== nextBake.key) {
         mount.outgoingSource = mount.copy ?? mount.canvas;
         mount.outgoingLine = mount.line;
+        mount.outgoingBadgeLevel = mount.badgeLevel;
+        mount.badgeLevel = mount.pendingBadgeLevel;
         mount.transitionAt = advance.age;
         useBake(mount, nextBake);
         mount.lockedRow = mount.pendingRow;
         mount.runRowIndex += 1;
       }
       mount.pendingRow = null;
+      mount.pendingBadgeLevel = 0;
     }
   }
   // Round 41: pick the row this frame draws. While a run is on screen its row is locked, so a content
