@@ -2726,6 +2726,7 @@ test('anger plate: the mount bakes on the first outburst only, paints on its own
     assert.ok(overlay, '没有建覆盖层');
     assert.equal(host.aftered, overlay, '覆盖层没有紧跟在引擎画布后面');
     assert.equal(overlay.style.position, 'fixed');
+    assert.equal(overlay.style.zIndex, '3', '覆盖层没有位于宠物画布与访客/HUD 之间的 z-index 夹层');
     assert.equal(overlay.style.pointerEvents, 'none', '覆盖层会挡住鼠标');
     assert.deepEqual(
       [overlay.style.left, overlay.style.top, overlay.style.width, overlay.style.height],
@@ -2803,6 +2804,48 @@ test('anger plate: the mount bakes on the first outburst only, paints on its own
     globalThis.setTimeout = realSetTimeout;
     globalThis.clearTimeout = realClearTimeout;
     restoreDom();
+  }
+});
+
+test('anger plate: overlay z-index 3 stays above the pet and below every HUD on both 3D hosts', async () => {
+  const css = read('src/pet.css');
+  const layerZ = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = css.match(new RegExp(`${escaped}\\s*\\{[^}]*z-index:\\s*(\\d+)`));
+    assert.ok(match, `pet.css 缺少 ${selector} 的 z-index`);
+    return Number(match[1]);
+  };
+  const pet = layerZ('#pet-canvas-3d');
+  const huds = ['.visit-guest-canvas', '.visit-piano-guest-canvas', '.fishing-hud-canvas', '.cafe-hud-canvas', '.piano-rhythm-canvas'].map(layerZ);
+  assert.equal(pet, 2);
+  assert.deepEqual(huds, [4, 11, 12, 12, 13]);
+  assert.ok(OVERLAY.zIndex > pet, '字牌被 3D 宠物画布盖住');
+  assert.ok(OVERLAY.zIndex > 0, '字牌低于无 z-index 的 2D 宠物画布');
+  for (const hud of huds) assert.ok(OVERLAY.zIndex < hud, '字牌盖住了访客/钓鱼/咖啡馆/钢琴 HUD');
+
+  const THREE = await import('three');
+  const previousWindow = globalThis.window;
+  setAngerPlateSettings({ angerPlateLevelBadge: false });
+  try {
+    for (const hostId of OVERLAY.hostIds) {
+      const host = makeFakeHost();
+      const restoreDom = installFakeCanvasDom(host, hostId);
+      globalThis.window = { innerWidth: CANVAS_W, innerHeight: CANVAS_H, devicePixelRatio: 1 };
+      try {
+        const stage = plateStage(THREE);
+        stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 0);
+        stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, 1);
+        const overlay = stage.mount().overlay;
+        assert.ok(overlay, `${hostId}: 没有 overlay`);
+        assert.equal(host.aftered, overlay, `${hostId}: overlay 没有紧跟 host`);
+        assert.equal(overlay.style.zIndex, '3', `${hostId}: overlay 层级错误`);
+      } finally {
+        restoreDom();
+      }
+    }
+  } finally {
+    globalThis.window = previousWindow;
+    setAngerPlateSettings(null);
   }
 });
 
@@ -3710,7 +3753,7 @@ function makeFakeHost(width = CANVAS_W, height = CANVAS_H) {
  * The fake document. `host` is the engine canvas the plate paints over; pass `null` for "there is
  * none" (plain Node, the wardrobe's thumbnail engine).
  */
-function installFakeCanvasDom(host = makeFakeHost()) {
+function installFakeCanvasDom(host = makeFakeHost(), hostId = 'pet-canvas-3d') {
   const prev = globalThis.document;
   globalThis.document = {
     createElement(tag) {
@@ -3720,7 +3763,7 @@ function installFakeCanvasDom(host = makeFakeHost()) {
       ctx.canvas = canvas;
       return canvas;
     },
-    getElementById: (id) => (host && OVERLAY.hostIds.includes(id) ? host : null),
+    getElementById: (id) => (host && id === hostId ? host : null),
   };
   return () => {
     globalThis.document = prev;

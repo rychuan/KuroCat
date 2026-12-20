@@ -455,6 +455,8 @@ export const ANGER_PLATE_OVERLAY = {
    * `stepAngerPlate` answers `0`.
    */
   hostIds: ['pet-canvas-3d', 'obs-canvas-3d'] as const,
+  /** Above the pet canvas (2), below the guest canvas (4) and every other HUD canvas (11+). */
+  zIndex: 3,
   /**
    * Backing pixels per device pixel of the **display copy** (see `makeCopy`). 2, so that the copy
    * is never the coarsest link when the plate breathes (its scale moves a little every frame) and
@@ -3435,6 +3437,8 @@ function syncOverlay(mount: PlateMount, host: HTMLCanvasElement): CanvasRenderin
   if (!overlay) {
     overlay = document.createElement('canvas');
     overlay.style.position = 'fixed';
+    // DOM order alone cannot lift the plate above the pet canvas's explicit z-index: 2.
+    overlay.style.zIndex = String(ANGER_PLATE_OVERLAY.zIndex);
     overlay.style.pointerEvents = 'none';
     mount.overlay = overlay;
   }
