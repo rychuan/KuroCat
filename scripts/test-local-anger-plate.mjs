@@ -8647,6 +8647,62 @@ test('anger plate component: Lv.1/2/3 share exact plate and badge dimensions in 
   console.log('[anger-uniform]', JSON.stringify(report));
 });
 
+test('anger plate component: actual font size is stable across rows, levels and offset boundaries', async () => {
+  const plateSource = read('src/local/angerPlate.ts');
+  assert.match(plateSource, /draw\.x \+= shift\.dx/, '出窗时没有先整组平移，badge 会缩字或消失');
+  assert.ok(!plateSource.includes('if (screen.left < 0 || screen.right > boxW) continue'), '恢复了出窗先缩字的旧分支');
+  const THREE = await import('three');
+  const rows = [TEXT, '短!!', '激・逆鱗爆発!!'];
+  const dom = installCountingCanvasDom(makeFakeHost(280, 220));
+  const prevWindow = globalThis.window;
+  setAngerPlateTextSource(() => rows);
+  try {
+    for (const { scale, offsetX } of [{ scale: 1, offsetX: 0 }, { scale: 1.4, offsetX: -0.5 }, { scale: 1.4, offsetX: 0.5 }]) {
+      globalThis.window = { innerWidth: 280, innerHeight: 220, devicePixelRatio: 1 };
+      setAngerPlateSettings({ angerPlateScale: scale, angerPlateOffsetX: offsetX, angerPlateLevelBadge: true, angerPlateHoldSec: 3 });
+      const measurements = [];
+      for (const row of rows) {
+        for (const level of [1, 2, 3]) {
+          const stage = ownerStage(THREE, 280, 220, scale);
+          stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, row, 0);
+          stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, row, level);
+          stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, row, level);
+          const m = stage.mount();
+          const { bake, blit } = componentBadgeBlit(m, level, m.line);
+          assert.ok(bake && blit, `${scale}/${offsetX}/${row}/Lv.${level}: badge 被挤出窗口`);
+          const k = m.draw.width / m.canvasW;
+          const snapshot = {
+            plateBase: m.layout.baseSize,
+            plateCssFont: m.layout.baseSize * k,
+            drawW: m.draw.width,
+            drawH: m.draw.height,
+            badgeBase: bake.layout.baseSize,
+            badgeRatio: bake.layout.baseSize / m.layout.baseSize,
+            badgeCanvasW: bake.canvasW,
+            badgeW: blit[4],
+            badgeLocalRight: blit[2] + blit[4],
+          };
+          assert.ok(Math.abs(snapshot.badgeRatio - 0.8) <= 1e-9, `${scale}/${offsetX}/${row}/Lv.${level}: badge 被迫缩小到 ${snapshot.badgeRatio}`);
+          const left = blit[2] + m.draw.x;
+          const top = blit[3] + m.draw.y;
+          assert.ok(left >= 0 && top >= 0 && left + blit[4] <= 280 && top + blit[5] <= 220, `${scale}/${offsetX}/${row}/Lv.${level}: badge 出窗`);
+          measurements.push(snapshot);
+        }
+      }
+      for (const row of measurements.slice(1)) {
+        for (const key of Object.keys(measurements[0])) {
+          assert.ok(Math.abs(row[key] - measurements[0][key]) <= 1e-6, `${scale}/${offsetX}: ${key} ${row[key]} ≠ ${measurements[0][key]}`);
+        }
+      }
+    }
+  } finally {
+    globalThis.window = prevWindow;
+    setAngerPlateTextSource(null);
+    setAngerPlateSettings(null);
+    dom.restoreDom();
+  }
+});
+
 test('anger plate component: row and Lv text switch in one crossfade on one fixed reference frame', async () => {
   const THREE = await import('three');
   const rows = [TEXT, '短!!', ' upgrade row with different width!! '];
@@ -8668,13 +8724,17 @@ test('anger plate component: row and Lv text switch in one crossfade on one fixe
     step(1);
     for (let i = 0; i < 30; i += 1) step(1);
     const frameBefore = { ...m().frameInk };
+    const layoutBefore = m().frameLayout;
     const baseBefore = m().layout.baseSize;
+    const fitBefore = m().fit.scale;
     step(2);
     assert.ok(m().transitionAt >= 0, '升级没有开始 crossfade');
     assert.equal(m().transitionAt, m().advance.age, 'crossfade 不是从本帧开始');
     assert.equal(m().displayLevel, 2, '新 Lv 没有与主行同帧切换');
     assert.equal(m().outgoingLevel, 1, '旧 Lv 没有进入同一个 crossfade');
     assert.deepEqual(m().frameInk, frameBefore, '升级改写了固定参考框');
+    assert.equal(m().frameLayout, layoutBefore, '升级改用了当前行重新 fit');
+    assert.equal(m().fit.scale, fitBefore, '升级改变了主牌显示缩放');
     assert.equal(m().layout.baseSize, baseBefore, '升级改变了主牌字号基准');
     const oldPlate = lastComponentBlit(m(), m().outgoingSource);
     const newPlate = lastComponentBlit(m(), m().copy ?? m().canvas);

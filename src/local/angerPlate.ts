@@ -2693,6 +2693,8 @@ interface PlateMount {
   displayLevel: number;
   /** Previous display level used only during the row cross-fade. */
   outgoingLevel: number;
+  /** Fixed reference layout shared by fit, offset and badge anchoring, never recomputed per row. */
+  frameLayout: PlateLayout | null;
   /** Fixed reference ink frame shared by every row in this mount, never recomputed per row. */
   frameInk: PlateBox | null;
   /** Painted top of that same reference row, in bake pixels. */
@@ -3072,6 +3074,7 @@ function bakeMount(mount: PlateMount, row: PlateRow, rect: NdcRect, deviceWidth:
   const layout = layoutPlate(text, measure, params);
   const referenceRow = allRows[0] ?? row;
   const referenceLayout = layoutPlate(referenceRow.line.text, measure, params);
+  mount.frameLayout = referenceLayout;
   if (!mount.frameInk) mount.framePaintTop = referenceLayout.ink.top;
   mount.frameInk = { ...referenceLayout.ink };
   // 3) paint it, in this row's own colours (round 41). The palette travels with the row, so two rows
@@ -3138,6 +3141,7 @@ function releaseBakes(mount: PlateMount): void {
   mount.layout = null;
   mount.canvasW = 0;
   mount.copyW = 0;
+  mount.frameLayout = null;
   mount.frameInk = null;
   mount.framePaintTop = 0;
 }
@@ -3351,7 +3355,7 @@ function projectPlate(
   const hopPx = clampDeskHopPx(hopPxRaw, punchSmall);
   const fit = plateScaleFit(
     base,
-    mount.layout,
+    mount.frameLayout ?? mount.layout,
     board,
     mount.viewport,
     settings.scale,
@@ -3374,7 +3378,7 @@ function projectPlate(
     settings.offsetX,
     settings.offsetY,
     board,
-    mount.layout,
+    mount.frameLayout ?? mount.layout,
     mount.viewport,
     timing,
     ANGER_PLATE_POLICY,
@@ -3643,14 +3647,14 @@ function layoutBadge(
     const top = badgeTopForInkContact(platePaintTop, bake.paintBottom * k);
     const rect = { left, top, right: left + width, bottom: top + height };
     const screen = { left: rect.left + draw.x, top: rect.top + draw.y, right: rect.right + draw.x, bottom: rect.bottom + draw.y };
-    // If the fixed-right badge does not fit horizontally, the next smaller ladder step tries.
-    if (screen.left < 0 || screen.right > boxW) continue;
-    if (screen.top >= 0 && screen.bottom <= boxH) {
+    if (screen.left >= 0 && screen.right <= boxW && screen.top >= 0 && screen.bottom <= boxH) {
       return { bake, left, top, width, height, rect };
     }
-    // Vertical only: translate the whole component so the badge stays inside.
+    // Move the whole component before trying a smaller font: a wider shared badge frame must not
+    // shrink or disappear merely because the fixed anchor put it beyond a window edge.
     const shift = badgeShiftIntoBox(screen, boxW, boxH);
-    if (Math.abs(shift.dy) < boxH) {
+    if (Math.abs(shift.dx) < boxW && Math.abs(shift.dy) < boxH) {
+      draw.x += shift.dx;
       draw.y += shift.dy;
       return { bake, left, top, width, height, rect };
     }
@@ -4084,6 +4088,7 @@ export function stepAngerPlate(
       rawLevelPrev: 0,
       displayLevel: 0,
       outgoingLevel: 0,
+      frameLayout: null,
       frameInk: null,
       framePaintTop: 0,
       upgradePunchAt: -1,
