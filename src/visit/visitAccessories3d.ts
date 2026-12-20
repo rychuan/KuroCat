@@ -1,4 +1,4 @@
-import type { KuroCatEngine3D } from '../catEngine3d';
+import type { CustomCharacter3DInput, KuroCatEngine3D } from '../catEngine3d';
 import type { CatSkinConfig } from '../catSkins';
 import { resolveAccessoryCodeAsync, resolveAdoptCode } from '../wardrobeCodec';
 import type { AccessoryStage3D } from '../wardrobeAccessories';
@@ -56,8 +56,46 @@ function hasValidSprite2DSpec(pkg: PlazaAdoptPackage | null | undefined): boolea
 
 function normalizeValidPlazaCode(code: string | undefined | null): string {
   const key = (code || '').trim().toUpperCase();
-  if (!key || key === 'KC-CUSTOM') return '';
+  if (
+    !key ||
+    key === 'KC-CUSTOM' ||
+    key === 'KC3D-CUSTOM' ||
+    key === 'KC2D-CUSTOM' ||
+    key.startsWith('KCAT')
+  ) {
+    return '';
+  }
   return key;
+}
+
+/**
+ * Skin Plaza assigns every `glb_3d` / `procedural_3d` / `sprite_2d` package a synthetic fallback cat skin
+ * (`furColor: '#17161c'`, `noseColor: '#f29aa8'`, `pattern: 'solid'`). Strip that placeholder pink/red nose
+ * while an open 3D/2D character is loading (or unavailable) so peers never see a jarring "red-nosed black cat".
+ */
+export function isPlazaOpenCharPlaceholderSkin(
+  skin: CatSkinConfig | null | undefined,
+  app?: Pick<VisitCatAppearance, 'hasOpen3D' | 'hasSprite2D' | 'plazaShortCode'> | null,
+): boolean {
+  if (!skin) return false;
+  const fur = (skin.furColor || '').trim().toLowerCase();
+  const nose = (skin.noseColor || '').trim().toLowerCase();
+  const isDefaultPlaceholderColors =
+    fur === '#17161c' && nose === '#f29aa8' && (!skin.pattern || skin.pattern === 'solid');
+  if (!isDefaultPlaceholderColors) return false;
+  if (app?.hasOpen3D || app?.hasSprite2D) return true;
+  const code = normalizeValidPlazaCode(app?.plazaShortCode);
+  return code.startsWith('KC3D-') || code.startsWith('KC2D-') || skin.builtin === false;
+}
+
+export function sanitizeLoadingPlaceholderSkin(
+  skin: CatSkinConfig,
+  stripPinkNose: boolean,
+): CatSkinConfig {
+  if (!stripPinkNose || !skin.noseColor) return skin;
+  const next: CatSkinConfig = { ...skin };
+  delete next.noseColor;
+  return next;
 }
 
 const MAX_VISIT_PLAZA_CACHE = 6;
@@ -81,6 +119,13 @@ function setLruEntry<V>(map: Map<string, V>, key: string, value: V, maxSize: num
 export function clearVisitPlazaSkinCache(): void {
   sharedPlazaSkinCache.clear();
   sharedCommunityAccCache.clear();
+}
+
+export function invalidateVisitPlazaSkinCacheEntry(code: string): void {
+  const key = normalizeValidPlazaCode(code);
+  if (key) {
+    sharedPlazaSkinCache.delete(key);
+  }
 }
 
 export function resolveVisitPlazaSkinCached(code: string): Promise<PlazaAdoptPackage | null> {
@@ -163,8 +208,12 @@ export interface VisitAppearanceApplyOptions {
   onOpen3DChanged?: (isOpen3d: boolean) => void;
   /** Pre-resolved or P2P-fallback custom 3D parts to apply immediately before or in place of CDN lookup. */
   overrideCustomParts3D?: CustomCatParts2D | null;
+  /** Pre-resolved local open 3D / 2D standee character (e.g. host's own disk-cached GLB/procedural3D/sprite2D in co-op stages). */
+  overridePlazaCharacter?: CustomCharacter3DInput | null;
   /** Invoked when a cat expects custom 3D parts (via plazaShortCode or hasCustomParts3D) but none are available yet, so main can request P2P fallback chunks. */
   onPlazaPartsMissing?: (info: { skinId: string; shortCode?: string }) => void;
+  /** Invoked after async wardrobe parts & accessories finish applying onto the 3D engine. */
+  onApplied?: () => void;
 }
 
 /** Returns true if the synced appearance has any head-top headgear (wardrobe headTop, santaHat, or golden/diamond/twin crown). */
@@ -175,6 +224,46 @@ export function appearanceHasHeadTopGear(app: VisitCatAppearance | null | undefi
   return Boolean(
     acc?.headTop || acc?.communityCodes?.headTop || acc?.customSlotShortCodes?.headTop,
   );
+}
+
+const PLAZA_META_RETRY_DELAYS_MS: readonly number[] = [1800, 4500, 10000, 20000];
+const OPEN_CHAR_LOAD_RETRY_DELAYS_MS: readonly number[] = [3000, 8000, 18000];
+
+export function resolveOpenCharacterSpecFromPkg(
+  pkg: PlazaAdoptPackage | null | undefined,
+  fallbackId: string,
+): CustomCharacter3DInput | null {
+  if (!pkg) return null;
+  if (
+    pkg.procedural3d &&
+    Array.isArray(pkg.procedural3d.primitives) &&
+    pkg.procedural3d.primitives.length > 0
+  ) {
+    return {
+      kind: 'procedural_3d',
+      id: pkg.id || fallbackId,
+      procedural3d: pkg.procedural3d,
+    };
+  }
+  if (pkg.glb3d && (pkg.glb3d.dataUrl || pkg.glb3d.url)) {
+    return {
+      kind: 'glb_3d',
+      id: pkg.id || fallbackId,
+      glb3d: pkg.glb3d,
+    };
+  }
+  if (
+    pkg.sprite2d &&
+    hasValidSprite2DSpec(pkg) &&
+    (pkg.characterKind === 'sprite_2d' || Boolean(pkg.sprite2d.layers))
+  ) {
+    return {
+      kind: 'sprite_2d',
+      id: pkg.id || fallbackId,
+      sprite2d: pkg.sprite2d,
+    };
+  }
+  return null;
 }
 
 /**
@@ -201,6 +290,79 @@ export class VisitAppearance3DController {
     }
   }
 
+  private mountOpenCharacterOnEngine(
+    seq: number,
+    eng: KuroCatEngine3D,
+    app: VisitCatAppearance,
+    opts: VisitAppearanceApplyOptions,
+    spec: CustomCharacter3DInput,
+    validPlazaCode: string,
+    openCharRetryAttempt = 0,
+  ): void {
+    const canRetryOnError =
+      Boolean(validPlazaCode) &&
+      (spec.kind === 'glb_3d' || spec.kind === 'sprite_2d') &&
+      openCharRetryAttempt < OPEN_CHAR_LOAD_RETRY_DELAYS_MS.length;
+
+    eng.setPlazaCustomCharacter(spec, {
+      onError: canRetryOnError
+        ? () => {
+            if (this.disposed || this.applySeq !== seq || this.engine !== eng) return;
+            this.scheduleOpenCharRetry(seq, eng, app, opts, validPlazaCode, openCharRetryAttempt);
+          }
+        : undefined,
+    });
+    eng.setCollar('none');
+    eng.setNameTag({ enabled: false, name: '' });
+    eng.setSantaHatVisible(false, false);
+    eng.setCrownVisible(false, 'gold');
+    eng.setChristmasScarfVisible(false, false);
+    eng.setHeadphones(false);
+    this.acc3d?.apply(createEmptyLoadout());
+    void this.parts3d?.apply(null, app.skin);
+    opts.onOpen3DChanged?.(true);
+    if (spec.kind === 'procedural_3d' || spec.kind === 'dafeiyu_2d') {
+      opts.onApplied?.();
+    }
+  }
+
+  private scheduleOpenCharRetry(
+    seq: number,
+    eng: KuroCatEngine3D,
+    app: VisitCatAppearance,
+    opts: VisitAppearanceApplyOptions,
+    validPlazaCode: string,
+    attempt: number,
+  ): void {
+    if (
+      attempt >= OPEN_CHAR_LOAD_RETRY_DELAYS_MS.length ||
+      this.disposed ||
+      this.applySeq !== seq ||
+      this.engine !== eng
+    ) {
+      return;
+    }
+    this.clearRetryTimer();
+    const delayMs = OPEN_CHAR_LOAD_RETRY_DELAYS_MS[attempt];
+    this.retryTimer = window.setTimeout(() => {
+      this.retryTimer = null;
+      if (this.disposed || this.applySeq !== seq || this.engine !== eng) return;
+      void (async () => {
+        invalidateVisitPlazaSkinCacheEntry(validPlazaCode);
+        const retryPkg = await resolveVisitPlazaSkinCached(validPlazaCode);
+        if (this.disposed || this.applySeq !== seq || this.engine !== eng) return;
+        const spec = resolveOpenCharacterSpecFromPkg(retryPkg, app.skin.id);
+        if (spec) {
+          this.mountOpenCharacterOnEngine(seq, eng, app, opts, spec, validPlazaCode, attempt + 1);
+          return;
+        }
+        if (attempt + 1 < OPEN_CHAR_LOAD_RETRY_DELAYS_MS.length) {
+          this.scheduleOpenCharRetry(seq, eng, app, opts, validPlazaCode, attempt + 1);
+        }
+      })();
+    }, delayMs);
+  }
+
   private schedulePlazaRetry(
     seq: number,
     eng: KuroCatEngine3D,
@@ -209,20 +371,27 @@ export class VisitAppearance3DController {
     validPlazaCode: string,
     attempt: number,
   ): void {
-    if (attempt >= 2 || this.disposed || this.applySeq !== seq || this.engine !== eng) return;
+    if (
+      attempt >= PLAZA_META_RETRY_DELAYS_MS.length ||
+      this.disposed ||
+      this.applySeq !== seq ||
+      this.engine !== eng
+    ) {
+      return;
+    }
     this.clearRetryTimer();
-    const delayMs = attempt === 0 ? 1800 : 4500;
+    const delayMs = PLAZA_META_RETRY_DELAYS_MS[attempt];
     this.retryTimer = window.setTimeout(() => {
       this.retryTimer = null;
       if (this.disposed || this.applySeq !== seq || this.engine !== eng) return;
       void (async () => {
-        if (app.hasCustomParts3D || app.hasSprite2D) {
+        if (app.hasCustomParts3D || app.hasSprite2D || app.hasOpen3D) {
           const cached = sharedPlazaSkinCache.get(validPlazaCode);
           if (
             cached &&
+            !resolveOpenCharacterSpecFromPkg(cached, app.skin.id) &&
             !hasAnyCustomParts3D(cached.customParts3D) &&
-            !hasAnyCustomParts3D(cached.customParts2D) &&
-            !hasValidSprite2DSpec(cached)
+            !hasAnyCustomParts3D(cached.customParts2D)
           ) {
             sharedPlazaSkinCache.delete(validPlazaCode);
           }
@@ -230,63 +399,9 @@ export class VisitAppearance3DController {
         const retryPkg = await resolveVisitPlazaSkinCached(validPlazaCode);
         if (this.disposed || this.applySeq !== seq || this.engine !== eng) return;
 
-        if (
-          retryPkg?.procedural3d &&
-          Array.isArray(retryPkg.procedural3d.primitives) &&
-          retryPkg.procedural3d.primitives.length > 0
-        ) {
-          eng.setPlazaCustomCharacter({
-            kind: 'procedural_3d',
-            id: retryPkg.id || app.skin.id,
-            procedural3d: retryPkg.procedural3d,
-          });
-          eng.setCollar('none');
-          eng.setNameTag({ enabled: false, name: '' });
-          eng.setSantaHatVisible(false, false);
-          eng.setCrownVisible(false, 'gold');
-          eng.setChristmasScarfVisible(false, false);
-          eng.setHeadphones(false);
-          this.acc3d?.apply(createEmptyLoadout());
-          await this.parts3d?.apply(null, app.skin);
-          opts.onOpen3DChanged?.(true);
-          return;
-        }
-        if (retryPkg?.glb3d && (retryPkg.glb3d.dataUrl || retryPkg.glb3d.url)) {
-          eng.setPlazaCustomCharacter({
-            kind: 'glb_3d',
-            id: retryPkg.id || app.skin.id,
-            glb3d: retryPkg.glb3d,
-          });
-          eng.setCollar('none');
-          eng.setNameTag({ enabled: false, name: '' });
-          eng.setSantaHatVisible(false, false);
-          eng.setCrownVisible(false, 'gold');
-          eng.setChristmasScarfVisible(false, false);
-          eng.setHeadphones(false);
-          this.acc3d?.apply(createEmptyLoadout());
-          await this.parts3d?.apply(null, app.skin);
-          opts.onOpen3DChanged?.(true);
-          return;
-        }
-        if (
-          retryPkg?.sprite2d &&
-          hasValidSprite2DSpec(retryPkg) &&
-          (retryPkg.characterKind === 'sprite_2d' || Boolean(retryPkg.sprite2d.layers))
-        ) {
-          eng.setPlazaCustomCharacter({
-            kind: 'sprite_2d',
-            id: retryPkg.id || app.skin.id,
-            sprite2d: retryPkg.sprite2d,
-          });
-          eng.setCollar('none');
-          eng.setNameTag({ enabled: false, name: '' });
-          eng.setSantaHatVisible(false, false);
-          eng.setCrownVisible(false, 'gold');
-          eng.setChristmasScarfVisible(false, false);
-          eng.setHeadphones(false);
-          this.acc3d?.apply(createEmptyLoadout());
-          await this.parts3d?.apply(null, app.skin);
-          opts.onOpen3DChanged?.(true);
+        const openSpec = resolveOpenCharacterSpecFromPkg(retryPkg, app.skin.id);
+        if (openSpec) {
+          this.mountOpenCharacterOnEngine(seq, eng, app, opts, openSpec, validPlazaCode, 0);
           return;
         }
         const retryParts =
@@ -297,16 +412,18 @@ export class VisitAppearance3DController {
               : null;
         if (retryParts) {
           await this.parts3d?.apply(retryParts, app.skin);
+          opts.onApplied?.();
           return;
         }
         const stillExpected = Boolean(
           !retryPkg ||
             app.hasCustomParts3D ||
+            app.hasOpen3D ||
             app.hasSprite2D ||
             (retryPkg.customParts3D && Object.keys(retryPkg.customParts3D).length > 0) ||
             (retryPkg.customParts2D && Object.keys(retryPkg.customParts2D).length > 0),
         );
-        if (stillExpected && attempt + 1 < 2) {
+        if (stillExpected && attempt + 1 < PLAZA_META_RETRY_DELAYS_MS.length) {
           this.schedulePlazaRetry(seq, eng, app, opts, validPlazaCode, attempt + 1);
         }
       })();
@@ -360,6 +477,7 @@ export class VisitAppearance3DController {
         this.acc3d?.apply(createEmptyLoadout());
         void this.parts3d?.apply(null, opts.fallbackSkin);
         opts.onOpen3DChanged?.(true);
+        opts.onApplied?.();
         return;
       }
       eng.setRenderStyle('3d');
@@ -386,6 +504,7 @@ export class VisitAppearance3DController {
       if (opts.fallbackSkin) {
         void this.parts3d?.apply(null, opts.fallbackSkin);
       }
+      opts.onApplied?.();
       return;
     }
 
@@ -407,6 +526,17 @@ export class VisitAppearance3DController {
       this.acc3d?.apply(createEmptyLoadout());
       void this.parts3d?.apply(null, app.skin);
       opts.onOpen3DChanged?.(true);
+      opts.onApplied?.();
+      return;
+    }
+
+    const validPlazaCode = normalizeValidPlazaCode(app.plazaShortCode);
+    const strippedPlaceholderNose = isPlazaOpenCharPlaceholderSkin(app.skin, app);
+    const initialDisplaySkin = sanitizeLoadingPlaceholderSkin(app.skin, strippedPlaceholderNose);
+
+    if (opts.overridePlazaCharacter) {
+      eng.setCatSkin(initialDisplaySkin);
+      this.mountOpenCharacterOnEngine(seq, eng, app, opts, opts.overridePlazaCharacter, validPlazaCode, 0);
       return;
     }
 
@@ -422,7 +552,7 @@ export class VisitAppearance3DController {
     const hideCollarStrap = hasNeckAccessory || hasChristmasScarf || suppressNeck;
     const hideNameTag = hasChristmasScarf || suppressNeck;
 
-    eng.setCatSkin(app.skin);
+    eng.setCatSkin(initialDisplaySkin);
     eng.setCollar(hideCollarStrap ? 'none' : (app.collar ?? opts.fallbackCollar ?? 'none'));
     const fallbackName = (opts.fallbackNick || app.skin.name || '小猫').slice(0, 8);
     if (hideNameTag) {
@@ -483,7 +613,6 @@ export class VisitAppearance3DController {
         }),
     );
 
-    const validPlazaCode = normalizeValidPlazaCode(app.plazaShortCode);
     const hasOverrideParts = Boolean(
       opts.overrideCustomParts3D && hasAnyCustomParts3D(opts.overrideCustomParts3D),
     );
@@ -492,6 +621,7 @@ export class VisitAppearance3DController {
       validPlazaCode ||
         hasOverrideParts ||
         app.hasCustomParts3D ||
+        app.hasOpen3D ||
         app.hasSprite2D ||
         baseLoadout.headTop ||
         baseLoadout.face ||
@@ -507,6 +637,7 @@ export class VisitAppearance3DController {
       this.acc3d?.apply({ ...createEmptyLoadout(), headset: forceHeadset });
       void this.parts3d?.apply(null, app.skin);
       opts.onOpen3DChanged?.(app.skin.id === 'naiwa');
+      opts.onApplied?.();
       return;
     }
 
@@ -529,51 +660,16 @@ export class VisitAppearance3DController {
         if (this.disposed || this.applySeq !== seq || this.engine !== eng) return;
       }
 
-      let isOpen3d = false;
-      if (
-        plazaPkg?.procedural3d &&
-        Array.isArray(plazaPkg.procedural3d.primitives) &&
-        plazaPkg.procedural3d.primitives.length > 0
-      ) {
-        eng.setPlazaCustomCharacter({
-          kind: 'procedural_3d',
-          id: plazaPkg.id || app.skin.id,
-          procedural3d: plazaPkg.procedural3d,
-        });
-        isOpen3d = true;
-      } else if (plazaPkg?.glb3d && (plazaPkg.glb3d.dataUrl || plazaPkg.glb3d.url)) {
-        eng.setPlazaCustomCharacter({
-          kind: 'glb_3d',
-          id: plazaPkg.id || app.skin.id,
-          glb3d: plazaPkg.glb3d,
-        });
-        isOpen3d = true;
-      } else if (
-        plazaPkg?.sprite2d &&
-        hasValidSprite2DSpec(plazaPkg) &&
-        (plazaPkg.characterKind === 'sprite_2d' || Boolean(plazaPkg.sprite2d.layers))
-      ) {
-        eng.setPlazaCustomCharacter({
-          kind: 'sprite_2d',
-          id: plazaPkg.id || app.skin.id,
-          sprite2d: plazaPkg.sprite2d,
-        });
-        isOpen3d = true;
-      } else {
-        eng.setPlazaCustomCharacter(null);
+      const openSpec = resolveOpenCharacterSpecFromPkg(plazaPkg, app.skin.id);
+      if (openSpec) {
+        this.mountOpenCharacterOnEngine(seq, eng, app, opts, openSpec, validPlazaCode, 0);
+        return;
       }
 
-      if (isOpen3d) {
-        eng.setCollar('none');
-        eng.setNameTag({ enabled: false, name: '' });
-        eng.setSantaHatVisible(false, false);
-        eng.setCrownVisible(false, 'gold');
-        eng.setChristmasScarfVisible(false, false);
-        eng.setHeadphones(false);
-        this.acc3d?.apply(createEmptyLoadout());
-        await this.parts3d?.apply(null, app.skin);
-        opts.onOpen3DChanged?.(true);
-        return;
+      eng.setPlazaCustomCharacter(null);
+      // If Plaza resolved cleanly to a genuine parametric_cat that intentionally uses a pink nose, restore it.
+      if (strippedPlaceholderNose && plazaPkg && plazaPkg.characterKind === 'parametric_cat') {
+        eng.setCatSkin(app.skin);
       }
 
       opts.onOpen3DChanged?.(app.skin.id === 'naiwa');
@@ -586,8 +682,8 @@ export class VisitAppearance3DController {
       await this.parts3d?.apply(effectiveParts, app.skin);
       if (this.disposed || this.applySeq !== seq || this.engine !== eng) return;
 
-      // Resilience / Anti-White-Cat Guarantee:
-      // Notify caller for P2P fallback parts and schedule internal CDN retries when custom parts are missing.
+      // Resilience / Anti-White-Cat & Anti-Red-Nose-Cat Guarantee:
+      // Notify caller for P2P fallback parts and schedule internal CDN retries when custom parts or open 3D assets are missing.
       const pkgExpectedParts = Boolean(
         (plazaPkg?.customParts3D && Object.keys(plazaPkg.customParts3D).length > 0) ||
           (plazaPkg?.customParts2D && Object.keys(plazaPkg.customParts2D).length > 0),
@@ -596,6 +692,7 @@ export class VisitAppearance3DController {
         !hasAnyCustomParts3D(effectiveParts) &&
         ((Boolean(validPlazaCode) && (!plazaPkg || pkgExpectedParts)) ||
           Boolean(app.hasCustomParts3D) ||
+          Boolean(app.hasOpen3D) ||
           Boolean(app.hasSprite2D))
       ) {
         opts.onPlazaPartsMissing?.({ skinId: app.skin.id, shortCode: app.plazaShortCode });
@@ -648,6 +745,7 @@ export class VisitAppearance3DController {
       }
 
       this.acc3d?.apply(finalLoadout);
+      opts.onApplied?.();
     })();
   }
 

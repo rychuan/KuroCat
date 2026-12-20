@@ -84,6 +84,8 @@ const duoFxCanvas = document.getElementById('duo-fx-canvas') as HTMLCanvasElemen
 // Boot two genuine 3D KuroCat engines!
 const hostEngine = new KuroCatEngine3D(hostCanvasEl, { embedded: true });
 const guestEngine = new KuroCatEngine3D(guestCanvasEl, { embedded: true });
+hostEngine.setKnittingSuppressed(true);
+guestEngine.setKnittingSuppressed(true);
 // Privacy-first baseline: visiting guest cat NEVER pops up keycap letters!
 guestEngine.showKeyBubbles = false;
 let currentGuestProp: VisitGuestProp = getSavedVisitGuestProp();

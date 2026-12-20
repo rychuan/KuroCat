@@ -15,6 +15,8 @@ export default defineConfig({
     rollupOptions: {
       input: {
         index: resolve(repoRoot, 'android-web.html'),
+        skillHost: resolve(repoRoot, 'android-skill-host.html'),
+        aquarium: resolve(repoRoot, 'android-aquarium.html'),
       },
     },
   },

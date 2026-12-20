@@ -163,6 +163,45 @@
       <div id="hud-mode-toast" class="hud-mode-toast" role="status" aria-live="polite"></div>
     </div>
     <div id="visit-coop-desktop-layer" class="visit-coop-desktop-layer hidden" aria-label="Dual-Cat Desktop Co-op Stage"></div>
+    <div id="visit-coop-social-dock" class="visit-coop-social-dock hidden" aria-label="联机游戏内聊天与加好友">
+      <div id="visit-coop-chat-popover" class="vcsd-chat-popover hidden" role="dialog" aria-label="游戏内发消息">
+        <div id="visit-coop-preset-wrap" class="vcsd-preset-wrap hidden">
+          <div class="vcsd-hint">🔒 陌生人快捷短语 · 互加解锁自由聊</div>
+          <div class="vcsd-preset-grid" id="visit-coop-preset-grid">
+            <button class="vcsd-preset-btn" data-vcs-preset="hi" type="button">👋 打招呼</button>
+            <button class="vcsd-preset-btn" data-vcs-preset="focus" type="button">📚 一起冲</button>
+            <button class="vcsd-preset-btn" data-vcs-preset="cute" type="button">✨ 夸可爱</button>
+            <button class="vcsd-preset-btn" data-vcs-preset="coffee" type="button">☕ 喝口水</button>
+            <button class="vcsd-preset-btn" data-vcs-preset="piano" type="button">🎹 约弹琴</button>
+            <button class="vcsd-preset-btn" data-vcs-preset="bye" type="button">👋 先撤啦</button>
+          </div>
+          <button id="btn-coop-popover-req-friend" class="vcsd-pop-friend-btn" type="button">⭐ 申请加好友（解锁自由聊）</button>
+        </div>
+        <div id="visit-coop-free-row" class="vcsd-free-row">
+          <input
+            id="visit-coop-chat-input"
+            class="vcsd-chat-input"
+            type="text"
+            maxlength="24"
+            placeholder="说点什么飘给对方…"
+            autocomplete="off"
+          />
+          <button id="btn-visit-coop-chat-send" class="vcsd-send-btn" type="button">发送</button>
+        </div>
+      </div>
+      <div id="visit-coop-friend-req-toast" class="vcsd-friend-req hidden" role="dialog" aria-label="好友申请通知">
+        <span id="visit-coop-friend-req-text" class="vcsd-fr-text">⭐ 对方想和你互加好友</span>
+        <div class="vcsd-fr-btns">
+          <button id="btn-coop-fr-accept" class="vcsd-fr-btn accept" type="button">同意</button>
+          <button id="btn-coop-fr-decline" class="vcsd-fr-btn decline" type="button">暂不</button>
+        </div>
+      </div>
+      <div id="visit-coop-bubble-feed" class="vcsd-bubble-feed" aria-live="polite"></div>
+      <span id="visit-coop-social-inline" class="vcsd-inline-slot hidden" role="group" aria-label="游戏内聊天与加好友">
+        <button id="btn-visit-coop-chat" class="vcsd-btn" type="button" title="给对方发消息">💬</button>
+        <button id="btn-visit-coop-friend" class="vcsd-btn accent hidden" type="button" title="申请与对方互加好友">⭐</button>
+      </span>
+    </div>
     <div id="overhead-stack" class="overhead-stack hidden" data-peek="none">
       <div id="ask-bubble" class="ask-bubble hidden" role="dialog" aria-live="assertive"></div>
       <div id="agent-bubble" class="agent-bubble-stack hidden" role="status" aria-live="polite"></div>

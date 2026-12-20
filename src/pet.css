@@ -7588,4 +7588,408 @@ body.visit-outgoing-invite-priority #hud-mode-toast {
   word-break: break-word;
 }
 
+/* ─── Unified In-Game Co-op Social Dock (Inline in Topbar Left of Volume + Anchored Popover/Bubbles) ─── */
+.visit-coop-social-dock.hidden,
+.vcsd-inline-slot.hidden,
+.vcsd-friend-req.hidden,
+.vcsd-chat-popover.hidden,
+.vcsd-preset-wrap.hidden,
+.vcsd-free-row.hidden,
+.vcsd-btn.hidden,
+.vcsd-pop-friend-btn.hidden {
+  display: none !important;
+}
+
+html.visit-coop-social-active .visit-cat-bubble {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.visit-coop-social-dock {
+  position: fixed;
+  top: 40px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10065;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 16px);
+  pointer-events: none;
+  font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
+html.piano-mode-active:not(.piano-rhythm-active):not(.visit-coop-desktop-active) .visit-coop-social-dock {
+  top: auto;
+  bottom: calc(clamp(54px, 10% + 38px, 84px) + var(--piano-bottom-lift-y, 0px));
+  flex-direction: column-reverse;
+}
+
+html.pet-click-through-locked:not(.piano-rhythm-active) .visit-coop-social-dock .vcsd-chat-popover,
+html.pet-click-through-locked:not(.piano-rhythm-active) .visit-coop-social-dock .vcsd-friend-req {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.vcsd-bubble-feed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-width: min(268px, calc(100vw - 20px));
+  pointer-events: none;
+}
+
+.vcsd-bubble {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border-radius: 12px;
+  background: rgba(15, 20, 32, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #f8fafc;
+  font-size: 11px;
+  line-height: 1.35;
+  word-break: break-word;
+  animation: vcsdBubbleIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.24s ease, transform 0.24s ease;
+}
+
+.vcsd-bubble.is-peer {
+  border-color: rgba(251, 191, 36, 0.56);
+  background: rgba(24, 20, 14, 0.9);
+}
+
+.vcsd-bubble.is-self {
+  border-color: rgba(198, 244, 50, 0.46);
+  background: rgba(18, 26, 16, 0.9);
+}
+
+.vcsd-bubble.is-fading {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.vcsd-bubble-who {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fde68a;
+}
+
+.vcsd-bubble.is-self .vcsd-bubble-who {
+  color: #d9f99d;
+}
+
+@keyframes vcsdBubbleIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.vcsd-friend-req {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: rgba(26, 20, 12, 0.94);
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.52), 0 0 14px rgba(251, 191, 36, 0.16);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  max-width: min(278px, calc(100vw - 16px));
+  animation: vcsdBubbleIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.vcsd-fr-text {
+  font-size: 10.8px;
+  font-weight: 700;
+  color: #fef3c7;
+  line-height: 1.3;
+}
+
+.vcsd-fr-btns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.vcsd-fr-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 10.2px;
+  font-weight: 800;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: filter 0.14s ease, transform 0.1s ease;
+}
+
+.vcsd-fr-btn:active {
+  transform: scale(0.96);
+}
+
+.vcsd-fr-btn.accept {
+  background: #c6f432;
+  color: #111317;
+  border-color: rgba(217, 249, 157, 0.72);
+}
+
+.vcsd-fr-btn.decline {
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.vcsd-chat-popover {
+  pointer-events: auto;
+  width: min(246px, calc(100vw - 18px));
+  padding: 8px;
+  border-radius: 12px;
+  background: rgba(15, 19, 28, 0.94);
+  border: 1px solid rgba(198, 244, 50, 0.34);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  animation: vcsdBubbleIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.vcsd-preset-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vcsd-hint {
+  font-size: 9.8px;
+  color: rgba(203, 213, 225, 0.78);
+  text-align: center;
+}
+
+.vcsd-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.vcsd-preset-btn {
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e2e8f0;
+  font-size: 10.6px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.vcsd-preset-btn:hover {
+  background: rgba(198, 244, 50, 0.16);
+  border-color: rgba(198, 244, 50, 0.5);
+  color: #ecfccb;
+}
+
+.vcsd-pop-friend-btn {
+  width: 100%;
+  height: 27px;
+  border-radius: 8px;
+  border: 1px solid rgba(251, 191, 36, 0.52);
+  background: rgba(251, 191, 36, 0.16);
+  color: #fef3c7;
+  font-size: 10.6px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.vcsd-pop-friend-btn:hover:not(:disabled) {
+  background: rgba(251, 191, 36, 0.28);
+  border-color: rgba(251, 191, 36, 0.76);
+}
+
+.vcsd-pop-friend-btn:disabled {
+  opacity: 0.58;
+  cursor: default;
+}
+
+.vcsd-free-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.vcsd-chat-input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(0, 0, 0, 0.36);
+  color: #f8fafc;
+  font-size: 11px;
+  outline: none;
+}
+
+.vcsd-chat-input:focus {
+  border-color: rgba(198, 244, 50, 0.68);
+}
+
+.vcsd-chat-input::placeholder {
+  color: rgba(148, 163, 184, 0.72);
+}
+
+.vcsd-send-btn {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: none;
+  background: #c6f432;
+  color: #111317;
+  font-size: 10.8px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.vcsd-send-btn:hover {
+  filter: brightness(1.06);
+}
+
+/* Inline slot mounted natively inside Fishing / Cafe / 4K Piano top menu bar */
+.vcsd-inline-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  pointer-events: auto;
+}
+
+.vcsd-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f1f5f9;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
+}
+
+.vcsd-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.vcsd-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+/* Warm amber glass parity when mounted inside Cat Cafe Duo topbar */
+.kcd-desktop-pill .vcsd-btn {
+  border-color: rgba(255, 243, 220, 0.14);
+  background: rgba(255, 243, 220, 0.08);
+  color: #fef3c7;
+}
+
+.kcd-desktop-pill .vcsd-btn:hover:not(:disabled) {
+  background: rgba(255, 243, 220, 0.18);
+}
+
+/* Compact pill parity when mounted inside 4K Piano topbar */
+.kc-piano-topbar-inner .vcsd-inline-slot {
+  gap: 3px;
+}
+
+.kc-piano-topbar-inner .vcsd-btn {
+  height: auto;
+  padding: 2.5px 6px;
+  font-size: 10.5px;
+  line-height: 1.2;
+}
+
+.vcsd-btn.active {
+  background: rgba(198, 244, 50, 0.24) !important;
+  border-color: rgba(198, 244, 50, 0.66) !important;
+  color: #ecfccb !important;
+}
+
+.vcsd-btn.accent {
+  background: rgba(251, 191, 36, 0.16);
+  border-color: rgba(251, 191, 36, 0.46);
+  color: #fef3c7;
+}
+
+.vcsd-btn.accent:hover:not(:disabled) {
+  background: rgba(251, 191, 36, 0.28);
+  border-color: rgba(251, 191, 36, 0.76);
+}
+
+.vcsd-btn.is-received {
+  background: linear-gradient(135deg, rgba(198, 244, 50, 0.92), rgba(163, 230, 53, 0.92)) !important;
+  border-color: #ecfccb !important;
+  color: #111317 !important;
+  box-shadow: 0 0 10px rgba(198, 244, 50, 0.42);
+}
+
+.vcsd-btn:disabled {
+  opacity: 0.62;
+  cursor: default;
+}
+
+@media (max-width: 520px) {
+  .kcd-desktop-pill .vcsd-btn,
+  .df-desktop-pill .vcsd-btn {
+    height: 21px;
+    padding: 0 5.5px;
+    font-size: 10px;
+  }
+  .visit-coop-social-dock {
+    top: 34px;
+  }
+}
+
+@media (max-width: 390px) {
+  .kcd-desktop-pill .vcsd-btn,
+  .df-desktop-pill .vcsd-btn {
+    height: 19px;
+    padding: 0 4.5px;
+    font-size: 9.5px;
+  }
+  .visit-coop-social-dock {
+    top: 30px;
+  }
+}
+
+
 

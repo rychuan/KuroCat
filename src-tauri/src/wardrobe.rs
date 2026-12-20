@@ -2,7 +2,7 @@ use crate::cats::{self, CatSkinConfig};
 use crate::config;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const BUILTIN_CAT_IDS: &[&str] = &[
@@ -168,6 +168,187 @@ pub fn wardrobe_thumbs_dir() -> PathBuf {
 
 pub fn dropin_packs_dir() -> PathBuf {
     config::app_data_dir().join("dropin-packs")
+}
+
+pub fn visit_asset_cache_dir() -> PathBuf {
+    config::app_data_dir().join("visit-asset-cache")
+}
+
+pub const MAX_PLAZA_ASSET_FETCH_BYTES: usize = 12 * 1024 * 1024;
+const MAX_VISIT_GLB_CACHE_TOTAL_BYTES: u64 = 24 * 1024 * 1024;
+const MAX_VISIT_GLB_CACHE_FILES: usize = 16;
+
+/// Strictly allowlists KuroCat Skin Plaza API & immutable binary asset URLs for proxy-resilient Rust fetches.
+pub fn is_allowed_plaza_fetch_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.len() < 24 || trimmed.len() > 512 {
+        return false;
+    }
+    if trimmed.bytes().any(|b| b.is_ascii_control() || b == b' ' || b == b'\\' || b == b'#') {
+        return false;
+    }
+    let Some(rest) = trimmed.strip_prefix("https://kurocat.org") else {
+        return false;
+    };
+    let path = rest.split('?').next().unwrap_or("");
+    if path.contains("..") || path.contains("//") {
+        return false;
+    }
+    path.starts_with("/api/v1/assets/")
+        || path.starts_with("/skins/api/skins/code/")
+        || path.starts_with("/skins/api/v1/skins/code/")
+        || path.starts_with("/skins/api/accessories/code/")
+        || path.starts_with("/skins/api/v1/accessories/code/")
+}
+
+/// Extracts a safe immutable cache filename for `/api/v1/assets/<name>.glb` URLs.
+pub fn plaza_glb_cache_filename(url: &str) -> Option<String> {
+    if !is_allowed_plaza_fetch_url(url) {
+        return None;
+    }
+    let rest = url.trim().strip_prefix("https://kurocat.org")?;
+    let path = rest.split('?').next()?;
+    let name = path.strip_prefix("/api/v1/assets/")?;
+    if name.contains('/') || name.len() < 6 || name.len() > 96 {
+        return None;
+    }
+    if !name.to_ascii_lowercase().ends_with(".glb") {
+        return None;
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+    {
+        return None;
+    }
+    Some(name.to_ascii_lowercase())
+}
+
+static VISIT_GLB_CACHE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Validates binary glTF (GLB) header magic (`glTF`), version (`2`), and declared byte length so HTML error pages or truncated downloads never poison cache.
+pub fn is_valid_glb_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 || &bytes[0..4] != b"glTF" {
+        return false;
+    }
+    let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    if version != 2 {
+        return false;
+    }
+    let declared_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    declared_len >= 12 && declared_len <= bytes.len()
+}
+
+fn load_cached_plaza_glb_in(dir: &Path, url: &str) -> Option<Vec<u8>> {
+    let fname = plaza_glb_cache_filename(url)?;
+    let _guard = VISIT_GLB_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = dir.join(fname);
+    let bytes = fs::read(&path).ok()?;
+    if bytes.len() <= MAX_PLAZA_ASSET_FETCH_BYTES && is_valid_glb_bytes(&bytes) {
+        Some(bytes)
+    } else {
+        let _ = fs::remove_file(&path);
+        None
+    }
+}
+
+fn prune_visit_glb_cache_in(dir: &Path, max_total_bytes: u64, max_files: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_glb = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("glb"))
+            .unwrap_or(false);
+        if !is_glb {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let len = meta.len();
+        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        total_bytes = total_bytes.saturating_add(len);
+        files.push((path, len, mtime));
+    }
+    if total_bytes <= max_total_bytes && files.len() <= max_files {
+        return;
+    }
+    files.sort_by_key(|(_, _, mtime)| *mtime);
+    let mut count = files.len();
+    for (path, len, _) in files {
+        if total_bytes <= max_total_bytes && count <= max_files {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total_bytes = total_bytes.saturating_sub(len);
+            count = count.saturating_sub(1);
+        }
+    }
+}
+
+fn store_cached_plaza_glb_in(dir: &Path, url: &str, bytes: &[u8], max_total_bytes: u64, max_files: usize) {
+    let Some(fname) = plaza_glb_cache_filename(url) else {
+        return;
+    };
+    if bytes.len() > MAX_PLAZA_ASSET_FETCH_BYTES || !is_valid_glb_bytes(bytes) {
+        return;
+    }
+    let _guard = VISIT_GLB_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = dir.join(fname);
+    if config::write_file_safely(&path, bytes).is_ok() {
+        prune_visit_glb_cache_in(dir, max_total_bytes, max_files);
+    }
+}
+
+pub fn load_cached_plaza_glb(url: &str) -> Option<Vec<u8>> {
+    load_cached_plaza_glb_in(&visit_asset_cache_dir(), url)
+}
+
+pub fn store_cached_plaza_glb(url: &str, bytes: &[u8]) {
+    store_cached_plaza_glb_in(
+        &visit_asset_cache_dir(),
+        url,
+        bytes,
+        MAX_VISIT_GLB_CACHE_TOTAL_BYTES,
+        MAX_VISIT_GLB_CACHE_FILES,
+    );
+}
+
+/// Fetches an allowlisted KuroCat Skin Plaza JSON/GLB asset via Rust's proxy-resilient HTTP client,
+/// with validated local disk caching for immutable `.glb` meshes.
+pub fn fetch_plaza_asset_bytes_sync(url: &str) -> Result<Vec<u8>, String> {
+    let trimmed = url.trim();
+    if !is_allowed_plaza_fetch_url(trimmed) {
+        return Err("不支持的皮肤广场资源地址".to_string());
+    }
+    let is_glb = plaza_glb_cache_filename(trimmed).is_some();
+    if is_glb {
+        if let Some(cached) = load_cached_plaza_glb(trimmed) {
+            return Ok(cached);
+        }
+    }
+    let downloaded = crate::updater::fetch_bytes_from_url(
+        trimmed,
+        8_000,
+        if is_glb { 24_000 } else { 12_000 },
+        MAX_PLAZA_ASSET_FETCH_BYTES,
+    )?;
+    if is_glb {
+        if !is_valid_glb_bytes(&downloaded) {
+            return Err("下载到的 3D 模型数据不完整或格式异常".to_string());
+        }
+        store_cached_plaza_glb(trimmed, &downloaded);
+    }
+    Ok(downloaded)
 }
 
 pub fn skin_assets_path(id: &str) -> PathBuf {
@@ -3210,5 +3391,52 @@ mod tests {
         assert_eq!(state.active_asset_skin_id.as_deref(), Some("skin-b-3d"));
         assert!(state.active_accessories["customSlotMeta"].get("headTop").is_none());
         assert_eq!(state.active_accessories["customSlotMeta"]["face"]["sourceSkinId"], "skin-b-3d");
+    }
+
+    #[test]
+    fn plaza_asset_url_allowlist_and_glb_cache_roundtrip() {
+        assert!(is_allowed_plaza_fetch_url("https://kurocat.org/api/v1/assets/ast_727e8fbdd7476221.glb"));
+        assert!(is_allowed_plaza_fetch_url("https://kurocat.org/api/v1/assets/ast_727e8fbdd7476221.glb?retry=1"));
+        assert!(is_allowed_plaza_fetch_url("https://kurocat.org/skins/api/skins/code/KC3D-SB55M5"));
+        assert!(!is_allowed_plaza_fetch_url("https://evil.example.com/api/v1/assets/foo.glb"));
+        assert!(!is_allowed_plaza_fetch_url("https://kurocat.org/api/v1/assets/../secret.glb"));
+        assert!(!is_allowed_plaza_fetch_url("http://kurocat.org/api/v1/assets/ast_1234.glb"));
+
+        assert_eq!(
+            plaza_glb_cache_filename("https://kurocat.org/api/v1/assets/ast_727e8fbdd7476221.glb?retry=2").as_deref(),
+            Some("ast_727e8fbdd7476221.glb"),
+        );
+        assert_eq!(plaza_glb_cache_filename("https://kurocat.org/skins/api/skins/code/KC3D-SB55M5"), None);
+
+        let tmp = std::env::temp_dir().join(format!("kurocat_glb_cache_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let url1 = "https://kurocat.org/api/v1/assets/ast_test_one.glb";
+        let url2 = "https://kurocat.org/api/v1/assets/ast_test_two.glb";
+
+        // Rejects non-GLB HTML error body, wrong version, and truncated declared length
+        store_cached_plaza_glb_in(&tmp, url1, b"<html>502 Bad Gateway</html>", 1024, 2);
+        assert!(load_cached_plaza_glb_in(&tmp, url1).is_none());
+        assert!(!is_valid_glb_bytes(b"glTF\x01\x00\x00\x00\x0c\x00\x00\x00"));
+        assert!(!is_valid_glb_bytes(b"glTF\x02\x00\x00\x00\x40\x00\x00\x00short"));
+        assert!(!is_valid_glb_bytes(b"glTF\x02\x00\x00\x00\x08\x00\x00\x00short"));
+
+        // Stores valid GLB and retrieves it
+        let valid1 = b"glTF\x02\x00\x00\x00\x20\x00\x00\x00payload_one_12345678";
+        let valid2 = b"glTF\x02\x00\x00\x00\x20\x00\x00\x00payload_two_12345678";
+        store_cached_plaza_glb_in(&tmp, url1, valid1, 48, 1);
+        assert_eq!(load_cached_plaza_glb_in(&tmp, url1).as_deref(), Some(valid1.as_slice()));
+
+        // Non-.glb temporary files must be untouched by pruning
+        let tmp_sidecar = tmp.join("ast_in_flight.glb.tmp");
+        fs::write(&tmp_sidecar, b"partial").unwrap();
+
+        // Prunes oldest entry when max_files == 1
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        store_cached_plaza_glb_in(&tmp, url2, valid2, 48, 1);
+        assert_eq!(load_cached_plaza_glb_in(&tmp, url2).as_deref(), Some(valid2.as_slice()));
+        assert!(load_cached_plaza_glb_in(&tmp, url1).is_none());
+        assert!(tmp_sidecar.exists());
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

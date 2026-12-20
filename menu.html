@@ -128,12 +128,31 @@
           </button>
           <button
             class="header-icon-btn"
-            id="btn-header-mute"
-            data-action="toggle-mute"
+            id="btn-header-follow"
             type="button"
-            data-i18n-title="menu.mute_title"
-            title="静音 / 取消静音"
-            aria-label="Mute / Unmute"
+            title="关注作者 / 反馈建议"
+            aria-label="Follow & Feedback"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            aria-controls="follow-popover"
+          >
+            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.05" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
+              <circle cx="9.2" cy="12" r="0.9" fill="currentColor" stroke="none"></circle>
+              <circle cx="12.5" cy="12" r="0.9" fill="currentColor" stroke="none"></circle>
+              <circle cx="15.8" cy="12" r="0.9" fill="currentColor" stroke="none"></circle>
+            </svg>
+          </button>
+          <button
+            class="header-icon-btn"
+            id="btn-header-mute"
+            type="button"
+            data-i18n-title="menu.volume_label"
+            title="全局音量"
+            aria-label="Master Volume"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            aria-controls="volume-popover"
             aria-pressed="false"
           >
             <svg class="icon-vol-on" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1449,12 +1468,77 @@
                 <div class="visit-recent-row hidden" id="visit-recent-row"></div>
               </div>
 
-              <!-- ─── PANE 2: RANDOM MATCH ─── -->
+              <!-- ─── PANE 2: RANDOM MATCH (Scheme A: Primary CTA + Intent Vibe Pills + Live Counts) ─── -->
               <div class="visit-pane hidden" id="visit-pane-match">
                 <button class="visit-mini-btn primary visit-match-go" type="button" id="btn-visit-match-toggle" data-action="visit-match-toggle">🎲 随机匹配</button>
+                <div class="visit-match-vibe-head">
+                  <span class="visit-match-vibe-title">🎯 或指定想玩的玩法</span>
+                  <span class="visit-match-online-badge hidden" id="visit-match-online-badge" title="当前正在房间里联机同玩的小猫总数"></span>
+                </div>
+                <div class="visit-match-vibe-grid" id="visit-match-vibe-grid" role="group" aria-label="指定盲盒匹配玩法（可再次点击取消）"></div>
+                <div class="visit-match-vibe-hint" id="visit-match-vibe-hint">直接点上方全池秒配 · 或点选下方指定玩法</div>
               </div>
             </div>
           </section>
+
+          <!-- Installed Co-op Skills (auto-hidden when 0 installed; collapsed by default to avoid duplicating Blind-Box pills) -->
+          <section class="inline-skills-section visit-coop-section hidden" id="visit-coop-section">
+            <button
+              type="button"
+              class="inline-skills-head visit-coop-accordion-head"
+              id="btn-visit-coop-accordion"
+              aria-expanded="false"
+              aria-controls="visit-coop-skills-list"
+            >
+              <span class="card-title-group">
+                <span class="inline-skills-label" id="visit-coop-label">🎮 联机技能</span>
+                <span class="breed-count-badge" id="visit-coop-count">0</span>
+                <span class="visit-coop-update-dot hidden" id="visit-coop-update-dot" aria-hidden="true"></span>
+              </span>
+              <span class="visit-coop-accordion-right">
+                <span class="visit-coop-accordion-cue" id="visit-coop-accordion-cue">练手 / 管理</span>
+                <svg class="visit-coop-accordion-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
+              </span>
+            </button>
+            <div class="interact-mode-grid inline-skills-grid hidden" id="visit-coop-skills-list"></div>
+          </section>
+
+          <!-- Permanent Bottom Sticky Dock (matches Appearance & Interact tabs 1:1) -->
+          <div class="inline-wardrobe-strip inline-skills-strip" id="visit-coop-strip">
+            <div class="inline-import-drawer hidden" id="visit-coop-import-drawer">
+              <div class="inline-import-row">
+                <input
+                  type="text"
+                  id="visit-coop-code-input"
+                  class="nametag-input inline-code-input"
+                  placeholder="粘贴联机技能码（如 KCS-DUAL-GOMOKU）…"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <button
+                  type="button"
+                  class="inline-import-submit-btn"
+                  id="btn-visit-coop-import"
+                >下载</button>
+              </div>
+            </div>
+            <div class="wardrobe-status-msg hidden" id="visit-coop-status" role="status"></div>
+
+            <div class="inline-wardrobe-bar" id="visit-coop-bar">
+              <button
+                type="button"
+                class="inline-studio-link-btn"
+                id="btn-visit-open-coop-plaza"
+                title="打开联机技能广场"
+              >联机技能广场 ↗</button>
+              <button
+                class="inline-wardrobe-mini-btn"
+                id="btn-visit-coop-import-toggle"
+                type="button"
+                title="粘贴联机技能码或导入本地开发目录"
+              >+ 导入</button>
+            </div>
+          </div>
         </div>
 
         <!-- Tab 4: System (Plan A — 3 Clean Groups + Unified Mutually-Exclusive Accordion) -->
@@ -2303,6 +2387,102 @@
           aria-label="查看完整更新日志"
         >↗</button>
         <button class="footer-btn danger" data-action="quit" data-i18n="menu.quit" type="button">退出</button>
+      </div>
+
+      <!-- Header Quick Volume Popover (Hover preview + Click lock) -->
+      <div
+        id="volume-popover"
+        class="volume-popover is-hidden"
+        role="dialog"
+        aria-hidden="true"
+        aria-label="全局音量"
+      >
+        <div class="volume-popover-caret" id="volume-popover-caret" aria-hidden="true"></div>
+        <div class="volume-popover-row">
+          <button
+            class="volume-mute-btn"
+            id="btn-header-volume-mute"
+            data-action="toggle-mute"
+            type="button"
+            data-i18n-title="menu.mute_title"
+            title="静音 / 取消静音"
+            aria-label="Mute / Unmute"
+            aria-pressed="false"
+          >
+            <svg class="icon-vol-on" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+            </svg>
+            <svg class="icon-vol-muted" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <line x1="22" y1="9" x2="16" y2="15"></line>
+              <line x1="16" y1="9" x2="22" y2="15"></line>
+            </svg>
+          </button>
+          <div class="volume-popover-slider-wrap">
+            <input
+              type="range"
+              id="header-volume-slider"
+              class="scale-slider"
+              min="0"
+              max="100"
+              step="1"
+              value="100"
+              aria-label="Master Volume"
+            />
+          </div>
+          <button
+            class="scale-value-btn volume-popover-val"
+            id="header-volume-value"
+            type="button"
+            data-i18n-title="menu.volume_reset_title"
+            title="点击复位 100%"
+          >100%</button>
+        </div>
+      </div>
+
+      <!-- Follow Author / Douyin QR Popover (Hover preview + Click lock) -->
+      <div
+        id="follow-popover"
+        class="follow-popover is-hidden"
+        role="dialog"
+        aria-hidden="true"
+        aria-label="关注作者 · @谦一.KuroCat"
+      >
+        <div class="follow-popover-caret" id="follow-popover-caret" aria-hidden="true"></div>
+        <div class="follow-popover-head">
+          <div class="follow-popover-title" id="follow-popover-title">关注作者 · @谦一.KuroCat</div>
+          <div class="follow-popover-sub" id="follow-popover-sub">开源项目，点个关注就是最大鼓励</div>
+        </div>
+        <div class="follow-popover-zh" id="follow-popover-zh">
+          <div class="follow-popover-qr-wrap">
+            <div class="follow-popover-qr-frame">
+              <img
+                id="follow-popover-qr-img"
+                width="154"
+                height="154"
+                alt="抖音 @谦一.KuroCat 二维码"
+                draggable="false"
+              />
+            </div>
+          </div>
+          <button type="button" class="follow-popover-copy-btn" id="btn-follow-copy-dy">
+            📋 复制抖音号 846359441
+          </button>
+          <div class="follow-popover-foot">
+            <span id="follow-popover-foot-l">抖音扫码关注</span>
+            <span id="follow-popover-foot-r">催更 / 反馈都在这</span>
+          </div>
+        </div>
+        <div class="follow-popover-en hidden" id="follow-popover-en">
+          <button type="button" class="follow-popover-copy-btn" id="btn-follow-open-gh">
+            ⭐ Star on GitHub ↗
+          </button>
+          <button type="button" class="follow-popover-sec-btn" id="btn-follow-open-disc">
+            💬 Feedback &amp; Discussions ↗
+          </button>
+        </div>
       </div>
     </div>
 

@@ -100,6 +100,40 @@ export class PlazaSprite2DRenderer {
     return this.spec ? this.spec.showKuroKeyboard !== false : true;
   }
 
+  /**
+   * Returns a transparent PNG/dataURL of this 2D sprite character's real paw layer
+   * (used by co-op skill animations such as Dual Gomoku stone placement).
+   */
+  public getArmPawDataUrl(side: 'left' | 'right' = 'right'): string | null {
+    if (!this.spec?.layers) return null;
+    const keys: Sprite2DLayerKey[] =
+      side === 'left'
+        ? ['leftPaw', 'leftPawDown', 'rightPaw', 'rightPawDown']
+        : ['rightPaw', 'rightPawDown', 'leftPaw', 'leftPawDown'];
+    for (const k of keys) {
+      const ref = this.spec.layers[k];
+      if (ref?.dataUrl && ref.dataUrl.startsWith('data:image/')) {
+        return ref.dataUrl;
+      }
+      const img = this.images.get(k);
+      if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        try {
+          const c = document.createElement('canvas');
+          c.width = img.naturalWidth;
+          c.height = img.naturalHeight;
+          const ctx = c.getContext('2d');
+          if (!ctx) continue;
+          ctx.clearRect(0, 0, c.width, c.height);
+          ctx.drawImage(img, 0, 0);
+          return c.toDataURL('image/png');
+        } catch {
+          // cross-origin tainted image fallback
+        }
+      }
+    }
+    return null;
+  }
+
   public setSpec(spec: Sprite2DSpec | null): void {
     if (!spec || !spec.layers || Object.keys(spec.layers).length === 0) {
       if (this.spec !== null) {

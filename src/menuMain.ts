@@ -10,15 +10,19 @@ import './style.css';
 // (`scripts/test-local-customizations.mjs` fails if any src/local/*.css is imported twice).
 import './local/menu-overrides.css';
 import { attachAngerPlateMenu, headphoneAutoLabel, orcaBridgeLabel, type AngerPlateContentSettings, type AngerPlateMenuHandle } from './local';
+import douyinFollowQrUrl from './assets/douyin-follow-qr.png';
 import { copyTextToClipboard } from './clipboardText';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { CAT_PIANO_SKILL_ID } from './piano/catPianoSkillMeta';
 import {
+  isCanonicalOwnUid,
+  UID_NEW_PATTERN,
   UID_PATTERN,
   VISIT_EVENT_CMD,
   VISIT_EVENT_STATE,
+  VISIT_UID_STORAGE_KEY,
   getOrCreateVisitUid,
   getRecentFriends,
   getSavedFriends,
@@ -31,6 +35,7 @@ import {
   resolveFriendDisplayName,
   saveVisitDoorPolicy,
   saveVisitNick,
+  saveVisitUid,
   updateFriendRemark,
   upsertSavedFriend,
   type SavedFriendEntry,
@@ -63,12 +68,15 @@ import {
 import {
   checkInlineSkillUpdates,
   clearSkillWorkflowActive,
+  getEnabledPublicCoopSkills,
+  hasLoadedInlineSkills,
   initInlineSkills,
   isSkillTextInputFocused,
   notifyInlineSkillsCafeState,
   notifyInlineSkillsPianoState,
   notifyInlineSkillsVisitState,
   refreshInlineSkills,
+  getPreferredSkillWorkflowTab,
   shouldStayOnInteractTab,
 } from './menuInlineSkills';
 import type { WardrobeState } from './wardrobeTypes';
@@ -506,6 +514,41 @@ function saveLastVisitSubtab(sub: VisitMenuSubTab): void {
   }
 }
 
+const LAST_VISIT_MATCH_VIBE_STORAGE_KEY = 'kurocat_visit_match_vibe_v1';
+
+function normalizeMenuMatchVibe(raw: unknown): VisitMatchVibe {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (s === 'chill' || s === 'study') {
+    return 'chill';
+  }
+  if (s === 'fishing' || s === 'cafe' || s === 'piano') {
+    return s;
+  }
+  if (s.startsWith('plugin:')) {
+    const pid = s.slice('plugin:'.length);
+    if (/^[a-z0-9][a-z0-9_-]{1,47}$/.test(pid)) {
+      return `plugin:${pid}`;
+    }
+  }
+  return 'any';
+}
+
+function loadLastVisitMatchVibe(): VisitMatchVibe {
+  try {
+    return normalizeMenuMatchVibe(window.localStorage.getItem(LAST_VISIT_MATCH_VIBE_STORAGE_KEY));
+  } catch {
+    return 'any';
+  }
+}
+
+function saveLastVisitMatchVibe(vibe: VisitMatchVibe): void {
+  try {
+    window.localStorage.setItem(LAST_VISIT_MATCH_VIBE_STORAGE_KEY, vibe);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function loadMenuTabScrollMap(): Partial<Record<MenuTabId, number>> {
   const out: Partial<Record<MenuTabId, number>> = {};
   try {
@@ -667,6 +710,276 @@ const volumeSliderEl = document.getElementById('volume-slider') as HTMLInputElem
 const volumeValueEl = document.getElementById('volume-value') as HTMLButtonElement | null;
 const btnVolumeMuteEl = document.getElementById('btn-volume-mute') as HTMLButtonElement | null;
 const btnHeaderMuteEl = document.getElementById('btn-header-mute') as HTMLButtonElement | null;
+const volumePopoverEl = document.getElementById('volume-popover') as HTMLDivElement | null;
+const btnHeaderVolumeMuteEl = document.getElementById('btn-header-volume-mute') as HTMLButtonElement | null;
+const headerVolumeSliderEl = document.getElementById('header-volume-slider') as HTMLInputElement | null;
+const headerVolumeValueEl = document.getElementById('header-volume-value') as HTMLButtonElement | null;
+let volumePopoverOpen = false;
+let volumePopoverPinned = false;
+let volumeHoverOpenTimer: number | null = null;
+let volumeHoverCloseTimer: number | null = null;
+const btnHeaderFollowEl = document.getElementById('btn-header-follow') as HTMLButtonElement | null;
+const followPopoverEl = document.getElementById('follow-popover') as HTMLDivElement | null;
+const followPopoverTitleEl = document.getElementById('follow-popover-title') as HTMLDivElement | null;
+const followPopoverSubEl = document.getElementById('follow-popover-sub') as HTMLDivElement | null;
+const followPopoverZhEl = document.getElementById('follow-popover-zh') as HTMLDivElement | null;
+const followPopoverEnEl = document.getElementById('follow-popover-en') as HTMLDivElement | null;
+const followPopoverQrImgEl = document.getElementById('follow-popover-qr-img') as HTMLImageElement | null;
+const btnFollowCopyDyEl = document.getElementById('btn-follow-copy-dy') as HTMLButtonElement | null;
+const followPopoverFootLEl = document.getElementById('follow-popover-foot-l') as HTMLSpanElement | null;
+const followPopoverFootREl = document.getElementById('follow-popover-foot-r') as HTMLSpanElement | null;
+const btnFollowOpenGhEl = document.getElementById('btn-follow-open-gh') as HTMLButtonElement | null;
+const btnFollowOpenDiscEl = document.getElementById('btn-follow-open-disc') as HTMLButtonElement | null;
+
+const FOLLOW_DOUYIN_ID = '846359441';
+let followPopoverOpen = false;
+let followPopoverPinned = false;
+let followHoverOpenTimer: number | null = null;
+let followHoverCloseTimer: number | null = null;
+let followCopyResetTimer: number | null = null;
+
+interface FollowPopoverCopy {
+  isZh: boolean;
+  btnTitle: string;
+  title: string;
+  sub: string;
+  copyBtn: string;
+  copiedBtn: string;
+  footL: string;
+  footR: string;
+  ghBtn: string;
+  discBtn: string;
+}
+
+function getFollowPopoverCopy(): FollowPopoverCopy {
+  const loc = getActiveLocale();
+  if (loc === 'zh-CN') {
+    return {
+      isZh: true,
+      btnTitle: '关注作者 / 反馈建议',
+      title: '关注作者 · @谦一.KuroCat',
+      sub: '开源项目，点个关注就是最大鼓励',
+      copyBtn: `📋 复制抖音号 ${FOLLOW_DOUYIN_ID}`,
+      copiedBtn: `✓ 已复制抖音号 ${FOLLOW_DOUYIN_ID}`,
+      footL: '抖音扫码关注',
+      footR: '催更 / 反馈都在这',
+      ghBtn: '',
+      discBtn: '',
+    };
+  }
+  if (loc === 'zh-TW') {
+    return {
+      isZh: true,
+      btnTitle: '追蹤作者 / 回饋建議',
+      title: '追蹤作者 · @謙一.KuroCat',
+      sub: '開源專案，點個追蹤就是最大鼓勵',
+      copyBtn: `📋 複製抖音號 ${FOLLOW_DOUYIN_ID}`,
+      copiedBtn: `✓ 已複製抖音號 ${FOLLOW_DOUYIN_ID}`,
+      footL: '抖音掃碼追蹤',
+      footR: '催更 / 回饋都在這',
+      ghBtn: '',
+      discBtn: '',
+    };
+  }
+  const byOverseas: Record<string, Omit<FollowPopoverCopy, 'isZh' | 'copyBtn' | 'copiedBtn' | 'footL' | 'footR'>> = {
+    'ja-JP': {
+      btnTitle: '作者をフォロー / フィードバック',
+      title: 'KuroCat を応援・フィードバック',
+      sub: 'オープンソース開発 · Star が励みになります',
+      ghBtn: '⭐ GitHub で Star する ↗',
+      discBtn: '💬 フィードバック・要望 ↗',
+    },
+    'ko-KR': {
+      btnTitle: '개발자 팔로우 / 피드백',
+      title: 'KuroCat 응원 & 피드백',
+      sub: '오픈소스 프로젝트 · Star가 큰 힘이 됩니다',
+      ghBtn: '⭐ GitHub Star 남기기 ↗',
+      discBtn: '💬 피드백 & 토론 ↗',
+    },
+    'es-ES': {
+      btnTitle: 'Seguir y comentarios',
+      title: 'Apoyar a KuroCat',
+      sub: 'Proyecto open-source · tu Star nos motiva',
+      ghBtn: '⭐ Dar Star en GitHub ↗',
+      discBtn: '💬 Comentarios y comunidad ↗',
+    },
+    'pt-BR': {
+      btnTitle: 'Seguir e feedback',
+      title: 'Apoiar o KuroCat',
+      sub: 'Projeto open-source · sua Star incentiva muito',
+      ghBtn: '⭐ Dar Star no GitHub ↗',
+      discBtn: '💬 Feedback e discussões ↗',
+    },
+    'ru-RU': {
+      btnTitle: 'Поддержать / Обратная связь',
+      title: 'Поддержать KuroCat',
+      sub: 'Open-source проект · ваша звезда вдохновляет',
+      ghBtn: '⭐ Поставить Star на GitHub ↗',
+      discBtn: '💬 Отзывы и предложения ↗',
+    },
+    'de-DE': {
+      btnTitle: 'Folgen & Feedback',
+      title: 'KuroCat unterstützen',
+      sub: 'Open-Source-Projekt · dein Star motiviert',
+      ghBtn: '⭐ Star auf GitHub geben ↗',
+      discBtn: '💬 Feedback & Diskussionen ↗',
+    },
+    'ar-EG': {
+      btnTitle: 'متابعة واقتراحات',
+      title: 'دعم KuroCat',
+      sub: 'مشروع مفتوح المصدر · نجمتك تشجعنا',
+      ghBtn: '⭐ نجمة على GitHub ↗',
+      discBtn: '💬 الملاحظات والمناقشات ↗',
+    },
+  };
+  const picked = byOverseas[loc] ?? {
+    btnTitle: 'Follow & Feedback',
+    title: 'Follow & Feedback',
+    sub: 'Open-source project · your star means a lot',
+    ghBtn: '⭐ Star on GitHub ↗',
+    discBtn: '💬 Feedback & Discussions ↗',
+  };
+  return {
+    isZh: false,
+    ...picked,
+    copyBtn: '',
+    copiedBtn: '',
+    footL: '',
+    footR: '',
+  };
+}
+
+function clearFollowHoverTimers(): void {
+  if (followHoverOpenTimer !== null) {
+    window.clearTimeout(followHoverOpenTimer);
+    followHoverOpenTimer = null;
+  }
+  if (followHoverCloseTimer !== null) {
+    window.clearTimeout(followHoverCloseTimer);
+    followHoverCloseTimer = null;
+  }
+}
+
+function positionHeaderPopoverCaret(triggerEl: HTMLElement | null, popoverEl: HTMLElement | null): void {
+  if (!triggerEl || !popoverEl) return;
+  const popWidth = popoverEl.offsetWidth;
+  if (popWidth <= 0) return;
+  const btnRect = triggerEl.getBoundingClientRect();
+  if (btnRect.width <= 0) return;
+  const parentEl = (popoverEl.offsetParent as HTMLElement | null) || document.documentElement;
+  const parentRect = parentEl.getBoundingClientRect();
+  const popLeft = parentRect.left + popoverEl.offsetLeft;
+  const centerX = btnRect.left + btnRect.width / 2 - popLeft - 4.5;
+  const clamped = Math.max(14, Math.min(popWidth - 23, centerX));
+  popoverEl.style.setProperty('--caret-left', `${clamped.toFixed(1)}px`);
+}
+
+function positionFollowPopoverCaret(): void {
+  positionHeaderPopoverCaret(btnHeaderFollowEl, followPopoverEl);
+}
+
+function syncFollowPopoverUI(): void {
+  const copy = getFollowPopoverCopy();
+  if (btnHeaderFollowEl) {
+    btnHeaderFollowEl.title = copy.btnTitle;
+    btnHeaderFollowEl.setAttribute('aria-label', copy.btnTitle);
+  }
+  if (followPopoverEl) {
+    followPopoverEl.setAttribute('aria-label', copy.title);
+  }
+  if (followPopoverTitleEl) followPopoverTitleEl.textContent = copy.title;
+  if (followPopoverSubEl) followPopoverSubEl.textContent = copy.sub;
+  if (followPopoverZhEl) followPopoverZhEl.classList.toggle('hidden', !copy.isZh);
+  if (followPopoverEnEl) followPopoverEnEl.classList.toggle('hidden', copy.isZh);
+  if (copy.isZh) {
+    if (followPopoverQrImgEl && followPopoverQrImgEl.getAttribute('src') !== douyinFollowQrUrl) {
+      followPopoverQrImgEl.src = douyinFollowQrUrl;
+    }
+    if (btnFollowCopyDyEl && !btnFollowCopyDyEl.classList.contains('is-copied')) {
+      btnFollowCopyDyEl.textContent = copy.copyBtn;
+    }
+    if (followPopoverFootLEl) followPopoverFootLEl.textContent = copy.footL;
+    if (followPopoverFootREl) followPopoverFootREl.textContent = copy.footR;
+  } else {
+    if (btnFollowOpenGhEl) btnFollowOpenGhEl.textContent = copy.ghBtn;
+    if (btnFollowOpenDiscEl) btnFollowOpenDiscEl.textContent = copy.discBtn;
+  }
+}
+
+function clearVolumeHoverTimers(): void {
+  if (volumeHoverOpenTimer !== null) {
+    window.clearTimeout(volumeHoverOpenTimer);
+    volumeHoverOpenTimer = null;
+  }
+  if (volumeHoverCloseTimer !== null) {
+    window.clearTimeout(volumeHoverCloseTimer);
+    volumeHoverCloseTimer = null;
+  }
+}
+
+function positionVolumePopoverCaret(): void {
+  positionHeaderPopoverCaret(btnHeaderMuteEl, volumePopoverEl);
+}
+
+function setVolumePopoverState(open: boolean, pinned?: boolean): void {
+  if (open && (followPopoverOpen || followPopoverPinned)) {
+    closeFollowPopover();
+  }
+  volumePopoverOpen = open;
+  if (typeof pinned === 'boolean') {
+    volumePopoverPinned = pinned;
+  } else if (!open) {
+    volumePopoverPinned = false;
+  }
+  if (volumePopoverEl) {
+    volumePopoverEl.classList.toggle('is-hidden', !volumePopoverOpen);
+    volumePopoverEl.setAttribute('aria-hidden', String(!volumePopoverOpen));
+  }
+  if (btnHeaderMuteEl) {
+    btnHeaderMuteEl.classList.toggle('is-volume-open', volumePopoverOpen || volumePopoverPinned);
+    btnHeaderMuteEl.setAttribute('aria-expanded', String(volumePopoverOpen));
+  }
+  if (volumePopoverOpen) {
+    positionVolumePopoverCaret();
+  }
+}
+
+function closeVolumePopover(): void {
+  clearVolumeHoverTimers();
+  if (volumePopoverOpen || volumePopoverPinned) {
+    setVolumePopoverState(false, false);
+  }
+}
+
+function setFollowPopoverState(open: boolean, pinned?: boolean): void {
+  if (open && (volumePopoverOpen || volumePopoverPinned)) {
+    closeVolumePopover();
+  }
+  followPopoverOpen = open;
+  if (typeof pinned === 'boolean') {
+    followPopoverPinned = pinned;
+  } else if (!open) {
+    followPopoverPinned = false;
+  }
+  if (followPopoverEl) {
+    followPopoverEl.classList.toggle('is-hidden', !followPopoverOpen);
+    followPopoverEl.setAttribute('aria-hidden', String(!followPopoverOpen));
+  }
+  if (btnHeaderFollowEl) {
+    btnHeaderFollowEl.classList.toggle('is-follow-active', followPopoverOpen || followPopoverPinned);
+    btnHeaderFollowEl.setAttribute('aria-expanded', String(followPopoverOpen));
+  }
+  if (followPopoverOpen) {
+    positionFollowPopoverCaret();
+  }
+}
+
+function closeFollowPopover(): void {
+  clearFollowHoverTimers();
+  if (followPopoverOpen || followPopoverPinned) {
+    setFollowPopoverState(false, false);
+  }
+}
 const tailModeBadgeEl = document.getElementById('tail-mode-badge') as HTMLSpanElement;
 const tailKeysCountEl = document.getElementById('tail-keys-count') as HTMLSpanElement;
 const treatFedBadgeEl = document.getElementById('treat-fed-badge') as HTMLSpanElement | null;
@@ -759,12 +1072,57 @@ if (knittingChannel) {
 }
 let visitDrawerInitialized = false;
 let visitDrawerReportedOpen = false;
+let matchStatsPollTimer: number | null = null;
+let lastMatchStatsReqAt = 0;
+
+function shouldPollMatchStats(): boolean {
+  if (!visitDrawerInitialized || !visitDrawerReportedOpen) return false;
+  if (document.hidden || activeTab !== 'visit') return false;
+  const hasGuest = Boolean(
+    lastMenuVisitSnap &&
+      (lastMenuVisitSnap.phase === 'visiting' || lastMenuVisitSnap.phase === 'peeking'),
+  );
+  return !hasGuest && visitSubTab === 'match';
+}
+
+function stopMatchStatsPolling(): void {
+  if (matchStatsPollTimer !== null) {
+    window.clearInterval(matchStatsPollTimer);
+    matchStatsPollTimer = null;
+  }
+}
+
+function syncMatchStatsPolling(forceImmediate = false): void {
+  if (!shouldPollMatchStats()) {
+    stopMatchStatsPolling();
+    return;
+  }
+  const now = Date.now();
+  if (matchStatsPollTimer === null || (forceImmediate && now - lastMatchStatsReqAt >= 1500)) {
+    lastMatchStatsReqAt = now;
+    void sendVisitMenuCmd({ action: 'request-match-stats' });
+  }
+  if (matchStatsPollTimer === null) {
+    matchStatsPollTimer = window.setInterval(() => {
+      if (!shouldPollMatchStats()) {
+        stopMatchStatsPolling();
+        return;
+      }
+      lastMatchStatsReqAt = Date.now();
+      void sendVisitMenuCmd({ action: 'request-match-stats' });
+    }, 5000);
+  }
+}
 
 function syncVisitDrawerOpenState(open: boolean): void {
   if (!visitDrawerInitialized) return;
-  if (visitDrawerReportedOpen === open) return;
+  if (visitDrawerReportedOpen === open) {
+    syncMatchStatsPolling();
+    return;
+  }
   visitDrawerReportedOpen = open;
   void sendVisitMenuCmd({ action: open ? 'visit-drawer-open' : 'visit-drawer-close' });
+  syncMatchStatsPolling(open);
 }
 
 if (typeof window !== 'undefined') {
@@ -781,6 +1139,9 @@ if (typeof window !== 'undefined') {
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      volumeSliderDragging = false;
+      closeFollowPopover();
+      closeVolumePopover();
       flushCurrentTabScroll();
       syncVisitDrawerOpenState(false);
     } else {
@@ -1247,6 +1608,8 @@ function renderFooterUpdateState(customLabel?: string, ready = false): void {
 }
 
 function closeMenu(): void {
+  closeFollowPopover();
+  closeVolumePopover();
   flushCurrentTabScroll();
   syncVisitDrawerOpenState(false);
   void invoke('close_context_menu');
@@ -1317,13 +1680,26 @@ function updateVolumeSliderVisual(volumeVal: number | undefined, mutedFlag: bool
     volumeSliderEl.style.setProperty('--pct', `${pctNum}%`);
     volumeSliderEl.classList.toggle('is-muted', effectivelyMuted);
   }
+  if (headerVolumeSliderEl) {
+    headerVolumeSliderEl.value = String(pctNum);
+    headerVolumeSliderEl.style.setProperty('--pct', `${pctNum}%`);
+    headerVolumeSliderEl.classList.toggle('is-muted', effectivelyMuted);
+  }
   if (volumeValueEl) {
     volumeValueEl.textContent = effectivelyMuted ? t('menu.muted_short') : `${pctNum}%`;
     volumeValueEl.classList.toggle('is-muted', effectivelyMuted);
   }
+  if (headerVolumeValueEl) {
+    headerVolumeValueEl.textContent = effectivelyMuted ? t('menu.muted_short') : `${pctNum}%`;
+    headerVolumeValueEl.classList.toggle('is-muted', effectivelyMuted);
+  }
   if (btnVolumeMuteEl) {
     btnVolumeMuteEl.classList.toggle('is-muted', effectivelyMuted);
     btnVolumeMuteEl.setAttribute('aria-pressed', effectivelyMuted ? 'true' : 'false');
+  }
+  if (btnHeaderVolumeMuteEl) {
+    btnHeaderVolumeMuteEl.classList.toggle('is-muted', effectivelyMuted);
+    btnHeaderVolumeMuteEl.setAttribute('aria-pressed', effectivelyMuted ? 'true' : 'false');
   }
   if (btnHeaderMuteEl) {
     btnHeaderMuteEl.classList.toggle('is-muted', effectivelyMuted);
@@ -2469,6 +2845,7 @@ function syncUI(): void {
   document.documentElement.dir = localeDirection(curLoc);
   applyDomTranslations();
   syncCustomBilingualLabels();
+  syncFollowPopoverUI();
 
   if (lockKbdEl) {
     lockKbdEl.textContent = isMacPlatform() ? 'Option' : 'Alt';
@@ -3533,12 +3910,13 @@ async function bootstrap(): Promise<void> {
           void invoke('open_wardrobe_window').catch(() => {});
           break;
         case 'copy-visit-uid': {
-          const uid = getOrCreateVisitUid();
-          void copyTextToClipboard(uid).then((ok) => {
-            if (ok) {
-              showMenuVisitBanner(`✓ 已复制 ${uid}！快发给好友`, 'ok', false);
-            }
-          });
+          void resolveCanonicalMenuVisitUid(inTauriMode).then((uid) =>
+            copyTextToClipboard(uid).then((ok) => {
+              if (ok) {
+                showMenuVisitBanner(`✓ 已复制 ${uid}！快发给好友`, 'ok', false);
+              }
+            }),
+          );
           break;
         }
         case 'visit-knock': {
@@ -3590,8 +3968,8 @@ async function bootstrap(): Promise<void> {
             break;
           }
           if (uidInput) uidInput.value = uid;
-          const myUid = lastMenuVisitSnap?.myUid || getOrCreateVisitUid();
-          if (uid === myUid) {
+          const myUid = lastMenuVisitSnap?.myUid || readStoredLocalVisitUid();
+          if (myUid && uid === myUid) {
             showMenuVisitBanner('不能加自己为好友哦~', 'warn', false);
             break;
           }
@@ -3663,24 +4041,32 @@ async function bootstrap(): Promise<void> {
           break;
         }
         case 'visit-pick-vibe': {
-          const rawVibe = target.dataset.vibe || 'any';
-          const vibe: VisitMatchVibe =
-            rawVibe === 'chill' || rawVibe === 'study'
-              ? 'chill'
-              : rawVibe === 'piano' || rawVibe === 'fishing'
-                ? rawVibe
-                : 'any';
-          selectedMenuMatchVibe = vibe;
-          document.querySelectorAll<HTMLButtonElement>('#visit-match-vibes [data-vibe]').forEach((chip) => {
-            chip.classList.toggle('active', chip.dataset.vibe === vibe);
-          });
+          const vibe = normalizeMenuMatchVibe(target.dataset.vibe);
+          if (lastMenuVisitSnap?.matching) {
+            if (vibe !== selectedMenuMatchVibe) {
+              const hintEl = document.getElementById('visit-match-vibe-hint');
+              if (hintEl) {
+                hintEl.textContent = '⏳ 正在匹配中，点上方取消后再切换玩法';
+              }
+            }
+            break;
+          }
+          // Clicking an already-selected intent toggles back to pure full-pool random matching ('any')
+          selectedMenuMatchVibe = selectedMenuMatchVibe === vibe ? 'any' : vibe;
+          saveLastVisitMatchVibe(selectedMenuMatchVibe);
+          renderMenuMatchVibeGrid(lastMenuVisitSnap);
           break;
         }
         case 'visit-match-toggle': {
           if (lastMenuVisitSnap?.matching) {
             void sendVisitMenuCmd({ action: 'match-cancel' });
           } else {
-            showMenuVisitBanner('🎲 正在加入全形态匿名盲盒匹配池…', 'waiting', false);
+            const picked = resolveMenuMatchVibeOption(selectedMenuMatchVibe);
+            const bannerText =
+              selectedMenuMatchVibe === 'any'
+                ? '🎲 正在加入全形态匿名盲盒匹配池…'
+                : `${picked.emoji} 正在匹配「${picked.ctaLabel}」，同选玩家将直接开局…`;
+            showMenuVisitBanner(bannerText, 'waiting', false);
             void sendVisitMenuCmd({ action: 'match-join', vibe: selectedMenuMatchVibe });
           }
           break;
@@ -4491,6 +4877,31 @@ async function bootstrap(): Promise<void> {
       userTabClickEpoch += 1;
       switchTab('interact');
     },
+    onSwitchToVisitGamesTab: () => {
+      userTabClickEpoch += 1;
+      switchTab('visit');
+    },
+    onInviteCoopSkill: (skill) => {
+      const loc = getActiveLocale();
+      const skillName =
+        skill.name?.[loc] ||
+        skill.name?.['zh-CN'] ||
+        skill.name?.['en-US'] ||
+        Object.values(skill.name || {})[0] ||
+        skill.code ||
+        skill.id;
+      void sendVisitMenuCmd({
+        action: 'invite-coop-skill',
+        pluginId: skill.id,
+        skillCode: skill.code || '',
+        skillName,
+        version: skill.version || '1.0.0',
+      });
+    },
+    onCoopSkillsCountChanged: () => {
+      syncVisitSubtabDom(lastMenuVisitSnap);
+      renderMenuMatchVibeGrid(lastMenuVisitSnap);
+    },
     onCheckAppUpdate: () => {
       void triggerManualUpdateCheck();
     },
@@ -4593,6 +5004,215 @@ async function bootstrap(): Promise<void> {
 
   document.getElementById('btn-close-menu')?.addEventListener('click', () => closeMenu());
 
+  if (btnHeaderFollowEl && followPopoverEl) {
+    syncFollowPopoverUI();
+    btnHeaderFollowEl.addEventListener('mouseenter', () => {
+      clearFollowHoverTimers();
+      if (!followPopoverOpen) {
+        followHoverOpenTimer = window.setTimeout(() => {
+          followHoverOpenTimer = null;
+          setFollowPopoverState(true);
+        }, 140);
+      }
+    });
+    btnHeaderFollowEl.addEventListener('mouseleave', () => {
+      if (followPopoverPinned) return;
+      clearFollowHoverTimers();
+      followHoverCloseTimer = window.setTimeout(() => {
+        followHoverCloseTimer = null;
+        setFollowPopoverState(false, false);
+      }, 180);
+    });
+    followPopoverEl.addEventListener('mouseenter', () => {
+      clearFollowHoverTimers();
+    });
+    followPopoverEl.addEventListener('mouseleave', () => {
+      if (followPopoverPinned) return;
+      clearFollowHoverTimers();
+      followHoverCloseTimer = window.setTimeout(() => {
+        followHoverCloseTimer = null;
+        setFollowPopoverState(false, false);
+      }, 180);
+    });
+    btnHeaderFollowEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      clearFollowHoverTimers();
+      if (followPopoverOpen && followPopoverPinned) {
+        setFollowPopoverState(false, false);
+      } else {
+        setFollowPopoverState(true, true);
+      }
+    });
+    followPopoverEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+    });
+  }
+
+  btnFollowCopyDyEl?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    void copyTextToClipboard(FOLLOW_DOUYIN_ID)
+      .then((ok) => {
+        if (!ok || !btnFollowCopyDyEl) return;
+        const copy = getFollowPopoverCopy();
+        btnFollowCopyDyEl.classList.add('is-copied');
+        btnFollowCopyDyEl.textContent = copy.copiedBtn;
+        if (followCopyResetTimer !== null) {
+          window.clearTimeout(followCopyResetTimer);
+        }
+        followCopyResetTimer = window.setTimeout(() => {
+          followCopyResetTimer = null;
+          if (!btnFollowCopyDyEl) return;
+          btnFollowCopyDyEl.classList.remove('is-copied');
+          btnFollowCopyDyEl.textContent = getFollowPopoverCopy().copyBtn;
+        }, 1800);
+      })
+      .catch(() => {});
+  });
+
+  const openFollowUrl = (url: string) => {
+    closeFollowPopover();
+    if (!inTauriMode) {
+      window.open(url, '_blank', 'noopener');
+      return;
+    }
+    void invoke('open_release_page', { url }).catch(() => {});
+  };
+
+  btnFollowOpenGhEl?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openFollowUrl('https://github.com/qianyiai/KuroCat/');
+  });
+
+  btnFollowOpenDiscEl?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openFollowUrl('https://github.com/qianyiai/KuroCat/discussions');
+  });
+
+  if (btnHeaderMuteEl && volumePopoverEl) {
+    btnHeaderMuteEl.addEventListener('mouseenter', () => {
+      clearVolumeHoverTimers();
+      if (!volumePopoverOpen) {
+        volumeHoverOpenTimer = window.setTimeout(() => {
+          volumeHoverOpenTimer = null;
+          setVolumePopoverState(true);
+        }, 120);
+      }
+    });
+    btnHeaderMuteEl.addEventListener('mouseleave', () => {
+      if (volumePopoverPinned || volumeSliderDragging) return;
+      clearVolumeHoverTimers();
+      volumeHoverCloseTimer = window.setTimeout(() => {
+        volumeHoverCloseTimer = null;
+        if (!volumePopoverPinned && !volumeSliderDragging) {
+          setVolumePopoverState(false, false);
+        }
+      }, 180);
+    });
+    volumePopoverEl.addEventListener('mouseenter', () => {
+      clearVolumeHoverTimers();
+    });
+    volumePopoverEl.addEventListener('mouseleave', () => {
+      if (volumePopoverPinned || volumeSliderDragging) return;
+      clearVolumeHoverTimers();
+      volumeHoverCloseTimer = window.setTimeout(() => {
+        volumeHoverCloseTimer = null;
+        if (!volumePopoverPinned && !volumeSliderDragging) {
+          setVolumePopoverState(false, false);
+        }
+      }, 180);
+    });
+    btnHeaderMuteEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      clearVolumeHoverTimers();
+      if (volumePopoverOpen && volumePopoverPinned) {
+        setVolumePopoverState(false, false);
+      } else {
+        setVolumePopoverState(true, true);
+      }
+    });
+    let wheelVolumeCommitTimer: number | null = null;
+    const nudgeHeaderVolume = (e: WheelEvent): void => {
+      e.preventDefault();
+      e.stopPropagation();
+      const curPct = Math.round(normalizeVolume(settings.soundVolume) * 100);
+      const basePct = settings.soundMuted ? 0 : curPct;
+      const step = e.deltaY < 0 ? 5 : -5;
+      const nextPct = Math.max(0, Math.min(100, basePct + step));
+      const nextVol = nextPct / 100;
+      const nextMuted = nextPct === 0;
+      settings.soundVolume = nextVol;
+      settings.soundMuted = nextMuted;
+      updateVolumeSliderVisual(nextVol, nextMuted);
+      void invoke('preview_sound_volume', { volume: nextVol, muted: nextMuted }).catch(() => {});
+      if (wheelVolumeCommitTimer !== null) {
+        window.clearTimeout(wheelVolumeCommitTimer);
+      }
+      wheelVolumeCommitTimer = window.setTimeout(() => {
+        wheelVolumeCommitTimer = null;
+        void applySettingsPatch({ soundVolume: nextVol, soundMuted: nextMuted });
+      }, 180);
+    };
+    btnHeaderMuteEl.addEventListener('wheel', nudgeHeaderVolume, { passive: false });
+    volumePopoverEl.addEventListener('wheel', nudgeHeaderVolume, { passive: false });
+  }
+
+  if (headerVolumeSliderEl) {
+    headerVolumeSliderEl.addEventListener('pointerdown', () => {
+      volumeSliderDragging = true;
+      clearVolumeHoverTimers();
+    });
+    headerVolumeSliderEl.addEventListener('input', () => {
+      volumeSliderDragging = true;
+      const nextVol = Math.max(0, Math.min(1, Number(headerVolumeSliderEl.value) / 100));
+      const nextMuted = nextVol <= 0.001;
+      updateVolumeSliderVisual(nextVol, nextMuted);
+      void invoke('preview_sound_volume', { volume: nextVol, muted: nextMuted }).catch(() => {});
+    });
+    const commitHeaderSliderVolume = () => {
+      volumeSliderDragging = false;
+      const nextVol = Math.max(0, Math.min(1, Number(headerVolumeSliderEl.value) / 100));
+      const nextMuted = nextVol <= 0.001;
+      void applySettingsPatch({ soundVolume: nextVol, soundMuted: nextMuted });
+    };
+    const finishSliderDrag = (ev?: PointerEvent) => {
+      if (!volumeSliderDragging) return;
+      volumeSliderDragging = false;
+      if (
+        volumePopoverOpen &&
+        !volumePopoverPinned &&
+        ev &&
+        ev.target instanceof Node &&
+        !volumePopoverEl?.contains(ev.target) &&
+        !btnHeaderMuteEl?.contains(ev.target)
+      ) {
+        clearVolumeHoverTimers();
+        volumeHoverCloseTimer = window.setTimeout(() => {
+          volumeHoverCloseTimer = null;
+          if (!volumePopoverPinned && !volumeSliderDragging) {
+            setVolumePopoverState(false, false);
+          }
+        }, 180);
+      }
+    };
+    headerVolumeSliderEl.addEventListener('change', commitHeaderSliderVolume);
+    headerVolumeSliderEl.addEventListener('pointerup', finishSliderDrag);
+    window.addEventListener('pointerup', finishSliderDrag);
+    window.addEventListener('pointercancel', finishSliderDrag);
+  }
+
+  if (headerVolumeValueEl) {
+    headerVolumeValueEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      volumeSliderDragging = false;
+      const curVol = normalizeVolume(settings.soundVolume);
+      const currentlyMuted = Boolean(settings.soundMuted) || curVol <= 0.001;
+      const nextVol = currentlyMuted ? (curVol <= 0.001 ? 1.0 : curVol) : 1.0;
+      updateVolumeSliderVisual(nextVol, false);
+      void invoke('preview_sound_volume', { volume: nextVol, muted: false }).catch(() => {});
+      void applySettingsPatch({ soundVolume: nextVol, soundMuted: false });
+    });
+  }
+
   if (btnPauseHotkeyEl) {
     btnPauseHotkeyEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -4634,6 +5254,9 @@ async function bootstrap(): Promise<void> {
   }
 
   window.addEventListener('blur', () => {
+    volumeSliderDragging = false;
+    closeFollowPopover();
+    closeVolumePopover();
     flushCurrentTabScroll();
     syncVisitDrawerOpenState(false);
     if (recordingPauseHotkey) {
@@ -4661,6 +5284,23 @@ async function bootstrap(): Promise<void> {
   });
 
   window.addEventListener('click', (e) => {
+    if (
+      followPopoverOpen &&
+      e.target instanceof Node &&
+      !followPopoverEl?.contains(e.target) &&
+      !btnHeaderFollowEl?.contains(e.target)
+    ) {
+      closeFollowPopover();
+    }
+    if (
+      volumePopoverOpen &&
+      !volumeSliderDragging &&
+      e.target instanceof Node &&
+      !volumePopoverEl?.contains(e.target) &&
+      !btnHeaderMuteEl?.contains(e.target)
+    ) {
+      closeVolumePopover();
+    }
     if (
       recordingPauseHotkey &&
       e.target instanceof Node &&
@@ -4759,6 +5399,12 @@ async function bootstrap(): Promise<void> {
       !isInlineTextInputFocused() &&
       !isSkillTextInputFocused()
     ) {
+      if (followPopoverOpen || volumePopoverOpen) {
+        e.preventDefault();
+        closeFollowPopover();
+        closeVolumePopover();
+        return;
+      }
       closeMenu();
     }
   });
@@ -5110,6 +5756,9 @@ async function bootstrap(): Promise<void> {
   );
 
   await listen('kuro-menu-opened', async () => {
+    volumeSliderDragging = false;
+    closeFollowPopover();
+    closeVolumePopover();
     const openEpoch = userTabClickEpoch;
     try {
       const [
@@ -5154,7 +5803,8 @@ async function bootstrap(): Promise<void> {
       }
       // Preserve user's last active tab when reopening the menu (never force back to Appearance).
       if (userTabClickEpoch === openEpoch) {
-        switchTab(shouldStayOnInteractTab() ? 'interact' : activeTab, false);
+        const preferredSkillTab = getPreferredSkillWorkflowTab();
+        switchTab(preferredSkillTab ?? (shouldStayOnInteractTab() ? 'interact' : activeTab), false);
       }
       recordingPauseHotkey = false;
       recordingHudHotkey = false;
@@ -5211,14 +5861,307 @@ async function sendVisitMenuCmd(cmd: VisitMenuCommand): Promise<void> {
 }
 
 let visitWasWaitingOutgoing = false;
+let visitWasMatching = false;
 let lastMenuVisitSnap: VisitPublicSnapshot | null = null;
 let expandedFriendUid: string | null = null;
 let editingFriendUid: string | null = null;
 let confirmDeleteFriendUid: string | null = null;
 let confirmDeleteFriendTimer: number | null = null;
 let visitFriendSearchQuery = '';
-let selectedMenuMatchVibe: VisitMatchVibe = 'any';
+let selectedMenuMatchVibe: VisitMatchVibe = loadLastVisitMatchVibe();
 let visitSubTab: VisitMenuSubTab = loadLastVisitSubtab() ?? 'friends';
+let lastMatchVibeGridSignature = '';
+let lastMatchOnlineBadgeKey = '';
+
+interface MenuMatchVibeOption {
+  vibe: VisitMatchVibe;
+  emoji: string;
+  pillLabel: string;
+  ctaLabel: string;
+  fullLabel: string;
+}
+
+function formatCompactMatchCount(count: number): string {
+  if (!Number.isFinite(count) || count <= 0) return '0';
+  if (count < 1000) return String(Math.floor(count));
+  if (count < 10000) return `${(count / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${(count / 10000).toFixed(1).replace(/\.0$/, '')}w`;
+}
+
+function getMenuMatchVibeOptions(): MenuMatchVibeOption[] {
+  const list: MenuMatchVibeOption[] = [
+    {
+      vibe: 'chill',
+      emoji: '🐾',
+      pillLabel: '挂机陪坐',
+      ctaLabel: '挂机陪坐',
+      fullLabel: '挂机陪坐（安静打字/摸鱼）',
+    },
+    {
+      vibe: 'fishing',
+      emoji: '🎣',
+      pillLabel: '钓鱼',
+      ctaLabel: '双猫钓鱼',
+      fullLabel: '双猫钓鱼',
+    },
+    {
+      vibe: 'cafe',
+      emoji: '☕',
+      pillLabel: '咖啡厅',
+      ctaLabel: '双猫咖啡厅',
+      fullLabel: '双猫咖啡厅',
+    },
+    {
+      vibe: 'piano',
+      emoji: '🎹',
+      pillLabel: '4K 音游',
+      ctaLabel: '4K 音游',
+      fullLabel: '双猫 4K 音游',
+    },
+  ];
+  const pickCoopSkillEmoji = (id: string): string => {
+    const low = id.toLowerCase();
+    if (low.includes('gomoku') || low.includes('gobang') || low.includes('reversi') || low.includes('othello')) return '⚫';
+    if (low.includes('chess') || low.includes('xiangqi')) return '♟️';
+    if (low.includes('mahjong')) return '🀄';
+    if (low.includes('poker') || low.includes('card') || low.includes('guandan')) return '🃏';
+    if (low.includes('draw') || low.includes('paint') || low.includes('canvas')) return '🎨';
+    if (low.includes('tetris') || low.includes('puzzle') || low.includes('block') || low.includes('2048')) return '🧩';
+    if (low.includes('rhythm') || low.includes('music') || low.includes('drum')) return '🎵';
+    if (low.includes('pong') || low.includes('tennis') || low.includes('hockey')) return '🏓';
+    if (low.includes('tank') || low.includes('battle') || low.includes('duel')) return '⚔️';
+    return '🎮';
+  };
+  for (const skill of getEnabledPublicCoopSkills()) {
+    list.push({
+      vibe: `plugin:${skill.id}`,
+      emoji: pickCoopSkillEmoji(skill.id),
+      pillLabel: skill.name,
+      ctaLabel: skill.name,
+      fullLabel: skill.name,
+    });
+  }
+  return list;
+}
+
+function resolveMenuMatchVibeOption(vibe: VisitMatchVibe): MenuMatchVibeOption {
+  if (vibe === 'any') {
+    return {
+      vibe: 'any',
+      emoji: '🎲',
+      pillLabel: '随机匹配',
+      ctaLabel: '随机匹配',
+      fullLabel: '全池随机秒配',
+    };
+  }
+  const options = getMenuMatchVibeOptions();
+  const hit = options.find((o) => o.vibe === vibe);
+  if (hit) return hit;
+  if (vibe.startsWith('plugin:')) {
+    const pid = vibe.slice('plugin:'.length);
+    return {
+      vibe,
+      emoji: pid.includes('gomoku') ? '⚫' : '🎮',
+      pillLabel: pid,
+      ctaLabel: pid,
+      fullLabel: pid,
+    };
+  }
+  return {
+    vibe: 'any',
+    emoji: '🎲',
+    pillLabel: '随机匹配',
+    ctaLabel: '随机匹配',
+    fullLabel: '全池随机秒配',
+  };
+}
+
+function getMenuMatchVibeCounts(
+  vibe: VisitMatchVibe,
+  snap: VisitPublicSnapshot | null,
+): { playing: number; waiting: number } {
+  const stats = snap?.matchLobbyStats;
+  if (!stats) return { playing: 0, waiting: 0 };
+  if (vibe === 'any' || vibe === 'chill') {
+    const pluginsSum = Object.values(stats.playing.plugins || {}).reduce(
+      (acc, n) => acc + (Number.isFinite(n) && n > 0 ? n : 0),
+      0,
+    );
+    const gamesSum =
+      (stats.playing.fishing || 0) +
+      (stats.playing.cafe || 0) +
+      (stats.playing.piano || 0) +
+      pluginsSum;
+    return {
+      playing: Math.max(0, (stats.playing.any || 0) - gamesSum),
+      waiting: stats.waiting.any || 0,
+    };
+  }
+  if (vibe === 'fishing') {
+    return { playing: stats.playing.fishing || 0, waiting: stats.waiting.fishing || 0 };
+  }
+  if (vibe === 'cafe') {
+    return { playing: stats.playing.cafe || 0, waiting: stats.waiting.cafe || 0 };
+  }
+  if (vibe === 'piano') {
+    return { playing: stats.playing.piano || 0, waiting: stats.waiting.piano || 0 };
+  }
+  if (vibe.startsWith('plugin:')) {
+    const pid = vibe.slice('plugin:'.length);
+    return {
+      playing: stats.playing.plugins[pid] || 0,
+      waiting: stats.waiting.plugins[pid] || 0,
+    };
+  }
+  return { playing: 0, waiting: 0 };
+}
+
+function syncMatchToggleButtonAndHint(snap: VisitPublicSnapshot | null): void {
+  const matchToggleBtn = document.getElementById('btn-visit-match-toggle') as HTMLButtonElement | null;
+  const hintEl = document.getElementById('visit-match-vibe-hint');
+  const isMatching = Boolean(snap?.matching);
+  const cur = resolveMenuMatchVibeOption(selectedMenuMatchVibe);
+
+  if (matchToggleBtn) {
+    if (isMatching) {
+      matchToggleBtn.textContent =
+        selectedMenuMatchVibe === 'any'
+          ? '⏳ 匹配中… 点此取消'
+          : `⏳ 匹配「${cur.pillLabel}」中… 点此取消`;
+    } else {
+      matchToggleBtn.textContent =
+        selectedMenuMatchVibe === 'any'
+          ? '🎲 随机匹配'
+          : `${cur.emoji} 匹配 · ${cur.ctaLabel}`;
+    }
+    matchToggleBtn.classList.toggle('is-waiting', isMatching);
+  }
+
+  if (hintEl) {
+    if (isMatching) {
+      hintEl.textContent =
+        selectedMenuMatchVibe === 'any'
+          ? '正在全池寻找有缘猫友，匹配成功立刻见面…'
+          : `优先匹配同选「${cur.pillLabel}」玩家，无同选自动全池偶遇…`;
+    } else if (selectedMenuMatchVibe === 'any') {
+      hintEl.textContent = '直接点上方全池秒配 · 或点选下方指定玩法';
+    } else if (selectedMenuMatchVibe === 'chill') {
+      hintEl.textContent = '优先配同样安静挂机陪坐的猫友 · 再点一次取消';
+    } else if (selectedMenuMatchVibe.startsWith('plugin:')) {
+      hintEl.textContent = '优先同选直开 · 再点一次取消回到随机';
+    } else {
+      hintEl.textContent = `优先同选「${cur.pillLabel}」直开 · 再点一次取消`;
+    }
+  }
+}
+
+function renderMenuMatchVibeGrid(snap: VisitPublicSnapshot | null): void {
+  const gridEl = document.getElementById('visit-match-vibe-grid');
+  const onlineBadgeEl = document.getElementById('visit-match-online-badge');
+  const options = getMenuMatchVibeOptions();
+  const isMatching = Boolean(snap?.matching);
+
+  if (
+    !isMatching &&
+    selectedMenuMatchVibe !== 'any' &&
+    hasLoadedInlineSkills() &&
+    !options.some((o) => o.vibe === selectedMenuMatchVibe)
+  ) {
+    selectedMenuMatchVibe = 'any';
+    saveLastVisitMatchVibe('any');
+  }
+
+  if (onlineBadgeEl) {
+    const totalPlaying = snap?.matchLobbyStats?.playing.any ?? 0;
+    const badgeKey = totalPlaying > 0 ? String(totalPlaying) : '';
+    if (badgeKey !== lastMatchOnlineBadgeKey) {
+      lastMatchOnlineBadgeKey = badgeKey;
+      if (totalPlaying > 0) {
+        onlineBadgeEl.classList.remove('hidden');
+        onlineBadgeEl.textContent = '';
+        const dot = document.createElement('span');
+        dot.className = 'visit-match-live-dot';
+        const numEl = document.createElement('span');
+        numEl.className = 'visit-match-online-num';
+        numEl.textContent = formatCompactMatchCount(totalPlaying);
+        const unitEl = document.createElement('span');
+        unitEl.className = 'visit-match-online-unit';
+        unitEl.textContent = '猫正在联机';
+        onlineBadgeEl.append(dot, numEl, unitEl);
+      } else {
+        onlineBadgeEl.classList.add('hidden');
+        onlineBadgeEl.textContent = '';
+      }
+    }
+  }
+
+  if (gridEl) {
+    const sig =
+      `${selectedMenuMatchVibe}|m:${isMatching ? 1 : 0}|` +
+      options
+        .map((o) => {
+          const c = getMenuMatchVibeCounts(o.vibe, snap);
+          return `${o.vibe}:${o.pillLabel}:${c.playing}`;
+        })
+        .join(',');
+
+    if (sig !== lastMatchVibeGridSignature) {
+      lastMatchVibeGridSignature = sig;
+      gridEl.textContent = '';
+      for (const opt of options) {
+        const isActive = opt.vibe === selectedMenuMatchVibe;
+        const { playing } = getMenuMatchVibeCounts(opt.vibe, snap);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'visit-vibe-pill';
+        if (isActive) btn.classList.add('active');
+        if (isMatching && !isActive) btn.classList.add('is-locked');
+        btn.dataset.action = 'visit-pick-vibe';
+        btn.dataset.vibe = opt.vibe;
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+
+        if (isMatching && !isActive) {
+          btn.title = '正在匹配中，点上方取消后再切换玩法';
+        } else if (playing > 0) {
+          btn.title =
+            opt.vibe === 'chill'
+              ? `${opt.fullLabel} · 当前 ${playing} 猫正在桌面陪坐`
+              : `${opt.fullLabel} · 当前 ${playing} 猫正在同玩`;
+        } else {
+          btn.title = opt.fullLabel;
+        }
+
+        const main = document.createElement('span');
+        main.className = 'visit-vibe-pill-main';
+        const emojiEl = document.createElement('span');
+        emojiEl.className = 'visit-vibe-pill-emoji';
+        emojiEl.textContent = opt.emoji;
+        const labelEl = document.createElement('span');
+        labelEl.className = 'visit-vibe-pill-label';
+        labelEl.textContent = opt.pillLabel;
+        main.append(emojiEl, labelEl);
+        btn.appendChild(main);
+
+        if (playing > 0) {
+          const badge = document.createElement('span');
+          badge.className = 'visit-vibe-badge is-playing';
+          const num = document.createElement('span');
+          num.className = 'visit-vibe-badge-num';
+          num.textContent = formatCompactMatchCount(playing);
+          const unit = document.createElement('span');
+          unit.className = 'visit-vibe-badge-unit';
+          unit.textContent = '猫';
+          badge.append(num, unit);
+          btn.appendChild(badge);
+        }
+
+        gridEl.appendChild(btn);
+      }
+    }
+  }
+
+  syncMatchToggleButtonAndHint(snap);
+}
 
 function isVisitMatchScopeHeader(snap: VisitPublicSnapshot | null): boolean {
   const hasGuest = Boolean(snap && (snap.phase === 'visiting' || snap.phase === 'peeking'));
@@ -5312,6 +6255,7 @@ function syncVisitSubtabDom(snap: VisitPublicSnapshot | null): void {
   paneFriends?.classList.toggle('hidden', !hasGuest && visitSubTab !== 'friends');
   paneMatch?.classList.toggle('hidden', hasGuest || visitSubTab !== 'match');
   syncVisitTopRow(snap);
+  syncMatchStatsPolling(!hasGuest && visitSubTab === 'match');
 }
 
 function renderMenuIncomingFriendRequests(snap: VisitPublicSnapshot): void {
@@ -5782,7 +6726,6 @@ function renderMenuVisitSnapshot(snap: VisitPublicSnapshot): void {
   const friendReqText = document.getElementById('visit-friend-req-text');
   const presetChatBox = document.getElementById('visit-preset-chat-box');
   const bubbleRow = document.getElementById('visit-bubble-row');
-  const matchToggleBtn = document.getElementById('btn-visit-match-toggle') as HTMLButtonElement | null;
   const peekActions = document.getElementById('visit-peeking-actions');
   const roomControls = document.getElementById('visit-room-controls');
   const playIdleBox = document.getElementById('visit-play-idle');
@@ -5790,8 +6733,10 @@ function renderMenuVisitSnapshot(snap: VisitPublicSnapshot): void {
   const savedFriends = snap.savedFriends ?? getSavedFriends();
 
   const hadWaiting = visitWasWaitingOutgoing;
+  const hadMatching = visitWasMatching;
   const isWaitingOutgoing = Boolean(snap.outgoingKnock) && snap.phase === 'idle';
   visitWasWaitingOutgoing = isWaitingOutgoing;
+  visitWasMatching = Boolean(snap.matching);
 
   if (uidEl) uidEl.textContent = snap.myUid;
   if (nickInput && document.activeElement !== nickInput) {
@@ -5819,11 +6764,11 @@ function renderMenuVisitSnapshot(snap: VisitPublicSnapshot): void {
   }
   setMenuKnockButtonWaiting(isWaitingOutgoing);
 
-  // Friend accepted our knock -> auto-close menu cleanly so user sees both desktop cats immediately!
-  if (hadWaiting && snap.phase === 'visiting' && snap.room) {
+  // Friend accepted our knock or blind-box matched -> auto-close menu cleanly so user sees both desktop cats immediately!
+  if ((hadWaiting || hadMatching) && snap.phase === 'visiting' && snap.room) {
     window.setTimeout(() => {
       closeMenu();
-    }, 520);
+    }, 480);
   }
 
   renderMenuIncomingFriendRequests(snap);
@@ -5842,17 +6787,10 @@ function renderMenuVisitSnapshot(snap: VisitPublicSnapshot): void {
   // Keep subtabs clean: hide Demo link while visiting; toggle Play idle box vs active box
   demoRow?.classList.toggle('hidden', snap.phase !== 'idle');
   playIdleBox?.classList.toggle('hidden', snap.phase !== 'idle');
-  if (matchToggleBtn) {
-    const isMatching = Boolean(snap.matching);
-    matchToggleBtn.textContent = isMatching ? '⏳ 匹配中… 点此取消' : '🎲 随机匹配';
-    matchToggleBtn.classList.toggle('is-waiting', isMatching);
+  if (snap.matching && snap.matchVibe) {
+    selectedMenuMatchVibe = normalizeMenuMatchVibe(snap.matchVibe);
   }
-  if (snap.matchVibe) {
-    selectedMenuMatchVibe = snap.matchVibe;
-    document.querySelectorAll<HTMLButtonElement>('#visit-match-vibes [data-vibe]').forEach((chip) => {
-      chip.classList.toggle('active', chip.dataset.vibe === selectedMenuMatchVibe);
-    });
-  }
+  renderMenuMatchVibeGrid(snap);
 
   if (activeBox && activeLabel && peekActions && roomControls) {
     if (snap.phase === 'peeking' && snap.pendingKnock) {
@@ -5931,8 +6869,36 @@ function getCurrentCatNameTagFallback(): string {
   return entry?.name?.trim().slice(0, 16) || '';
 }
 
+function readStoredLocalVisitUid(): string {
+  try {
+    const existing = localStorage.getItem(VISIT_UID_STORAGE_KEY);
+    if (existing && isCanonicalOwnUid(existing)) return existing;
+  } catch {
+    // ignore storage errors
+  }
+  return '';
+}
+
+async function resolveCanonicalMenuVisitUid(useTauri: boolean): Promise<string> {
+  if (lastMenuVisitSnap?.myUid && isCanonicalOwnUid(lastMenuVisitSnap.myUid)) {
+    return lastMenuVisitSnap.myUid;
+  }
+  const existingLocalUid = readStoredLocalVisitUid();
+  if (useTauri) {
+    try {
+      const synced = await invoke<string>('sync_client_uid', { uid: existingLocalUid || '' });
+      if (synced && isCanonicalOwnUid(synced)) {
+        return saveVisitUid(synced);
+      }
+    } catch {
+      // fall through to local UID fallback
+    }
+  }
+  return existingLocalUid || getOrCreateVisitUid();
+}
+
 async function initMenuVisitDrawer(inTauri: boolean): Promise<void> {
-  const uid = getOrCreateVisitUid();
+  const uid = await resolveCanonicalMenuVisitUid(inTauri);
   const nick = getSavedVisitNick(getCurrentCatNameTagFallback());
   renderMenuVisitSnapshot({
     myUid: uid,

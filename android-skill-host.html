@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>KuroCat Skill</title>
+    <style>
+      :root {
+        --ksh-bg: #110f18;
+        --ksh-bar-bg: rgba(20, 17, 30, 0.96);
+        --ksh-border: rgba(196, 181, 253, 0.18);
+        --ksh-text: #f4f1ff;
+        --ksh-muted: rgba(203, 195, 226, 0.72);
+        --ksh-accent: #a78bfa;
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+        -webkit-tap-highlight-color: transparent;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--ksh-bg);
+        color: var(--ksh-text);
+        font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans CJK SC', 'Roboto', 'Segoe UI', sans-serif;
+      }
+
+      body {
+        display: flex;
+        flex-direction: column;
+      }
+
+      /* Sleek mobile top bar: 46px content height + safe-area-inset-top */
+      #skill-top-bar {
+        flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: calc(46px + env(safe-area-inset-top, 0px));
+        padding: env(safe-area-inset-top, 0px) 10px 0 12px;
+        background: linear-gradient(180deg, rgba(28, 23, 42, 0.98) 0%, var(--ksh-bar-bg) 100%);
+        border-bottom: 1px solid var(--ksh-border);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.34);
+        user-select: none;
+        -webkit-user-select: none;
+        z-index: 20;
+      }
+
+      .ksh-bar-inner {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        height: 46px;
+        min-width: 0;
+      }
+
+      .ksh-icon-wrap {
+        flex: 0 0 auto;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: rgba(167, 139, 250, 0.16);
+        border: 1px solid rgba(196, 181, 253, 0.28);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        font-size: 15px;
+        line-height: 1;
+      }
+
+      .ksh-icon-img {
+        width: 18px;
+        height: 18px;
+        object-fit: contain;
+        display: block;
+      }
+
+      .ksh-title-group {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      #ksh-title {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: 0.01em;
+        color: #f8f6ff;
+      }
+
+      #ksh-version {
+        flex: 0 0 auto;
+        padding: 1.5px 6px;
+        border-radius: 999px;
+        background: rgba(167, 139, 250, 0.18);
+        border: 1px solid rgba(196, 181, 253, 0.32);
+        color: #ddd6fe;
+        font-size: 10px;
+        font-weight: 700;
+        line-height: 1.3;
+        letter-spacing: 0.02em;
+      }
+
+      #ksh-version.hidden {
+        display: none;
+      }
+
+      .ksh-actions {
+        flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .ksh-btn {
+        appearance: none;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.08);
+        color: #f3effb;
+        border-radius: 999px;
+        height: 30px;
+        padding: 0 10px;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        cursor: pointer;
+        touch-action: manipulation;
+        transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+      }
+
+      .ksh-btn:active {
+        transform: scale(0.95);
+        background: rgba(167, 139, 250, 0.28);
+        border-color: rgba(196, 181, 253, 0.52);
+      }
+
+      .ksh-btn.hidden {
+        display: none;
+      }
+
+      .ksh-close-btn {
+        width: 30px;
+        padding: 0;
+        font-size: 14px;
+        font-weight: 700;
+        background: rgba(244, 63, 94, 0.16);
+        border-color: rgba(251, 113, 133, 0.36);
+        color: #ffe4e6;
+      }
+
+      .ksh-close-btn:active {
+        background: rgba(244, 63, 94, 0.36);
+        border-color: rgba(251, 113, 133, 0.65);
+      }
+
+      /* Auto-fitting iframe stage */
+      #skill-stage {
+        position: relative;
+        flex: 1 1 auto;
+        width: 100%;
+        min-height: 0;
+        overflow: hidden;
+        background: #16141d;
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+      }
+
+      #skill-stage.allow-scroll {
+        overflow: auto;
+        -webkit-overflow-scrolling: touch;
+      }
+
+      #skill-frame-wrap {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+
+      #skill-frame {
+        display: block;
+        width: 100%;
+        height: 100%;
+        border: 0;
+        background: #16141d;
+        transform-origin: 0 0;
+      }
+
+      /* Loading & Error overlays */
+      #skill-loading {
+        position: absolute;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        background: #16141d;
+        color: var(--ksh-muted);
+        font-size: 13px;
+        z-index: 10;
+      }
+
+      #skill-loading.hidden {
+        display: none;
+      }
+
+      .ksh-spinner {
+        width: 26px;
+        height: 26px;
+        border-radius: 50%;
+        border: 2.5px solid rgba(167, 139, 250, 0.24);
+        border-top-color: #c4b5fd;
+        animation: ksh-spin 0.8s linear infinite;
+      }
+
+      @keyframes ksh-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      #skill-error {
+        display: none;
+        position: absolute;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        inset: 0;
+        padding: 28px 24px;
+        text-align: center;
+        background: #16141d;
+        z-index: 15;
+      }
+
+      #skill-error.visible {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+      }
+
+      #skill-error h2 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 700;
+        color: #fecdd3;
+      }
+
+      #skill-error p {
+        margin: 0;
+        font-size: 13px;
+        color: #b4acc8;
+        max-width: 320px;
+        line-height: 1.55;
+        word-break: break-word;
+      }
+
+      #skill-error-retry {
+        margin-top: 6px;
+        height: 34px;
+        padding: 0 16px;
+        background: rgba(167, 139, 250, 0.22);
+        border-color: rgba(196, 181, 253, 0.45);
+        color: #ede9fe;
+      }
+
+      #ksh-file-picker {
+        position: fixed;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        pointer-events: none;
+        left: -9999px;
+        top: -9999px;
+      }
+    </style>
+  </head>
+  <body>
+    <header id="skill-top-bar">
+      <div class="ksh-bar-inner">
+        <div class="ksh-icon-wrap" id="ksh-icon-wrap" aria-hidden="true">✨</div>
+        <div class="ksh-title-group">
+          <span id="ksh-title">KuroCat Skill</span>
+          <span id="ksh-version" class="hidden"></span>
+        </div>
+        <div class="ksh-actions">
+          <button class="ksh-btn" id="ksh-btn-source" type="button">源码 ↗</button>
+          <button class="ksh-btn ksh-close-btn" id="ksh-btn-close" type="button" aria-label="关闭技能">✕</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="skill-stage">
+      <div id="skill-frame-wrap">
+        <iframe
+          id="skill-frame"
+          sandbox="allow-scripts"
+          referrerpolicy="no-referrer"
+          title="KuroCat Sandboxed Skill"
+        ></iframe>
+      </div>
+      <div id="skill-loading">
+        <div class="ksh-spinner" aria-hidden="true"></div>
+        <span id="ksh-loading-text">正在加载技能…</span>
+      </div>
+      <div id="skill-error" role="alert">
+        <h2 id="skill-error-title">无法加载技能</h2>
+        <p id="skill-error-msg"></p>
+        <button class="ksh-btn" id="skill-error-retry" type="button">重试</button>
+      </div>
+    </main>
+
+    <input id="ksh-file-picker" type="file" aria-hidden="true" tabindex="-1" />
+    <script type="module" src="/src/androidSkillHostMain.ts"></script>
+  </body>
+</html>

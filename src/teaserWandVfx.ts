@@ -353,4 +353,159 @@ export class TeaserWandComicVfx {
       ctx.restore();
     }
   }
+
+  public hasActiveParticles(): boolean {
+    for (const p of this.pool) {
+      if (p.active) return true;
+    }
+    return false;
+  }
+
+  /** Spawns a stylized particle burst for Skills API v3 `overlay.spawnVfx`. */
+  public spawnCustomBurst(kind: string, normX: number, normY: number, color: string): void {
+    this.mount();
+    const { w, h } = this.syncSize();
+    const x = Math.max(8, Math.min(w - 8, normX * w));
+    const y = Math.max(8, Math.min(h - 8, normY * h));
+    const safeColor = color || '#ff4d6d';
+
+    if (kind === 'heart') {
+      for (let i = 0; i < 4; i++) {
+        this.spawn(
+          'heart',
+          x + (Math.random() - 0.5) * 32,
+          y + (Math.random() - 0.5) * 16,
+          (Math.random() - 0.5) * 28,
+          -45 - Math.random() * 32,
+          7 + Math.random() * 4,
+          0.7 + Math.random() * 0.25,
+          safeColor,
+        );
+      }
+      return;
+    }
+    if (kind === 'dust') {
+      for (let i = 0; i < 6; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 25 + Math.random() * 55;
+        this.spawn(
+          'dust',
+          x,
+          y,
+          Math.cos(ang) * spd,
+          Math.sin(ang) * spd - 12,
+          6 + Math.random() * 6,
+          0.45 + Math.random() * 0.2,
+          'rgba(248, 250, 252, 0.85)',
+        );
+      }
+      return;
+    }
+    if (kind === 'sweat' || kind === 'exclamation' || kind === 'question') {
+      for (let i = 0; i < 3; i++) {
+        this.spawn(
+          'speedline',
+          x + (i - 1) * 14,
+          y - 10,
+          (i - 1) * 24,
+          -52 - Math.random() * 20,
+          12 + Math.random() * 6,
+          0.42 + Math.random() * 0.16,
+          kind === 'sweat' ? '#38bdf8' : safeColor,
+          Math.PI * 0.5 + (i - 1) * 0.3,
+          0,
+        );
+      }
+      return;
+    }
+    // spark | bonk | star
+    const count = kind === 'bonk' ? 7 : 5;
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2 + Math.random() * 0.4;
+      const spd = 45 + Math.random() * 70;
+      this.spawn(
+        'star',
+        x,
+        y,
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd - 18,
+        6 + Math.random() * 4,
+        0.52 + Math.random() * 0.24,
+        i % 2 === 0 ? safeColor : '#fffbeb',
+        Math.random() * Math.PI,
+        (Math.random() - 0.5) * 8,
+      );
+    }
+  }
+
+  /** Renders standalone particles (used by Skills API v3 when Teaser Wand isn't active). */
+  public stepStandalone(dt: number): boolean {
+    if (!this.canvas || !this.ctx) return false;
+    const safeDt = Math.max(0.001, Math.min(0.05, dt));
+    const { w, h, dpr } = this.syncSize();
+    const ctx = this.ctx;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    let alive = false;
+    for (const p of this.pool) {
+      if (!p.active) continue;
+      p.age += safeDt;
+      if (p.age >= p.maxAge) {
+        p.active = false;
+        continue;
+      }
+      alive = true;
+      const u = p.age / p.maxAge;
+      const alpha = u < 0.15 ? u / 0.15 : 1 - (u - 0.15) / 0.85;
+      p.x += p.vx * safeDt;
+      p.y += p.vy * safeDt;
+      p.rot += p.vrot * safeDt;
+
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      if (p.kind === 'dust') {
+        p.vx *= Math.exp(-3.5 * safeDt);
+        p.vy *= Math.exp(-2.5 * safeDt);
+        const r = p.size * (0.65 + u * 0.75);
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.kind === 'speedline') {
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = 2.6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-p.size * 0.5, 0);
+        ctx.lineTo(p.size * 0.5, 0);
+        ctx.stroke();
+      } else if (p.kind === 'star') {
+        p.vy += 120 * safeDt;
+        const r = p.size * (1 - u * 0.35);
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2;
+          const rad = k % 2 === 0 ? r : r * 0.38;
+          if (k === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+          else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+        }
+        ctx.closePath();
+        ctx.fill();
+      } else if (p.kind === 'heart') {
+        const s = p.size * (0.85 + 0.25 * Math.sin(u * Math.PI));
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.moveTo(0, s * 0.35);
+        ctx.bezierCurveTo(-s, -s * 0.35, -s * 0.55, -s, 0, -s * 0.35);
+        ctx.bezierCurveTo(s * 0.55, -s, s, -s * 0.35, 0, s * 0.35);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    return alive;
+  }
 }

@@ -1,16 +1,40 @@
 import {
   DEFAULT_VISIT_WS_URL,
   UID_PATTERN,
+  VISIT_TOKEN_STORAGE_KEY,
+  normalizeUidInput,
   type VisitCatAppearance,
   type VisitConnectionStatus,
   type VisitDoorPolicy,
   type VisitHubTab,
   type VisitIncomingFriendRequest,
   type VisitIncomingKnock,
+  type VisitMatchLobbyStats,
   type VisitMatchVibe,
   type VisitPeerProfile,
   type VisitRoomState,
 } from './visitTypes';
+
+function parseVisitMatchVibe(raw: unknown): VisitMatchVibe {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (s === 'chill' || s === 'study') return 'chill';
+  if (s === 'piano' || s === 'fishing' || s === 'cafe') return s;
+  if (s.startsWith('plugin:') && /^[a-z0-9][a-z0-9_-]{1,47}$/.test(s.slice(7))) {
+    return s as VisitMatchVibe;
+  }
+  return 'any';
+}
+
+function parseNumMap(raw: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (raw && typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 0) out[k] = Math.floor(n);
+    }
+  }
+  return out;
+}
 
 export interface VisitClientCallbacks {
   onStatusChange?: (status: VisitConnectionStatus, info: { rttMs: number; onlineCount: number; clockOffsetMs: number }) => void;
@@ -21,6 +45,7 @@ export interface VisitClientCallbacks {
   onKnockCancelled?: (fromUid: string, fromNick: string) => void;
   onMatchWaiting?: (vibe: VisitMatchVibe, queueSize: number) => void;
   onMatchCancelled?: (reason?: string) => void;
+  onMatchStats?: (stats: VisitMatchLobbyStats) => void;
   onFriendReqSent?: () => void;
   onFriendReqReceived?: (fromNick: string, fromBreed: string) => void;
   onFriendReqDeclined?: () => void;
@@ -381,7 +406,7 @@ export class KuroVisitClient {
   }
 
   public cancelKnock(targetUid: string): void {
-    const clean = targetUid.trim().toUpperCase();
+    const clean = normalizeUidInput(targetUid);
     if (!clean) return;
     this.sendRaw({ t: 'knock_cancel', targetUid: clean });
   }
@@ -402,6 +427,12 @@ export class KuroVisitClient {
     this.sendRaw({ t: 'match_cancel' });
   }
 
+  public requestMatchStats(): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.sendRaw({ t: 'match_stats' });
+    }
+  }
+
   public sendFriendRequest(): void {
     this.sendRaw({ t: 'friend_req' });
   }
@@ -416,15 +447,15 @@ export class KuroVisitClient {
   }
 
   public sendUidFriendRequest(targetUid: string, note = ''): void {
-    this.sendRaw({ t: 'uid_friend_req', targetUid: targetUid.trim().toUpperCase(), note: note.trim().slice(0, 24) });
+    this.sendRaw({ t: 'uid_friend_req', targetUid: normalizeUidInput(targetUid), note: note.trim().slice(0, 24) });
   }
 
   public replyUidFriendRequest(reqId: string, fromUid: string, accept: boolean): void {
-    this.sendRaw({ t: 'uid_friend_reply', reqId, fromUid: fromUid.trim().toUpperCase(), accept });
+    this.sendRaw({ t: 'uid_friend_reply', reqId, fromUid: normalizeUidInput(fromUid), accept });
   }
 
   public removeUidFriend(targetUid: string): void {
-    const clean = targetUid.trim().toUpperCase();
+    const clean = normalizeUidInput(targetUid);
     if (!clean) return;
     this.friendUids = this.friendUids.filter((u) => u !== clean);
     this.sendRaw({ t: 'uid_friend_remove', targetUid: clean });
@@ -454,10 +485,29 @@ export class KuroVisitClient {
       return;
     }
 
+    if (t === 'uid_renamed') {
+      const nextUid = typeof msg.uid === 'string' ? normalizeUidInput(msg.uid) : '';
+      const nextTok = typeof msg.token === 'string' ? msg.token.trim() : '';
+      if (nextTok && /^[0-9a-f]{32,64}$/i.test(nextTok)) {
+        this.token = nextTok;
+        try {
+          localStorage.setItem(VISIT_TOKEN_STORAGE_KEY, nextTok);
+        } catch {
+          // ignore
+        }
+      }
+      if (nextUid && UID_PATTERN.test(nextUid)) {
+        const changed = nextUid !== this.uid;
+        this.uid = nextUid;
+        this.cb.onUidAssigned?.(nextUid, changed || true);
+      }
+      return;
+    }
+
     if (t === 'registered') {
       this.reconnectDelayMs = RECONNECT_BASE_MS;
       this.consecutiveFailures = 0;
-      const assignedUid = typeof msg.uid === 'string' ? msg.uid.trim().toUpperCase() : '';
+      const assignedUid = typeof msg.uid === 'string' ? normalizeUidInput(msg.uid) : '';
       if (assignedUid && UID_PATTERN.test(assignedUid)) {
         const changed = assignedUid !== this.uid;
         this.uid = assignedUid;
@@ -558,21 +608,41 @@ export class KuroVisitClient {
 
     if (t === 'knock_cancelled') {
       this.cb.onKnockCancelled?.(
-        String(msg.fromUid || '').trim().toUpperCase(),
+        normalizeUidInput(String(msg.fromUid || '')),
         String(msg.fromNick || ''),
       );
       return;
     }
 
     if (t === 'match_waiting') {
-      const rawVibe = String(msg.vibe || 'any');
-      const vibe: VisitMatchVibe =
-        rawVibe === 'chill' || rawVibe === 'study'
-          ? 'chill'
-          : rawVibe === 'piano' || rawVibe === 'fishing'
-            ? rawVibe
-            : 'any';
+      const vibe = parseVisitMatchVibe(msg.vibe);
       this.cb.onMatchWaiting?.(vibe, Number(msg.queueSize ?? 1));
+      return;
+    }
+
+    if (t === 'match_stats') {
+      const p = (msg.playing && typeof msg.playing === 'object' ? msg.playing : {}) as Record<string, unknown>;
+      const w = (msg.waiting && typeof msg.waiting === 'object' ? msg.waiting : {}) as Record<string, unknown>;
+      const stats: VisitMatchLobbyStats = {
+        online: Math.max(0, Math.floor(Number(msg.online ?? this.onlineCount) || 0)),
+        playing: {
+          any: Math.max(0, Math.floor(Number(p.any ?? 0) || 0)),
+          fishing: Math.max(0, Math.floor(Number(p.fishing ?? 0) || 0)),
+          cafe: Math.max(0, Math.floor(Number(p.cafe ?? 0) || 0)),
+          piano: Math.max(0, Math.floor(Number(p.piano ?? 0) || 0)),
+          plugins: parseNumMap(p.plugins),
+        },
+        waiting: {
+          any: Math.max(0, Math.floor(Number(w.any ?? 0) || 0)),
+          fishing: Math.max(0, Math.floor(Number(w.fishing ?? 0) || 0)),
+          cafe: Math.max(0, Math.floor(Number(w.cafe ?? 0) || 0)),
+          piano: Math.max(0, Math.floor(Number(w.piano ?? 0) || 0)),
+          plugins: parseNumMap(w.plugins),
+        },
+        updatedAt: Date.now(),
+      };
+      if (stats.online > 0) this.onlineCount = stats.online;
+      this.cb.onMatchStats?.(stats);
       return;
     }
 
@@ -605,7 +675,7 @@ export class KuroVisitClient {
     }
 
     if (t === 'friend_exchanged') {
-      const peerUid = String(msg.peerUid || '').trim().toUpperCase();
+      const peerUid = normalizeUidInput(String(msg.peerUid || ''));
       const peerNick = String(msg.peerNick || '好友');
       const peerBreed = String(msg.peerBreed || 'orange-tabby');
       const freeChatUnlocked = msg.freeChatUnlocked !== false;
@@ -631,13 +701,19 @@ export class KuroVisitClient {
       const peerRaw = (msg.peer || {}) as Record<string, unknown>;
       const anonymous = Boolean(msg.anonymous);
       const freeChatUnlocked = msg.freeChatUnlocked === undefined ? !anonymous : Boolean(msg.freeChatUnlocked);
-      const rawVibe = String(msg.matchVibe || 'any');
-      const matchVibe: VisitMatchVibe =
-        rawVibe === 'chill' || rawVibe === 'study'
-          ? 'chill'
-          : rawVibe === 'piano' || rawVibe === 'fishing'
-            ? rawVibe
-            : 'any';
+      const matchVibe = parseVisitMatchVibe(msg.matchVibe);
+      const autoStartVibe =
+        typeof msg.autoStartVibe === 'string' && msg.autoStartVibe
+          ? parseVisitMatchVibe(msg.autoStartVibe)
+          : undefined;
+      const suggestedVibe =
+        typeof msg.suggestedVibe === 'string' && msg.suggestedVibe
+          ? parseVisitMatchVibe(msg.suggestedVibe)
+          : undefined;
+      const suggestedBy =
+        msg.suggestedBy === 'host' || msg.suggestedBy === 'guest'
+          ? msg.suggestedBy
+          : undefined;
       const room: VisitRoomState = {
         roomId: String(msg.roomId || ''),
         role: msg.role === 'guest' ? 'guest' : 'host',
@@ -646,6 +722,8 @@ export class KuroVisitClient {
         anonymous,
         freeChatUnlocked,
         matchVibe,
+        ...(autoStartVibe && autoStartVibe !== 'any' ? { autoStartVibe } : {}),
+        ...(suggestedVibe && suggestedVibe !== 'any' ? { suggestedVibe, suggestedBy } : {}),
         friendState: anonymous ? 'none' : 'friends',
         friendReqUsed: false,
         peer: {
@@ -708,7 +786,7 @@ export class KuroVisitClient {
       for (const item of rawList) {
         if (!item || typeof item !== 'object') continue;
         const o = item as Record<string, unknown>;
-        const fromUid = String(o.fromUid || '').trim().toUpperCase();
+        const fromUid = normalizeUidInput(String(o.fromUid || ''));
         if (!fromUid) continue;
         parsed.push({
           reqId: String(o.reqId || ''),
@@ -725,7 +803,7 @@ export class KuroVisitClient {
 
     if (t === 'uid_friend_incoming') {
       const o = (msg.request && typeof msg.request === 'object' ? msg.request : {}) as Record<string, unknown>;
-      const fromUid = String(o.fromUid || '').trim().toUpperCase();
+      const fromUid = normalizeUidInput(String(o.fromUid || ''));
       if (fromUid) {
         this.cb.onUidFriendIncoming?.({
           reqId: String(o.reqId || ''),
@@ -741,7 +819,7 @@ export class KuroVisitClient {
 
     if (t === 'uid_friend_sent') {
       this.cb.onUidFriendSent?.({
-        targetUid: String(msg.targetUid || '').trim().toUpperCase(),
+        targetUid: normalizeUidInput(String(msg.targetUid || '')),
         targetOnline: Boolean(msg.targetOnline),
         targetNick: String(msg.targetNick || ''),
       });
@@ -750,7 +828,7 @@ export class KuroVisitClient {
 
     if (t === 'uid_friend_accepted') {
       this.cb.onUidFriendAccepted?.({
-        peerUid: String(msg.peerUid || '').trim().toUpperCase(),
+        peerUid: normalizeUidInput(String(msg.peerUid || '')),
         peerNick: String(msg.peerNick || '猫友'),
         peerBreed: String(msg.peerBreed || 'black'),
       });
@@ -759,7 +837,7 @@ export class KuroVisitClient {
 
     if (t === 'uid_friend_declined') {
       this.cb.onUidFriendDeclined?.({
-        targetUid: String(msg.targetUid || '').trim().toUpperCase(),
+        targetUid: normalizeUidInput(String(msg.targetUid || '')),
         targetNick: String(msg.targetNick || ''),
       });
       return;
@@ -768,13 +846,13 @@ export class KuroVisitClient {
     if (t === 'uid_friend_req_removed') {
       this.cb.onUidFriendReqRemoved?.({
         reqId: String(msg.reqId || ''),
-        fromUid: String(msg.fromUid || '').trim().toUpperCase(),
+        fromUid: normalizeUidInput(String(msg.fromUid || '')),
       });
       return;
     }
 
     if (t === 'uid_friend_removed') {
-      const peerUid = String(msg.peerUid || '').trim().toUpperCase();
+      const peerUid = normalizeUidInput(String(msg.peerUid || ''));
       if (peerUid) {
         this.friendUids = this.friendUids.filter((u) => u !== peerUid);
         this.cb.onUidFriendRemoved?.(peerUid);

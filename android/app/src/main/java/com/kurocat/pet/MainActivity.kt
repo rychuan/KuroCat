@@ -2,6 +2,9 @@ package com.kurocat.pet
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Intent
@@ -12,8 +15,10 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
+import android.text.InputFilter
 import android.text.InputType
 import android.text.TextWatcher
 import android.util.TypedValue
@@ -24,6 +29,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -54,7 +60,21 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
     private var previewReady = false
     private var previewTreatActive = false
     private var previewFishingActive = false
+    private var previewCafeActive = false
+    private var previewPianoActive = false
+    private var previewTeaserWandActive = false
+    private var previewVisitActive = false
     private var treatSessionId = 0
+    private var plazaImporting = false
+    private var skillImporting = false
+    private var incomingSkillInviteDialog: AlertDialog? = null
+    private var lastNameTagBreedId: String? = null
+    private var currentIncomingKnockFromUid: String? = null
+    private var incomingKnockDialog: AlertDialog? = null
+    private var lastDialogKnockFromUid: String? = null
+    private var lastOverlayToggleAtMs: Long = 0L
+    private var currentInRoomFriendState: String = "none"
+    private var currentMyVisitUid: String = ""
 
     private lateinit var mainScrollView: ScrollView
     private lateinit var previewCardView: FrameLayout
@@ -73,22 +93,40 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
     private lateinit var swPrivacy: SwitchCompat
     private lateinit var swBubbles: SwitchCompat
     private lateinit var swShowMouse: SwitchCompat
+    private lateinit var swMasterMute: SwitchCompat
+    private lateinit var volumeValueText: TextView
+    private lateinit var volumeSeekBar: SeekBar
     private lateinit var swSound: SwitchCompat
+    private lateinit var swIdlePurr: SwitchCompat
     private lateinit var swTypingSound: SwitchCompat
     private lateinit var swHeadphones: SwitchCompat
     private lateinit var swTablet: SwitchCompat
     private lateinit var swNightLamp: SwitchCompat
+    private lateinit var swEdgePeek: SwitchCompat
     private lateinit var swFpsEco: SwitchCompat
+    private lateinit var importedSkinsSection: LinearLayout
+    private lateinit var importedSkinsRow: LinearLayout
+    private lateinit var plazaCodeInput: EditText
+    private lateinit var btnPlazaImport: TextView
+    private lateinit var importedAccSection: LinearLayout
+    private lateinit var importedAccRow: LinearLayout
     private lateinit var collarLabelView: TextView
     private lateinit var collarRowView: LinearLayout
     private lateinit var nameTagContainer: LinearLayout
     private lateinit var swNameTag: SwitchCompat
+    private lateinit var nameTagEditorBox: LinearLayout
+    private lateinit var nameTagInput: EditText
+    private val nameTagMaterialButtons = mutableMapOf<String, TextView>()
     private lateinit var crownContainer: LinearLayout
     private lateinit var swWearCrown: SwitchCompat
     private lateinit var diamondCrownContainer: LinearLayout
     private lateinit var swWearDiamondCrown: SwitchCompat
+    private lateinit var twinCrownContainer: LinearLayout
+    private lateinit var swWearTwinCrown: SwitchCompat
     private lateinit var santaHatContainer: LinearLayout
     private lateinit var swWearSantaHat: SwitchCompat
+    private lateinit var christmasScarfContainer: LinearLayout
+    private lateinit var swWearChristmasScarf: SwitchCompat
     private lateinit var fishingCastsBadge: TextView
     private lateinit var fishingLuckyBadge: TextView
     private lateinit var btnFishingToggle: TextView
@@ -107,6 +145,46 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
     private lateinit var dexLobsterPill: TextView
     private lateinit var dexCrownPill: TextView
     private lateinit var dexDiamondCrownPill: TextView
+    private lateinit var dexTwinCrownPill: TextView
+    private lateinit var btnAquariumOpen: TextView
+    private lateinit var btnCafeToggle: TextView
+    private lateinit var btnPianoToggle: TextView
+    private lateinit var btnPianoModeAuto: TextView
+    private lateinit var btnPianoModeTyping: TextView
+    private lateinit var swPianoPrivacy: SwitchCompat
+    private lateinit var btnWandToggle: TextView
+    private lateinit var swWandHideHud: SwitchCompat
+    private lateinit var skillCodeInput: EditText
+    private lateinit var btnSkillInstall: TextView
+    private lateinit var btnSkillCheckUpdates: TextView
+    private lateinit var btnSkillUpdateAll: TextView
+    private lateinit var skillsStatusText: TextView
+    private lateinit var skillsListContainer: LinearLayout
+
+    private lateinit var swVisitEnable: SwitchCompat
+    private lateinit var visitStatusBadge: TextView
+    private lateinit var visitMyUidText: TextView
+    private lateinit var visitNickInput: EditText
+    private val visitDoorButtons = mutableMapOf<String, TextView>()
+    private lateinit var btnMatchAny: TextView
+    private lateinit var btnMatchChill: TextView
+    private lateinit var btnMatchCancel: TextView
+    private lateinit var visitMatchingText: TextView
+    private lateinit var visitTargetUidInput: EditText
+    private lateinit var btnVisitCancelKnock: TextView
+    private lateinit var visitNoticeText: TextView
+    private lateinit var visitIncomingKnockBox: LinearLayout
+    private lateinit var visitIncomingKnockTitle: TextView
+    private lateinit var btnVisitAcceptKnock: TextView
+    private lateinit var btnVisitDeclineKnock: TextView
+    private lateinit var visitFriendReqsContainer: LinearLayout
+    private lateinit var visitFriendsContainer: LinearLayout
+    private lateinit var visitActiveRoomBox: LinearLayout
+    private lateinit var visitRoomHeaderText: TextView
+    private lateinit var visitFreeChatRow: LinearLayout
+    private lateinit var visitChatInput: EditText
+    private lateinit var btnVisitReqFriend: TextView
+    private val visitPropButtons = mutableMapOf<String, TextView>()
 
     private val skinButtons = mutableMapOf<String, TextView>()
     private val langButtons = mutableMapOf<String, TextView>()
@@ -143,6 +221,8 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        KuroSkillsStore.init(this)
+        KuroVisitManager.init(this)
         setContentView(buildUi())
         KuroEventBus.register(this)
         requestNotificationPermissionIfNeeded()
@@ -151,9 +231,28 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
 
     override fun onResume() {
         super.onResume()
+        previewWebView?.setBackgroundColor(Color.TRANSPARENT)
         previewWebView?.onResume()
+        previewWebView?.resumeTimers()
         evalPreviewJs("window.__kuroSetDisplaySleeping && window.__kuroSetDisplaySleeping(false);")
+        previewWebView?.post {
+            if (!isFinishing && !isDestroyed && previewReady) {
+                syncPreviewJs()
+                evalPreviewJs("window.KuroAndroid && window.KuroAndroid.resize();")
+            }
+        }
         KuroEventBus.postMainActivityResumedChanged(true)
+        if (KuroPrefs.isVisitEnabled(this)) {
+            KuroVisitManager.refreshFriendsAndStats()
+        }
+        val activeRoomJson = KuroVisitManager.getActiveRoomJson()
+        if (activeRoomJson != null) {
+            previewVisitActive = true
+            evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setVisitRoom(true, ${JSONObject.quote(activeRoomJson)});")
+        } else if (previewVisitActive) {
+            previewVisitActive = false
+            evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setVisitRoom(false, null);")
+        }
         refreshAllUi()
     }
 
@@ -169,6 +268,15 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         if (!isChangingConfigurations) {
             if (previewFishingActive) {
                 stopPreviewFishing()
+            }
+            if (previewCafeActive) {
+                stopPreviewCafe()
+            }
+            if (previewPianoActive) {
+                stopPreviewPiano()
+            }
+            if (previewTeaserWandActive) {
+                stopPreviewWand()
             }
             evalPreviewJs("window.KuroAndroid && window.KuroAndroid.onTrimMemory(true);")
         }
@@ -186,7 +294,14 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
     }
 
     override fun onDestroy() {
+        incomingKnockDialog?.dismiss()
+        incomingKnockDialog = null
+        incomingSkillInviteDialog?.dismiss()
+        incomingSkillInviteDialog = null
         KuroEventBus.previewFishingActive.set(false)
+        KuroEventBus.previewCafeActive.set(false)
+        KuroEventBus.previewPianoActive.set(false)
+        KuroEventBus.previewTeaserWandActive.set(false)
         KuroEventBus.unregister(this)
         previewWebView?.destroy()
         previewWebView = null
@@ -313,10 +428,27 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
     private fun isAnyFishingActiveNow(): Boolean =
         previewFishingActive || KuroEventBus.overlayFishingActive.get()
 
-    private fun updatePreviewCardForFishing() {
+    private fun isAnyCafeActiveNow(): Boolean =
+        previewCafeActive || KuroEventBus.overlayCafeActive.get()
+
+    private fun isAnyPianoActiveNow(): Boolean =
+        previewPianoActive || KuroEventBus.overlayPianoActive.get()
+
+    private fun isAnyWandActiveNow(): Boolean =
+        previewTeaserWandActive || KuroEventBus.overlayTeaserWandActive.get()
+
+    private fun updatePreviewCardHeight() {
         if (!::previewCardView.isInitialized) return
         val lp = previewCardView.layoutParams as? LinearLayout.LayoutParams
-        val targetH = dp(if (previewFishingActive) 292 else 238)
+        val targetH = dp(
+            when {
+                previewCafeActive -> 310
+                previewPianoActive -> 304
+                previewTeaserWandActive -> 296
+                previewFishingActive -> 292
+                else -> 238
+            }
+        )
         if (lp != null && lp.height != targetH) {
             lp.height = targetH
             previewCardView.layoutParams = lp
@@ -325,7 +457,8 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             }
         }
         if (::previewBadge.isInitialized) {
-            previewBadge.visibility = if (previewFishingActive) View.GONE else View.VISIBLE
+            previewBadge.visibility =
+                if (previewFishingActive || previewCafeActive || previewPianoActive || previewTeaserWandActive) View.GONE else View.VISIBLE
         }
     }
 
@@ -337,9 +470,18 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         if (previewTreatActive) {
             stopPreviewTreat()
         }
+        if (previewCafeActive) {
+            stopPreviewCafe()
+        }
+        if (previewPianoActive) {
+            stopPreviewPiano()
+        }
+        if (previewTeaserWandActive) {
+            stopPreviewWand()
+        }
         previewFishingActive = true
         KuroEventBus.previewFishingActive.set(true)
-        updatePreviewCardForFishing()
+        updatePreviewCardHeight()
         evalPreviewJs("window.KuroAndroid && window.KuroAndroid.startFishing();")
         if (::mainScrollView.isInitialized) {
             mainScrollView.smoothScrollTo(0, 0)
@@ -352,10 +494,419 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         previewFishingActive = false
         KuroEventBus.previewFishingActive.set(false)
         if (wasActive) {
-            updatePreviewCardForFishing()
+            updatePreviewCardHeight()
         }
         evalPreviewJs("window.KuroAndroid && window.KuroAndroid.stopFishing();")
         refreshFishingUi(KuroPrefs.getFishingState(this).copy(active = false))
+    }
+
+    private fun isCafeUnsupportedBreed(id: String): Boolean {
+        if (id == "dafeiyu") return true
+        val imported = KuroWardrobeStore.getSkinSummary(this, id) ?: return false
+        return imported.characterKind != "parametric_cat"
+    }
+
+    private fun startPreviewCafe() {
+        if (isPreviewPrivacyActive()) {
+            Toast.makeText(this, t("toast_cafe_privacy"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (isCafeUnsupportedBreed(KuroPrefs.getBreed(this))) {
+            Toast.makeText(this, t("toast_cafe_unsupported"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (previewTreatActive) {
+            stopPreviewTreat()
+        }
+        if (previewFishingActive) {
+            stopPreviewFishing()
+        }
+        if (previewPianoActive) {
+            stopPreviewPiano()
+        }
+        if (previewTeaserWandActive) {
+            stopPreviewWand()
+        }
+        previewCafeActive = true
+        KuroEventBus.previewCafeActive.set(true)
+        updatePreviewCardHeight()
+        evalPreviewJs("window.KuroAndroid && window.KuroAndroid.startCafe();")
+        if (::mainScrollView.isInitialized) {
+            mainScrollView.smoothScrollTo(0, 0)
+        }
+        refreshCafeUi()
+    }
+
+    private fun stopPreviewCafe() {
+        val wasActive = previewCafeActive
+        previewCafeActive = false
+        KuroEventBus.previewCafeActive.set(false)
+        if (wasActive) {
+            updatePreviewCardHeight()
+        }
+        evalPreviewJs("window.KuroAndroid && window.KuroAndroid.stopCafe();")
+        refreshCafeUi()
+    }
+
+    private fun onClickCafeToggle() {
+        if (KuroEventBus.overlayCafeActive.get()) {
+            KuroEventBus.postOverlayCafeCommand("stop")
+            return
+        }
+        if (previewCafeActive) {
+            stopPreviewCafe()
+            return
+        }
+        if (isPreviewPrivacyActive()) {
+            Toast.makeText(this, t("toast_cafe_privacy"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (isCafeUnsupportedBreed(KuroPrefs.getBreed(this))) {
+            Toast.makeText(this, t("toast_cafe_unsupported"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (KuroEventBus.overlayRunning.get() && !KuroEventBus.overlayHidden.get()) {
+            KuroEventBus.postOverlayCafeCommand("start")
+            Toast.makeText(this, t("toast_cafe_overlay_started"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        startPreviewCafe()
+    }
+
+    private fun startPreviewPiano() {
+        if (previewTreatActive) stopPreviewTreat()
+        if (previewFishingActive) stopPreviewFishing()
+        if (previewCafeActive) stopPreviewCafe()
+        if (previewTeaserWandActive) stopPreviewWand()
+        previewPianoActive = true
+        KuroEventBus.previewPianoActive.set(true)
+        updatePreviewCardHeight()
+        val opts = JSONObject().apply {
+            put("mode", KuroPrefs.getPianoMode(this@MainActivity))
+            put("attire", KuroPrefs.getPianoAttire(this@MainActivity))
+            put("finish", KuroPrefs.getPianoFinish(this@MainActivity))
+        }.toString()
+        evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setPianoActive(true, ${JSONObject.quote(opts)});")
+        if (KuroPrefs.isPianoPrivacyEnabled(this)) {
+            evalPreviewJs("window.KuroAndroid && window.KuroAndroid.pianoAction('setPrivacy', 'true');")
+        }
+        if (::mainScrollView.isInitialized) mainScrollView.smoothScrollTo(0, 0)
+        refreshPianoUi()
+    }
+
+    private fun stopPreviewPiano() {
+        val was = previewPianoActive
+        previewPianoActive = false
+        KuroEventBus.previewPianoActive.set(false)
+        if (was) updatePreviewCardHeight()
+        evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setPianoActive(false);")
+        refreshPianoUi()
+    }
+
+    private fun onClickPianoToggle() {
+        if (KuroEventBus.overlayPianoActive.get()) {
+            KuroEventBus.postOverlayPianoCommand("stop")
+            return
+        }
+        if (previewPianoActive) {
+            stopPreviewPiano()
+            return
+        }
+        if (KuroEventBus.overlayRunning.get() && !KuroEventBus.overlayHidden.get()) {
+            KuroEventBus.postOverlayPianoCommand("start")
+            Toast.makeText(this, t("toast_piano_overlay_started"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        startPreviewPiano()
+    }
+
+    private fun dispatchPianoAction(action: String, value: String? = null) {
+        if (KuroEventBus.overlayPianoActive.get()) {
+            KuroEventBus.postOverlayPianoCommand(action, value)
+        } else if (previewPianoActive) {
+            val safeAct = JSONObject.quote(action)
+            val safeVal = if (value != null) JSONObject.quote(value) else "undefined"
+            evalPreviewJs("window.KuroAndroid && window.KuroAndroid.pianoAction($safeAct, $safeVal);")
+        }
+    }
+
+    private fun startPreviewWand() {
+        if (previewTreatActive) stopPreviewTreat()
+        if (previewFishingActive) stopPreviewFishing()
+        if (previewCafeActive) stopPreviewCafe()
+        if (previewPianoActive) stopPreviewPiano()
+        previewTeaserWandActive = true
+        KuroEventBus.previewTeaserWandActive.set(true)
+        updatePreviewCardHeight()
+        val hideHud = KuroPrefs.isTeaserWandHideHud(this)
+        evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setTeaserWandActive(true, $hideHud);")
+        if (::mainScrollView.isInitialized) mainScrollView.smoothScrollTo(0, 0)
+        refreshWandUi()
+    }
+
+    private fun stopPreviewWand() {
+        val was = previewTeaserWandActive
+        previewTeaserWandActive = false
+        KuroEventBus.previewTeaserWandActive.set(false)
+        if (was) updatePreviewCardHeight()
+        evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setTeaserWandActive(false);")
+        refreshWandUi()
+    }
+
+    private fun onClickWandToggle() {
+        if (KuroEventBus.overlayTeaserWandActive.get()) {
+            KuroEventBus.postOverlayTeaserWandCommand("stop")
+            return
+        }
+        if (previewTeaserWandActive) {
+            stopPreviewWand()
+            return
+        }
+        if (KuroEventBus.overlayRunning.get() && !KuroEventBus.overlayHidden.get()) {
+            KuroEventBus.postOverlayTeaserWandCommand("start")
+            Toast.makeText(this, t("toast_wand_overlay_started"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        startPreviewWand()
+    }
+
+    private fun refreshAquariumUi() {
+        if (!::btnAquariumOpen.isInitialized) return
+        val count = KuroAquariumStore.getFishCount(this)
+        btnAquariumOpen.text = String.format(t("btn_aquarium_open_fmt"), count)
+    }
+
+    private fun refreshPianoUi() {
+        if (!::btnPianoToggle.isInitialized) return
+        val active = isAnyPianoActiveNow()
+        if (active) {
+            btnPianoToggle.text = t("btn_piano_stop")
+            btnPianoToggle.setTextColor(0xFFFFFFFF.toInt())
+            btnPianoToggle.background = roundedBg(0xFFDC2626.toInt(), 12)
+        } else {
+            btnPianoToggle.text = t("btn_piano_start")
+            btnPianoToggle.setTextColor(0xFF0B0E15.toInt())
+            btnPianoToggle.background = roundedBg(0xFFC8F538.toInt(), 12)
+        }
+        val mode = KuroPrefs.getPianoMode(this)
+        if (::btnPianoModeAuto.isInitialized) styleSeg(btnPianoModeAuto, mode == "auto")
+        if (::btnPianoModeTyping.isInitialized) styleSeg(btnPianoModeTyping, mode == "typing")
+        if (::swPianoPrivacy.isInitialized) {
+            val priv = KuroPrefs.isPianoPrivacyEnabled(this)
+            if (swPianoPrivacy.isChecked != priv) swPianoPrivacy.isChecked = priv
+        }
+    }
+
+    private fun refreshWandUi() {
+        if (!::btnWandToggle.isInitialized) return
+        val active = isAnyWandActiveNow()
+        if (active) {
+            btnWandToggle.text = t("btn_wand_stop")
+            btnWandToggle.setTextColor(0xFFFFFFFF.toInt())
+            btnWandToggle.background = roundedBg(0xFFDC2626.toInt(), 12)
+        } else {
+            btnWandToggle.text = t("btn_wand_start")
+            btnWandToggle.setTextColor(0xFF0B0E15.toInt())
+            btnWandToggle.background = roundedBg(0xFFC8F538.toInt(), 12)
+        }
+        if (::swWandHideHud.isInitialized) {
+            val hide = KuroPrefs.isTeaserWandHideHud(this)
+            if (swWandHideHud.isChecked != hide) swWandHideHud.isChecked = hide
+        }
+    }
+
+    private fun openSkillById(skillId: String, autoJoined: Boolean = false) {
+        if (skillId == "cat-piano") {
+            if (!isAnyPianoActiveNow()) onClickPianoToggle()
+            return
+        }
+        startActivity(
+            Intent(this, KuroSkillActivity::class.java)
+                .putExtra(KuroSkillActivity.EXTRA_SKILL_ID, skillId)
+                .putExtra(KuroSkillActivity.EXTRA_AUTO_JOINED, autoJoined)
+        )
+    }
+
+    private fun onClickSkillInstall() {
+        if (skillImporting) return
+        val raw = if (::skillCodeInput.isInitialized) skillCodeInput.text.toString().trim() else ""
+        if (raw.isEmpty()) {
+            Toast.makeText(this, t("skills_code_hint"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        skillImporting = true
+        btnSkillInstall.text = t("btn_skill_installing")
+        skillsStatusText.visibility = View.VISIBLE
+        skillsStatusText.text = "⏳ 正在拉取并校验 SHA-256…"
+        Thread {
+            val res = runCatching { KuroSkillsStore.installByCode(this@MainActivity, raw) }
+            runOnUiThread {
+                skillImporting = false
+                if (::btnSkillInstall.isInitialized) btnSkillInstall.text = t("btn_skill_install")
+                res.onSuccess { installed ->
+                    if (installed.ok && installed.skill != null) {
+                        skillCodeInput.setText("")
+                        skillsStatusText.text = "✅ 已安装 ${installed.skill.code} v${installed.skill.version}"
+                        Toast.makeText(this@MainActivity, "✅ 已安装 ${installed.skill.code}", Toast.LENGTH_SHORT).show()
+                        refreshSkillsUi()
+                    } else {
+                        skillsStatusText.text = "⚠️ ${installed.error ?: "安装失败"}"
+                        Toast.makeText(this@MainActivity, installed.error ?: "安装失败", Toast.LENGTH_LONG).show()
+                    }
+                }.onFailure { err ->
+                    val msg = err.message ?: "网络异常"
+                    skillsStatusText.text = "⚠️ $msg"
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun refreshSkillsUi() {
+        if (!::skillsListContainer.isInitialized) return
+        skillsListContainer.removeAllViews()
+        val list = KuroSkillsStore.listInstalled(this)
+        val inRoom = KuroVisitManager.isInRoom()
+        if (list.isEmpty()) {
+            skillsListContainer.addView(TextView(this).apply {
+                text = t("skills_empty")
+                setTextColor(0xFF8C9AB3.toInt())
+                textSize = 12f
+                setPadding(0, dp(6), 0, dp(4))
+            })
+            return
+        }
+        val locale = KuroI18n.resolveLocale(this)
+        for (skill in list) {
+            val displayName = skill.name[locale]
+                ?: skill.name["zh-CN"]
+                ?: skill.name["en-US"]
+                ?: skill.name.values.firstOrNull()
+                ?: skill.code
+            val isCoop = skill.permissions.contains("visit.coop")
+            val isBuiltin = skill.builtin
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg(0x10FFFFFF, 12, 0x1AFFFFFF, 1)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            }
+            val infoCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val titleTxt = if (isCoop) "🎮 $displayName" else "🧩 $displayName"
+            infoCol.addView(TextView(this).apply {
+                text = titleTxt
+                setTextColor(0xFFF3F6FC.toInt())
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            infoCol.addView(TextView(this).apply {
+                text = "${skill.code} · v${skill.version}" + (if (isCoop) " · ${t("skills_coop_tag")}" else "")
+                setTextColor(0xFF8C9AB3.toInt())
+                textSize = 11f
+            })
+            row.addView(infoCol)
+
+            if (isCoop && inRoom) {
+                row.addView(TextView(this).apply {
+                    text = t("btn_skill_invite")
+                    setTextColor(0xFF0B0E15.toInt())
+                    textSize = 11.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    background = roundedBg(0xFF38BDF8.toInt(), 8)
+                    setPadding(dp(9), dp(6), dp(9), dp(6))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(6) }
+                    setOnClickListener {
+                        val sent = KuroVisitManager.inviteCoopSkill(skill.id, skill.code, displayName, skill.version)
+                        if (sent) {
+                            Toast.makeText(this@MainActivity, "🎮 已向好友发出《$displayName》联机邀请！", Toast.LENGTH_SHORT).show()
+                            openSkillById(skill.id, autoJoined = false)
+                        } else {
+                            Toast.makeText(this@MainActivity, "请先进入好友串门房间", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                })
+            }
+
+            row.addView(TextView(this).apply {
+                text = t("btn_skill_open")
+                setTextColor(0xFF0B0E15.toInt())
+                textSize = 11.5f
+                typeface = Typeface.DEFAULT_BOLD
+                background = roundedBg(0xFFC8F538.toInt(), 8)
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = if (isBuiltin) 0 else dp(6) }
+                setOnClickListener { openSkillById(skill.id) }
+            })
+
+            if (!isBuiltin) {
+                row.addView(TextView(this).apply {
+                    text = t("btn_skill_uninstall")
+                    setTextColor(0xFFFCA5A5.toInt())
+                    textSize = 11.5f
+                    background = roundedBg(0x22EF4444, 8)
+                    setPadding(dp(8), dp(6), dp(8), dp(6))
+                    setOnClickListener {
+                        KuroSkillsStore.uninstall(this@MainActivity, skill.id)
+                        refreshSkillsUi()
+                    }
+                })
+            }
+            skillsListContainer.addView(row)
+        }
+    }
+
+    private fun showIncomingSkillInviteDialog(inviteJson: String) {
+        if (isFinishing || isDestroyed) return
+        val obj = runCatching { JSONObject(inviteJson) }.getOrNull() ?: return
+        val pluginId = obj.optString("pluginId", "").trim()
+        val skillCode = obj.optString("skillCode", "").trim().ifEmpty { pluginId }
+        val skillName = obj.optString("skillName", "").trim().ifEmpty { skillCode }
+        if (pluginId.isEmpty()) return
+        incomingSkillInviteDialog?.dismiss()
+        incomingSkillInviteDialog = AlertDialog.Builder(this)
+            .setTitle(t("skills_invite_dialog_title"))
+            .setMessage(String.format(t("skills_invite_dialog_body_fmt"), skillName, skillCode))
+            .setPositiveButton(t("btn_skill_accept_join")) { _, _ ->
+                val alreadyInstalled = KuroSkillsStore.getInstalled(this, pluginId) != null
+                if (alreadyInstalled) {
+                    KuroVisitManager.replyPluginInvite(pluginId, true)
+                    openSkillById(pluginId, autoJoined = true)
+                } else {
+                    Toast.makeText(this, "⏳ 正在自动安装《$skillName》…", Toast.LENGTH_SHORT).show()
+                    Thread {
+                        val res = runCatching {
+                            KuroSkillsStore.installByCode(this@MainActivity, skillCode.ifEmpty { pluginId })
+                        }.getOrNull()
+                        runOnUiThread {
+                            if (res != null && res.ok && res.skill != null) {
+                                refreshSkillsUi()
+                                KuroVisitManager.replyPluginInvite(res.skill.id, true)
+                                openSkillById(res.skill.id, autoJoined = true)
+                            } else {
+                                Toast.makeText(this@MainActivity, "安装失败：${res?.error ?: "网络异常"}", Toast.LENGTH_LONG).show()
+                                KuroVisitManager.replyPluginInvite(pluginId, false)
+                            }
+                        }
+                    }.start()
+                }
+            }
+            .setNegativeButton(t("btn_skill_decline")) { _, _ ->
+                KuroVisitManager.replyPluginInvite(pluginId, false)
+            }
+            .show()
     }
 
     private fun onClickFishingToggle() {
@@ -379,7 +930,11 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         startPreviewFishing()
     }
 
-    private fun isNonCatBreed(id: String): Boolean = id == "dafeiyu" || id == "naiwa"
+    private fun isNonCatBreed(id: String): Boolean {
+        if (id == "dafeiyu" || id == "naiwa") return true
+        val imported = KuroWardrobeStore.getSkinSummary(this, id) ?: return false
+        return imported.characterKind != "parametric_cat"
+    }
 
     private fun startPreviewTreat() {
         if (isNonCatBreed(KuroPrefs.getBreed(this))) {
@@ -400,6 +955,9 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         }
         if (previewFishingActive) {
             stopPreviewFishing()
+        }
+        if (previewCafeActive) {
+            stopPreviewCafe()
         }
         // Do NOT deduct treat stock upfront (#239): stock is consumed in `onAndroidTreatFinished`
         // only once the cat actually finishes eating, then synced back via `onFishingStateChanged`.
@@ -423,7 +981,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
 
     private fun refreshTreatUi(state: KuroFishingState = KuroPrefs.getFishingState(this)) {
         if (!::previewBadge.isInitialized || !::btnTreatToggle.isInitialized) return
-        previewBadge.visibility = if (previewFishingActive) View.GONE else View.VISIBLE
+        previewBadge.visibility = if (previewFishingActive || previewCafeActive) View.GONE else View.VISIBLE
         previewBadge.text = if (previewTreatActive) t("preview_treat_hint") else t("preview_hint")
 
         val curFlavor = KuroPrefs.getTreatFlavor(this)
@@ -524,6 +1082,12 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
                 swWearDiamondCrown.isChecked = wearDiamondCrown
             }
 
+            twinCrownContainer.visibility = if (state.twinCrownUnlocked) View.VISIBLE else View.GONE
+            val wearTwinCrown = state.twinCrownUnlocked && state.wearTwinCrown
+            if (swWearTwinCrown.isChecked != wearTwinCrown) {
+                swWearTwinCrown.isChecked = wearTwinCrown
+            }
+
             goldRodContainer.visibility = if (state.goldRodUnlocked) View.VISIBLE else View.GONE
             val useGoldRod = state.goldRodUnlocked && state.useGoldRod
             if (swUseGoldRod.isChecked != useGoldRod) {
@@ -543,6 +1107,8 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             dexCrownPill.visibility = if (state.crownUnlocked) View.VISIBLE else View.GONE
             dexDiamondCrownPill.text = t("fishing_dex_diamond_crown")
             dexDiamondCrownPill.visibility = if (state.diamondCrownUnlocked) View.VISIBLE else View.GONE
+            dexTwinCrownPill.text = t("fishing_dex_twin_crown")
+            dexTwinCrownPill.visibility = if (state.twinCrownUnlocked) View.VISIBLE else View.GONE
         } finally {
             updatingUi = prevUpdating
         }
@@ -559,8 +1125,29 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             if (swWearSantaHat.isChecked != wearHat) {
                 swWearSantaHat.isChecked = wearHat
             }
+            if (::christmasScarfContainer.isInitialized && ::swWearChristmasScarf.isInitialized) {
+                christmasScarfContainer.visibility =
+                    if (state.christmasScarfUnlocked) View.VISIBLE else View.GONE
+                val wearScarf = state.christmasScarfUnlocked && state.wearChristmasScarf
+                if (swWearChristmasScarf.isChecked != wearScarf) {
+                    swWearChristmasScarf.isChecked = wearScarf
+                }
+            }
         } finally {
             updatingUi = prevUpdating
+        }
+    }
+
+    private fun refreshCafeUi() {
+        if (!::btnCafeToggle.isInitialized) return
+        if (isAnyCafeActiveNow()) {
+            btnCafeToggle.text = t("btn_cafe_stop")
+            btnCafeToggle.setTextColor(0xFFFF9696.toInt())
+            btnCafeToggle.background = roundedBg(0x2BFF5C5C, 12, 0x66FF5C5C, 1)
+        } else {
+            btnCafeToggle.text = t("btn_cafe_start")
+            btnCafeToggle.setTextColor(0xFF0B0E15.toInt())
+            btnCafeToggle.background = roundedBg(0xFFFFC978.toInt(), 12)
         }
     }
 
@@ -664,6 +1251,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             if (isFinishing || isDestroyed) return@postDelayed
             val assetLoader = WebViewAssetLoader.Builder()
                 .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+                .addPathHandler("/plaza/", KuroWardrobeStore.createPathHandler(this))
                 .build()
             val rubSlop = dp(8).toFloat()
             val rubSlopSq = rubSlop * rubSlop
@@ -736,14 +1324,42 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
                             previewFishingActive = st.active
                             KuroEventBus.previewFishingActive.set(st.active)
                             if (wasActive != st.active) {
-                                updatePreviewCardForFishing()
+                                updatePreviewCardHeight()
                             }
                             KuroEventBus.postFishingStateChanged(st, "preview")
                             refreshFishingUi(st)
                             refreshTreatUi(st)
-                            if (st.wearCrown) {
+                            if (st.wearCrown || st.wearDiamondCrown || st.wearTwinCrown) {
                                 refreshKnittingUi()
                             }
+                        }
+                    }
+
+                    @JavascriptInterface
+                    fun onCafeStateChanged(active: Boolean) {
+                        runOnUiThread {
+                            val wasActive = previewCafeActive
+                            previewCafeActive = active
+                            KuroEventBus.previewCafeActive.set(active)
+                            if (wasActive != active) {
+                                updatePreviewCardHeight()
+                            }
+                            KuroEventBus.postCafeStateChanged(active, "preview")
+                            refreshCafeUi()
+                        }
+                    }
+
+                    @JavascriptInterface
+                    fun onVisitHostAppearance(json: String) {
+                        KuroVisitManager.updateHostAppearance(json)
+                    }
+
+                    @JavascriptInterface
+                    fun onVisitGuestTap(zone: String) {
+                        when (zone) {
+                            "boop" -> KuroVisitManager.sendBoop()
+                            "tail" -> KuroVisitManager.sendTail()
+                            else -> KuroVisitManager.sendPet("head")
                         }
                     }
 
@@ -763,6 +1379,63 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
                     fun onSantaBubbleVisible(visible: Boolean) {
                         // Preview WebView handles tapping × via onPreviewTouch -> tapAt
                     }
+
+                    @JavascriptInterface
+                    fun onSkillSnapshotResult(reqId: String, dataUrl: String) {
+                        val ok = dataUrl.startsWith("data:image/")
+                        KuroEventBus.postSkillSnapshotResult(reqId, ok, if (ok) dataUrl else "capture_failed")
+                    }
+
+                    @JavascriptInterface
+                    fun onOpenSkillRequested(skillId: String) {
+                        val clean = skillId.trim()
+                        if (clean.isEmpty()) return
+                        runOnUiThread { openSkillById(clean) }
+                    }
+
+                    @JavascriptInterface
+                    fun onSkillDockAction(skillId: String, actionId: String) {
+                        val clean = skillId.trim()
+                        if (clean.isEmpty()) return
+                        runOnUiThread { openSkillById(clean) }
+                    }
+
+                    @JavascriptInterface
+                    fun onFishCaught(json: String) {
+                        KuroAquariumStore.recordFishCatch(this@MainActivity, json)
+                    }
+
+                    @JavascriptInterface
+                    fun onPianoStateChanged(json: String) {
+                        runOnUiThread {
+                            val obj = runCatching { JSONObject(json) }.getOrNull()
+                            val active = obj?.optBoolean("active", false) ?: false
+                            if (obj != null && active) {
+                                obj.optString("mode", "").takeIf { it.isNotBlank() }?.let { KuroPrefs.setPianoMode(this@MainActivity, it) }
+                                obj.optString("attire", "").takeIf { it.isNotBlank() }?.let { KuroPrefs.setPianoAttire(this@MainActivity, it) }
+                                obj.optString("finish", "").takeIf { it.isNotBlank() }?.let { KuroPrefs.setPianoFinish(this@MainActivity, it) }
+                            }
+                            val prev = previewPianoActive
+                            previewPianoActive = active
+                            KuroEventBus.previewPianoActive.set(active)
+                            if (prev != active) updatePreviewCardHeight()
+                            KuroEventBus.postPianoStateChanged(json, "preview")
+                            refreshPianoUi()
+                        }
+                    }
+
+                    @JavascriptInterface
+                    fun onTeaserWandStateChanged(json: String) {
+                        runOnUiThread {
+                            val active = runCatching { JSONObject(json).optBoolean("active", false) }.getOrDefault(false)
+                            val prev = previewTeaserWandActive
+                            previewTeaserWandActive = active
+                            KuroEventBus.previewTeaserWandActive.set(active)
+                            if (prev != active) updatePreviewCardHeight()
+                            KuroEventBus.postTeaserWandStateChanged(json, "preview")
+                            refreshWandUi()
+                        }
+                    }
                 }, "KuroAndroidHost")
                 webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(
@@ -781,11 +1454,37 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
                         if (previewFishingActive) {
                             evalPreviewJs("window.KuroAndroid && window.KuroAndroid.startFishing();")
                         }
+                        if (previewCafeActive) {
+                            evalPreviewJs("window.KuroAndroid && window.KuroAndroid.startCafe();")
+                        }
+                        val roomJson = KuroVisitManager.getActiveRoomJson()
+                        if (roomJson != null) {
+                            previewVisitActive = true
+                            evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setVisitRoom(true, ${JSONObject.quote(roomJson)});")
+                        }
+                        KuroEventBus.activeSkillDockCmdJson?.let { dockCmd ->
+                            evalPreviewJs("window.KuroAndroid && window.KuroAndroid.handleSkillCommand(${JSONObject.quote(dockCmd)});")
+                        }
+                    }
+
+                    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                        android.util.Log.w("KuroCat", "previewWebView render process gone, recreating")
+                        previewReady = false
+                        val old = previewWebView
+                        previewWebView = null
+                        if (old != null) {
+                            (old.parent as? ViewGroup)?.removeView(old)
+                            runCatching { old.destroy() }
+                        }
+                        if (!isFinishing && !isDestroyed) {
+                            recreate()
+                        }
+                        return true
                     }
                 }
                 loadUrl("https://appassets.androidplatform.net/assets/web/android-web.html")
                 setOnTouchListener { v, ev ->
-                    if (previewFishingActive) {
+                    if (previewFishingActive || previewCafeActive || previewPianoActive || previewTeaserWandActive) {
                         when (ev.actionMasked) {
                             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_DOWN -> {
                                 KuroEventBus.markPetTouchDown()
@@ -938,6 +1637,12 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
                     if (isNonCatBreed(skin.id) && previewTreatActive) {
                         stopPreviewTreat()
                     }
+                    if (isCafeUnsupportedBreed(skin.id) && previewCafeActive) {
+                        stopPreviewCafe()
+                    }
+                    if (KuroPrefs.isVisitEnabled(this@MainActivity)) {
+                        KuroVisitManager.updateProfile(this@MainActivity, breed = skin.id)
+                    }
                     KuroEventBus.postSettingsChanged()
                     refreshAllUi()
                 }
@@ -947,6 +1652,133 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         }
         skinScroll.addView(skinRow)
         skinCard.addView(skinScroll)
+
+        // Imported Plaza Skins Row (visible when >= 1 skin is adopted)
+        importedSkinsSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        importedSkinsSection.addView(TextView(this).apply {
+            text = t("label_imported_skins")
+            setTextColor(0xFF9FB0CB.toInt())
+            textSize = 11.5f
+            setPadding(0, 0, 0, dp(6))
+        })
+        val impSkinScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        importedSkinsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        impSkinScroll.addView(importedSkinsRow)
+        importedSkinsSection.addView(impSkinScroll)
+        skinCard.addView(importedSkinsSection)
+
+        // Skins Plaza / Custom Code & Accessory Import Row
+        addSubLabel(skinCard, t("label_plaza_import"), topMarginDp = 12)
+        val plazaInputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        plazaCodeInput = EditText(this).apply {
+            hint = t("plaza_hint")
+            setSingleLine(true)
+            setHintTextColor(0xFF6B7791.toInt())
+            setTextColor(0xFFF4F6FA.toInt())
+            textSize = 12.5f
+            background = roundedBg(0xFF0D111A.toInt(), 10, 0x2EFFFFFF, 1)
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(6)
+            }
+        }
+        plazaInputRow.addView(plazaCodeInput)
+        btnPlazaImport = TextView(this).apply {
+            text = t("btn_plaza_import")
+            setTextColor(0xFF0B0E15.toInt())
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0xFFC8F538.toInt(), 10)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            setOnClickListener { onClickPlazaImport() }
+        }
+        plazaInputRow.addView(btnPlazaImport)
+        skinCard.addView(plazaInputRow)
+
+        skinCard.addView(TextView(this).apply {
+            text = t("btn_plaza_browse")
+            gravity = Gravity.CENTER
+            setTextColor(0xFF8FD3FF.toInt())
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0x165CC8FF, 10, 0x385CC8FF, 1)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(7) }
+            setOnClickListener {
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://kurocat.org/skins/")))
+                }
+            }
+        })
+
+        // Imported Accessories Row (visible when >= 1 accessory is imported)
+        importedAccSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        val accHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        accHeader.addView(TextView(this).apply {
+            text = t("label_imported_acc")
+            setTextColor(0xFF9FB0CB.toInt())
+            textSize = 11.5f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        accHeader.addView(TextView(this).apply {
+            text = t("btn_acc_clear")
+            setTextColor(0xFFFF9696.toInt())
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0x20FF5C5C, 8)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            setOnClickListener {
+                KuroWardrobeStore.clearActiveAccessories(this@MainActivity)
+                refreshImportedWardrobeUi()
+            }
+        })
+        importedAccSection.addView(accHeader)
+        val impAccScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        importedAccRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        impAccScroll.addView(importedAccRow)
+        importedAccSection.addView(impAccScroll)
+        skinCard.addView(importedAccSection)
 
         addSubLabel(skinCard, t("label_render"))
         val renderRow = LinearLayout(this).apply {
@@ -1017,7 +1849,84 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             val curBreed = KuroPrefs.getBreed(this)
             KuroPrefs.setNameTagHidden(this, curBreed, !checked)
             KuroEventBus.postSettingsChanged()
+            refreshAllUi()
         }
+        nameTagEditorBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val tagNameRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        nameTagInput = EditText(this).apply {
+            hint = t("nametag_hint")
+            setSingleLine(true)
+            filters = arrayOf(InputFilter.LengthFilter(8))
+            setHintTextColor(0xFF6B7791.toInt())
+            setTextColor(0xFFF4F6FA.toInt())
+            textSize = 12.5f
+            background = roundedBg(0xFF0D111A.toInt(), 10, 0x2EFFFFFF, 1)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(6)
+            }
+        }
+        tagNameRow.addView(nameTagInput)
+        tagNameRow.addView(TextView(this).apply {
+            text = t("nametag_save")
+            setTextColor(0xFF0B0E15.toInt())
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0xFFC8F538.toInt(), 10)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener {
+                val curBreed = KuroPrefs.getBreed(this@MainActivity)
+                KuroPrefs.setCatNameTagName(this@MainActivity, curBreed, nameTagInput.text?.toString() ?: "")
+                KuroEventBus.postSettingsChanged()
+                Toast.makeText(this@MainActivity, t("toast_nametag_saved"), Toast.LENGTH_SHORT).show()
+            }
+        })
+        nameTagEditorBox.addView(tagNameRow)
+        val tagMatScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(7) }
+        }
+        val tagMatRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        KuroPrefs.NAME_TAG_MATERIALS.forEachIndexed { idx, mat ->
+            val chip = TextView(this).apply {
+                text = t("tagmat_$mat")
+                textSize = 11.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (idx > 0) leftMargin = dp(6)
+                }
+                setOnClickListener {
+                    val curBreed = KuroPrefs.getBreed(this@MainActivity)
+                    KuroPrefs.setCatNameTagMaterial(this@MainActivity, curBreed, mat)
+                    KuroEventBus.postSettingsChanged()
+                    refreshAllUi()
+                }
+            }
+            nameTagMaterialButtons[mat] = chip
+            tagMatRow.addView(chip)
+        }
+        tagMatScroll.addView(tagMatRow)
+        nameTagEditorBox.addView(tagMatScroll)
+        nameTagContainer.addView(nameTagEditorBox)
         skinCard.addView(nameTagContainer)
 
         // Secret 1% Golden Crown toggle — strictly hidden (View.GONE) until unlocked by fishing!
@@ -1068,6 +1977,30 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         }
         skinCard.addView(diamondCrownContainer)
 
+        // Secret Twin Bond Crown toggle — strictly hidden (View.GONE) until unlocked!
+        twinCrownContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        swWearTwinCrown = addSwitchRow(
+            twinCrownContainer,
+            t("sw_twin_crown_title"),
+            t("sw_twin_crown_desc")
+        ) { checked ->
+            val next = KuroPrefs.setFishingWearTwinCrown(this, checked)
+            evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setWearTwinCrown($checked);")
+            KuroEventBus.postOverlayFishingCommand("toggle-twin-crown", checked.toString())
+            refreshFishingUi(next)
+            if (checked) {
+                refreshKnittingUi()
+            }
+        }
+        skinCard.addView(twinCrownContainer)
+
         // Secret 1.5h Handmade Knitted Santa Hat toggle — strictly hidden (View.GONE) until unlocked!
         santaHatContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1091,6 +2024,27 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             }
         }
         skinCard.addView(santaHatContainer)
+
+        // Secret Handmade Knitted Christmas Scarf toggle — strictly hidden (View.GONE) until unlocked!
+        christmasScarfContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        swWearChristmasScarf = addSwitchRow(
+            christmasScarfContainer,
+            t("sw_scarf_title"),
+            t("sw_scarf_desc")
+        ) { checked ->
+            val next = KuroPrefs.setKnittingWearChristmasScarf(this, checked)
+            evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setWearChristmasScarf($checked);")
+            KuroEventBus.postOverlayKnittingCommand("toggle-christmas-scarf", checked.toString())
+            refreshKnittingUi(next)
+        }
+        skinCard.addView(christmasScarfContainer)
 
         addSubLabel(skinCard, t("label_treat"))
         val treatFlavorRow = LinearLayout(this).apply {
@@ -1344,13 +2298,801 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         dexLobsterPill = makeDexPill()
         dexCrownPill = makeDexPill(gold = true).apply { visibility = View.GONE }
         dexDiamondCrownPill = makeDexPill(diamond = true).apply { visibility = View.GONE }
+        dexTwinCrownPill = makeDexPill(gold = true).apply { visibility = View.GONE }
         dexRow.addView(dexChickenPill)
         dexRow.addView(dexSalmonPill)
         dexRow.addView(dexLobsterPill)
         dexRow.addView(dexCrownPill)
         dexRow.addView(dexDiamondCrownPill)
+        dexRow.addView(dexTwinCrownPill)
         fishingCard.addView(dexRow)
+        btnAquariumOpen = TextView(this).apply {
+            text = String.format(t("btn_aquarium_open_fmt"), KuroAquariumStore.getFishCount(this@MainActivity))
+            gravity = Gravity.CENTER
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(0xFF38BDF8.toInt())
+            background = roundedBg(0x1838BDF8, 12, 0x4438BDF8, 1)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, KuroAquariumActivity::class.java))
+            }
+        }
+        fishingCard.addView(btnAquariumOpen)
         root.addView(fishingCard)
+
+        // 3D Cat Café + Interactive Touch Latte Art Card
+        val cafeCard = makeCard(root, t("card_cafe"))
+        btnCafeToggle = TextView(this).apply {
+            text = t("btn_cafe_start")
+            gravity = Gravity.CENTER
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { onClickCafeToggle() }
+        }
+        cafeCard.addView(btnCafeToggle)
+        cafeCard.addView(TextView(this).apply {
+            text = t("cafe_desc")
+            setTextColor(0xFF8C9AB3.toInt())
+            textSize = 11.5f
+            setPadding(0, dp(8), 0, 0)
+        })
+
+        // 3D/2D Grand Piano Card
+        val pianoCard = makeCard(root, t("card_piano"))
+        btnPianoToggle = TextView(this).apply {
+            text = t("btn_piano_start")
+            gravity = Gravity.CENTER
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { onClickPianoToggle() }
+        }
+        pianoCard.addView(btnPianoToggle)
+        val pianoCtrlRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val pianoCtrlSpecs = listOf(
+            t("piano_prev") to "prev",
+            t("piano_play_pause") to "togglePlay",
+            t("piano_next") to "next"
+        )
+        pianoCtrlSpecs.forEachIndexed { idx, (label, act) ->
+            pianoCtrlRow.addView(makeSegButton(label) {
+                dispatchPianoAction(act)
+            }.apply {
+                styleSeg(this, false)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx > 0) marginStart = dp(6)
+                }
+            })
+        }
+        pianoCard.addView(pianoCtrlRow)
+        val pianoModeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        btnPianoModeAuto = makeSegButton(t("piano_mode_auto")) {
+            KuroPrefs.setPianoMode(this, "auto")
+            dispatchPianoAction("setMode", "auto")
+            refreshPianoUi()
+        }
+        btnPianoModeTyping = makeSegButton(t("piano_mode_typing")) {
+            KuroPrefs.setPianoMode(this, "typing")
+            dispatchPianoAction("setMode", "typing")
+            refreshPianoUi()
+        }
+        pianoModeRow.addView(btnPianoModeAuto, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        pianoModeRow.addView(btnPianoModeTyping, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) })
+        pianoCard.addView(pianoModeRow)
+        val pianoStyleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        pianoStyleRow.addView(makeSegButton(t("piano_attire_cycle")) {
+            if (isAnyPianoActiveNow()) {
+                dispatchPianoAction("setAttire")
+            } else {
+                val cycle = listOf("white-tie", "white-tux", "chopin-cravat", "none")
+                val next = cycle[(cycle.indexOf(KuroPrefs.getPianoAttire(this)) + 1) % cycle.size]
+                KuroPrefs.setPianoAttire(this, next)
+            }
+        }.apply { styleSeg(this, false) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        pianoStyleRow.addView(makeSegButton(t("piano_finish_toggle")) {
+            if (isAnyPianoActiveNow()) {
+                dispatchPianoAction("setFinish")
+            } else {
+                val next = if (KuroPrefs.getPianoFinish(this) == "ebony") "walnut" else "ebony"
+                KuroPrefs.setPianoFinish(this, next)
+            }
+        }.apply { styleSeg(this, false) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) })
+        pianoCard.addView(pianoStyleRow)
+        addDivider(pianoCard)
+        swPianoPrivacy = addSwitchRow(pianoCard, t("sw_piano_privacy_title"), t("sw_piano_privacy_desc")) { checked ->
+            KuroPrefs.setPianoPrivacyEnabled(this, checked)
+            dispatchPianoAction("setPrivacy", if (checked) "true" else "false")
+        }
+        pianoCard.addView(TextView(this).apply {
+            text = t("piano_desc")
+            setTextColor(0xFF8C9AB3.toInt())
+            textSize = 11.5f
+            setPadding(0, dp(6), 0, 0)
+        })
+
+        // 3D/2D Teaser Wand Card
+        val wandCard = makeCard(root, t("card_wand"))
+        btnWandToggle = TextView(this).apply {
+            text = t("btn_wand_start")
+            gravity = Gravity.CENTER
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { onClickWandToggle() }
+        }
+        wandCard.addView(btnWandToggle)
+        addDivider(wandCard)
+        swWandHideHud = addSwitchRow(wandCard, t("sw_wand_hide_hud_title"), t("sw_wand_hide_hud_desc")) { checked ->
+            KuroPrefs.setTeaserWandHideHud(this, checked)
+            if (KuroEventBus.overlayTeaserWandActive.get()) {
+                KuroEventBus.postOverlayTeaserWandCommand("hide-hud", checked.toString())
+            } else if (previewTeaserWandActive) {
+                evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setTeaserWandActive(true, $checked);")
+            }
+        }
+        wandCard.addView(TextView(this).apply {
+            text = t("wand_desc")
+            setTextColor(0xFF8C9AB3.toInt())
+            textSize = 11.5f
+            setPadding(0, dp(6), 0, 0)
+        })
+
+        // Open Skills Ecosystem Card (API v3.1 + Co-op Skills)
+        val skillsCard = makeCard(root, t("card_skills"))
+        skillsCard.addView(TextView(this).apply {
+            text = t("skills_desc")
+            setTextColor(0xFF8C9AB3.toInt())
+            textSize = 11.5f
+            setPadding(0, 0, 0, dp(8))
+        })
+        val skillImportRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        skillCodeInput = EditText(this).apply {
+            hint = t("skills_code_hint")
+            setTextColor(0xFFF3F6FC.toInt())
+            setHintTextColor(0xFF6B7B94.toInt())
+            textSize = 13f
+            isSingleLine = true
+            background = roundedBg(0xFF0D111A.toInt(), 10, 0x26FFFFFF, 1)
+            setPadding(dp(11), dp(9), dp(11), dp(9))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        btnSkillInstall = TextView(this).apply {
+            text = t("btn_skill_install")
+            setTextColor(0xFF0B0E15.toInt())
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0xFFC8F538.toInt(), 10)
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(8) }
+            setOnClickListener { onClickSkillInstall() }
+        }
+        skillImportRow.addView(skillCodeInput)
+        skillImportRow.addView(btnSkillInstall)
+        skillsCard.addView(skillImportRow)
+
+        val skillLinksRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        skillLinksRow.addView(makeSegButton(t("btn_skill_plaza")) {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://kurocat.org/skills/"))) }
+        }.apply { styleSeg(this, false) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        skillLinksRow.addView(makeSegButton(t("btn_skill_coop_plaza")) {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://kurocat.org/skills/?cat=coop"))) }
+        }.apply { styleSeg(this, false) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) })
+        skillsCard.addView(skillLinksRow)
+
+        val skillUpdateRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+        btnSkillCheckUpdates = makeSegButton(t("btn_skill_check_updates")) {
+            skillsStatusText.visibility = View.VISIBLE
+            skillsStatusText.text = "🔄 正在检查技能更新…"
+            Thread {
+                val res = runCatching { KuroSkillsStore.checkUpdates(this@MainActivity, force = true) }
+                runOnUiThread {
+                    res.onSuccess { chk ->
+                        val n = chk.updates.size
+                        skillsStatusText.text = if (n > 0) "✨ 发现 $n 款技能可更新" else "✅ 全部已安装技能均为最新版"
+                        btnSkillUpdateAll.visibility = if (n > 0) View.VISIBLE else View.GONE
+                    }.onFailure { err ->
+                        skillsStatusText.text = "⚠️ 检查更新失败：${err.message ?: "网络异常"}"
+                    }
+                }
+            }.start()
+        }.apply { styleSeg(this, false) }
+        btnSkillUpdateAll = makeSegButton(t("btn_skill_update_all")) {
+            skillsStatusText.visibility = View.VISIBLE
+            skillsStatusText.text = "⬆️ 正在批量更新…"
+            Thread {
+                val (updated, failed) = KuroSkillsStore.updateAll(this@MainActivity)
+                runOnUiThread {
+                    skillsStatusText.text = "✅ 已更新 $updated 款" + if (failed.isNotEmpty()) "（失败 ${failed.size}）" else ""
+                    btnSkillUpdateAll.visibility = View.GONE
+                    refreshSkillsUi()
+                }
+            }.start()
+        }.apply {
+            styleSeg(this, true)
+            visibility = View.GONE
+        }
+        skillUpdateRow.addView(btnSkillCheckUpdates, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        skillUpdateRow.addView(btnSkillUpdateAll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) })
+        skillsCard.addView(skillUpdateRow)
+
+        skillsStatusText = TextView(this).apply {
+            setTextColor(0xFFC8F538.toInt())
+            textSize = 11.5f
+            visibility = View.GONE
+            setPadding(0, dp(6), 0, 0)
+        }
+        skillsCard.addView(skillsStatusText)
+
+        skillsListContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        }
+        skillsCard.addView(skillsListContainer)
+
+        // Online Visit Multiplayer Hub Card (Real-Time Cross-Platform Interop)
+        val visitCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(0xFF141926.toInt(), 18, 0x22FFFFFF, 1)
+            setPadding(dp(15), dp(14), dp(15), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(14) }
+        }
+        val visitHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        visitHeader.addView(TextView(this).apply {
+            text = t("card_visit")
+            setTextColor(0xFF9FB0CB.toInt())
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        visitStatusBadge = TextView(this).apply {
+            text = t("visit_status_offline")
+            setTextColor(0xFF9AA8C0.toInt())
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0x1AFFFFFF, 99)
+            setPadding(dp(9), dp(3), dp(9), dp(3))
+        }
+        visitHeader.addView(visitStatusBadge)
+        visitCard.addView(visitHeader)
+
+        swVisitEnable = addSwitchRow(
+            visitCard,
+            t("sw_visit_enable_title"),
+            t("sw_visit_enable_desc")
+        ) { checked ->
+            KuroVisitManager.setVisitEnabled(this, checked)
+            refreshVisitUi()
+        }
+
+        // My UID tap-to-copy badge (no self-edit UI; server-assigned vanity IDs sync automatically)
+        visitMyUidText = TextView(this).apply {
+            text = String.format(t("visit_my_uid_fmt"), KuroPrefs.getOrCreateVisitUid(this@MainActivity))
+            setTextColor(0xFFC8F538.toInt())
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0x14C8F538, 10, 0x33C8F538, 1)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+            setOnClickListener {
+                val uid = currentMyVisitUid.ifBlank { KuroPrefs.getOrCreateVisitUid(this@MainActivity) }
+                val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("KuroCat Visit UID", uid))
+                Toast.makeText(this@MainActivity, "${t("toast_uid_copied")}: $uid", Toast.LENGTH_SHORT).show()
+            }
+        }
+        visitCard.addView(visitMyUidText)
+
+        // Nickname row
+        val nickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        visitNickInput = EditText(this).apply {
+            hint = t("visit_nick_hint")
+            setText(KuroPrefs.getVisitNick(this@MainActivity))
+            setSingleLine(true)
+            filters = arrayOf(InputFilter.LengthFilter(16))
+            setHintTextColor(0xFF6B7791.toInt())
+            setTextColor(0xFFF4F6FA.toInt())
+            textSize = 12.5f
+            background = roundedBg(0xFF0D111A.toInt(), 10, 0x2EFFFFFF, 1)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(6)
+            }
+        }
+        nickRow.addView(visitNickInput)
+        nickRow.addView(TextView(this).apply {
+            text = t("visit_nick_save")
+            setTextColor(0xFF0B0E15.toInt())
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0xFFC8F538.toInt(), 10)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener {
+                KuroVisitManager.updateProfile(this@MainActivity, nick = visitNickInput.text?.toString() ?: "")
+                Toast.makeText(this@MainActivity, t("toast_nick_saved"), Toast.LENGTH_SHORT).show()
+                refreshVisitUi()
+            }
+        })
+        visitCard.addView(nickRow)
+
+        // Door policy row
+        addSubLabel(visitCard, t("label_door_policy"), topMarginDp = 10)
+        val doorRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+        listOf(
+            "all" to t("door_all"),
+            "friends" to t("door_friends"),
+            "dnd" to t("door_dnd")
+        ).forEach { (policy, label) ->
+            val btn = makeSegButton(label) {
+                KuroVisitManager.setDoorPolicy(this, policy)
+                refreshVisitUi()
+            }
+            visitDoorButtons[policy] = btn
+            doorRow.addView(btn)
+        }
+        visitCard.addView(doorRow)
+
+        // Incoming knock banner (hidden unless knocked)
+        visitIncomingKnockBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = roundedBg(0x22C8F538, 12, 0x66C8F538, 1)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        visitIncomingKnockTitle = TextView(this).apply {
+            setTextColor(0xFFF4F6FA.toInt())
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        visitIncomingKnockBox.addView(visitIncomingKnockTitle)
+        val knockReplyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        btnVisitAcceptKnock = TextView(this).apply {
+            text = t("btn_visit_accept")
+            gravity = Gravity.CENTER
+            setTextColor(0xFF0B0E15.toInt())
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0xFFC8F538.toInt(), 10)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(6)
+            }
+            setOnClickListener {
+                currentIncomingKnockFromUid?.let { uid ->
+                    KuroVisitManager.replyKnock(this@MainActivity, uid, true)
+                }
+            }
+        }
+        btnVisitDeclineKnock = TextView(this).apply {
+            text = t("btn_visit_decline")
+            gravity = Gravity.CENTER
+            setTextColor(0xFFDCE4F2.toInt())
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0x1EFFFFFF, 10)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                currentIncomingKnockFromUid?.let { uid ->
+                    KuroVisitManager.replyKnock(this@MainActivity, uid, false)
+                }
+            }
+        }
+        knockReplyRow.addView(btnVisitAcceptKnock)
+        knockReplyRow.addView(btnVisitDeclineKnock)
+        visitIncomingKnockBox.addView(knockReplyRow)
+        visitCard.addView(visitIncomingKnockBox)
+
+        // Incoming UID Friend Requests list
+        visitFriendReqsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        visitCard.addView(visitFriendReqsContainer)
+
+        // Active Visit Room Bar (visible while in a room)
+        visitActiveRoomBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = roundedBg(0x185CC8FF, 12, 0x555CC8FF, 1)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        visitRoomHeaderText = TextView(this).apply {
+            setTextColor(0xFF9BE1FF.toInt())
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        visitActiveRoomBox.addView(visitRoomHeaderText)
+
+        // Quick preset bubbles
+        val presetScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val presetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        KuroVisitManager.STRANGER_PRESETS.forEachIndexed { idx, (presetId, label, msgText) ->
+            presetRow.addView(TextView(this).apply {
+                text = label
+                setTextColor(0xFFE6ECF7.toInt())
+                textSize = 11.5f
+                typeface = Typeface.DEFAULT_BOLD
+                background = roundedBg(0x22FFFFFF, 99, 0x30FFFFFF, 1)
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { if (idx > 0) leftMargin = dp(6) }
+                setOnClickListener {
+                    KuroVisitManager.sendBubble(msgText, presetId)
+                }
+            })
+        }
+        presetScroll.addView(presetRow)
+        visitActiveRoomBox.addView(presetScroll)
+
+        // Free chat row (unlocked when friends)
+        visitFreeChatRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        visitChatInput = EditText(this).apply {
+            hint = t("visit_chat_hint")
+            setSingleLine(true)
+            filters = arrayOf(InputFilter.LengthFilter(32))
+            setHintTextColor(0xFF6B7791.toInt())
+            setTextColor(0xFFF4F6FA.toInt())
+            textSize = 12f
+            background = roundedBg(0xFF0D111A.toInt(), 9, 0x2EFFFFFF, 1)
+            setPadding(dp(9), dp(7), dp(9), dp(7))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(6)
+            }
+        }
+        visitFreeChatRow.addView(visitChatInput)
+        visitFreeChatRow.addView(TextView(this).apply {
+            text = t("btn_visit_send")
+            setTextColor(0xFF0B0E15.toInt())
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0xFF5CC8FF.toInt(), 9)
+            setPadding(dp(11), dp(7), dp(11), dp(7))
+            setOnClickListener {
+                val msg = visitChatInput.text?.toString()?.trim() ?: ""
+                if (msg.isNotEmpty()) {
+                    KuroVisitManager.sendBubble(msg)
+                    visitChatInput.setText("")
+                }
+            }
+        })
+        visitActiveRoomBox.addView(visitFreeChatRow)
+
+        btnVisitReqFriend = TextView(this).apply {
+            text = t("btn_visit_req_friend")
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setTextColor(0xFFFEF08A.toInt())
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0x22FACC15, 9, 0x55FACC15, 1)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(7) }
+            setOnClickListener {
+                when (currentInRoomFriendState) {
+                    "received" -> KuroVisitManager.replyInRoomFriendRequest(true)
+                    "sent" -> Unit
+                    else -> KuroVisitManager.sendInRoomFriendRequest()
+                }
+            }
+        }
+        visitActiveRoomBox.addView(btnVisitReqFriend)
+
+        // Guest Prop switcher pills
+        val propRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        listOf(
+            "cushion" to t("visit_prop_cushion"),
+            "book" to t("visit_prop_book"),
+            "cafe" to t("visit_prop_cafe"),
+            "scratcher" to t("visit_prop_scratcher"),
+            "pure" to t("visit_prop_pure")
+        ).forEach { (propId, label) ->
+            val pb = makeSegButton(label) {
+                KuroVisitManager.sendGuestProp(this, propId)
+                refreshVisitUi()
+            }
+            pb.textSize = 11f
+            visitPropButtons[propId] = pb
+            propRow.addView(pb)
+        }
+        visitActiveRoomBox.addView(propRow)
+
+        // Pet / Treat / Leave row
+        val roomActRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        roomActRow.addView(makeSegButton(t("btn_visit_pet")) {
+            KuroVisitManager.sendPet("head")
+        }.apply {
+            setTextColor(0xFFFEF08A.toInt())
+            background = roundedBg(0x22FACC15, 9)
+        })
+        roomActRow.addView(makeSegButton(t("btn_visit_treat")) {
+            KuroVisitManager.sendTreat(KuroPrefs.getTreatFlavor(this))
+        }.apply {
+            setTextColor(0xFFFFC978.toInt())
+            background = roundedBg(0x22FFAE42, 9)
+        })
+        roomActRow.addView(makeSegButton(t("btn_visit_leave")) {
+            KuroVisitManager.leaveRoom()
+        }.apply {
+            setTextColor(0xFFFF9696.toInt())
+            background = roundedBg(0x28FF5C5C, 9, 0x55FF5C5C, 1)
+        })
+        visitActiveRoomBox.addView(roomActRow)
+        visitCard.addView(visitActiveRoomBox)
+
+        // Blind-Box Matchmaking row
+        addSubLabel(visitCard, t("label_blind_match"), topMarginDp = 12)
+        val matchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(7) }
+        }
+        btnMatchAny = makeSegButton(t("btn_match_any")) {
+            KuroVisitManager.joinMatch(this, "any")
+        }.apply {
+            setTextColor(0xFF0B0E15.toInt())
+            background = roundedBg(0xFF5CC8FF.toInt(), 10)
+        }
+        btnMatchChill = makeSegButton(t("btn_match_chill")) {
+            KuroVisitManager.joinMatch(this, "chill")
+        }.apply {
+            setTextColor(0xFFDCE4F2.toInt())
+            background = roundedBg(0x1CFFFFFF, 10, 0x2AFFFFFF, 1)
+        }
+        btnMatchCancel = makeSegButton(t("btn_match_cancel")) {
+            KuroVisitManager.cancelMatch()
+        }.apply {
+            visibility = View.GONE
+            setTextColor(0xFFFF9696.toInt())
+            background = roundedBg(0x28FF5C5C, 10, 0x55FF5C5C, 1)
+        }
+        matchRow.addView(btnMatchAny)
+        matchRow.addView(btnMatchChill)
+        matchRow.addView(btnMatchCancel)
+        visitCard.addView(matchRow)
+
+        visitMatchingText = TextView(this).apply {
+            visibility = View.GONE
+            setTextColor(0xFF7DD3FC.toInt())
+            textSize = 11.5f
+            setPadding(0, dp(5), 0, 0)
+        }
+        visitCard.addView(visitMatchingText)
+
+        // Knock / Add Friend by UID (accepts KC-XXXXXXX AND server-assigned vanity IDs like kuroboss / kurocat)
+        val targetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        visitTargetUidInput = EditText(this).apply {
+            hint = t("visit_uid_input_hint")
+            setSingleLine(true)
+            setHintTextColor(0xFF6B7791.toInt())
+            setTextColor(0xFFF4F6FA.toInt())
+            textSize = 12f
+            background = roundedBg(0xFF0D111A.toInt(), 10, 0x2EFFFFFF, 1)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(6)
+            }
+        }
+        targetRow.addView(visitTargetUidInput)
+        targetRow.addView(TextView(this).apply {
+            text = t("btn_visit_knock")
+            setTextColor(0xFF0B0E15.toInt())
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0xFFC8F538.toInt(), 10)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(5) }
+            setOnClickListener {
+                val err = KuroVisitManager.knock(this@MainActivity, visitTargetUidInput.text?.toString() ?: "")
+                if (err != null) {
+                    Toast.makeText(this@MainActivity, err, Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
+        targetRow.addView(TextView(this).apply {
+            text = t("btn_visit_add_friend")
+            setTextColor(0xFFDCE4F2.toInt())
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0x1EFFFFFF, 10, 0x2EFFFFFF, 1)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setOnClickListener {
+                val err = KuroVisitManager.sendUidFriendRequest(
+                    this@MainActivity,
+                    visitTargetUidInput.text?.toString() ?: ""
+                )
+                if (err != null) {
+                    Toast.makeText(this@MainActivity, err, Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
+        visitCard.addView(targetRow)
+
+        btnVisitCancelKnock = TextView(this).apply {
+            text = t("btn_visit_cancel_knock")
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setTextColor(0xFFFF9696.toInt())
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0x26FF5C5C, 9, 0x55FF5C5C, 1)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(7) }
+            setOnClickListener { KuroVisitManager.cancelKnock() }
+        }
+        visitCard.addView(btnVisitCancelKnock)
+
+        visitNoticeText = TextView(this).apply {
+            visibility = View.GONE
+            setTextColor(0xFFFDE68A.toInt())
+            textSize = 11.5f
+            setPadding(0, dp(6), 0, 0)
+        }
+        visitCard.addView(visitNoticeText)
+
+        addSubLabel(visitCard, t("label_visit_friends"), topMarginDp = 12)
+        visitFriendsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+        visitCard.addView(visitFriendsContainer)
+        root.addView(visitCard)
 
         // Keyboard Layout & Scale Card
         val styleCard = makeCard(root, t("card_style"))
@@ -1629,12 +3371,81 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             KuroEventBus.postSettingsChanged()
         }
         addDivider(switchCard)
+        swMasterMute = addSwitchRow(
+            switchCard,
+            t("sw_mute_title"),
+            t("sw_mute_desc")
+        ) { checked ->
+            KuroPrefs.setMasterMuted(this, checked)
+            KuroEventBus.postSettingsChanged()
+        }
+        val volumeHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        volumeHeader.addView(TextView(this).apply {
+            text = t("label_volume")
+            setTextColor(0xFFE6ECF7.toInt())
+            textSize = 13.5f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        volumeValueText = TextView(this).apply {
+            text = "100%"
+            setTextColor(0xFFC8F538.toInt())
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBg(0x16C8F538, 8)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            setOnClickListener {
+                KuroPrefs.setMasterVolume(this@MainActivity, 1.0f)
+                KuroEventBus.postSettingsChanged()
+                refreshAllUi()
+                Toast.makeText(this@MainActivity, t("toast_volume_reset"), Toast.LENGTH_SHORT).show()
+            }
+        }
+        volumeHeader.addView(volumeValueText)
+        switchCard.addView(volumeHeader)
+        volumeSeekBar = SeekBar(this).apply {
+            max = 100
+            progress = (KuroPrefs.getMasterVolume(this@MainActivity) * 100).roundToInt().coerceIn(0, 100)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val pct = progress.coerceIn(0, 100)
+                    volumeValueText.text = "$pct%"
+                    if (fromUser) {
+                        KuroPrefs.setMasterVolume(this@MainActivity, pct / 100f)
+                        KuroEventBus.postSettingsChanged()
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        switchCard.addView(volumeSeekBar)
+        addDivider(switchCard)
         swSound = addSwitchRow(
             switchCard,
             t("sw_sound_title"),
             t("sw_sound_desc")
         ) { checked ->
             KuroPrefs.setSoundEnabled(this, checked)
+            KuroEventBus.postSettingsChanged()
+        }
+        addDivider(switchCard)
+        swIdlePurr = addSwitchRow(
+            switchCard,
+            t("sw_idle_purr_title"),
+            t("sw_idle_purr_desc")
+        ) { checked ->
+            KuroPrefs.setIdlePurrEnabled(this, checked)
             KuroEventBus.postSettingsChanged()
         }
         addDivider(switchCard)
@@ -1699,6 +3510,15 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             t("sw_night_lamp_desc")
         ) { checked ->
             KuroPrefs.setCompanionNightLampEnabled(this, checked)
+            KuroEventBus.postSettingsChanged()
+        }
+        addDivider(switchCard)
+        swEdgePeek = addSwitchRow(
+            switchCard,
+            t("sw_edge_peek_title"),
+            t("sw_edge_peek_desc")
+        ) { checked ->
+            KuroPrefs.setEdgePeekEnabled(this, checked)
             KuroEventBus.postSettingsChanged()
         }
         addDivider(switchCard)
@@ -1982,6 +3802,11 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
     }
 
     private fun onClickMainToggle() {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastOverlayToggleAtMs < 400L) {
+            return
+        }
+        lastOverlayToggleAtMs = now
         val running = KuroEventBus.overlayRunning.get()
         val canDraw = Settings.canDrawOverlays(this)
         if (running) {
@@ -2002,8 +3827,424 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         if (previewFishingActive) {
             stopPreviewFishing()
         }
+        if (previewCafeActive) {
+            stopPreviewCafe()
+        }
         KuroOverlayService.start(this)
         refreshAllUi()
+    }
+
+    private fun onClickPlazaImport() {
+        if (plazaImporting) return
+        val raw = plazaCodeInput.text?.toString()?.trim() ?: ""
+        if (raw.isEmpty()) {
+            Toast.makeText(this, t("toast_plaza_empty"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        plazaImporting = true
+        btnPlazaImport.text = t("btn_plaza_importing")
+        KuroPlazaImporter.importAsync(this, raw) { result ->
+            plazaImporting = false
+            if (::btnPlazaImport.isInitialized) {
+                btnPlazaImport.text = t("btn_plaza_import")
+            }
+            when (result) {
+                is KuroPlazaImportResult.SkinSuccess -> {
+                    plazaCodeInput.setText("")
+                    if (KuroPrefs.isVisitEnabled(this)) {
+                        KuroVisitManager.updateProfile(this, breed = result.summary.id)
+                    }
+                    Toast.makeText(
+                        this,
+                        String.format(t("toast_plaza_imported_fmt"), result.summary.name),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    refreshAllUi()
+                }
+                is KuroPlazaImportResult.AccessorySuccess -> {
+                    plazaCodeInput.setText("")
+                    Toast.makeText(
+                        this,
+                        String.format(t("toast_plaza_acc_imported_fmt"), result.entry.name),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    refreshAllUi()
+                }
+                is KuroPlazaImportResult.Error -> {
+                    Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun refreshImportedWardrobeUi() {
+        if (!::importedSkinsSection.isInitialized || !::importedAccSection.isInitialized) return
+        val curBreed = KuroPrefs.getBreed(this)
+        val skins = KuroWardrobeStore.listSkins(this)
+        importedSkinsRow.removeAllViews()
+        if (skins.isEmpty()) {
+            importedSkinsSection.visibility = View.GONE
+        } else {
+            importedSkinsSection.visibility = View.VISIBLE
+            skins.forEachIndexed { idx, skin ->
+                val selected = skin.id == curBreed
+                val pill = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = if (selected) {
+                        roundedBg(0xFFC8F538.toInt(), 12)
+                    } else {
+                        roundedBg(0x16FFFFFF, 12, 0x26FFFFFF, 1)
+                    }
+                    setPadding(dp(10), dp(7), dp(6), dp(7))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { if (idx > 0) leftMargin = dp(8) }
+                    setOnClickListener {
+                        KuroPrefs.setBreed(this@MainActivity, skin.id)
+                        if (isNonCatBreed(skin.id) && previewTreatActive) stopPreviewTreat()
+                        if (isCafeUnsupportedBreed(skin.id) && previewCafeActive) stopPreviewCafe()
+                        if (KuroPrefs.isVisitEnabled(this@MainActivity)) {
+                            KuroVisitManager.updateProfile(this@MainActivity, breed = skin.id)
+                        }
+                        KuroEventBus.postSettingsChanged()
+                        refreshAllUi()
+                    }
+                    setOnLongClickListener {
+                        KuroWardrobeStore.deleteSkin(this@MainActivity, skin.id)
+                        Toast.makeText(this@MainActivity, t("toast_plaza_deleted"), Toast.LENGTH_SHORT).show()
+                        refreshAllUi()
+                        true
+                    }
+                }
+                pill.addView(TextView(this).apply {
+                    text = "🎨 ${skin.name}"
+                    textSize = 12.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(if (selected) 0xFF0B0E15.toInt() else 0xFFE6ECF7.toInt())
+                })
+                pill.addView(TextView(this).apply {
+                    text = " ×"
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(if (selected) 0xFF3A4458.toInt() else 0xFFFF9696.toInt())
+                    setPadding(dp(5), 0, dp(4), 0)
+                    setOnClickListener {
+                        KuroWardrobeStore.deleteSkin(this@MainActivity, skin.id)
+                        Toast.makeText(this@MainActivity, t("toast_plaza_deleted"), Toast.LENGTH_SHORT).show()
+                        refreshAllUi()
+                    }
+                })
+                importedSkinsRow.addView(pill)
+            }
+        }
+
+        val accs = KuroWardrobeStore.listAccessories(this)
+        importedAccRow.removeAllViews()
+        if (accs.isEmpty()) {
+            importedAccSection.visibility = View.GONE
+        } else {
+            importedAccSection.visibility = View.VISIBLE
+            accs.forEachIndexed { idx, acc ->
+                val equipped = KuroWardrobeStore.isAccessoryEquipped(this, acc)
+                val pill = TextView(this).apply {
+                    text = if (equipped) "✓ ${acc.name}" else acc.name
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(if (equipped) 0xFF0B0E15.toInt() else 0xFFDCE4F2.toInt())
+                    background = if (equipped) {
+                        roundedBg(0xFF7DD3FC.toInt(), 10)
+                    } else {
+                        roundedBg(0x16FFFFFF, 10, 0x26FFFFFF, 1)
+                    }
+                    setPadding(dp(11), dp(7), dp(11), dp(7))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { if (idx > 0) leftMargin = dp(7) }
+                    setOnClickListener {
+                        KuroWardrobeStore.toggleAccessory(this@MainActivity, acc.id)
+                        refreshImportedWardrobeUi()
+                    }
+                    setOnLongClickListener {
+                        KuroWardrobeStore.deleteAccessory(this@MainActivity, acc.id)
+                        refreshImportedWardrobeUi()
+                        true
+                    }
+                }
+                importedAccRow.addView(pill)
+            }
+        }
+    }
+
+    private fun refreshVisitUi(snapshotJson: String = KuroVisitManager.getSnapshotJson(this)) {
+        if (!::swVisitEnable.isInitialized) return
+        val snap = try {
+            JSONObject(snapshotJson)
+        } catch (_: Throwable) {
+            return
+        }
+        val prevUpdating = updatingUi
+        updatingUi = true
+        try {
+            val enabled = snap.optBoolean("enabled", false)
+            if (swVisitEnable.isChecked != enabled) {
+                swVisitEnable.isChecked = enabled
+            }
+            val st = snap.optString("status", "offline")
+            val onlineCount = snap.optInt("onlineCount", 0)
+            when (st) {
+                "online" -> {
+                    visitStatusBadge.text = String.format(t("visit_status_online_fmt"), onlineCount)
+                    visitStatusBadge.setTextColor(0xFF0B0E15.toInt())
+                    visitStatusBadge.background = roundedBg(0xFFC8F538.toInt(), 99)
+                }
+                "connecting" -> {
+                    visitStatusBadge.text = t("visit_status_connecting")
+                    visitStatusBadge.setTextColor(0xFFFFD859.toInt())
+                    visitStatusBadge.background = roundedBg(0x26FFD859, 99)
+                }
+                "reconnecting" -> {
+                    visitStatusBadge.text = t("visit_status_reconnecting")
+                    visitStatusBadge.setTextColor(0xFFFFD859.toInt())
+                    visitStatusBadge.background = roundedBg(0x26FFD859, 99)
+                }
+                else -> {
+                    visitStatusBadge.text = t("visit_status_offline")
+                    visitStatusBadge.setTextColor(0xFF9AA8C0.toInt())
+                    visitStatusBadge.background = roundedBg(0x1AFFFFFF, 99)
+                }
+            }
+
+            val myUid = snap.optString("myUid", KuroPrefs.getOrCreateVisitUid(this))
+            currentMyVisitUid = myUid
+            visitMyUidText.text = String.format(t("visit_my_uid_fmt"), myUid)
+
+            val myNick = snap.optString("myNick", KuroPrefs.getVisitNick(this))
+            if (!visitNickInput.hasFocus() && visitNickInput.text?.toString() != myNick) {
+                visitNickInput.setText(myNick)
+            }
+
+            val policy = snap.optString("doorPolicy", "friends")
+            visitDoorButtons.forEach { (k, tv) -> styleSeg(tv, k == policy) }
+
+            val matching = snap.optBoolean("matching", false)
+            val queueSize = snap.optInt("matchQueueSize", 0)
+            btnMatchCancel.visibility = if (matching) View.VISIBLE else View.GONE
+            if (matching) {
+                visitMatchingText.text = String.format(t("visit_matching_fmt"), queueSize)
+                visitMatchingText.visibility = View.VISIBLE
+            } else {
+                visitMatchingText.visibility = View.GONE
+            }
+
+            val outgoing = snap.optJSONObject("outgoingKnock")
+            btnVisitCancelKnock.visibility = if (outgoing != null) View.VISIBLE else View.GONE
+
+            val notice = snap.optString("notice", "").trim()
+            if (notice.isNotEmpty()) {
+                visitNoticeText.text = notice
+                visitNoticeText.visibility = View.VISIBLE
+            } else {
+                visitNoticeText.visibility = View.GONE
+            }
+
+            val pending = snap.optJSONObject("pendingKnock")
+            if (pending != null) {
+                val fromUid = pending.optString("fromUid", "")
+                currentIncomingKnockFromUid = fromUid
+                val fromNick = pending.optString("fromNick", "").ifBlank { fromUid.ifBlank { "KuroCat" } }
+                val knockMsg = String.format(t("visit_incoming_knock_fmt"), fromNick)
+                visitIncomingKnockTitle.text = knockMsg
+                visitIncomingKnockBox.visibility = View.VISIBLE
+                if (fromUid.isNotEmpty() && fromUid != lastDialogKnockFromUid && !isFinishing && !isDestroyed) {
+                    lastDialogKnockFromUid = fromUid
+                    incomingKnockDialog?.dismiss()
+                    incomingKnockDialog = AlertDialog.Builder(this)
+                        .setTitle(t("card_visit"))
+                        .setMessage(knockMsg)
+                        .setCancelable(true)
+                        .setPositiveButton(t("btn_visit_accept")) { _, _ ->
+                            KuroVisitManager.replyKnock(this@MainActivity, fromUid, true)
+                            mainScrollView.post { mainScrollView.smoothScrollTo(0, 0) }
+                        }
+                        .setNegativeButton(t("btn_visit_decline")) { _, _ ->
+                            KuroVisitManager.replyKnock(this@MainActivity, fromUid, false)
+                        }
+                        .setOnDismissListener {
+                            incomingKnockDialog = null
+                        }
+                        .show()
+                }
+            } else {
+                currentIncomingKnockFromUid = null
+                lastDialogKnockFromUid = null
+                incomingKnockDialog?.dismiss()
+                incomingKnockDialog = null
+                visitIncomingKnockBox.visibility = View.GONE
+            }
+
+            val reqs = snap.optJSONArray("incomingFriendRequests")
+            visitFriendReqsContainer.removeAllViews()
+            if (reqs != null && reqs.length() > 0) {
+                visitFriendReqsContainer.visibility = View.VISIBLE
+                for (i in 0 until reqs.length()) {
+                    val req = reqs.optJSONObject(i) ?: continue
+                    val reqId = req.optString("reqId", "")
+                    val fromUid = req.optString("fromUid", "")
+                    val fromNick = req.optString("fromNick", "").ifBlank { fromUid }
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = roundedBg(0x1CFACC15, 10, 0x44FACC15, 1)
+                        setPadding(dp(10), dp(8), dp(10), dp(8))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { if (i > 0) topMargin = dp(6) }
+                    }
+                    row.addView(TextView(this).apply {
+                        text = String.format(t("visit_friend_req_fmt"), fromNick, fromUid)
+                        setTextColor(0xFFF4F6FA.toInt())
+                        textSize = 12f
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            rightMargin = dp(6)
+                        }
+                    })
+                    row.addView(TextView(this).apply {
+                        text = t("btn_visit_agree")
+                        setTextColor(0xFF0B0E15.toInt())
+                        textSize = 11.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        background = roundedBg(0xFFC8F538.toInt(), 8)
+                        setPadding(dp(9), dp(5), dp(9), dp(5))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { rightMargin = dp(5) }
+                        setOnClickListener {
+                            KuroVisitManager.replyUidFriendRequest(this@MainActivity, reqId, fromUid, true)
+                        }
+                    })
+                    row.addView(TextView(this).apply {
+                        text = t("btn_visit_reject")
+                        setTextColor(0xFFDCE4F2.toInt())
+                        textSize = 11.5f
+                        background = roundedBg(0x1EFFFFFF, 8)
+                        setPadding(dp(9), dp(5), dp(9), dp(5))
+                        setOnClickListener {
+                            KuroVisitManager.replyUidFriendRequest(this@MainActivity, reqId, fromUid, false)
+                        }
+                    })
+                    visitFriendReqsContainer.addView(row)
+                }
+            } else {
+                visitFriendReqsContainer.visibility = View.GONE
+            }
+
+            val room = snap.optJSONObject("room")
+            if (room != null) {
+                visitActiveRoomBox.visibility = View.VISIBLE
+                val peer = room.optJSONObject("peer")
+                val peerNick = peer?.optString("nick", "")?.ifBlank { peer.optString("uid", "KuroCat") } ?: "KuroCat"
+                visitRoomHeaderText.text = String.format(t("visit_room_header_fmt"), peerNick)
+                val freeChat = room.optBoolean("freeChatUnlocked", false)
+                val anon = room.optBoolean("anonymous", false)
+                val friendState = room.optString("friendState", "none")
+                currentInRoomFriendState = friendState
+                visitFreeChatRow.visibility = if (freeChat) View.VISIBLE else View.GONE
+                val showFriendBtn = anon && friendState != "friends"
+                btnVisitReqFriend.visibility = if (showFriendBtn) View.VISIBLE else View.GONE
+                btnVisitReqFriend.text = when (friendState) {
+                    "received" -> "✓ ${t("btn_visit_agree")} · ${t("btn_visit_req_friend")}"
+                    "sent" -> "⏳ ${t("btn_visit_req_friend")}"
+                    else -> t("btn_visit_req_friend")
+                }
+                val myProp = snap.optString("myGuestProp", "cushion")
+                visitPropButtons.forEach { (k, tv) -> styleSeg(tv, k == myProp) }
+            } else {
+                visitActiveRoomBox.visibility = View.GONE
+            }
+
+            val friends = snap.optJSONArray("friends")
+            visitFriendsContainer.removeAllViews()
+            if (friends == null || friends.length() == 0) {
+                visitFriendsContainer.addView(TextView(this).apply {
+                    text = t("visit_friends_empty")
+                    setTextColor(0xFF7D8BA6.toInt())
+                    textSize = 11.5f
+                    setPadding(0, dp(2), 0, dp(2))
+                })
+            } else {
+                for (i in 0 until friends.length()) {
+                    val f = friends.optJSONObject(i) ?: continue
+                    val uid = f.optString("uid", "")
+                    val displayName = f.optString("displayName", uid).ifBlank { uid }
+                    val online = f.optBoolean("online", false)
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = roundedBg(0x12FFFFFF, 10, 0x1EFFFFFF, 1)
+                        setPadding(dp(10), dp(8), dp(8), dp(8))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { if (i > 0) topMargin = dp(6) }
+                    }
+                    val infoCol = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            rightMargin = dp(6)
+                        }
+                    }
+                    infoCol.addView(TextView(this).apply {
+                        text = "${if (online) t("visit_online_dot") else t("visit_offline_dot")}  $displayName"
+                        setTextColor(if (online) 0xFFF4F6FA.toInt() else 0xFFA6B4CC.toInt())
+                        textSize = 12.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                    })
+                    infoCol.addView(TextView(this).apply {
+                        text = uid
+                        setTextColor(0xFF7D8BA6.toInt())
+                        textSize = 11f
+                    })
+                    row.addView(infoCol)
+                    row.addView(TextView(this).apply {
+                        text = t("btn_visit_knock")
+                        setTextColor(if (online) 0xFF0B0E15.toInt() else 0xFF9AA8C0.toInt())
+                        textSize = 11.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        background = if (online) roundedBg(0xFFC8F538.toInt(), 8) else roundedBg(0x18FFFFFF, 8)
+                        setPadding(dp(9), dp(5), dp(9), dp(5))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { rightMargin = dp(5) }
+                        setOnClickListener {
+                            val err = KuroVisitManager.knock(this@MainActivity, uid)
+                            if (err != null) {
+                                Toast.makeText(this@MainActivity, err, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    })
+                    row.addView(TextView(this).apply {
+                        text = "×"
+                        setTextColor(0xFFFF9696.toInt())
+                        textSize = 13f
+                        typeface = Typeface.DEFAULT_BOLD
+                        background = roundedBg(0x1EFF5C5C, 8)
+                        setPadding(dp(8), dp(4), dp(8), dp(4))
+                        setOnClickListener {
+                            KuroVisitManager.removeFriend(this@MainActivity, uid)
+                        }
+                    })
+                    visitFriendsContainer.addView(row)
+                }
+            }
+        } finally {
+            updatingUi = prevUpdating
+        }
     }
 
     private fun refreshAllUi() {
@@ -2081,15 +4322,27 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             collarRowView.visibility = if (collarAllowed) View.VISIBLE else View.GONE
             collarButtons.forEach { (id, tv) -> styleSeg(tv, id == curCollar) }
             nameTagContainer.visibility = if (collarAllowed && curCollar != "none") View.VISIBLE else View.GONE
-            val showNameTag = !KuroPrefs.isNameTagHidden(this, curBreed)
+            val tagEntry = KuroPrefs.getCatNameTagEntry(this, curBreed)
+            val showNameTag = !tagEntry.hidden
             if (swNameTag.isChecked != showNameTag) {
                 swNameTag.isChecked = showNameTag
             }
+            nameTagEditorBox.visibility = if (showNameTag) View.VISIBLE else View.GONE
+            if (lastNameTagBreedId != curBreed || !nameTagInput.hasFocus()) {
+                lastNameTagBreedId = curBreed
+                if (nameTagInput.text?.toString() != tagEntry.name) {
+                    nameTagInput.setText(tagEntry.name)
+                }
+            }
+            nameTagMaterialButtons.forEach { (mat, tv) -> styleSeg(tv, mat == tagEntry.material) }
 
             val fishingState = KuroPrefs.getFishingState(this).copy(active = isAnyFishingActiveNow())
+            refreshImportedWardrobeUi()
             refreshTreatUi(fishingState)
             refreshFishingUi(fishingState)
             refreshKnittingUi()
+            refreshCafeUi()
+            refreshVisitUi()
 
             val curLayout = KuroPrefs.getLayout(this)
             styleSeg(btnLayout65, curLayout == "65")
@@ -2149,8 +4402,19 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             if (swShowMouse.isChecked != KuroPrefs.isShowMouse(this)) {
                 swShowMouse.isChecked = KuroPrefs.isShowMouse(this)
             }
+            if (swMasterMute.isChecked != KuroPrefs.isMasterMuted(this)) {
+                swMasterMute.isChecked = KuroPrefs.isMasterMuted(this)
+            }
+            val volPct = (KuroPrefs.getMasterVolume(this) * 100).roundToInt().coerceIn(0, 100)
+            volumeValueText.text = "$volPct%"
+            if (volumeSeekBar.progress != volPct) {
+                volumeSeekBar.progress = volPct
+            }
             if (swSound.isChecked != KuroPrefs.isSoundEnabled(this)) {
                 swSound.isChecked = KuroPrefs.isSoundEnabled(this)
+            }
+            if (swIdlePurr.isChecked != KuroPrefs.isIdlePurrEnabled(this)) {
+                swIdlePurr.isChecked = KuroPrefs.isIdlePurrEnabled(this)
             }
             if (swTypingSound.isChecked != KuroPrefs.isTypingSoundEnabled(this)) {
                 swTypingSound.isChecked = KuroPrefs.isTypingSoundEnabled(this)
@@ -2164,6 +4428,9 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             if (swNightLamp.isChecked != KuroPrefs.isCompanionNightLampEnabled(this)) {
                 swNightLamp.isChecked = KuroPrefs.isCompanionNightLampEnabled(this)
             }
+            if (::swEdgePeek.isInitialized && swEdgePeek.isChecked != KuroPrefs.isEdgePeekEnabled(this)) {
+                swEdgePeek.isChecked = KuroPrefs.isEdgePeekEnabled(this)
+            }
             val fpsEco = KuroPrefs.getFpsCap(this) == 30
             if (swFpsEco.isChecked != fpsEco) {
                 swFpsEco.isChecked = fpsEco
@@ -2172,6 +4439,10 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             updatingUi = false
         }
 
+        refreshAquariumUi()
+        refreshPianoUi()
+        refreshWandUi()
+        refreshSkillsUi()
         syncPreviewJs()
     }
 
@@ -2241,6 +4512,15 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         if (effective && previewFishingActive) {
             stopPreviewFishing()
         }
+        if (effective && previewCafeActive) {
+            stopPreviewCafe()
+        }
+        if (effective && previewPianoActive) {
+            stopPreviewPiano()
+        }
+        if (effective && previewTeaserWandActive) {
+            stopPreviewWand()
+        }
         evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setPrivacyMode($effective);")
     }
 
@@ -2258,6 +4538,34 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         refreshAllUi()
     }
 
+    override fun onCafeStateChanged(active: Boolean, source: String) {
+        refreshCafeUi()
+    }
+
+    override fun onWardrobeChanged() {
+        refreshAllUi()
+    }
+
+    override fun onVisitStateChanged(snapshotJson: String) {
+        refreshVisitUi(snapshotJson)
+    }
+
+    override fun onVisitUidUpdated(uid: String) {
+        refreshVisitUi()
+    }
+
+    override fun onVisitRoomChanged(active: Boolean, roomJson: String?) {
+        previewVisitActive = active
+        val arg = if (active && roomJson != null) JSONObject.quote(roomJson) else "null"
+        evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setVisitRoom($active, $arg);")
+        refreshVisitUi()
+        refreshSkillsUi()
+    }
+
+    override fun onVisitRelayMessage(msgJson: String) {
+        evalPreviewJs("window.KuroAndroid && window.KuroAndroid.onVisitRelay(${JSONObject.quote(msgJson)});")
+    }
+
     override fun onFishingStateChanged(state: KuroFishingState, source: String) {
         if (source != "preview") {
             syncPreviewFishingStateJs(state)
@@ -2265,7 +4573,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         val effective = state.copy(active = state.active || isAnyFishingActiveNow())
         refreshFishingUi(effective)
         refreshTreatUi(effective)
-        if (state.wearCrown || state.wearDiamondCrown) {
+        if (state.wearCrown || state.wearDiamondCrown || state.wearTwinCrown) {
             refreshKnittingUi()
         }
     }
@@ -2278,5 +4586,50 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         if (state.wearSantaHat) {
             refreshFishingUi()
         }
+    }
+
+    override fun onSkillsChanged() {
+        refreshSkillsUi()
+    }
+
+    override fun onSkillStageCommand(cmdJson: String) {
+        evalPreviewJs("window.KuroAndroid && window.KuroAndroid.handleSkillCommand(${JSONObject.quote(cmdJson)});")
+    }
+
+    override fun onSkillSnapshotRequested(reqId: String, optionsJson: String) {
+        val overlayServing = KuroEventBus.overlayRunning.get() && !KuroEventBus.overlayHidden.get()
+        if (!overlayServing && previewReady) {
+            val wasPaused = !KuroEventBus.mainActivityResumed.get()
+            if (wasPaused) {
+                previewWebView?.onResume()
+                previewWebView?.resumeTimers()
+                evalPreviewJs("window.__kuroSetDisplaySleeping && window.__kuroSetDisplaySleeping(false);")
+            }
+            evalPreviewJs("window.KuroAndroid && window.KuroAndroid.captureSkillSnapshot(${JSONObject.quote(reqId)}, ${JSONObject.quote(optionsJson)});")
+            if (wasPaused) {
+                previewWebView?.postDelayed({
+                    if (!KuroEventBus.mainActivityResumed.get() && !isFinishing && !isDestroyed) {
+                        evalPreviewJs("window.__kuroSetDisplaySleeping && window.__kuroSetDisplaySleeping(true);")
+                        previewWebView?.onPause()
+                    }
+                }, 700L)
+            }
+        }
+    }
+
+    override fun onAquariumChanged() {
+        refreshAquariumUi()
+    }
+
+    override fun onPianoStateChanged(stateJson: String, source: String) {
+        refreshPianoUi()
+    }
+
+    override fun onTeaserWandStateChanged(stateJson: String, source: String) {
+        refreshWandUi()
+    }
+
+    override fun onVisitPluginInviteIncoming(inviteJson: String) {
+        showIncomingSkillInviteDialog(inviteJson)
     }
 }

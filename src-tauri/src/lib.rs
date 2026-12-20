@@ -969,8 +969,39 @@ pub fn is_pet_visible(app: &AppHandle) -> bool {
         .unwrap_or(true)
 }
 
+fn keep_skill_stage_overlay_above_pet(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if !state.skill_stage_overlay_open.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(overlay_win) = app.get_webview_window("skill-host") else {
+        state.skill_stage_overlay_open.store(false, Ordering::Release);
+        return;
+    };
+    if !overlay_win.is_visible().unwrap_or(false) {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        win_gentle_reassert_topmost(&overlay_win);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(main_win) = app.get_webview_window("main") {
+            macos_window::order_window_relative(&overlay_win, &main_win, true);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = overlay_win.set_always_on_top(true);
+    }
+}
+
 #[cfg(windows)]
 fn win_keep_open_menu_above_pet(app: &AppHandle) {
+    keep_skill_stage_overlay_above_pet(app);
     let state = app.state::<AppState>();
     if state.menu_open.load(Ordering::Acquire) {
         if let Some(menu_win) = app.get_webview_window("menu") {
@@ -992,6 +1023,7 @@ fn win_keep_open_menu_above_pet(app: &AppHandle) {
 
 #[cfg(target_os = "macos")]
 fn macos_keep_open_menu_above_pet(app: &AppHandle) {
+    keep_skill_stage_overlay_above_pet(app);
     let state = app.state::<AppState>();
     if state.menu_open.load(Ordering::Acquire) {
         if let Some(menu_win) = app.get_webview_window("menu") {
@@ -1016,11 +1048,13 @@ fn linux_keep_open_menu_above_pet(app: &AppHandle) {
     let state = app.state::<AppState>();
     let menu_on = state.menu_open.load(Ordering::Acquire);
     let ward_on = state.wardrobe_open.load(Ordering::Acquire);
-    if !menu_on && !ward_on {
+    let overlay_on = state.skill_stage_overlay_open.load(Ordering::Acquire);
+    if !menu_on && !ward_on && !overlay_on {
         return;
     }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
+        keep_skill_stage_overlay_above_pet(&handle);
         let state = handle.state::<AppState>();
         if state.menu_open.load(Ordering::Acquire) {
             if let Some(w) = handle.get_webview_window("menu") {
@@ -1120,6 +1154,7 @@ pub fn set_pet_visible(app: &AppHandle, visible: bool) {
                     win_gentle_reassert_topmost(&win);
                 }
                 win_keep_open_menu_above_pet(app);
+                panel::ensure_shell_cloak_guard(app);
             }
         } else {
             #[cfg(target_os = "linux")]
@@ -1421,6 +1456,8 @@ pub struct AppState {
     pub visit_chat_focus_active: Arc<AtomicBool>,
     pub skill_dock_active: Arc<AtomicBool>,
     pub skill_dock_dragging: Arc<AtomicBool>,
+    pub skill_stage_overlay_open: Arc<AtomicBool>,
+    pub skill_host_gen: Arc<AtomicU64>,
     pub skill_dock_hit_rect: Arc<Mutex<Option<[f64; 4]>>>,
     pub night_lamp_hit_rect: Arc<Mutex<Option<[f64; 4]>>>,
     pub companion_gift_hit_rect: Arc<Mutex<Option<[f64; 4]>>>,
@@ -4038,6 +4075,20 @@ fn get_wardrobe_accessory_spec(id: String) -> serde_json::Value {
 }
 
 #[tauri::command]
+async fn fetch_plaza_asset_bytes(url: String) -> Result<tauri::ipc::Response, String> {
+    let trimmed = url.trim().to_string();
+    if !wardrobe::is_allowed_plaza_fetch_url(&trimmed) {
+        return Err("不支持的皮肤广场资源地址".to_string());
+    }
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        wardrobe::fetch_plaza_asset_bytes_sync(&trimmed)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
 async fn import_wardrobe_skin(
     app: AppHandle,
     payload: serde_json::Value,
@@ -4570,8 +4621,15 @@ async fn skill_save_text_file(
 }
 
 #[tauri::command]
-fn skills_open_plaza_url() {
-    updater::open_url_in_browser("https://kurocat.org/skills/");
+fn skills_open_plaza_url(cat: Option<String>) {
+    let url = match cat.as_deref().map(str::trim) {
+        Some("coop") => "https://kurocat.org/skills/?cat=coop",
+        Some("companion") => "https://kurocat.org/skills/?cat=companion",
+        Some("productivity") => "https://kurocat.org/skills/?cat=productivity",
+        Some("guide") => "https://kurocat.org/skills/?tab=guide",
+        _ => "https://kurocat.org/skills/",
+    };
+    updater::open_url_in_browser(url);
 }
 
 #[tauri::command]
@@ -4587,75 +4645,484 @@ fn skills_open_source_url(id: String) -> Result<(), String> {
     Ok(())
 }
 
-fn open_skill_host_window_inner(app: &AppHandle, skill_id: &str) -> Result<(), String> {
-    let clean_id = skills::sanitize_skill_id(skill_id);
+static SKILL_HOST_OPEN_LOCK: Mutex<()> = Mutex::new(());
+
+enum SkillHostPrep {
+    Reused,
+    ReadyToBuild,
+    DestroyedWaitForRemoval,
+}
+
+fn prepare_skill_host_window_on_main(
+    app: &AppHandle,
+    label: &str,
+    skill_id: &str,
+    extra_query: &str,
+) -> Result<SkillHostPrep, String> {
+    let clean_id = skills::sanitize_skill_id_allow_dev(skill_id);
     let meta = skills::get_installed_skill(&clean_id).ok_or_else(|| "技能未安装".to_string())?;
-    let win_w = meta.window.width.clamp(240.0, 960.0);
-    let win_h = meta.window.height.clamp(110.0, 960.0);
-    let min_w = meta.window.min_width.clamp(220.0, win_w);
-    let min_h = meta.window.min_height.clamp(100.0, win_h);
+    let is_interactive =
+        meta.window.mode.eq_ignore_ascii_case("interactive") && extra_query.is_empty();
+    let is_stage_overlay =
+        meta.window.mode.eq_ignore_ascii_case("stage-overlay") && extra_query.is_empty();
+    let (win_w, win_h, min_w, min_h, decorations, always_on_top) = if is_interactive {
+        (340.0, 46.0, 260.0, 42.0, false, true)
+    } else if is_stage_overlay {
+        let w = meta.window.width.clamp(220.0, 1280.0);
+        let h = meta.window.height.clamp(160.0, 900.0);
+        (w, h, 220.0, 160.0, false, true)
+    } else {
+        let w = meta.window.width.clamp(240.0, 960.0);
+        let h = meta.window.height.clamp(110.0, 960.0);
+        let mw = meta.window.min_width.clamp(220.0, w);
+        let mh = meta.window.min_height.clamp(100.0, h);
+        (w, h, mw, mh, true, false)
+    };
     let title = meta
         .name
         .get("zh-CN")
         .or_else(|| meta.name.get("en-US"))
         .cloned()
         .unwrap_or_else(|| "KuroCat Skill".to_string());
-    let full_title = format!("KuroCat · {title}");
+    let full_title = if extra_query.contains("loopbackRole=guest") {
+        format!("KuroCat · {title} [Guest 模拟]")
+    } else if extra_query.contains("loopbackRole=host") {
+        format!("KuroCat · {title} [Host 模拟]")
+    } else {
+        format!("KuroCat · {title}")
+    };
 
-    if let Some(existing) = app.get_webview_window("skill-host") {
-        let _ = existing.set_title(&full_title);
-        let _ = existing.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(
-            min_w, min_h,
-        ))));
-        let _ = existing.set_size(tauri::Size::Logical(tauri::LogicalSize::new(win_w, win_h)));
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        let _ = app.emit_to("skill-host", "kuro-skill-select", &clean_id);
-        return Ok(());
+    if let Some(existing) = app.get_webview_window(label) {
+        let same_decor = existing.is_decorated().unwrap_or(true) == decorations;
+        let was_stage_overlay = label == "skill-host"
+            && app
+                .try_state::<AppState>()
+                .map(|s| s.skill_stage_overlay_open.load(Ordering::Acquire))
+                .unwrap_or(false);
+        let had_loopback = existing
+            .url()
+            .map(|u| u.as_str().contains("loopbackRole="))
+            .unwrap_or(false);
+        // Recreate cleanly when switching between panel / interactive / stage-overlay / coop modes
+        if same_decor
+            && !is_stage_overlay
+            && !was_stage_overlay
+            && extra_query.is_empty()
+            && !had_loopback
+        {
+            if label == "skill-host" {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state
+                        .skill_stage_overlay_open
+                        .store(false, Ordering::Release);
+                }
+            }
+            let _ = existing.set_ignore_cursor_events(false);
+            let _ = existing.set_title(&full_title);
+            let _ = existing.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(
+                min_w, min_h,
+            ))));
+            let _ = existing.set_size(tauri::Size::Logical(tauri::LogicalSize::new(win_w, win_h)));
+            let _ = existing.set_always_on_top(always_on_top);
+            let _ = existing.unminimize();
+            let _ = existing.show();
+            if !is_interactive {
+                let _ = existing.set_focus();
+            }
+            let _ = app.emit_to(label, "kuro-skill-select", &clean_id);
+            return Ok(SkillHostPrep::Reused);
+        }
+        if label == "skill-host" {
+            if let Some(state) = app.try_state::<AppState>() {
+                // Invalidate stale CloseRequested/Destroyed cleanup for the outgoing window
+                state.skill_host_gen.fetch_add(1, Ordering::AcqRel);
+                state
+                    .skill_stage_overlay_open
+                    .store(false, Ordering::Release);
+            }
+            teaser_wand::clear_skill_overlay_prop();
+        }
+        let _ = existing.set_ignore_cursor_events(false);
+        let _ = existing.destroy();
+        return Ok(SkillHostPrep::DestroyedWaitForRemoval);
     }
 
-    let url_path = format!("skill-host.html?skill={clean_id}");
-    let created = tauri::WebviewWindowBuilder::new(
+    Ok(SkillHostPrep::ReadyToBuild)
+}
+
+fn build_skill_host_window_on_main(
+    app: &AppHandle,
+    label: &str,
+    skill_id: &str,
+    extra_query: &str,
+    offset_x_px: Option<i32>,
+) -> Result<(), String> {
+    let clean_id = skills::sanitize_skill_id_allow_dev(skill_id);
+    let meta = skills::get_installed_skill(&clean_id).ok_or_else(|| "技能未安装".to_string())?;
+    let is_interactive =
+        meta.window.mode.eq_ignore_ascii_case("interactive") && extra_query.is_empty();
+    let is_stage_overlay =
+        meta.window.mode.eq_ignore_ascii_case("stage-overlay") && extra_query.is_empty();
+    let (win_w, win_h, min_w, min_h, resizable, decorations, always_on_top, transparent) =
+        if is_interactive {
+            (340.0, 46.0, 260.0, 42.0, false, false, true, true)
+        } else if is_stage_overlay {
+            let w = meta.window.width.clamp(220.0, 1280.0);
+            let h = meta.window.height.clamp(160.0, 900.0);
+            (w, h, 220.0, 160.0, false, false, true, true)
+        } else {
+            let w = meta.window.width.clamp(240.0, 960.0);
+            let h = meta.window.height.clamp(110.0, 960.0);
+            let mw = meta.window.min_width.clamp(220.0, w);
+            let mh = meta.window.min_height.clamp(100.0, h);
+            (w, h, mw, mh, meta.window.resizable, true, false, false)
+        };
+    let title = meta
+        .name
+        .get("zh-CN")
+        .or_else(|| meta.name.get("en-US"))
+        .cloned()
+        .unwrap_or_else(|| "KuroCat Skill".to_string());
+    let full_title = if extra_query.contains("loopbackRole=guest") {
+        format!("KuroCat · {title} [Guest 模拟]")
+    } else if extra_query.contains("loopbackRole=host") {
+        format!("KuroCat · {title} [Host 模拟]")
+    } else {
+        format!("KuroCat · {title}")
+    };
+
+    let encoded_id = clean_id.replace(':', "%3A");
+    let mode_qs = if is_stage_overlay {
+        "&mode=stage-overlay"
+    } else if is_interactive {
+        "&mode=interactive"
+    } else {
+        ""
+    };
+    let url_path = if extra_query.is_empty() {
+        format!("skill-host.html?skill={encoded_id}{mode_qs}")
+    } else {
+        format!("skill-host.html?skill={encoded_id}&{extra_query}")
+    };
+    let mut builder = tauri::WebviewWindowBuilder::new(
         app,
-        "skill-host",
+        label,
         tauri::WebviewUrl::App(url_path.into()),
     )
     .title(&full_title)
     .inner_size(win_w, win_h)
     .min_inner_size(min_w, min_h)
-    .resizable(meta.window.resizable)
-    .decorations(true)
-    .transparent(false)
-    .center()
+    .resizable(resizable)
+    .decorations(decorations)
+    .transparent(transparent)
+    .shadow(!transparent)
+    .always_on_top(always_on_top)
+    .skip_taskbar(is_interactive || is_stage_overlay)
     .visible(true)
-    .additional_browser_args(WEBVIEW_BROWSER_ARGS)
-    .build()
-    .map_err(|e| format!("无法打开技能窗口: {e}"))?;
+    .additional_browser_args(WEBVIEW_BROWSER_ARGS);
+
+    if is_interactive {
+        builder = builder.position(24.0, 24.0);
+    } else if is_stage_overlay {
+        if let Some(main_win) = app.get_webview_window("main") {
+            let sf = main_win.scale_factor().unwrap_or(1.0).max(0.5);
+            #[cfg(windows)]
+            let main_rect = if win_needs_win7_ulw() {
+                win7_layered::get_rect()
+            } else {
+                main_win
+                    .outer_position()
+                    .ok()
+                    .zip(main_win.outer_size().ok())
+                    .map(|(p, s)| (p.x, p.y, s.width as i32, s.height as i32))
+            };
+            #[cfg(not(windows))]
+            let main_rect = main_win
+                .outer_position()
+                .ok()
+                .zip(main_win.outer_size().ok())
+                .map(|(p, s)| (p.x, p.y, s.width as i32, s.height as i32));
+
+            if let Some((mx, my, mw, mh)) = main_rect {
+                let cx = mx as f64 / sf + (mw as f64 / sf) * 0.5;
+                let cy = my as f64 / sf + (mh as f64 / sf) * 0.5;
+                builder = builder.position(cx - win_w * 0.5, cy - win_h * 0.5);
+            } else {
+                builder = builder.center();
+            }
+        } else {
+            builder = builder.center();
+        }
+    } else if let Some(ox) = offset_x_px {
+        builder = builder.position(ox as f64, 96.0);
+    } else {
+        builder = builder.center();
+    }
+
+    let created = builder
+        .build()
+        .map_err(|e| format!("无法打开技能窗口: {e}"))?;
 
     #[cfg(windows)]
     win_apply_webview_low_memory(&created);
     #[cfg(target_os = "macos")]
-    macos_window::apply_webview_low_memory(&created);
+    {
+        macos_window::apply_webview_low_memory(&created);
+        if is_stage_overlay || is_interactive {
+            let (on_top, yield_fs) = app
+                .try_state::<AppState>()
+                .and_then(|s| {
+                    s.settings
+                        .lock()
+                        .ok()
+                        .map(|cfg| (cfg.always_on_top, cfg.yield_on_fullscreen))
+                })
+                .unwrap_or((true, false));
+            macos_window::configure_fullscreen(&created, on_top, yield_fs);
+        }
+    }
     #[cfg(target_os = "linux")]
     linux_webview::apply_low_memory(&created);
 
-    let _ = created.set_focus();
+    let my_gen = if label == "skill-host" {
+        if let Some(state) = app.try_state::<AppState>() {
+            let next_gen = state.skill_host_gen.fetch_add(1, Ordering::AcqRel) + 1;
+            state
+                .skill_stage_overlay_open
+                .store(is_stage_overlay, Ordering::Release);
+            next_gen
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+
+    let cleanup_app = app.clone();
+    let cleanup_label = label.to_string();
+    created.on_window_event(move |ev| {
+        if matches!(
+            ev,
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+        ) {
+            if cleanup_label == "skill-host" {
+                if let Some(state) = cleanup_app.try_state::<AppState>() {
+                    if state.skill_host_gen.load(Ordering::Acquire) == my_gen {
+                        state.skill_stage_overlay_open.store(false, Ordering::Release);
+                        teaser_wand::clear_skill_overlay_prop();
+                        let _ = cleanup_app.emit_to("main", "kuro-skill-host-closed", ());
+                    }
+                }
+            }
+        }
+    });
+
+    if is_stage_overlay && label == "skill-host" {
+        keep_skill_stage_overlay_above_pet(app);
+    } else if !is_interactive {
+        let _ = created.set_focus();
+    }
     Ok(())
+}
+
+/// Opens or recreates a skill host window safely from a worker thread.
+/// If an existing window must be destroyed first, waits off-main-thread for Tauri to finish
+/// deregistering its label before scheduling `builder.build()` on the main thread.
+fn open_skill_host_window_blocking(
+    app: &AppHandle,
+    label: &str,
+    skill_id: &str,
+    extra_query: &str,
+    offset_x_px: Option<i32>,
+) -> Result<(), String> {
+    let _open_guard = SKILL_HOST_OPEN_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    let prep = {
+        let h = app.clone();
+        let l = label.to_string();
+        let sid = skill_id.to_string();
+        let eq = extra_query.to_string();
+        let (tx, rx) = std::sync::mpsc::channel::<Result<SkillHostPrep, String>>();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(prepare_skill_host_window_on_main(&h, &l, &sid, &eq));
+        })
+        .map_err(|e| format!("调度打开技能窗口失败: {e}"))?;
+        rx.recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "打开技能窗口超时".to_string())??
+    };
+
+    match prep {
+        SkillHostPrep::Reused => return Ok(()),
+        SkillHostPrep::DestroyedWaitForRemoval => {
+            let deadline = Instant::now() + Duration::from_millis(1200);
+            while app.get_webview_window(label).is_some() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+        SkillHostPrep::ReadyToBuild => {}
+    }
+
+    let h = app.clone();
+    let l = label.to_string();
+    let sid = skill_id.to_string();
+    let eq = extra_query.to_string();
+    let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(build_skill_host_window_on_main(
+            &h,
+            &l,
+            &sid,
+            &eq,
+            offset_x_px,
+        ));
+    })
+    .map_err(|e| format!("调度创建技能窗口失败: {e}"))?;
+    rx.recv_timeout(Duration::from_secs(5))
+        .map_err(|_| "创建技能窗口超时".to_string())?
 }
 
 #[tauri::command]
 async fn skills_open_window(app: AppHandle, id: String) -> Result<(), String> {
     close_context_menu_inner(&app);
     let handle = app.clone();
-    let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
-    app.run_on_main_thread(move || {
-        let _ = tx.send(open_skill_host_window_inner(&handle, &id));
-    })
-    .map_err(|e| format!("调度打开技能窗口失败: {e}"))?;
     tauri::async_runtime::spawn_blocking(move || {
-        rx.recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "打开技能窗口超时".to_string())?
+        open_skill_host_window_blocking(&handle, "skill-host", &id, "", None)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn skills_load_dev_dir(app: AppHandle, dir: String) -> Result<skills::InstalledSkillMeta, String> {
+    let meta = skills::load_dev_skill_from_dir(&dir)?;
+    let _ = app.emit("kuro-skills-updated", &skills::list_installed_skills());
+    Ok(meta)
+}
+
+#[tauri::command]
+fn skills_reload_dev_package(id: String) -> Result<skills::SkillPackage, String> {
+    skills::reload_dev_skill_package(&id)
+}
+
+#[tauri::command]
+fn skills_remove_dev(app: AppHandle, id: String) -> Vec<skills::InstalledSkillMeta> {
+    let list = skills::remove_dev_skill(&id);
+    let _ = app.emit("kuro-skills-updated", &list);
+    list
+}
+
+#[tauri::command]
+fn skill_stage_set_overlay_bounds(
+    app: AppHandle,
+    x: i32,
+    y: i32,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    let win = app
+        .get_webview_window("skill-host")
+        .ok_or_else(|| "skill-host 窗口未打开".to_string())?;
+    let sf = win.scale_factor().unwrap_or(1.0).max(0.5);
+    let w = width.clamp(200.0, 1280.0);
+    let h = height.clamp(140.0, 900.0);
+    let mut clamped_x = x as f64;
+    let mut clamped_y = y as f64;
+    let req_px = (clamped_x * sf).round() as i32;
+    let req_py = (clamped_y * sf).round() as i32;
+    let center_px = ((clamped_x + w * 0.5) * sf).round() as i32;
+    let center_py = ((clamped_y + h * 0.5) * sf).round() as i32;
+
+    let monitors = win.available_monitors().ok().unwrap_or_default();
+    let contains_pt = |m: &tauri::Monitor, px: i32, py: i32| {
+        let mp = m.position();
+        let ms = m.size();
+        px >= mp.x
+            && px < mp.x + ms.width as i32
+            && py >= mp.y
+            && py < mp.y + ms.height as i32
+    };
+    let target_mon = monitors
+        .iter()
+        .find(|m| contains_pt(m, center_px, center_py))
+        .or_else(|| monitors.iter().find(|m| contains_pt(m, req_px, req_py)))
+        .cloned()
+        .or_else(|| {
+            #[cfg(windows)]
+            if win_needs_win7_ulw() {
+                if let Some((mx, my, mw, mh)) = win7_layered::get_rect() {
+                    let mcx = mx + mw / 2;
+                    let mcy = my + mh / 2;
+                    if let Some(m) = monitors.iter().find(|m| contains_pt(m, mcx, mcy)) {
+                        return Some(m.clone());
+                    }
+                }
+            }
+            app.get_webview_window("main")
+                .and_then(|mw| mw.current_monitor().ok().flatten())
+        })
+        .or_else(|| win.current_monitor().ok().flatten());
+
+    if let Some(mon) = target_mon {
+        let wa = mon.work_area();
+        let min_x = wa.position.x as f64 / sf;
+        let min_y = wa.position.y as f64 / sf;
+        let max_x = (min_x + wa.size.width as f64 / sf - w).max(min_x);
+        let max_y = (min_y + wa.size.height as f64 / sf - h).max(min_y);
+        clamped_x = clamped_x.clamp(min_x, max_x);
+        clamped_y = clamped_y.clamp(min_y, max_y);
+    }
+    let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(w, h)));
+    let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
+        clamped_x, clamped_y,
+    )));
+    keep_skill_stage_overlay_above_pet(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn skill_stage_set_click_through(app: AppHandle, ignore: bool) -> Result<(), String> {
+    let win = app
+        .get_webview_window("skill-host")
+        .ok_or_else(|| "skill-host 窗口未打开".to_string())?;
+    win.set_ignore_cursor_events(ignore)
+        .map_err(|e| format!("设置透传失败: {e}"))
+}
+
+#[tauri::command]
+fn skills_close_window(app: AppHandle, label: Option<String>) {
+    let target = match label.as_deref() {
+        None => "skill-host",
+        Some("skill-host") => "skill-host",
+        Some("skill-host-peer") => "skill-host-peer",
+        Some(_) => return,
+    };
+    if target == "skill-host" {
+        if let Some(state) = app.try_state::<AppState>() {
+            state.skill_stage_overlay_open.store(false, Ordering::Release);
+        }
+        teaser_wand::clear_skill_overlay_prop();
+    }
+    if let Some(win) = app.get_webview_window(target) {
+        let _ = win.set_ignore_cursor_events(false);
+        let _ = win.close();
+    }
+}
+
+#[tauri::command]
+async fn skills_open_coop_dual_window(app: AppHandle, id: String) -> Result<(), String> {
+    close_context_menu_inner(&app);
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        open_skill_host_window_blocking(&handle, "skill-host", &id, "loopbackRole=host", Some(80))?;
+        open_skill_host_window_blocking(
+            &handle,
+            "skill-host-peer",
+            &id,
+            "loopbackRole=guest",
+            Some(620),
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -4862,8 +5329,8 @@ fn start_skills_workday_watcher(app: AppHandle) {
                 if due.auto_open {
                     let h = app.clone();
                     let sid = skill.id.clone();
-                    let _ = app.run_on_main_thread(move || {
-                        let _ = open_skill_host_window_inner(&h, &sid);
+                    std::thread::spawn(move || {
+                        let _ = open_skill_host_window_blocking(&h, "skill-host", &sid, "", None);
                     });
                 }
                 let payload = serde_json::json!({
@@ -7100,6 +7567,11 @@ fn get_app_version() -> String {
 }
 
 #[tauri::command]
+fn sync_client_uid(uid: Option<String>) -> String {
+    updater::sync_client_uid(uid.as_deref())
+}
+
+#[tauri::command]
 fn get_cached_update_info() -> Option<updater::UpdateInfo> {
     updater::get_cached_update_info()
 }
@@ -8313,27 +8785,7 @@ fn win_process_exe_name(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
 
 #[cfg(windows)]
 fn win_is_window_cloaked(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
-    use windows_sys::Win32::Foundation::HWND;
-    #[link(name = "dwmapi")]
-    extern "system" {
-        fn DwmGetWindowAttribute(
-            hwnd: HWND,
-            dwattribute: u32,
-            pvattribute: *mut std::ffi::c_void,
-            cbattribute: u32,
-        ) -> i32;
-    }
-    const DWMWA_CLOAKED: u32 = 14;
-    let mut cloaked: u32 = 0;
-    let hr = unsafe {
-        DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_CLOAKED,
-            (&mut cloaked as *mut u32).cast(),
-            std::mem::size_of::<u32>() as u32,
-        )
-    };
-    hr == 0 && cloaked != 0
+    panel::dwm_cloaked_flags(hwnd).is_some_and(|cloaked| cloaked != 0)
 }
 
 #[cfg(windows)]
@@ -10995,6 +11447,7 @@ fn start_hit_test_loop(
                                                 {
                                                     if w.is_visible().unwrap_or(false) {
                                                         win_gentle_reassert_topmost(&w);
+                                                        keep_skill_stage_overlay_above_pet(&app_for_top);
                                                     }
                                                 }
                                             });
@@ -11028,6 +11481,7 @@ fn start_hit_test_loop(
                                                     {
                                                         if w.is_visible().unwrap_or(false) {
                                                             win_gentle_reassert_topmost(&w);
+                                                            keep_skill_stage_overlay_above_pet(&app_for_top);
                                                         }
                                                     }
                                                 });
@@ -11058,11 +11512,32 @@ fn start_hit_test_loop(
             #[cfg(windows)]
             if !is_drag {
                 visit_guest_window::enforce_stack_z_order_if_needed(&app);
+                if !is_menu
+                    && !zorder_guard.yielded_notopmost
+                    && app.state::<AppState>().skill_stage_overlay_open.load(Ordering::Acquire)
+                {
+                    if let (Some(our_hwnd), Some(ov_win)) =
+                        (win_our_hwnd_opt, app.get_webview_window("skill-host"))
+                    {
+                        if let Ok(ov_raw) = ov_win.hwnd() {
+                            let ov_hwnd = ov_raw.0 as windows_sys::Win32::Foundation::HWND;
+                            if !ov_hwnd.is_null() && win_window_is_above(our_hwnd, ov_hwnd) {
+                                let app_for_ov = app.clone();
+                                let _ = app.run_on_main_thread(move || {
+                                    keep_skill_stage_overlay_above_pet(&app_for_ov);
+                                });
+                            }
+                        }
+                    }
+                }
             }
             #[cfg(target_os = "macos")]
             if !is_drag && last_mac_stack_z_check.elapsed() >= Duration::from_millis(450) {
                 last_mac_stack_z_check = Instant::now();
                 visit_guest_window::enforce_stack_z_order_if_needed(&app);
+                if !is_menu && !unix_yielded_rdp {
+                    keep_skill_stage_overlay_above_pet(&app);
+                }
             }
             // Cross-platform #40 Remote Desktop & exclusive/fullscreen Metal game yield for macOS:
             // temporarily drop from `NSStatusWindowLevel` to `NSNormalWindowLevel` while a Remote
@@ -11958,9 +12433,18 @@ fn win_configure_local_webview2_runtime() {
             }
         }
     }
-    // Isolate Fixed-Version WebView2 (v109 for Win7) user data folder so it never collides
-    // with a newer system WebView2 (Chromium 13x/14x) profile when tested or co-installed.
-    if (found_local_rt || cfg!(feature = "win7"))
+    // Isolate dev multi-instance profile (KUROCAT_DEV_PROFILE=cat2) so localStorage,
+    // BroadcastChannel, and WebView2 locks are completely independent from the main instance.
+    if let Some(profile) = config::dev_profile_suffix() {
+        if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
+            let udf = std::env::var_os("LOCALAPPDATA")
+                .map(std::path::PathBuf::from)
+                .map(|base| base.join("KuroCat").join(format!("EBWebView-Profile-{profile}")))
+                .unwrap_or_else(|| dir.join(format!("WebView2Data-{profile}")));
+            let _ = std::fs::create_dir_all(&udf);
+            std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &udf);
+        }
+    } else if (found_local_rt || cfg!(feature = "win7"))
         && std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none()
     {
         let udf = std::env::var_os("LOCALAPPDATA")
@@ -12077,6 +12561,22 @@ const WIN_SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\KuroCat.SingleInstance.Mute
 const WIN_SINGLE_INSTANCE_WAKE_EVENT: &str = "Local\\KuroCat.ShowExisting.Event";
 
 #[cfg(windows)]
+fn win_single_instance_mutex_name() -> String {
+    match config::dev_profile_suffix() {
+        Some(profile) => format!("{WIN_SINGLE_INSTANCE_MUTEX_NAME}.{profile}"),
+        None => WIN_SINGLE_INSTANCE_MUTEX_NAME.to_string(),
+    }
+}
+
+#[cfg(windows)]
+fn win_single_instance_wake_event_name() -> String {
+    match config::dev_profile_suffix() {
+        Some(profile) => format!("{WIN_SINGLE_INSTANCE_WAKE_EVENT}.{profile}"),
+        None => WIN_SINGLE_INSTANCE_WAKE_EVENT.to_string(),
+    }
+}
+
+#[cfg(windows)]
 fn win_try_acquire_named_mutex(name: &str) -> Result<usize, bool> {
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
@@ -12109,7 +12609,8 @@ fn win_signal_existing_instance() {
     use windows_sys::Win32::System::Threading::{OpenEventW, SetEvent};
 
     const EVENT_MODIFY_STATE: u32 = 0x0002;
-    let wide: Vec<u16> = WIN_SINGLE_INSTANCE_WAKE_EVENT
+    let wake_name = win_single_instance_wake_event_name();
+    let wide: Vec<u16> = wake_name
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -12131,7 +12632,8 @@ fn win_start_single_instance_wake_listener(app: AppHandle) {
     const WAIT_OBJECT_0: u32 = 0;
 
     std::thread::spawn(move || {
-        let ev = win_create_session_event(WIN_SINGLE_INSTANCE_WAKE_EVENT, false);
+        let wake_name = win_single_instance_wake_event_name();
+        let ev = win_create_session_event(&wake_name, false);
         if ev.is_null() {
             return;
         }
@@ -12195,9 +12697,10 @@ fn unix_single_instance_slot() -> &'static Mutex<Option<std::fs::File>> {
 fn acquire_single_instance_lock(wait_briefly: bool) -> bool {
     #[cfg(windows)]
     {
+        let mutex_name = win_single_instance_mutex_name();
         let attempts = if wait_briefly { 80 } else { 1 };
         for i in 0..attempts {
-            match win_try_acquire_named_mutex(WIN_SINGLE_INSTANCE_MUTEX_NAME) {
+            match win_try_acquire_named_mutex(&mutex_name) {
                 Ok(handle) => {
                     WINDOWS_SINGLE_INSTANCE_MUTEX.store(handle, Ordering::Relaxed);
                     return true;
@@ -12750,6 +13253,8 @@ pub fn run() {
             visit_chat_focus_active: Arc::new(AtomicBool::new(false)),
             skill_dock_active: Arc::new(AtomicBool::new(false)),
             skill_dock_dragging: Arc::new(AtomicBool::new(false)),
+            skill_stage_overlay_open: Arc::new(AtomicBool::new(false)),
+            skill_host_gen: Arc::new(AtomicU64::new(0)),
             skill_dock_hit_rect: Arc::new(Mutex::new(None)),
             night_lamp_hit_rect: Arc::new(Mutex::new(None)),
             companion_gift_hit_rect: Arc::new(Mutex::new(None)),
@@ -13078,6 +13583,9 @@ pub fn run() {
                     if anchored {
                         let _ = win.set_size(sz);
                     }
+                    // Keep the offscreen WebView2 renderer visible (already parked at -16000,-16000)
+                    // so Chromium rAF/canvas renders frames for `win7_layered` without any on-screen flash.
+                    let _ = win.show();
                     win7_layered::init(
                         handle.clone(),
                         target_x,
@@ -13093,14 +13601,20 @@ pub fn run() {
                     // every `set_ignore_cursor_events(bool)` hover toggle on Windows 10/11,
                     // preventing left-clicks / pokes / drags on the pet from stealing foreground
                     // focus from the user's editor, browser, or game.
-                    // Also install the `panel` subclass (PR #75) so `Win+D` Show Desktop never
-                    // minimizes the pet or breaks the 2nd `Win+D` restore toggle.
+                    // Also install the `panel` subclass (PR #75) BEFORE the first `show()` while
+                    // `main` is still hidden (`visible: false` in `tauri.conf.json`) so Windows 11
+                    // 26H2 (Build 26300) Shell never sees `main` as an app window and leaves it
+                    // stuck in `DWM_CLOAKED_SHELL` (#287, #324).
                     panel::make_panel(&win);
                     let _ = win.set_focusable(false);
                     let _ = win.set_always_on_top(s.always_on_top);
                     let _ = win.set_position(PhysicalPosition::new(target_x, target_y));
                     if anchored {
                         let _ = win.set_size(sz);
+                    }
+                    if !should_hide_desktop_pet(&s) {
+                        let _ = win.show();
+                        panel::ensure_shell_cloak_guard(&handle);
                     }
                 }
 
@@ -13116,6 +13630,9 @@ pub fn run() {
                         let _ = linux_webview::apply_floating_logical_size(&win, win_w, win_h);
                     }
                     let _ = win.set_position(PhysicalPosition::new(target_x, target_y));
+                    if !should_hide_desktop_pet(&s) {
+                        let _ = win.show();
+                    }
                 }
 
                 #[cfg(target_os = "macos")]
@@ -13213,6 +13730,9 @@ pub fn run() {
             handle.listen("kuro-privacy", |ev| {
                 let active = ev.payload().trim() == "true";
                 obs::set_privacy_active(active);
+                if active {
+                    teaser_wand::clear_skill_overlay_prop();
+                }
             });
             {
                 #[cfg(windows)]
@@ -13352,6 +13872,35 @@ pub fn run() {
                 set_pet_visible(&handle, false);
             }
 
+            // Optional `--dev-skill <dir>` CLI flag for instant local community skill testing
+            {
+                let mut cli_args = std::env::args().skip(1);
+                while let Some(arg) = cli_args.next() {
+                    if arg == "--dev-skill" {
+                        if let Some(dir) = cli_args.next() {
+                            let dev_handle = handle.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(900));
+                                match skills::load_dev_skill_from_dir(&dir) {
+                                    Ok(meta) => {
+                                        let _ = open_skill_host_window_blocking(
+                                            &dev_handle,
+                                            "skill-host",
+                                            &meta.id,
+                                            "",
+                                            None,
+                                        );
+                                    }
+                                    Err(err) => {
+                                        eprintln!("[dev-skill] failed to load {}: {}", dir, err);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+
             if std::env::args().any(|a| a == "--demo") {
                 let demo_handle = handle.clone();
                 std::thread::spawn(move || {
@@ -13485,6 +14034,7 @@ pub fn run() {
             get_wardrobe_state,
             get_wardrobe_skin_assets,
             get_wardrobe_accessory_spec,
+            fetch_plaza_asset_bytes,
             import_wardrobe_skin,
             apply_wardrobe_skin,
             delete_wardrobe_skin,
@@ -13519,6 +14069,11 @@ pub fn run() {
             skills_open_plaza_url,
             skills_open_source_url,
             skills_open_window,
+            skills_load_dev_dir,
+            skills_reload_dev_package,
+            skills_remove_dev,
+            skills_close_window,
+            skills_open_coop_dual_window,
             activity_get_day,
             activity_get_live_state,
             activity_get_history,
@@ -13553,6 +14108,12 @@ pub fn run() {
             teaser_wand_command_from_menu,
             teaser_wand::get_teaser_wand_screen_state,
             teaser_wand::set_teaser_wand_window_pos,
+            teaser_wand::skill_stage_get_screen_state,
+            teaser_wand::skill_stage_move_window,
+            skill_stage_set_overlay_bounds,
+            skill_stage_set_click_through,
+            teaser_wand::skill_overlay_set_prop,
+            teaser_wand::skill_overlay_clear_prop,
             set_main_keyboard_capture,
             set_skill_dock_active,
             set_skill_dock_hit_rect,
@@ -13617,6 +14178,7 @@ pub fn run() {
             reset_position,
             create_desktop_shortcut,
             get_cached_update_info,
+            sync_client_uid,
             check_for_update,
             install_update,
             open_release_page,
@@ -14954,6 +15516,11 @@ mod side_menu_layout_tests {
     fn webview_browser_args_matches_tauri_conf_byte_for_byte() {
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
             .expect("tauri.conf.json must parse");
+        assert_eq!(
+            conf["app"]["windows"][0]["visible"].as_bool(),
+            Some(false),
+            "main window must start hidden so panel styles apply before first show (#287, #324)"
+        );
         let main_args = conf["app"]["windows"][0]["additionalBrowserArgs"]
             .as_str()
             .expect("main window must define additionalBrowserArgs");

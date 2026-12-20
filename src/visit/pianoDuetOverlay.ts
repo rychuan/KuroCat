@@ -221,6 +221,7 @@ export class PianoDuetOverlay {
           skipDesk: true,
           maxDprCap: 1.5,
         });
+        this.guestEngine.setKnittingSuppressed(true);
         this.guestAppearanceCtrl = new VisitAppearance3DController(this.guestEngine);
         this.guestPerf = new ClassicalPianoPerformance();
         this.guestPerf.synth.setMuted(true);

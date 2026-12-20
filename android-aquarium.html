@@ -1,0 +1,1058 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="data:," />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>KuroCat 鱼缸</title>
+    <style>
+      :root {
+        --aq-bg-top: #091729;
+        --aq-bg-mid: #071324;
+        --aq-bg-bot: #040a14;
+        --aq-bg-pill: rgba(11, 20, 36, 0.86);
+        --aq-border: rgba(186, 230, 253, 0.22);
+        --aq-text: #f1f5f9;
+        --aq-muted: rgba(203, 213, 225, 0.74);
+        --aq-accent: #38bdf8;
+        --aq-lime: #d9f99d;
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: radial-gradient(ellipse at 50% 35%, #112a46 0%, var(--aq-bg-mid) 56%, var(--aq-bg-bot) 100%);
+        font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans CJK SC', 'Roboto', system-ui, sans-serif;
+        color: var(--aq-text);
+      }
+
+      .aq-root {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+      }
+
+      /* Tank wrapper also hosts topbar & bottom bar so .is-3d scopes .aq-only-3d cleanly on Chrome 80+ */
+      .aq-tank-wrap {
+        position: relative;
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+      }
+
+      /* Mobile Top Bar (safe-area aware) */
+      .aq-topbar {
+        flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: calc(8px + env(safe-area-inset-top, 0px)) 10px 8px;
+        background: linear-gradient(180deg, rgba(6, 15, 29, 0.94) 0%, rgba(7, 17, 32, 0.76) 100%);
+        border-bottom: 1px solid rgba(186, 230, 253, 0.14);
+        z-index: 20;
+      }
+
+      .aq-topbar-left {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+      }
+
+      .aq-back-btn {
+        appearance: none;
+        flex: 0 0 auto;
+        width: 34px;
+        height: 34px;
+        border-radius: 50%;
+        border: 1px solid rgba(186, 230, 253, 0.24);
+        background: rgba(15, 29, 50, 0.85);
+        color: #f1f5f9;
+        font-size: 16px;
+        font-weight: 700;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        touch-action: manipulation;
+        transition: background 0.14s ease, transform 0.1s ease;
+      }
+
+      .aq-back-btn:active {
+        transform: scale(0.94);
+        background: rgba(56, 189, 248, 0.28);
+      }
+
+      .aq-status-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        border-radius: 999px;
+        background: rgba(15, 29, 50, 0.82);
+        border: 1px solid rgba(186, 230, 253, 0.22);
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.01em;
+        color: #f8fafc;
+        white-space: nowrap;
+        min-width: 0;
+      }
+
+      .aq-status-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #38bdf8;
+        box-shadow: 0 0 8px #38bdf8;
+        flex: 0 0 auto;
+      }
+
+      /* 2D / 3D + Lighting / Orbit / Reset controls expected by mountAquariumView */
+      .aq-view {
+        flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+        padding: 3px;
+        gap: 2px;
+        border-radius: 999px;
+        background: rgba(9, 18, 34, 0.88);
+        border: 1px solid rgba(186, 230, 253, 0.24);
+      }
+
+      .aq-view button {
+        appearance: none;
+        font: 700 12px/1 system-ui, sans-serif;
+        color: #e2f3ff;
+        background: transparent;
+        border: none;
+        border-radius: 999px;
+        min-width: 28px;
+        height: 28px;
+        padding: 0 6px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        touch-action: manipulation;
+        transition: background 0.14s ease, color 0.14s ease;
+      }
+
+      .aq-view button:active {
+        background: rgba(255, 255, 255, 0.2);
+      }
+
+      .aq-view button[aria-pressed='true'] {
+        background: #9beadf;
+        color: #082b3c;
+      }
+
+      .aq-view button:disabled {
+        cursor: wait;
+        opacity: 0.6;
+      }
+
+      .aq-tank-wrap:not(.is-3d) .aq-only-3d {
+        display: none;
+      }
+
+      #aq-btn-home {
+        font-size: 16px;
+      }
+
+      /* Main Tank Stage */
+      .aq-tank-shell {
+        position: relative;
+        flex: 1 1 auto;
+        min-height: 0;
+        margin: 8px 8px 0;
+        border-radius: 16px 16px 6px 6px;
+        overflow: hidden;
+        border: 1.5px solid rgba(203, 238, 255, 0.3);
+        background: rgba(8, 28, 52, 0.68);
+        box-shadow:
+          0 10px 28px rgba(2, 8, 20, 0.45),
+          inset 0 1px 0 rgba(255, 255, 255, 0.24),
+          inset 0 -12px 24px rgba(4, 14, 28, 0.48);
+      }
+
+      .aq-tank-wrap.is-3d .aq-tank-shell {
+        margin: 0;
+        border: none;
+        border-radius: 0;
+        background: transparent;
+        box-shadow: none;
+      }
+
+      #aq-canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        cursor: pointer;
+        touch-action: none;
+      }
+
+      .aq-plinth {
+        flex: 0 0 auto;
+        height: 8px;
+        margin: 0 12px 4px;
+        border-radius: 0 0 8px 8px;
+        background: linear-gradient(180deg, #5c402c 0%, #3a271a 62%, #24170f 100%);
+        border: 1px solid rgba(255, 226, 194, 0.14);
+        border-top: none;
+      }
+
+      .aq-tank-wrap.is-3d .aq-plinth {
+        display: none;
+      }
+
+      #aq-3d-labels {
+        position: absolute;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        inset: 0;
+        overflow: hidden;
+        pointer-events: none;
+        z-index: 4;
+      }
+
+      #aq-3d-labels span,
+      #aq-empty {
+        position: absolute;
+        top: 0;
+        left: 0;
+        white-space: nowrap;
+        background: rgba(5, 25, 45, 0.8);
+        color: #ffffff;
+        border: 1px solid rgba(255, 255, 255, 0.25);
+        border-radius: 999px;
+        padding: 2px 7px;
+        font-size: 11px;
+        font-weight: 600;
+        pointer-events: none;
+      }
+
+      #aq-empty {
+        top: 48%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        font-size: 13px;
+        padding: 7px 14px;
+        z-index: 5;
+      }
+
+      /* Mobile Bottom Action Pill Bar */
+      .aq-bottom-bar {
+        flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px));
+        background: linear-gradient(0deg, rgba(5, 11, 22, 0.94) 0%, rgba(7, 17, 32, 0.65) 100%);
+        border-top: 1px solid rgba(186, 230, 253, 0.12);
+        z-index: 18;
+      }
+
+      .aq-pill-bar {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 5px 8px;
+        border-radius: 999px;
+        background: var(--aq-bg-pill);
+        border: 1px solid var(--aq-border);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+        max-width: 100%;
+      }
+
+      .aq-pill-btn {
+        appearance: none;
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        height: 34px;
+        padding: 0 13px;
+        border-radius: 999px;
+        border: 1px solid transparent;
+        background: rgba(255, 255, 255, 0.08);
+        color: #e2e8f0;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        touch-action: manipulation;
+        transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+      }
+
+      .aq-pill-btn:active {
+        transform: scale(0.96);
+        background: rgba(255, 255, 255, 0.18);
+      }
+
+      .aq-pill-btn.active {
+        background: rgba(56, 189, 248, 0.26);
+        border-color: rgba(56, 189, 248, 0.56);
+        color: #e0f2fe;
+      }
+
+      .aq-dup-dot {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 6px;
+        border-radius: 999px;
+        background: #f59e0b;
+        color: #1c1917;
+        font-size: 10.5px;
+        font-weight: 800;
+        line-height: 1;
+        white-space: nowrap;
+      }
+
+      /* Tap-Fish Inspect Card (auto-closes after 5.5s, pauses on touch/hover) */
+      .aq-inspect-card {
+        position: absolute;
+        left: 12px;
+        right: 12px;
+        bottom: 14px;
+        max-width: 340px;
+        margin: 0 auto;
+        z-index: 16;
+        border-radius: 16px;
+        background: rgba(11, 20, 35, 0.94);
+        border: 1px solid rgba(186, 230, 253, 0.28);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        box-shadow: 0 14px 34px rgba(2, 8, 20, 0.62);
+        padding: 12px 13px 13px;
+        overflow: hidden;
+        opacity: 0;
+        transform: translateY(10px) scale(0.98);
+        pointer-events: none;
+        transition: opacity 0.18s ease, transform 0.18s ease;
+      }
+
+      .aq-inspect-card.open {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+        pointer-events: auto;
+      }
+
+      .aq-inspect-head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 7px;
+      }
+
+      .aq-inspect-thumb {
+        width: 48px;
+        height: 34px;
+        object-fit: contain;
+        flex: 0 0 auto;
+        filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.45));
+      }
+
+      .aq-inspect-title {
+        font-size: 15px;
+        font-weight: 700;
+        color: #fff;
+        flex: 1 1 auto;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .aq-inspect-close {
+        appearance: none;
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+        border: none;
+        background: rgba(255, 255, 255, 0.12);
+        color: rgba(226, 232, 240, 0.9);
+        font-size: 16px;
+        line-height: 1;
+        cursor: pointer;
+        flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        touch-action: manipulation;
+      }
+
+      .aq-inspect-close:active {
+        background: rgba(255, 255, 255, 0.24);
+        color: #fff;
+      }
+
+      .aq-inspect-tags {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        margin-bottom: 8px;
+      }
+
+      .aq-tag {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.1);
+        color: #e2e8f0;
+      }
+
+      .aq-inspect-bio {
+        font-size: 12px;
+        line-height: 1.5;
+        color: rgba(226, 232, 240, 0.88);
+        margin-bottom: 10px;
+      }
+
+      .aq-inspect-foot {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px;
+      }
+
+      .aq-btn-lime {
+        appearance: none;
+        border: none;
+        border-radius: 10px;
+        height: 34px;
+        padding: 0 14px;
+        background: linear-gradient(180deg, #e7ff64 0%, #c8f341 100%);
+        color: #142207;
+        font-size: 12.5px;
+        font-weight: 700;
+        cursor: pointer;
+        touch-action: manipulation;
+        box-shadow: 0 3px 10px rgba(190, 242, 100, 0.28);
+      }
+
+      .aq-btn-lime:active {
+        transform: scale(0.97);
+        filter: brightness(1.06);
+      }
+
+      .aq-btn-subtle {
+        appearance: none;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        border-radius: 10px;
+        height: 34px;
+        padding: 0 12px;
+        background: rgba(255, 255, 255, 0.1);
+        color: #e2e8f0;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+
+      .aq-inspect-timer-track {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 3px;
+        background: rgba(255, 255, 255, 0.08);
+      }
+
+      .aq-inspect-timer-fill {
+        height: 100%;
+        width: 100%;
+        background: linear-gradient(90deg, #38bdf8, #a3e635);
+        transform-origin: left center;
+      }
+
+      /* Full-screen Slide-Up Management & Species Dex Drawer */
+      .aq-drawer {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        inset: 0;
+        z-index: 40;
+        display: flex;
+        flex-direction: column;
+        background: rgba(9, 16, 29, 0.96);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        padding-top: env(safe-area-inset-top, 0px);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        opacity: 0;
+        pointer-events: none;
+        transform: translateY(18px);
+        transition: opacity 0.2s ease, transform 0.2s ease;
+      }
+
+      .aq-drawer.open {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateY(0);
+      }
+
+      .aq-drawer-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 12px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        flex: 0 0 auto;
+      }
+
+      .aq-tabs {
+        display: flex;
+        gap: 6px;
+        flex: 1 1 auto;
+      }
+
+      .aq-tab {
+        appearance: none;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--aq-muted);
+        border-radius: 10px;
+        height: 34px;
+        padding: 0 13px;
+        font-size: 12.5px;
+        font-weight: 700;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+
+      .aq-tab.active {
+        background: rgba(56, 189, 248, 0.24);
+        border-color: rgba(56, 189, 248, 0.58);
+        color: #fff;
+      }
+
+      .aq-treat-shelf {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        flex: 0 0 auto;
+      }
+
+      .aq-treat-chip {
+        appearance: none;
+        flex: 1 1 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        height: 34px;
+        padding: 0 8px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(255, 255, 255, 0.07);
+        color: #f8fafc;
+        font-size: 12.5px;
+        font-weight: 700;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+
+      .aq-treat-chip:active:not(:disabled) {
+        background: rgba(56, 189, 248, 0.24);
+        border-color: rgba(56, 189, 248, 0.5);
+      }
+
+      .aq-treat-chip:disabled {
+        opacity: 0.42;
+        cursor: not-allowed;
+      }
+
+      .aq-drawer-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        padding: 10px 12px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .aq-summary-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 9px 11px;
+        border-radius: 12px;
+        background: rgba(56, 189, 248, 0.12);
+        border: 1px solid rgba(125, 211, 252, 0.26);
+        font-size: 12px;
+        color: #e0f2fe;
+      }
+
+      .aq-summary-meta {
+        min-width: 0;
+        flex: 1 1 auto;
+        line-height: 1.4;
+      }
+
+      .aq-summary-sub {
+        font-size: 11px;
+        color: var(--aq-muted);
+        margin-top: 2px;
+      }
+
+      .aq-dup-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 11px;
+        border-radius: 12px;
+        background: rgba(251, 191, 36, 0.14);
+        border: 1px solid rgba(251, 191, 36, 0.36);
+        font-size: 12px;
+        color: #fef3c7;
+      }
+
+      .aq-opt-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--aq-muted);
+        padding: 4px 2px;
+      }
+
+      .aq-opt-row label {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        cursor: pointer;
+      }
+
+      .aq-opt-row input[type='checkbox'] {
+        width: 17px;
+        height: 17px;
+        accent-color: #38bdf8;
+      }
+
+      .aq-fish-row {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 8px 10px;
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.055);
+        border: 1px solid rgba(255, 255, 255, 0.09);
+      }
+
+      .aq-fish-row-img {
+        width: 42px;
+        height: 30px;
+        object-fit: contain;
+        flex: 0 0 auto;
+      }
+
+      .aq-fish-row-meta {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+
+      .aq-fish-row-name {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 13px;
+        font-weight: 700;
+        color: #f8fafc;
+      }
+
+      .aq-count-pill {
+        font-size: 10.5px;
+        font-weight: 700;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: rgba(251, 191, 36, 0.22);
+        color: #fde68a;
+        border: 1px solid rgba(251, 191, 36, 0.38);
+      }
+
+      .aq-coop-pill {
+        font-size: 10px;
+        font-weight: 700;
+        padding: 1px 5px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.2);
+        color: #7dd3fc;
+        border: 1px solid rgba(56, 189, 248, 0.36);
+        flex: 0 0 auto;
+      }
+
+      .aq-fish-row-sub {
+        font-size: 11px;
+        color: var(--aq-muted);
+        margin-top: 2px;
+      }
+
+      .aq-fish-row-actions {
+        display: flex;
+        gap: 6px;
+        flex: 0 0 auto;
+      }
+
+      .aq-mini-btn {
+        appearance: none;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        background: rgba(255, 255, 255, 0.09);
+        color: #f1f5f9;
+        border-radius: 8px;
+        min-height: 30px;
+        padding: 0 9px;
+        font-size: 11.5px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        touch-action: manipulation;
+      }
+
+      .aq-mini-btn.accent {
+        background: rgba(217, 249, 157, 0.2);
+        border-color: rgba(190, 242, 100, 0.48);
+        color: #ecfccb;
+      }
+
+      .aq-mini-btn.danger {
+        background: rgba(239, 68, 68, 0.18);
+        border-color: rgba(248, 113, 113, 0.45);
+        color: #fecaca;
+      }
+
+      .aq-mini-btn.danger-confirm {
+        background: rgba(220, 38, 38, 0.86);
+        border-color: rgba(254, 202, 202, 0.8);
+        color: #fff;
+      }
+
+      .aq-dex-section-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        margin-top: 4px;
+        padding: 6px 10px;
+        border-radius: 9px;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        font-size: 12px;
+        font-weight: 700;
+        color: #e2e8f0;
+      }
+
+      .aq-dex-section-head:first-child {
+        margin-top: 0;
+      }
+
+      .aq-dex-section-head.is-coop {
+        background: rgba(56, 189, 248, 0.12);
+        border-color: rgba(125, 211, 252, 0.28);
+        color: #bae6fd;
+      }
+
+      .aq-dex-coop-hint {
+        font-size: 11px;
+        line-height: 1.4;
+        color: rgba(186, 230, 253, 0.76);
+        padding: 0 4px 2px;
+      }
+
+      .aq-dex-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 7px;
+      }
+
+      .aq-dex-card {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 7px 8px;
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.055);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+      }
+
+      .aq-dex-card.locked {
+        background: rgba(15, 23, 42, 0.6);
+        border-color: rgba(148, 163, 184, 0.16);
+      }
+
+      .aq-dex-card.locked.is-coop {
+        border-color: rgba(56, 189, 248, 0.2);
+      }
+
+      .aq-dex-thumb {
+        width: 36px;
+        height: 26px;
+        object-fit: contain;
+        flex: 0 0 auto;
+      }
+
+      .aq-dex-card.locked .aq-dex-thumb {
+        filter: brightness(0) invert(0.38) opacity(0.84) drop-shadow(0 0 1px rgba(148, 163, 184, 0.25));
+      }
+
+      .aq-dex-emoji {
+        width: 36px;
+        text-align: center;
+        font-size: 20px;
+        line-height: 1;
+        flex: 0 0 auto;
+      }
+
+      .aq-dex-card.locked .aq-dex-emoji {
+        filter: brightness(0) invert(0.38) opacity(0.84);
+      }
+
+      .aq-dex-info {
+        min-width: 0;
+        flex: 1 1 auto;
+      }
+
+      .aq-dex-name {
+        font-size: 11.5px;
+        font-weight: 700;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .aq-dex-card.locked .aq-dex-name {
+        opacity: 0.78;
+      }
+
+      .aq-dex-count {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 3px;
+        font-size: 10px;
+        color: var(--aq-muted);
+        margin-top: 2px;
+      }
+
+      .aq-dex-coop-tag {
+        display: inline-flex;
+        align-items: center;
+        font-size: 9px;
+        font-weight: 700;
+        line-height: 1.2;
+        padding: 1px 5px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.16);
+        color: #7dd3fc;
+        border: 1px solid rgba(56, 189, 248, 0.36);
+        white-space: nowrap;
+      }
+
+      .aq-dex-action {
+        flex: 0 0 auto;
+      }
+
+      .aq-dex-in-tank {
+        font-size: 10px;
+        font-weight: 700;
+        color: #7dd3fc;
+        padding: 3px 6px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.16);
+        border: 1px solid rgba(56, 189, 248, 0.3);
+        white-space: nowrap;
+      }
+
+      /* Toast Banner */
+      .aq-toast {
+        position: fixed;
+        left: 50%;
+        bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+        transform: translateX(-50%) translateY(8px);
+        z-index: 55;
+        padding: 6px 14px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.94);
+        border: 1px solid rgba(186, 230, 253, 0.34);
+        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+        color: #f8fafc;
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+        max-width: calc(100vw - 24px);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 0.16s ease, transform 0.16s ease;
+      }
+
+      .aq-toast.show {
+        opacity: 1;
+        transform: translateX(-50%) translateY(0);
+      }
+
+      .hidden {
+        display: none !important;
+      }
+
+      @media (max-width: 360px) {
+        .aq-topbar {
+          padding-left: 8px;
+          padding-right: 8px;
+        }
+        .aq-status-badge {
+          font-size: 11px;
+          padding: 4px 8px;
+        }
+        .aq-view button {
+          min-width: 25px;
+          height: 26px;
+          padding: 0 4px;
+          font-size: 11px;
+        }
+        .aq-pill-btn {
+          height: 32px;
+          padding: 0 10px;
+          font-size: 11.5px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="aq-root">
+      <div class="aq-tank-wrap">
+        <!-- Touch-Friendly Mobile Top Bar -->
+        <header class="aq-topbar">
+          <div class="aq-topbar-left">
+            <button class="aq-back-btn" id="aq-btn-close-tank" type="button" aria-label="返回">←</button>
+            <div class="aq-status-badge" id="aq-status-badge">
+              <span class="aq-status-dot"></span>
+              <span id="aq-status-text">鱼缸 · 0</span>
+            </div>
+          </div>
+
+          <div class="aq-view" role="group" aria-label="2D / 3D">
+            <button id="aq-btn-light" class="aq-only-3d" type="button">◐</button>
+            <button id="aq-btn-orbit" class="aq-only-3d" type="button" aria-pressed="false">
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                style="vertical-align: middle"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M3 13c-2-5 14-8 18-2 4 6-11 8-16 5M3 9v5h5M12 4v3m0 10v3" />
+              </svg>
+            </button>
+            <button id="aq-btn-home" class="aq-only-3d" type="button">↺</button>
+            <button id="aq-btn-2d" type="button" aria-pressed="true">2D</button>
+            <button id="aq-btn-3d" type="button" aria-pressed="false">3D</button>
+          </div>
+        </header>
+
+        <!-- Main Tank Viewport -->
+        <div class="aq-tank-shell">
+          <canvas id="aq-canvas"></canvas>
+          <div id="aq-3d-labels" aria-hidden="true" hidden></div>
+          <div class="aq-only-3d" id="aq-empty" hidden></div>
+
+          <!-- Tap-Fish Inspect Card -->
+          <div class="aq-inspect-card" id="aq-inspect-card">
+            <div class="aq-inspect-head">
+              <img class="aq-inspect-thumb" id="aq-inspect-img" alt="" />
+              <div class="aq-inspect-title" id="aq-inspect-name"></div>
+              <button class="aq-inspect-close" id="aq-inspect-close" type="button" aria-label="关闭">×</button>
+            </div>
+            <div class="aq-inspect-tags" id="aq-inspect-tags"></div>
+            <div class="aq-inspect-bio" id="aq-inspect-bio"></div>
+            <div class="aq-inspect-foot" id="aq-inspect-foot"></div>
+            <div class="aq-inspect-timer-track">
+              <div class="aq-inspect-timer-fill" id="aq-inspect-timer-fill"></div>
+            </div>
+          </div>
+        </div>
+        <div class="aq-plinth"></div>
+
+        <!-- Touch-Friendly Bottom Bar -->
+        <footer class="aq-bottom-bar">
+          <div class="aq-pill-bar">
+            <button class="aq-pill-btn active" id="aq-btn-labels" type="button">🏷️ 鱼名</button>
+            <button class="aq-pill-btn hidden" id="aq-btn-crown" type="button">👑 沉宝</button>
+            <button class="aq-pill-btn" id="aq-btn-manage" type="button">
+              <span>⚙️ 管理与图鉴</span>
+              <span class="aq-dup-dot hidden" id="aq-dup-badge">0</span>
+            </button>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <!-- Fish Management & Species Dex Drawer -->
+    <div class="aq-drawer" id="aq-drawer">
+      <div class="aq-drawer-head">
+        <div class="aq-tabs">
+          <button class="aq-tab active" id="aq-tab-tank" type="button">🐟 缸内 (0)</button>
+          <button class="aq-tab" id="aq-tab-dex" type="button">📖 鱼类图鉴</button>
+        </div>
+        <button class="aq-inspect-close" id="aq-drawer-close" type="button" aria-label="关闭抽屉">×</button>
+      </div>
+
+      <div class="aq-treat-shelf">
+        <button class="aq-treat-chip" id="aq-treat-chicken" type="button" data-flavor="chicken">
+          🍗 <span id="aq-cnt-chicken">0</span>
+        </button>
+        <button class="aq-treat-chip" id="aq-treat-salmon" type="button" data-flavor="salmon">
+          🍣 <span id="aq-cnt-salmon">0</span>
+        </button>
+        <button class="aq-treat-chip" id="aq-treat-lobster" type="button" data-flavor="lobster">
+          🦞 <span id="aq-cnt-lobster">0</span>
+        </button>
+      </div>
+
+      <div class="aq-drawer-body" id="aq-drawer-body"></div>
+    </div>
+
+    <div class="aq-toast" id="aq-toast"></div>
+    <script type="module" src="/src/androidAquariumMain.ts"></script>
+  </body>
+</html>

@@ -1766,6 +1766,18 @@ export class AnimeChibi2DRenderer {
     ctx.restore();
   }
 
+  /** Draws a standalone anime sleeve + chibi hand without fishing-stage ruffle coordinates. */
+  public drawStandaloneArm(
+    ctx: CanvasRenderingContext2D,
+    side: 'left' | 'right',
+    sx: number,
+    sy: number,
+    px: number,
+    py: number,
+  ): void {
+    this.drawAnimeSleeveAndHand(ctx, sx, sy, px, py, side, 'fishing', 0, 94, false);
+  }
+
   public drawFishingArm(
     ctx: CanvasRenderingContext2D,
     side: 'left' | 'right',

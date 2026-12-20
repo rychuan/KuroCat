@@ -456,6 +456,11 @@ export class KuroCatEngine {
   private foundationKnobAngle = 0;
   private purrAllowed = true;
   private readonly nameTag2d = new CatNameTag2D();
+  private onCustomCharacterLoaded: (() => void) | null = null;
+
+  public setOnCustomCharacterLoaded(cb: (() => void) | null): void {
+    this.onCustomCharacterLoaded = cb;
+  }
 
   public setPurrAllowed(allowed: boolean): void {
     this.purrAllowed = allowed;
@@ -2417,6 +2422,17 @@ export class KuroCatEngine {
   private teaserWandEyeCrossAmt = 0;
   private teaserWandGrumpyTarget = 0;
   private teaserWandGrumpyAmt = 0;
+  private skillPoseOverride: Record<string, number | boolean> | null = null;
+  private skillPoseBlend = {
+    weight: 0,
+    ox: 0,
+    oy: 0,
+    roll: 0,
+    scale: 1,
+    squash: 0,
+    stretchY: 0,
+    happy: 0,
+  };
   private fishing2dPose: Fishing2DPose | null = null;
   private gpTarget: GamepadInputState = { lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0, buttons: 0 };
   private gpSmLx = 0;
@@ -2798,8 +2814,14 @@ export class KuroCatEngine {
       smears: [],
     };
 
-    this.plazaSprite2d.setOnImageReady(() => this.wakeAction());
-    this.animeChibi.setOnImageReady(() => this.wakeAction());
+    this.plazaSprite2d.setOnImageReady(() => {
+      this.wakeAction();
+      this.onCustomCharacterLoaded?.();
+    });
+    this.animeChibi.setOnImageReady(() => {
+      this.wakeAction();
+      this.onCustomCharacterLoaded?.();
+    });
 
     this.resize();
     window.addEventListener('resize', () => this.resize());
@@ -2964,7 +2986,14 @@ export class KuroCatEngine {
       ctx.fill();
       return;
     }
-    const grad = this.cachedLinearGradient(key, 0, 0, 1, 0, stops);
+    const grad =
+      ctx === this.ctx
+        ? this.cachedLinearGradient(key, 0, 0, 1, 0, stops)
+        : (() => {
+            const g = ctx.createLinearGradient(0, 0, 1, 0);
+            for (let i = 0; i < stops.length; i++) g.addColorStop(stops[i][0], stops[i][1]);
+            return g;
+          })();
     ctx.save();
     ctx.translate(x0, y0);
     ctx.rotate(Math.atan2(dy, dx));
@@ -2994,7 +3023,14 @@ export class KuroCatEngine {
       return;
     }
     const qLen = Math.max(bucketPx, Math.round(len / bucketPx) * bucketPx);
-    const grad = this.cachedLinearGradient(`${keyPrefix}:${qLen}`, 0, 0, qLen, 0, stops);
+    const grad =
+      ctx === this.ctx
+        ? this.cachedLinearGradient(`${keyPrefix}:${qLen}`, 0, 0, qLen, 0, stops)
+        : (() => {
+            const g = ctx.createLinearGradient(0, 0, qLen, 0);
+            for (let i = 0; i < stops.length; i++) g.addColorStop(stops[i][0], stops[i][1]);
+            return g;
+          })();
     ctx.save();
     ctx.translate(x0, y0);
     ctx.rotate(Math.atan2(dy, dx));
@@ -3145,6 +3181,74 @@ export class KuroCatEngine {
     }
   }
 
+  /**
+   * Captures a transparent PNG of the active 2D character (built-in cat, custom skin, 2D wardrobe
+   * hats/parts, DaFeiYu, AnimeChibi, or Plaza Sprite 2D) with keyboard/mouse/key-bubbles cleanly
+   * hidden for 1 synchronous render, then restores the live frame immediately with zero flicker.
+   */
+  public captureCharacterFrameNoDeskDataUrl(): string | null {
+    if (!this.canvas || this.canvas.width < 2 || this.canvas.height < 2) return null;
+    const prevDeskHidden = this.deskPeripheralsHidden;
+    const prevBubbles = this.showKeyBubbles;
+    const prevChroma = this.chromaKeyBg;
+    try {
+      this.deskPeripheralsHidden = true;
+      this.showKeyBubbles = false;
+      this.chromaKeyBg = null;
+      this.render();
+      return this.canvas.toDataURL('image/png');
+    } catch {
+      return null;
+    } finally {
+      this.deskPeripheralsHidden = prevDeskHidden;
+      this.showKeyBubbles = prevBubbles;
+      this.chromaKeyBg = prevChroma;
+      try {
+        this.render();
+        this.onAfterRender?.();
+      } catch {
+        // ignore restore render errors
+      }
+    }
+  }
+
+  /**
+   * Captures a standalone vertical transparent sprite (shoulder at top, paw/hand at bottom) of the
+   * active 2D character's REAL arm & paw — covering Plaza Sprite 2D paw layers, DaFeiYu / AnimeChibi
+   * sleeves & hands, custom uploaded 2D wardrobe arm parts, custom 2D color/pattern skins, and
+   * built-in 2D cats (black / ragdoll).
+   */
+  public captureArmPawDataUrl(side: 'left' | 'right' = 'right'): string | null {
+    try {
+      if (this.plazaSprite2d.isActive()) {
+        return this.plazaSprite2d.getArmPawDataUrl(side);
+      }
+
+      const off = document.createElement('canvas');
+      off.width = 180;
+      off.height = 260;
+      const offCtx = off.getContext('2d');
+      if (!offCtx) return null;
+      offCtx.clearRect(0, 0, off.width, off.height);
+      offCtx.save();
+      offCtx.scale(2.25, 2.25);
+
+      if (this.isAnimeSprite2DBreed()) {
+        this.activeAnimeRenderer().drawStandaloneArm(offCtx, side, 40, 14, 40, 94);
+      } else {
+        const drewCustom = this.onDrawCustomFishingArm?.(offCtx, side, 40, 14, 40, 96, 0);
+        if (!drewCustom) {
+          this.drawPlumpCatArm(offCtx, side, 40, 14, 40, 96, 0, true, false);
+        }
+      }
+
+      offCtx.restore();
+      return off.toDataURL('image/png');
+    } catch {
+      return null;
+    }
+  }
+
   public setTeaserWandVisuals(state: {
     active: boolean;
     btState?: string;
@@ -3165,6 +3269,14 @@ export class KuroCatEngine {
           : 0;
     this.teaserWandGrumpyTarget = state.active && state.moodTier === 'grumpy' ? 1 : 0;
     if (state.active) {
+      this.wakeCat(performance.now(), 'gentle');
+      this.wakeAction();
+    }
+  }
+
+  public setSkillPoseOverride(pose: Record<string, number | boolean> | null): void {
+    this.skillPoseOverride = pose ? { ...pose } : null;
+    if (pose) {
       this.wakeCat(performance.now(), 'gentle');
       this.wakeAction();
     }
@@ -3299,6 +3411,8 @@ export class KuroCatEngine {
       this.tailYowlAmount > 0.02 ||
       this.teaserWandVisualActive ||
       this.teaserWandEyeCrossAmt > 0.01 ||
+      this.skillPoseOverride !== null ||
+      this.skillPoseBlend.weight > 0.01 ||
       this.treatActive ||
       Boolean(this.fishing2dHook) ||
       this.treatPopScale > 0.01 ||
@@ -5326,6 +5440,44 @@ export class KuroCatEngine {
       (teaserGrumpyGoal - this.teaserWandGrumpyAmt) * (1 - Math.exp(-10 * dt));
     if (this.teaserWandGrumpyAmt < 0.004 && teaserGrumpyGoal === 0) this.teaserWandGrumpyAmt = 0;
 
+    // Smoothly blend API v3 skill pose overrides in 2D mode (body lean/hop/roll/stretch/happy + paw reach)
+    {
+      const sp = this.skillPoseBlend;
+      const ov = this.skillPoseOverride;
+      const k = 1 - Math.exp(-14 * dt);
+      const num = (key: string, fb: number) =>
+        ov && typeof ov[key] === 'number' && Number.isFinite(ov[key] as number) ? (ov[key] as number) : fb;
+      const targetW = ov ? Math.max(0, Math.min(1, num('weight', 1))) : 0;
+      sp.weight += (targetW - sp.weight) * k;
+      if (sp.weight < 0.003 && targetW === 0) sp.weight = 0;
+      sp.ox += (num('rootOffsetX', 0) * 62 - sp.ox) * k;
+      sp.oy += (-num('rootOffsetY', 0) * 62 - sp.oy) * k;
+      sp.roll += (num('rootRoll', 0) * 0.55 - sp.roll) * k;
+      sp.scale += (num('rootScale', 1) - sp.scale) * k;
+      sp.squash += (num('squash', 0) - sp.squash) * k;
+      sp.stretchY += (num('torsoStretchY', 0) - sp.stretchY) * k;
+      sp.happy += (num('catchHappy', 0) - sp.happy) * k;
+      if (ov && sp.weight > 0.05) {
+        if (sp.happy > 0.35) {
+          this.squintAmount = Math.max(this.squintAmount, sp.happy * 0.85);
+        }
+        if (ov.pawActive === true) {
+          const lX = this.catCenterX + num('pawLX', -0.26) * 145;
+          const lY = this.catBaseY - 12 - num('pawLY', 0.15) * 125;
+          const rX = this.catCenterX + num('pawRX', 0.26) * 145;
+          const rY = this.catBaseY - 12 - num('pawRY', 0.15) * 125;
+          this.leftPaw.mode = 'poke';
+          this.leftPaw.target.x = lX;
+          this.leftPaw.target.y = lY;
+          this.leftPaw.lastActiveAt = now;
+          this.rightPaw.mode = 'poke';
+          this.rightPaw.target.x = rX;
+          this.rightPaw.target.y = rY;
+          this.rightPaw.lastActiveAt = now;
+        }
+      }
+    }
+
     // Track hearty petting end -> naturally rewards user with cozy biscuit kneading!
     if (this.hadHeartyPet && this.petEnergy < 0.14 && this.petEndedAt < now - 8000) {
       this.petEndedAt = now;
@@ -6642,6 +6794,7 @@ export class KuroCatEngine {
 
       // Layer 1: Anime sprite & Live2D eyes (rotated out cleanly from the screen border while peeking)
       ctx.save();
+      this.applySkillPoseTransform2D(ctx);
       if (peekP > 0.004) {
         const { tx, ty, rot, pivotX, pivotY } = this.peekTransform;
         ctx.translate(pivotX + tx, pivotY + ty);
@@ -6659,7 +6812,7 @@ export class KuroCatEngine {
       ctx.restore();
 
       // Layer 2: Pro Gamepad OR Mini mouse & mechanical keyboard (slide & fade cleanly away in Edge Peek Mode)
-      if (peekP < 0.78) {
+      if (!this.deskPeripheralsHidden && peekP < 0.78) {
         if (this.gamepadActive) {
           this.drawGamepad2D(ctx, peekP);
         } else {
@@ -6682,6 +6835,7 @@ export class KuroCatEngine {
       // Layer 3: Keyboard arms & FX fade smoothly out as character hides on the screen edge
       if (peekP < 0.35) {
         ctx.save();
+        this.applySkillPoseTransform2D(ctx);
         if (peekP > 0.004) {
           const { tx, ty, rot, pivotX, pivotY } = this.peekTransform;
           ctx.translate(pivotX + tx, pivotY + ty);
@@ -6808,6 +6962,7 @@ export class KuroCatEngine {
 
       // Layer 1: Custom sprite body (behind mechanical keyboard)
       ctx.save();
+      this.applySkillPoseTransform2D(ctx);
       if (peekP > 0.004) {
         const { tx, ty, rot, pivotX, pivotY } = this.peekTransform;
         ctx.translate(pivotX + tx, pivotY + ty);
@@ -6825,7 +6980,7 @@ export class KuroCatEngine {
       ctx.restore();
 
       // Layer 2: KuroCat's real 2D mechanical keyboard, mouse/tablet or gamepad
-      if (peekP < 0.78 && this.plazaSprite2d.shouldShowKeyboard()) {
+      if (!this.deskPeripheralsHidden && peekP < 0.78 && this.plazaSprite2d.shouldShowKeyboard()) {
         if (this.gamepadActive) {
           this.drawGamepad2D(ctx, peekP);
         } else {
@@ -6848,6 +7003,7 @@ export class KuroCatEngine {
       // Layer 3: Custom sprite paws slapping real keys in front of keyboard
       if (peekP < 0.35) {
         ctx.save();
+        this.applySkillPoseTransform2D(ctx);
         if (peekP > 0.004) {
           const { tx, ty, rot, pivotX, pivotY } = this.peekTransform;
           ctx.translate(pivotX + tx, pivotY + ty);
@@ -6942,6 +7098,9 @@ export class KuroCatEngine {
     ctx.save();
     if (fishingRc && fishingRc.catShiftY !== 0) {
       ctx.translate(0, fishingRc.catShiftY);
+    }
+    if (!fishingRc) {
+      this.applySkillPoseTransform2D(ctx);
     }
     if (peekP > 0.004 && !fishingRc) {
       const { tx, ty, rot, pivotX, pivotY } = this.peekTransform;
@@ -7064,6 +7223,18 @@ export class KuroCatEngine {
     }
 
     ctx.restore();
+  }
+
+  private applySkillPoseTransform2D(ctx: CanvasRenderingContext2D): void {
+    if (this.skillPoseBlend.weight <= 0.004) return;
+    const sp = this.skillPoseBlend;
+    const w = sp.weight;
+    const sx = (1 + (sp.scale - 1) * w) * (1 + sp.squash * 0.24 * w - sp.stretchY * 0.12 * w);
+    const sy = (1 + (sp.scale - 1) * w) * (1 - sp.squash * 0.22 * w + sp.stretchY * 0.28 * w);
+    ctx.translate(this.catCenterX + sp.ox * w, this.catBaseY + sp.oy * w);
+    ctx.rotate(sp.roll * w);
+    ctx.scale(sx, sy);
+    ctx.translate(-this.catCenterX, -this.catBaseY);
   }
 
   private onTailDeskSlam(now: number): void {

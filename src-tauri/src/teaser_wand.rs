@@ -1,8 +1,66 @@
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Manager};
 
 static WAND_OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SKILL_OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SKILL_OVERLAY_GEN: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone)]
+pub struct SkillOverlayProp {
+    pub style: String,
+    pub color: (f32, f32, f32),
+    pub size: f32,
+    pub rope: bool,
+    pub rod: bool,
+    pub tether_color: (f32, f32, f32),
+    pub sprite: Option<std::sync::Arc<(u32, u32, Vec<u8>)>>,
+}
+
+fn decode_base64_bytes(raw: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(raw.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in raw.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return Err("自定义光标贴图 Base64 格式无效".to_string()),
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+static SKILL_OVERLAY_PROP: OnceLock<Mutex<Option<SkillOverlayProp>>> = OnceLock::new();
+
+fn skill_overlay_prop_lock() -> &'static Mutex<Option<SkillOverlayProp>> {
+    SKILL_OVERLAY_PROP.get_or_init(|| Mutex::new(None))
+}
+
+fn parse_hex_color(raw: Option<&str>, fallback: (f32, f32, f32)) -> (f32, f32, f32) {
+    let Some(s) = raw.map(str::trim) else {
+        return fallback;
+    };
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return fallback;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(255) as f32 / 255.0;
+    let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(64) as f32 / 255.0;
+    let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(64) as f32 / 255.0;
+    (r, g, b)
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,7 +80,10 @@ pub struct TeaserWandScreenState {
 
 #[cfg(windows)]
 mod win_wand_overlay {
-    use super::WAND_OVERLAY_ACTIVE;
+    use super::{
+        skill_overlay_prop_lock, SkillOverlayProp, SKILL_OVERLAY_ACTIVE, SKILL_OVERLAY_GEN,
+        WAND_OVERLAY_ACTIVE,
+    };
     use std::ptr;
     use std::sync::atomic::Ordering;
     use std::sync::Once;
@@ -242,6 +303,103 @@ mod win_wand_overlay {
             }
         }
 
+        /// Draws a smooth anti-aliased glowing disc with soft radial falloff (laser bloom, wings, eyes).
+        fn draw_soft_disc(&mut self, cx: f32, cy: f32, radius: f32, r: f32, g: f32, b: f32, alpha: f32) {
+            if radius <= 0.25 || alpha <= 0.001 {
+                return;
+            }
+            let x0 = (cx - radius - 2.0).floor().max(0.0) as i32;
+            let x1 = (cx + radius + 2.0).ceil().min((self.w - 1) as f32) as i32;
+            let y0 = (cy - radius - 2.0).floor().max(0.0) as i32;
+            let y1 = (cy + radius + 2.0).ceil().min((self.h - 1) as f32) as i32;
+            for y in y0..=y1 {
+                let dy = (y as f32 + 0.5) - cy;
+                for x in x0..=x1 {
+                    let dx = (x as f32 + 0.5) - cx;
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    if dist >= radius {
+                        continue;
+                    }
+                    let t = 1.0 - dist / radius;
+                    let cov = (t * t * (3.0 - 2.0 * t)) * alpha;
+                    self.blend(x, y, r, g, b, cov);
+                }
+            }
+        }
+
+        /// Draws a bilinear-sampled rotated RGBA sprite onto the software overlay canvas.
+        fn draw_rgba_sprite(
+            &mut self,
+            cx: f32,
+            cy: f32,
+            angle: f32,
+            src_w: u32,
+            src_h: u32,
+            rgba: &[u8],
+            scale: f32,
+        ) {
+            if src_w == 0 || src_h == 0 || rgba.len() < (src_w as usize * src_h as usize * 4) {
+                return;
+            }
+            let sw = src_w as f32;
+            let sh = src_h as f32;
+            let hw = sw * 0.5 * scale;
+            let hh = sh * 0.5 * scale;
+            let rad = (hw * hw + hh * hh).sqrt() + 2.0;
+            let x0 = (cx - rad).floor().max(0.0) as i32;
+            let x1 = (cx + rad).ceil().min((self.w - 1) as f32) as i32;
+            let y0 = (cy - rad).floor().max(0.0) as i32;
+            let y1 = (cy + rad).ceil().min((self.h - 1) as f32) as i32;
+            let cos_a = (-angle).cos();
+            let sin_a = (-angle).sin();
+            let inv_scale = 1.0 / scale.max(0.05);
+
+            for y in y0..=y1 {
+                let dy = (y as f32 + 0.5) - cy;
+                for x in x0..=x1 {
+                    let dx = (x as f32 + 0.5) - cx;
+                    let lx = (dx * cos_a - dy * sin_a) * inv_scale + sw * 0.5 - 0.5;
+                    let ly = (dx * sin_a + dy * cos_a) * inv_scale + sh * 0.5 - 0.5;
+                    if lx < -0.5 || ly < -0.5 || lx > sw - 0.5 || ly > sh - 0.5 {
+                        continue;
+                    }
+                    let ix = lx.floor() as i32;
+                    let iy = ly.floor() as i32;
+                    let fx = (lx - ix as f32).clamp(0.0, 1.0);
+                    let fy = (ly - iy as f32).clamp(0.0, 1.0);
+
+                    let sample = |sx: i32, sy: i32| -> (f32, f32, f32, f32) {
+                        let px = sx.clamp(0, src_w as i32 - 1) as usize;
+                        let py = sy.clamp(0, src_h as i32 - 1) as usize;
+                        let idx = (py * src_w as usize + px) * 4;
+                        let a = rgba[idx + 3] as f32 / 255.0;
+                        (
+                            rgba[idx] as f32 / 255.0 * a,
+                            rgba[idx + 1] as f32 / 255.0 * a,
+                            rgba[idx + 2] as f32 / 255.0 * a,
+                            a,
+                        )
+                    };
+                    let p00 = sample(ix, iy);
+                    let p10 = sample(ix + 1, iy);
+                    let p01 = sample(ix, iy + 1);
+                    let p11 = sample(ix + 1, iy + 1);
+                    let w00 = (1.0 - fx) * (1.0 - fy);
+                    let w10 = fx * (1.0 - fy);
+                    let w01 = (1.0 - fx) * fy;
+                    let w11 = fx * fy;
+                    let a = p00.3 * w00 + p10.3 * w10 + p01.3 * w01 + p11.3 * w11;
+                    if a <= 0.008 {
+                        continue;
+                    }
+                    let r = ((p00.0 * w00 + p10.0 * w10 + p01.0 * w01 + p11.0 * w11) / a).clamp(0.0, 1.0);
+                    let g = ((p00.1 * w00 + p10.1 * w10 + p01.1 * w01 + p11.1 * w11) / a).clamp(0.0, 1.0);
+                    let b = ((p00.2 * w00 + p10.2 * w10 + p01.2 * w01 + p11.2 * w11) / a).clamp(0.0, 1.0);
+                    self.blend(x, y, r, g, b, a);
+                }
+            }
+        }
+
         /// Draws a soft 3D-lit sphere (for golden jingle bell, brass beads, fluffy cream tuft)
         fn draw_sphere(
             &mut self,
@@ -420,6 +578,374 @@ mod win_wand_overlay {
                 dst[s + 3] = a8;
             }
         }
+    }
+
+    struct SkillOverlayActiveGuard(u64);
+    impl Drop for SkillOverlayActiveGuard {
+        fn drop(&mut self) {
+            if SKILL_OVERLAY_GEN.load(Ordering::Acquire) == self.0 {
+                SKILL_OVERLAY_ACTIVE.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    pub fn spawn_skill_prop_thread(my_gen: u64) {
+        thread::spawn(move || unsafe {
+            let _active_guard = SkillOverlayActiveGuard(my_gen);
+            if !SKILL_OVERLAY_ACTIVE.load(Ordering::Acquire)
+                || SKILL_OVERLAY_GEN.load(Ordering::Acquire) != my_gen
+                || WAND_OVERLAY_ACTIVE.load(Ordering::Acquire)
+            {
+                return;
+            }
+            let hinst = GetModuleHandleW(ptr::null());
+            let cls_name = class_name_wide();
+            REGISTER_CLASS.call_once(|| {
+                let wc = WNDCLASSEXW {
+                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                    style: 0,
+                    lpfnWndProc: Some(wand_wnd_proc),
+                    cbClsExtra: 0,
+                    cbWndExtra: 0,
+                    hInstance: hinst,
+                    hIcon: ptr::null_mut(),
+                    hCursor: ptr::null_mut(),
+                    hbrBackground: ptr::null_mut(),
+                    lpszMenuName: ptr::null(),
+                    lpszClassName: cls_name.as_ptr(),
+                    hIconSm: ptr::null_mut(),
+                };
+                RegisterClassExW(&wc);
+            });
+
+            let ex_style = WS_EX_LAYERED
+                | WS_EX_TRANSPARENT
+                | WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE;
+            let hwnd = CreateWindowExW(
+                ex_style,
+                cls_name.as_ptr(),
+                cls_name.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                OVL_W as i32,
+                OVL_H as i32,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                hinst,
+                ptr::null_mut(),
+            );
+            if hwnd.is_null() {
+                return;
+            }
+            let hdc_screen = GetDC(ptr::null_mut());
+            let hdc_mem = CreateCompatibleDC(hdc_screen);
+            let mut bmi: BITMAPINFO = std::mem::zeroed();
+            bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            bmi.bmiHeader.biWidth = OVL_W as i32;
+            bmi.bmiHeader.biHeight = -(OVL_H as i32);
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            let mut bits_ptr: *mut std::ffi::c_void = ptr::null_mut();
+            let hbm = CreateDIBSection(
+                hdc_mem,
+                &bmi,
+                DIB_RGB_COLORS,
+                &mut bits_ptr,
+                ptr::null_mut(),
+                0,
+            );
+            if hbm.is_null() || bits_ptr.is_null() {
+                if !hbm.is_null() {
+                    DeleteObject(hbm);
+                }
+                DeleteDC(hdc_mem);
+                ReleaseDC(ptr::null_mut(), hdc_screen);
+                DestroyWindow(hwnd);
+                return;
+            }
+            let old_obj = SelectObject(hdc_mem, hbm);
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+
+            let mut pt = POINT { x: 400, y: 400 };
+            let _ = GetCursorPos(&mut pt);
+            let mut nodes = [Node {
+                x: pt.x as f32,
+                y: pt.y as f32,
+                px: pt.x as f32,
+                py: pt.y as f32,
+            }; NODE_COUNT];
+            let mut trail = [(pt.x as f32, pt.y as f32); 6];
+            let mut canvas = Canvas::new(OVL_W, OVL_H);
+            let mut last_tick = Instant::now();
+            let mut anim_phase: f32 = 0.0;
+            let mut msg = std::mem::zeroed();
+
+            while SKILL_OVERLAY_ACTIVE.load(Ordering::Acquire)
+                && SKILL_OVERLAY_GEN.load(Ordering::Acquire) == my_gen
+                && !WAND_OVERLAY_ACTIVE.load(Ordering::Acquire)
+            {
+                while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                let now = Instant::now();
+                let dt = now.duration_since(last_tick).as_secs_f32().clamp(0.004, 0.033);
+                last_tick = now;
+                anim_phase = (anim_phase + dt * 9.0) % (std::f32::consts::TAU * 4.0);
+
+                let _ = GetCursorPos(&mut pt);
+                let cx = pt.x as f32;
+                let cy = pt.y as f32;
+                for i in (1..trail.len()).rev() {
+                    trail[i] = trail[i - 1];
+                }
+                trail[0] = (cx, cy);
+
+                let prop = skill_overlay_prop_lock()
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone())
+                    .unwrap_or(SkillOverlayProp {
+                        style: "laser".to_string(),
+                        color: (1.0, 0.18, 0.24),
+                        size: 1.0,
+                        rope: false,
+                        rod: false,
+                        tether_color: (0.96, 0.94, 0.88),
+                        sprite: None,
+                    });
+
+                // Update Verlet rope for rope-based props
+                nodes[0].x = cx;
+                nodes[0].y = cy;
+                nodes[0].px = cx;
+                nodes[0].py = cy;
+                let damping = 0.90_f32.powf(dt * 60.0);
+                let grav = 860.0 * dt * dt;
+                for i in 1..NODE_COUNT {
+                    let vx = (nodes[i].x - nodes[i].px) * damping;
+                    let vy = (nodes[i].y - nodes[i].py) * damping;
+                    nodes[i].px = nodes[i].x;
+                    nodes[i].py = nodes[i].y;
+                    nodes[i].x += vx.clamp(-32.0, 32.0);
+                    nodes[i].y += vy.clamp(-32.0, 32.0) + grav;
+                }
+                for _ in 0..4 {
+                    nodes[0].x = cx;
+                    nodes[0].y = cy;
+                    for i in 0..(NODE_COUNT - 1) {
+                        let dx = nodes[i + 1].x - nodes[i].x;
+                        let dy = nodes[i + 1].y - nodes[i].y;
+                        let dist = (dx * dx + dy * dy).sqrt().max(1e-4);
+                        let diff = (dist - 14.0) / dist * 0.85;
+                        if i == 0 {
+                            nodes[1].x -= dx * diff;
+                            nodes[1].y -= dy * diff;
+                        } else {
+                            nodes[i].x += dx * diff * 0.5;
+                            nodes[i].y += dy * diff * 0.5;
+                            nodes[i + 1].x -= dx * diff * 0.5;
+                            nodes[i + 1].y -= dy * diff * 0.5;
+                        }
+                    }
+                    for i in 1..NODE_COUNT {
+                        let rx = (nodes[i].x - cx).clamp(-(HALF_W - 44.0), HALF_W - 44.0);
+                        let ry = (nodes[i].y - cy).clamp(-(HALF_H - 44.0), HALF_H - 44.0);
+                        nodes[i].x = cx + rx;
+                        nodes[i].y = cy + ry;
+                    }
+                }
+
+                canvas.clear();
+                let (cr, cg, cb) = prop.color;
+                let sc = prop.size.clamp(0.5, 2.0);
+                let hi = (
+                    (cr + 0.45).min(1.0),
+                    (cg + 0.45).min(1.0),
+                    (cb + 0.45).min(1.0),
+                );
+                let lo = (cr * 0.55, cg * 0.55, cb * 0.55);
+
+                if prop.rod {
+                    let stick_tip_x = HALF_W + 1.0;
+                    let stick_tip_y = HALF_H - 3.0;
+                    let stick_mid_x = HALF_W + 17.0;
+                    let stick_mid_y = HALF_H + 18.0;
+                    let stick_end_x = HALF_W + 32.0;
+                    let stick_end_y = HALF_H + 39.0;
+                    canvas.draw_capsule(
+                        stick_tip_x, stick_tip_y, stick_mid_x, stick_mid_y, 2.8,
+                        (0.851, 0.659, 0.463), (1.0, 0.961, 0.863), (0.580, 0.400, 0.220),
+                    );
+                    canvas.draw_capsule(
+                        stick_mid_x, stick_mid_y, stick_end_x, stick_end_y, 4.4,
+                        (0.486, 0.302, 0.169), (0.996, 0.843, 0.667), (0.280, 0.155, 0.080),
+                    );
+                    canvas.draw_sphere(
+                        stick_tip_x, stick_tip_y, 3.6,
+                        (0.980, 0.800, 0.082), (0.996, 0.976, 0.765), (0.680, 0.470, 0.030), 0.90,
+                    );
+                }
+
+                match prop.style.as_str() {
+                    "custom" => {
+                        let (tr, tg, tb) = prop.tether_color;
+                        let thi = ((tr + 0.35).min(1.0), (tg + 0.35).min(1.0), (tb + 0.35).min(1.0));
+                        let tlo = (tr * 0.62, tg * 0.62, tb * 0.62);
+                        if prop.rope {
+                            for i in 0..(NODE_COUNT - 1) {
+                                let x0 = HALF_W + (nodes[i].x - cx);
+                                let y0 = HALF_H + (nodes[i].y - cy);
+                                let x1 = HALF_W + (nodes[i + 1].x - cx);
+                                let y1 = HALF_H + (nodes[i + 1].y - cy);
+                                canvas.draw_capsule(x0, y0, x1, y1, 1.65, (tr, tg, tb), thi, tlo);
+                            }
+                        }
+                        let (tip_x, tip_y, ang) = if prop.rope {
+                            let tx = HALF_W + (nodes[NODE_COUNT - 1].x - cx);
+                            let ty = HALF_H + (nodes[NODE_COUNT - 1].y - cy);
+                            let px = HALF_W + (nodes[NODE_COUNT - 2].x - cx);
+                            let py = HALF_H + (nodes[NODE_COUNT - 2].y - cy);
+                            let a = ((ty - py).atan2(tx - px) - std::f32::consts::FRAC_PI_2).clamp(-0.95, 0.95);
+                            (tx, ty, a * 0.65)
+                        } else {
+                            (HALF_W, HALF_H, 0.0)
+                        };
+                        if let Some(ref sprite) = prop.sprite {
+                            let (sw, sh, ref rgba) = **sprite;
+                            canvas.draw_rgba_sprite(tip_x, tip_y, ang, sw, sh, rgba, sc);
+                        } else {
+                            canvas.draw_soft_disc(tip_x, tip_y, 12.0 * sc, cr, cg, cb, 0.85);
+                        }
+                    }
+                    "laser" => {
+                        let pulse = 1.0 + 0.14 * anim_phase.sin();
+                        // Motion trail dots
+                        for (idx, &(tx, ty)) in trail.iter().enumerate().skip(1) {
+                            let lx = HALF_W + (tx - cx).clamp(-(HALF_W - 20.0), HALF_W - 20.0);
+                            let ly = HALF_H + (ty - cy).clamp(-(HALF_H - 20.0), HALF_H - 20.0);
+                            let frac = 1.0 - (idx as f32 / trail.len() as f32);
+                            canvas.draw_soft_disc(lx, ly, (7.5 * sc * frac).max(2.0), cr, cg, cb, 0.32 * frac);
+                        }
+                        // Outer crimson bloom + vivid core + hot white center
+                        canvas.draw_soft_disc(HALF_W, HALF_H, 24.0 * sc * pulse, cr, cg, cb, 0.36);
+                        canvas.draw_soft_disc(HALF_W, HALF_H, 12.0 * sc * pulse, cr, cg, cb, 0.78);
+                        canvas.draw_soft_disc(HALF_W, HALF_H, 5.2 * sc, 1.0, 0.96, 0.96, 0.98);
+                    }
+                    "butterfly" => {
+                        let flap = 0.45 + 0.55 * anim_phase.sin().abs();
+                        let bob_y = (anim_phase * 0.5).sin() * 5.0 * sc;
+                        let bx = HALF_W + 18.0 * sc;
+                        let by = HALF_H - 12.0 * sc + bob_y;
+                        canvas.draw_soft_disc(bx - 11.0 * sc * flap, by - 5.0 * sc, 11.0 * sc, cr, cg, cb, 0.88);
+                        canvas.draw_soft_disc(bx + 11.0 * sc * flap, by - 5.0 * sc, 11.0 * sc, cr, cg, cb, 0.88);
+                        canvas.draw_soft_disc(bx - 8.0 * sc * flap, by + 6.0 * sc, 7.5 * sc, hi.0, hi.1, hi.2, 0.84);
+                        canvas.draw_soft_disc(bx + 8.0 * sc * flap, by + 6.0 * sc, 7.5 * sc, hi.0, hi.1, hi.2, 0.84);
+                        canvas.draw_capsule(bx, by - 8.0 * sc, bx, by + 8.0 * sc, 2.2 * sc, (0.18, 0.14, 0.16), (0.3, 0.25, 0.28), (0.08, 0.06, 0.08));
+                    }
+                    "yarn" => {
+                        if prop.rope {
+                            for i in 0..(NODE_COUNT - 1) {
+                                let x0 = HALF_W + (nodes[i].x - cx);
+                                let y0 = HALF_H + (nodes[i].y - cy);
+                                let x1 = HALF_W + (nodes[i + 1].x - cx);
+                                let y1 = HALF_H + (nodes[i + 1].y - cy);
+                                canvas.draw_capsule(x0, y0, x1, y1, 2.0 * sc, (cr, cg, cb), hi, lo);
+                            }
+                        }
+                        let tip_x = if prop.rope { HALF_W + (nodes[NODE_COUNT - 1].x - cx) } else { HALF_W };
+                        let tip_y = if prop.rope { HALF_H + (nodes[NODE_COUNT - 1].y - cy) } else { HALF_H };
+                        canvas.draw_sphere(tip_x, tip_y, 14.0 * sc, (cr, cg, cb), hi, lo, 0.45);
+                        canvas.draw_capsule(tip_x - 8.0 * sc, tip_y - 4.0 * sc, tip_x + 8.0 * sc, tip_y + 4.0 * sc, 1.5 * sc, hi, (1.0, 1.0, 1.0), lo);
+                        canvas.draw_capsule(tip_x - 6.0 * sc, tip_y + 6.0 * sc, tip_x + 7.0 * sc, tip_y - 5.0 * sc, 1.5 * sc, lo, hi, lo);
+                    }
+                    "fish" => {
+                        if prop.rope {
+                            for i in 0..(NODE_COUNT - 1) {
+                                let x0 = HALF_W + (nodes[i].x - cx);
+                                let y0 = HALF_H + (nodes[i].y - cy);
+                                let x1 = HALF_W + (nodes[i + 1].x - cx);
+                                let y1 = HALF_H + (nodes[i + 1].y - cy);
+                                canvas.draw_capsule(x0, y0, x1, y1, 1.4, (0.95, 0.92, 0.85), (1.0, 1.0, 1.0), (0.7, 0.65, 0.58));
+                            }
+                        }
+                        let fx = if prop.rope { HALF_W + (nodes[NODE_COUNT - 1].x - cx) } else { HALF_W };
+                        let fy = if prop.rope { HALF_H + (nodes[NODE_COUNT - 1].y - cy) } else { HALF_H };
+                        let wag = anim_phase.sin() * 4.5 * sc;
+                        canvas.draw_capsule(fx - 12.0 * sc, fy, fx + 10.0 * sc, fy, 8.5 * sc, (cr, cg, cb), hi, lo);
+                        canvas.draw_capsule(fx + 10.0 * sc, fy, fx + 19.0 * sc, fy - 7.0 * sc + wag, 4.0 * sc, hi, (1.0, 1.0, 1.0), lo);
+                        canvas.draw_capsule(fx + 10.0 * sc, fy, fx + 19.0 * sc, fy + 7.0 * sc + wag, 4.0 * sc, hi, (1.0, 1.0, 1.0), lo);
+                        canvas.draw_soft_disc(fx - 7.0 * sc, fy - 2.0 * sc, 2.3 * sc, 0.08, 0.08, 0.1, 0.95);
+                    }
+                    _ => {
+                        // "feather" default colorful dangling feather tassel
+                        if prop.rope {
+                            for i in 0..(NODE_COUNT - 1) {
+                                let x0 = HALF_W + (nodes[i].x - cx);
+                                let y0 = HALF_H + (nodes[i].y - cy);
+                                let x1 = HALF_W + (nodes[i + 1].x - cx);
+                                let y1 = HALF_H + (nodes[i + 1].y - cy);
+                                canvas.draw_capsule(x0, y0, x1, y1, 1.5, (0.96, 0.94, 0.88), (1.0, 1.0, 1.0), (0.75, 0.70, 0.62));
+                            }
+                        }
+                        let (tip_x, tip_y, ux, uy) = if prop.rope {
+                            let tx = HALF_W + (nodes[NODE_COUNT - 1].x - cx);
+                            let ty = HALF_H + (nodes[NODE_COUNT - 1].y - cy);
+                            let px = HALF_W + (nodes[NODE_COUNT - 2].x - cx);
+                            let py = HALF_H + (nodes[NODE_COUNT - 2].y - cy);
+                            let dx = tx - px;
+                            let dy = ty - py;
+                            let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+                            (tx, ty, dx / len, dy / len)
+                        } else {
+                            (HALF_W, HALF_H, 0.0, 1.0)
+                        };
+                        canvas.draw_capsule(tip_x, tip_y, tip_x + ux * 28.0 * sc, tip_y + uy * 28.0 * sc, 7.5 * sc, (cr, cg, cb), hi, lo);
+                        canvas.draw_sphere(tip_x, tip_y, 5.5 * sc, (0.98, 0.82, 0.12), (1.0, 0.98, 0.88), (0.70, 0.48, 0.05), 0.9);
+                    }
+                }
+
+                let dst_slice = std::slice::from_raw_parts_mut(bits_ptr as *mut u8, OVL_W * OVL_H * 4);
+                canvas.write_premul_bgra(dst_slice);
+                let win_pos = POINT {
+                    x: pt.x - (OVL_W as i32) / 2,
+                    y: pt.y - (OVL_H as i32) / 2,
+                };
+                let win_size = SIZE {
+                    cx: OVL_W as i32,
+                    cy: OVL_H as i32,
+                };
+                let src_pt = POINT { x: 0, y: 0 };
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                UpdateLayeredWindow(
+                    hwnd,
+                    hdc_screen,
+                    &win_pos,
+                    &win_size,
+                    hdc_mem,
+                    &src_pt,
+                    0,
+                    &blend,
+                    ULW_ALPHA,
+                );
+                thread::sleep(Duration::from_millis(16));
+            }
+
+            SelectObject(hdc_mem, old_obj);
+            DeleteObject(hbm);
+            DeleteDC(hdc_mem);
+            ReleaseDC(ptr::null_mut(), hdc_screen);
+            DestroyWindow(hwnd);
+        });
     }
 
     pub fn spawn_overlay_thread() {
@@ -838,6 +1364,7 @@ mod win_wand_overlay {
 
 pub fn set_system_wand_cursor(active: bool) {
     if active {
+        clear_skill_overlay_prop();
         if !WAND_OVERLAY_ACTIVE.swap(true, Ordering::AcqRel) {
             #[cfg(windows)]
             win_wand_overlay::spawn_overlay_thread();
@@ -849,10 +1376,135 @@ pub fn set_system_wand_cursor(active: bool) {
     }
 }
 
+pub fn set_skill_overlay_prop(
+    style: &str,
+    color_hex: Option<&str>,
+    size: Option<f32>,
+    physics: Option<&str>,
+    rod: Option<bool>,
+    tether_color_hex: Option<&str>,
+    sprite_rgba_base64: Option<&str>,
+    sprite_w: Option<u32>,
+    sprite_h: Option<u32>,
+) -> Result<(), String> {
+    let clean_style = match style.trim().to_ascii_lowercase().as_str() {
+        "laser" | "dot" => "laser",
+        "feather" | "wand" => "feather",
+        "butterfly" => "butterfly",
+        "yarn" | "ball" => "yarn",
+        "fish" => "fish",
+        "custom" => "custom",
+        other => {
+            return Err(format!(
+                "不支持的光标挂件样式: {other}（支持 laser/feather/butterfly/yarn/fish/custom）"
+            ));
+        }
+    };
+    let default_color = match clean_style {
+        "laser" => (1.0, 0.16, 0.22),
+        "butterfly" => (0.38, 0.78, 1.0),
+        "yarn" => (0.98, 0.52, 0.68),
+        "fish" => (0.28, 0.72, 0.98),
+        _ => (0.98, 0.48, 0.24),
+    };
+    let sprite = if clean_style == "custom" {
+        let b64 = sprite_rgba_base64.ok_or_else(|| "custom 光标挂件缺少 spriteRgbaBase64".to_string())?;
+        if b64.len() > 120_000 {
+            return Err("custom 光标挂件贴图数据超过 120 KB 安全上限".to_string());
+        }
+        let sw = sprite_w.unwrap_or(0);
+        let sh = sprite_h.unwrap_or(0);
+        if sw == 0 || sh == 0 || sw > 128 || sh > 128 {
+            return Err("custom 光标挂件尺寸须在 1..=128 像素内".to_string());
+        }
+        let bytes = decode_base64_bytes(b64)?;
+        let expected = (sw as usize) * (sh as usize) * 4;
+        if bytes.len() != expected {
+            return Err(format!("custom 光标挂件像素长度不匹配: {} != {}", bytes.len(), expected));
+        }
+        Some(std::sync::Arc::new((sw, sh, bytes)))
+    } else {
+        None
+    };
+    let cfg = SkillOverlayProp {
+        style: clean_style.to_string(),
+        color: parse_hex_color(color_hex, default_color),
+        size: size.unwrap_or(1.0).clamp(0.4, 2.2),
+        rope: physics
+            .map(|p| p.eq_ignore_ascii_case("rope"))
+            .unwrap_or(clean_style != "laser" && clean_style != "butterfly" && clean_style != "custom"),
+        rod: rod.unwrap_or(false),
+        tether_color: parse_hex_color(tether_color_hex, (0.98, 0.95, 0.88)),
+        sprite,
+    };
+    if let Ok(mut guard) = skill_overlay_prop_lock().lock() {
+        *guard = Some(cfg);
+    }
+    if !WAND_OVERLAY_ACTIVE.load(Ordering::Acquire)
+        && !SKILL_OVERLAY_ACTIVE.swap(true, Ordering::AcqRel)
+    {
+        let my_gen = SKILL_OVERLAY_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+        #[cfg(windows)]
+        win_wand_overlay::spawn_skill_prop_thread(my_gen);
+        #[cfg(not(windows))]
+        let _ = my_gen;
+    }
+    Ok(())
+}
+
+pub fn clear_skill_overlay_prop() {
+    SKILL_OVERLAY_GEN.fetch_add(1, Ordering::AcqRel);
+    SKILL_OVERLAY_ACTIVE.store(false, Ordering::Release);
+    if let Ok(mut guard) = skill_overlay_prop_lock().lock() {
+        *guard = None;
+    }
+}
+
 pub fn restore_system_cursor_if_active() {
     WAND_OVERLAY_ACTIVE.store(false, Ordering::Release);
+    clear_skill_overlay_prop();
     #[cfg(windows)]
     win_wand_overlay::restore_default_system_cursors();
+}
+
+#[tauri::command]
+pub fn skill_stage_get_screen_state(app: AppHandle) -> Option<TeaserWandScreenState> {
+    get_teaser_wand_screen_state(app)
+}
+
+#[tauri::command]
+pub fn skill_stage_move_window(app: AppHandle, x: i32, y: i32) {
+    set_teaser_wand_window_pos(app, x, y);
+}
+
+#[tauri::command]
+pub fn skill_overlay_set_prop(
+    style: String,
+    color: Option<String>,
+    size: Option<f32>,
+    physics: Option<String>,
+    rod: Option<bool>,
+    tether_color: Option<String>,
+    sprite_rgba_base64: Option<String>,
+    sprite_w: Option<u32>,
+    sprite_h: Option<u32>,
+) -> Result<(), String> {
+    set_skill_overlay_prop(
+        &style,
+        color.as_deref(),
+        size,
+        physics.as_deref(),
+        rod,
+        tether_color.as_deref(),
+        sprite_rgba_base64.as_deref(),
+        sprite_w,
+        sprite_h,
+    )
+}
+
+#[tauri::command]
+pub fn skill_overlay_clear_prop() {
+    clear_skill_overlay_prop();
 }
 
 #[cfg(windows)]

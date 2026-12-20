@@ -1888,52 +1888,143 @@ fn kylin_snapshot_waiters(
     KYLIN_SNAPSHOT_WAITERS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
+static KYLIN_SKILL_HOST_MODES: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+
+fn kylin_skill_host_modes() -> &'static Mutex<HashMap<String, &'static str>> {
+    KYLIN_SKILL_HOST_MODES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub fn open_skill_host_window_kylin(app: &AppHandle, skill_id: &str) -> Result<(), String> {
+    open_skill_host_window_kylin_with_opts(app, skill_id, "skill-host", None)
+}
+
+fn open_skill_host_window_kylin_with_opts(
+    app: &AppHandle,
+    skill_id: &str,
+    label: &str,
+    loopback_role: Option<&str>,
+) -> Result<(), String> {
     close_context_menu(app);
-    let clean_id = skills::sanitize_skill_id(skill_id);
+    let clean_id = skills::sanitize_skill_id_allow_dev(skill_id);
     let meta = skills::get_installed_skill(&clean_id).ok_or_else(|| "技能未安装".to_string())?;
-    let win_w = meta.window.width.clamp(240.0, 960.0).round() as i32;
-    let win_h = meta.window.height.clamp(110.0, 960.0).round() as i32;
+    let is_interactive =
+        loopback_role.is_none() && meta.window.mode.eq_ignore_ascii_case("interactive");
+    let is_stage_overlay =
+        loopback_role.is_none() && meta.window.mode.eq_ignore_ascii_case("stage-overlay");
+    let overlay_like = is_interactive || is_stage_overlay;
+    let mode_key: &'static str = if is_stage_overlay {
+        "stage-overlay"
+    } else if is_interactive {
+        "interactive"
+    } else if loopback_role.is_some() {
+        "coop"
+    } else {
+        "panel"
+    };
+    let (win_w, win_h) = if is_interactive {
+        (340, 46)
+    } else if is_stage_overlay {
+        (
+            meta.window.width.clamp(220.0, 1280.0).round() as i32,
+            meta.window.height.clamp(160.0, 900.0).round() as i32,
+        )
+    } else {
+        (
+            meta.window.width.clamp(240.0, 960.0).round() as i32,
+            meta.window.height.clamp(110.0, 960.0).round() as i32,
+        )
+    };
     let title = meta
         .name
         .get("zh-CN")
         .or_else(|| meta.name.get("en-US"))
         .cloned()
         .unwrap_or_else(|| "KuroCat Skill".to_string());
-    let full_title = format!("KuroCat · {title}");
-
-    if let Some(existing) = app.get_webview_window("skill-host") {
-        let _ = existing.set_logical_size(LogicalSize::new(win_w as f64, win_h as f64));
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        let _ = app.emit_to("skill-host", "kuro-skill-select", &clean_id);
-        return Ok(());
-    }
+    let full_title = match loopback_role {
+        Some("host") => format!("KuroCat · {title} [Host]"),
+        Some("guest") => format!("KuroCat · {title} [Guest]"),
+        _ => format!("KuroCat · {title}"),
+    };
 
     let state = app.state::<AppState>();
-    let url = format!("{}?skill={clean_id}", state.bridge.page_url("skill-host.html"));
-    let init_script = state.bridge.build_init_script("skill-host");
+
+    if let Some(existing) = app.get_webview_window(label) {
+        let prev_mode = kylin_skill_host_modes()
+            .lock()
+            .ok()
+            .and_then(|m| m.get(label).copied());
+        let same_mode = prev_mode == Some(mode_key);
+        if loopback_role.is_none() && same_mode && !is_stage_overlay {
+            if label == "skill-host" {
+                state.win_mgr.apply_input_region(
+                    label,
+                    &crate::linux_webview::LinuxInputRegionShape::FullWindow,
+                );
+            }
+            let _ = existing.set_logical_size(LogicalSize::new(win_w as f64, win_h as f64));
+            let _ = existing.show();
+            if !is_interactive {
+                let _ = existing.set_focus();
+            }
+            let _ = app.emit_to(label, "kuro-skill-select", &clean_id);
+            return Ok(());
+        }
+        let _ = existing.destroy();
+        if let Ok(mut modes) = kylin_skill_host_modes().lock() {
+            modes.remove(label);
+        }
+    }
+
+    let encoded_id = clean_id.replace(':', "%3A");
+    let mut url = format!("{}?skill={encoded_id}", state.bridge.page_url("skill-host.html"));
+    if is_stage_overlay {
+        url.push_str("&mode=stage-overlay");
+    } else if is_interactive {
+        url.push_str("&mode=interactive");
+    }
+    if let Some(role) = loopback_role {
+        url.push_str(&format!("&loopbackRole={role}"));
+    }
+    let init_script = state.bridge.build_init_script(label);
     state
         .win_mgr
         .create_window(WindowCreateOptions {
-            label: "skill-host".to_string(),
+            label: label.to_string(),
             title: full_title,
             url,
             init_script,
             icon_path: state.icon_path.clone(),
             width: win_w,
             height: win_h,
-            decorated: true,
-            resizable: meta.window.resizable,
-            transparent: false,
-            always_on_top: false,
-            skip_taskbar: false,
+            decorated: !overlay_like,
+            resizable: if overlay_like { false } else { meta.window.resizable },
+            transparent: overlay_like,
+            always_on_top: overlay_like,
+            skip_taskbar: overlay_like,
             accept_focus: true,
             initial_visible: true,
         })
         .map_err(|e| format!("无法打开技能窗口: {e}"))?;
-    if let Some(w) = app.get_webview_window("skill-host") {
-        let _ = w.set_focus();
+    if let Ok(mut modes) = kylin_skill_host_modes().lock() {
+        modes.insert(label.to_string(), mode_key);
+    }
+    if is_stage_overlay {
+        if let (Some(w), Some(main_win)) =
+            (app.get_webview_window(label), app.get_webview_window("main"))
+        {
+            if let Some((mx, my, mw, mh)) = linux_window_client_rect(&main_win) {
+                let sf = main_win.scale_factor().unwrap_or(1.0).max(0.5);
+                let ov_w = (win_w as f64 * sf).round() as i32;
+                let ov_h = (win_h as f64 * sf).round() as i32;
+                let target_x = mx + (mw as i32) / 2 - ov_w / 2;
+                let target_y = my + (mh as i32) / 2 - ov_h / 2;
+                let _ = w.set_position(PhysicalPosition::new(target_x, target_y));
+            }
+        }
+    } else if !is_interactive {
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.set_focus();
+        }
     }
     Ok(())
 }
@@ -4668,6 +4759,9 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                     if let Some(win) = app.get_webview_window("skill-host") {
                         let _ = win.destroy();
                     }
+                    if let Ok(mut modes) = kylin_skill_host_modes().lock() {
+                        modes.remove("skill-host");
+                    }
                     let _ = app.emit("kuro-skills-updated", &list);
                     json_ok(list)
                 }
@@ -4775,8 +4869,23 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                 Err(e) => IpcReply::Error(e),
             }
         }
+        "fetch_plaza_asset_bytes" => {
+            let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            match wardrobe::fetch_plaza_asset_bytes_sync(url) {
+                Ok(bytes) => IpcReply::Binary(bytes),
+                Err(e) => IpcReply::Error(e),
+            }
+        }
         "skills_open_plaza_url" => {
-            updater::open_url_in_browser("https://kurocat.org/skills/");
+            let cat = args.get("cat").and_then(|v| v.as_str()).map(str::trim);
+            let url = match cat {
+                Some("coop") => "https://kurocat.org/skills/?cat=coop",
+                Some("companion") => "https://kurocat.org/skills/?cat=companion",
+                Some("productivity") => "https://kurocat.org/skills/?cat=productivity",
+                Some("guide") => "https://kurocat.org/skills/?tab=guide",
+                _ => "https://kurocat.org/skills/",
+            };
+            updater::open_url_in_browser(url);
             json_ok(Value::Null)
         }
         "skills_open_source_url" => {
@@ -4785,7 +4894,7 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                 return IpcReply::Error("技能未安装".to_string());
             };
             let url = meta.source_url.trim();
-            if !(url.starts_with("https://github.com/qianyiai/KuroCat-Skills")
+            if !(url.starts_with("https://github.com/qianyiai/KuroCat")
                 || url.starts_with("https://cnb.cool/kurocat/"))
             {
                 return IpcReply::Error("仅允许打开官方开源技能仓库源码链接".to_string());
@@ -4800,6 +4909,117 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
                 Err(e) => IpcReply::Error(e),
             }
         }
+        "skills_load_dev_dir" => {
+            let dir = args.get("dir").and_then(|v| v.as_str()).unwrap_or("");
+            match skills::load_dev_skill_from_dir(dir) {
+                Ok(meta) => {
+                    let _ = app.emit("kuro-skills-updated", skills::list_installed_skills());
+                    json_ok(meta)
+                }
+                Err(e) => IpcReply::Error(e),
+            }
+        }
+        "skills_reload_dev_package" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            match skills::reload_dev_skill_package(id) {
+                Ok(pkg) => json_ok(pkg),
+                Err(e) => IpcReply::Error(e),
+            }
+        }
+        "skills_remove_dev" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let list = skills::remove_dev_skill(id);
+            let _ = app.emit("kuro-skills-updated", &list);
+            json_ok(list)
+        }
+        "skills_close_window" => {
+            let target = match args.get("label").and_then(|v| v.as_str()) {
+                None => "skill-host",
+                Some("skill-host") => "skill-host",
+                Some("skill-host-peer") => "skill-host-peer",
+                Some(_) => return json_ok(Value::Null),
+            };
+            if let Some(win) = app.get_webview_window(target) {
+                let _ = win.destroy();
+            }
+            if let Ok(mut modes) = kylin_skill_host_modes().lock() {
+                modes.remove(target);
+            }
+            if target == "skill-host" {
+                let _ = app.emit("kuro-skill-host-closed", target);
+            }
+            json_ok(Value::Null)
+        }
+        "skills_open_coop_dual_window" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if let Err(e) = open_skill_host_window_kylin_with_opts(app, id, "skill-host", Some("host")) {
+                return IpcReply::Error(e);
+            }
+            match open_skill_host_window_kylin_with_opts(app, id, "skill-host-peer", Some("guest")) {
+                Ok(()) => json_ok(Value::Null),
+                Err(e) => IpcReply::Error(e),
+            }
+        }
+        "skill_stage_get_screen_state" => json_ok(get_teaser_wand_screen_state_kylin(app)),
+        "skill_stage_move_window" => {
+            if let (Some(x), Some(y)) = (
+                args.get("x").and_then(|v| v.as_f64()).map(|v| v.round() as i32),
+                args.get("y").and_then(|v| v.as_f64()).map(|v| v.round() as i32),
+            ) {
+                set_teaser_wand_window_pos_kylin(app, x, y);
+            }
+            json_ok(Value::Null)
+        }
+        "skill_stage_set_overlay_bounds" => {
+            let Some(win) = app.get_webview_window("skill-host") else {
+                return IpcReply::Error("skill-host 窗口未打开".to_string());
+            };
+            let sf = win.scale_factor().unwrap_or(1.0).max(0.5);
+            let x_log = args.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let y_log = args.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let w_log = args
+                .get("width")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(520.0)
+                .clamp(200.0, 1280.0);
+            let h_log = args
+                .get("height")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(420.0)
+                .clamp(140.0, 900.0);
+            let req_px = (x_log * sf).round() as i32;
+            let req_py = (y_log * sf).round() as i32;
+            let req_pw = (w_log * sf).round() as i32;
+            let req_ph = (h_log * sf).round() as i32;
+            let (wx, wy, ww, wh) = monitor_work_area_for_point_kylin(
+                &win,
+                req_px + req_pw / 2,
+                req_py + req_ph / 2,
+                sf,
+            );
+            let max_x = (wx + ww - req_pw).max(wx);
+            let max_y = (wy + wh - req_ph).max(wy);
+            let clamped_px = req_px.clamp(wx, max_x);
+            let clamped_py = req_py.clamp(wy, max_y);
+            let _ = win.set_logical_size(LogicalSize::new(w_log, h_log));
+            let _ = win.set_position(PhysicalPosition::new(clamped_px, clamped_py));
+            let _ = win.set_always_on_top(true);
+            json_ok(Value::Null)
+        }
+        "skill_stage_set_click_through" => {
+            let Some(_win) = app.get_webview_window("skill-host") else {
+                return IpcReply::Error("skill-host 窗口未打开".to_string());
+            };
+            let ignore = args.get("ignore").and_then(|v| v.as_bool()).unwrap_or(false);
+            let shape = if ignore {
+                crate::linux_webview::LinuxInputRegionShape::Empty
+            } else {
+                crate::linux_webview::LinuxInputRegionShape::FullWindow
+            };
+            state.win_mgr.apply_input_region("skill-host", &shape);
+            json_ok(Value::Null)
+        }
+        "skill_overlay_set_prop" | "skill_overlay_clear_prop" => json_ok(Value::Null),
         "activity_get_day" => {
             let date = args.get("date").and_then(|v| v.as_str());
             json_ok(activity_stats::get_day_snapshot(date))
@@ -5630,6 +5850,10 @@ pub fn dispatch_ipc_command(app: &AppHandle, label: &str, cmd: &str, args: Value
             let info = updater::get_cached_update_info();
             IpcReply::Json(serde_json::to_string(&info).unwrap_or_else(|_| "null".into()))
         }
+        "sync_client_uid" => {
+            let uid = args.get("uid").and_then(|v| v.as_str());
+            json_ok(json!(updater::sync_client_uid(uid)))
+        }
         "check_for_update" => match updater::check_latest_update() {
             Ok(info) => IpcReply::Json(serde_json::to_string(&info).unwrap_or_else(|_| "{}".into())),
             Err(e) => IpcReply::Error(e),
@@ -5764,6 +5988,18 @@ pub fn handle_window_event(app: &AppHandle, label: &str, kind: i32) -> bool {
         }
         ("aquarium", gtk_shell::WIN_EVENT_CLOSE_REQUESTED) => {
             close_aquarium_window_kylin(app);
+            true
+        }
+        ("skill-host" | "skill-host-peer", gtk_shell::WIN_EVENT_CLOSE_REQUESTED) => {
+            if let Some(win) = app.get_webview_window(label) {
+                let _ = win.destroy();
+            }
+            if let Ok(mut modes) = kylin_skill_host_modes().lock() {
+                modes.remove(label);
+            }
+            if label == "skill-host" {
+                let _ = app.emit("kuro-skill-host-closed", label);
+            }
             true
         }
         ("main", gtk_shell::WIN_EVENT_CLOSE_REQUESTED) => {

@@ -133,8 +133,130 @@ function ensureMeshoptReady(): Promise<void> {
   return meshoptReadyPromise;
 }
 
+const GLB_MAGIC_0 = 0x67; // 'g'
+const GLB_MAGIC_1 = 0x6c; // 'l'
+const GLB_MAGIC_2 = 0x54; // 'T'
+const GLB_MAGIC_3 = 0x46; // 'F'
+
+function isValidGlbArrayBuffer(buf: ArrayBuffer | null | undefined): buf is ArrayBuffer {
+  if (!buf || buf.byteLength < 12) return false;
+  const view = new Uint8Array(buf, 0, 4);
+  return (
+    view[0] === GLB_MAGIC_0 &&
+    view[1] === GLB_MAGIC_1 &&
+    view[2] === GLB_MAGIC_2 &&
+    view[3] === GLB_MAGIC_3
+  );
+}
+
+function isTauriRuntimeEnv(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+function isOfficialPlazaGlbUrl(url: string): boolean {
+  return /^https:\/\/kurocat\.org\/api\/v1\/assets\/[A-Za-z0-9._-]+\.glb(?:\?.*)?$/i.test(url.trim());
+}
+
+function toArrayBuffer(raw: unknown): ArrayBuffer | null {
+  if (raw instanceof ArrayBuffer) return raw;
+  if (ArrayBuffer.isView(raw)) {
+    const view = raw as ArrayBufferView;
+    const copy = new Uint8Array(view.byteLength);
+    copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+    return copy.buffer;
+  }
+  if (Array.isArray(raw) && raw.length >= 12) {
+    return Uint8Array.from(raw as number[]).buffer;
+  }
+  return null;
+}
+
+async function fetchGlbBytesViaTauri(url: string): Promise<ArrayBuffer | null> {
+  if (!isTauriRuntimeEnv() || !isOfficialPlazaGlbUrl(url)) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const raw = await invoke<ArrayBuffer>('fetch_plaza_asset_bytes', { url });
+    const buf = toArrayBuffer(raw);
+    return isValidGlbArrayBuffer(buf) ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchGlbBytesViaBrowser(
+  url: string,
+  timeoutMs: number,
+  isCancelled?: () => boolean,
+): Promise<ArrayBuffer> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  if (isCancelled) {
+    pollTimer = setInterval(() => {
+      if (isCancelled()) ctrl.abort();
+    }, 250);
+  }
+  try {
+    const resp = await fetch(url, { signal: ctrl.signal });
+    if (!resp.ok) {
+      throw new Error(`GLB HTTP ${resp.status}`);
+    }
+    const buf = await resp.arrayBuffer();
+    if (!isValidGlbArrayBuffer(buf)) {
+      throw new Error('GLB binary header invalid or truncated');
+    }
+    return buf;
+  } finally {
+    clearTimeout(timer);
+    if (pollTimer !== null) clearInterval(pollTimer);
+  }
+}
+
+async function fetchRemoteGlbBufferWithRetry(
+  url: string,
+  isCancelled?: () => boolean,
+): Promise<ArrayBuffer> {
+  // 1) In Tauri desktop runtime, prefer Rust proxy-resilient fetcher + bounded local GLB cache
+  //    (bypasses WebView2's 1 MB disk cache cap and auto-recovers from dead Windows/macOS proxies).
+  if (isTauriRuntimeEnv() && isOfficialPlazaGlbUrl(url)) {
+    const tauriBuf = await fetchGlbBytesViaTauri(url);
+    if (isCancelled?.()) throw new Error('GLB load cancelled');
+    if (tauriBuf) return tauriBuf;
+  }
+
+  // 2) Browser / fallback fetch with timeout & exponential backoff retry.
+  const timeouts = [18_000, 22_000, 26_000];
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < timeouts.length; attempt++) {
+    if (isCancelled?.()) throw new Error('GLB load cancelled');
+    const attemptUrl =
+      attempt === 0
+        ? url
+        : `${url}${url.includes('?') ? '&' : '?'}_kr=${attempt}`;
+    try {
+      return await fetchGlbBytesViaBrowser(attemptUrl, timeouts[attempt], isCancelled);
+    } catch (err) {
+      lastErr = err;
+      if (isCancelled?.()) throw new Error('GLB load cancelled');
+      if (attempt < timeouts.length - 1) {
+        const delayMs = attempt === 0 ? 900 : 2200;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        if (isCancelled?.()) throw new Error('GLB load cancelled');
+        // Retry Rust cache/WinHTTP once on second attempt in case transient route recovered
+        if (attempt === 0 && isTauriRuntimeEnv() && isOfficialPlazaGlbUrl(url)) {
+          const retryTauriBuf = await fetchGlbBytesViaTauri(url);
+          if (isCancelled?.()) throw new Error('GLB load cancelled');
+          if (retryTauriBuf) return retryTauriBuf;
+        }
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || 'GLB fetch failed'));
+}
+
 /**
- * Loads a GLB model with MeshoptDecoder wired and optional cancellation check.
+ * Loads a GLB model with MeshoptDecoder wired, bounded retries, Tauri Rust proxy/cache fallback,
+ * and safe cancellation checks.
  */
 export async function loadGlbModel(
   url: string,
@@ -153,7 +275,16 @@ export async function loadGlbModel(
     loader.setMeshoptDecoder(MeshoptDecoder);
   }
 
-  const gltf = await loader.loadAsync(url);
+  let gltf: GLTF;
+  if (/^https?:\/\//i.test(url)) {
+    const buffer = await fetchRemoteGlbBufferWithRetry(url, options?.isCancelled);
+    if (options?.isCancelled?.()) {
+      throw new Error('GLB load cancelled after fetch');
+    }
+    gltf = await loader.parseAsync(buffer, '');
+  } else {
+    gltf = await loader.loadAsync(url);
+  }
 
   if (options?.isCancelled?.()) {
     disposeGlbObject(gltf.scene);

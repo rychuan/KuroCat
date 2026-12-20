@@ -1,11 +1,11 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SUPPORTED_SKILL_API_VERSION: u32 = 2;
+pub const SUPPORTED_SKILL_API_VERSION: u32 = 3;
 const MAX_SKILL_PACK_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SKILL_STORAGE_BYTES: usize = 512 * 1024;
 const MAX_REMINDERS_PER_SKILL: usize = 8;
@@ -32,6 +32,12 @@ const ALLOWED_PERMISSIONS: &[&str] = &[
     "pet.meta",
     "pet.memory",
     "pet.react",
+    "pet.stage",
+    "pet.pose",
+    "pet.overlay",
+    "pet.events",
+    "pet.rhythm",
+    "visit.coop",
     "storage.local",
     "image.export",
     "pet.reminder",
@@ -71,6 +77,8 @@ const SKILL_UPDATE_CACHE_TTL_SECS: u64 = 30 * 60;
 
 static SKILLS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static LAST_SKILL_UPDATE_CHECK: OnceLock<Mutex<Option<SkillUpdateCheckResult>>> = OnceLock::new();
+static DEV_SKILL_STORE: OnceLock<Mutex<BTreeMap<String, (PathBuf, InstalledSkillMeta, SkillPackage)>>> =
+    OnceLock::new();
 
 fn skills_lock() -> &'static Mutex<()> {
     SKILLS_LOCK.get_or_init(|| Mutex::new(()))
@@ -78,6 +86,11 @@ fn skills_lock() -> &'static Mutex<()> {
 
 fn update_cache_lock() -> &'static Mutex<Option<SkillUpdateCheckResult>> {
     LAST_SKILL_UPDATE_CHECK.get_or_init(|| Mutex::new(None))
+}
+
+fn dev_skill_store(
+) -> &'static Mutex<BTreeMap<String, (PathBuf, InstalledSkillMeta, SkillPackage)>> {
+    DEV_SKILL_STORE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
 fn now_unix_secs() -> u64 {
@@ -102,9 +115,32 @@ fn pack_file_path(skill_id: &str) -> PathBuf {
 }
 
 fn storage_file_path(skill_id: &str) -> PathBuf {
+    let safe_name = if let Some(rest) = skill_id.trim().strip_prefix("dev:") {
+        format!("dev_{}", sanitize_skill_id(rest))
+    } else {
+        sanitize_skill_id(skill_id)
+    };
     skills_root_dir()
         .join("storage")
-        .join(format!("{}.json", sanitize_skill_id(skill_id)))
+        .join(format!("{}.json", safe_name))
+}
+
+pub fn is_dev_skill_id(raw: &str) -> bool {
+    raw.trim().starts_with("dev:")
+}
+
+pub fn sanitize_skill_id_allow_dev(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("dev:") {
+        let inner = sanitize_skill_id(rest);
+        if inner.is_empty() {
+            String::new()
+        } else {
+            format!("dev:{inner}")
+        }
+    } else {
+        sanitize_skill_id(trimmed)
+    }
 }
 
 pub fn sanitize_skill_id(raw: &str) -> String {
@@ -174,6 +210,8 @@ pub struct SkillWindowSpec {
     pub min_width: f64,
     #[serde(default = "default_min_h")]
     pub min_height: f64,
+    #[serde(default = "default_window_mode")]
+    pub mode: String,
 }
 
 fn default_win_w() -> f64 {
@@ -191,6 +229,9 @@ fn default_min_h() -> f64 {
 fn default_true() -> bool {
     true
 }
+fn default_window_mode() -> String {
+    "panel".to_string()
+}
 
 impl Default for SkillWindowSpec {
     fn default() -> Self {
@@ -200,6 +241,7 @@ impl Default for SkillWindowSpec {
             resizable: true,
             min_width: default_min_w(),
             min_height: default_min_h(),
+            mode: default_window_mode(),
         }
     }
 }
@@ -520,6 +562,7 @@ fn build_builtin_cat_piano_meta() -> InstalledSkillMeta {
             resizable: true,
             min_width: 380.0,
             min_height: 500.0,
+            mode: default_window_mode(),
         },
     }
 }
@@ -666,15 +709,30 @@ pub fn sync_activity_tracking_flag() {
 }
 
 pub fn list_installed_skills() -> Vec<InstalledSkillMeta> {
-    let _guard = skills_lock().lock();
-    let mut idx = load_installed_index_unlocked();
-    if ensure_default_builtins_unlocked(&mut idx) {
-        let _ = save_installed_index_unlocked(&idx);
+    let mut list = {
+        let _guard = skills_lock().lock();
+        let mut idx = load_installed_index_unlocked();
+        if ensure_default_builtins_unlocked(&mut idx) {
+            let _ = save_installed_index_unlocked(&idx);
+        }
+        idx.skills
+    };
+    if let Ok(devs) = dev_skill_store().lock() {
+        for (_, meta, _) in devs.values() {
+            list.push(meta.clone());
+        }
     }
-    idx.skills
+    list
 }
 
 pub fn get_installed_skill(skill_id: &str) -> Option<InstalledSkillMeta> {
+    let clean_dev = sanitize_skill_id_allow_dev(skill_id);
+    if is_dev_skill_id(&clean_dev) {
+        return dev_skill_store()
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&clean_dev).map(|(_, meta, _)| meta.clone()));
+    }
     let clean = sanitize_skill_id(skill_id);
     let _guard = skills_lock().lock();
     let mut idx = load_installed_index_unlocked();
@@ -1220,6 +1278,16 @@ pub fn uninstall_skill(skill_id: &str) -> Result<Vec<InstalledSkillMeta>, String
 }
 
 pub fn load_skill_package(skill_id: &str) -> Result<SkillPackage, String> {
+    let clean_dev = sanitize_skill_id_allow_dev(skill_id);
+    if is_dev_skill_id(&clean_dev) {
+        let guard = dev_skill_store()
+            .lock()
+            .map_err(|_| "Dev skills lock poisoned".to_string())?;
+        return guard
+            .get(&clean_dev)
+            .map(|(_, _, pkg)| pkg.clone())
+            .ok_or_else(|| "本地开发技能未加载，请重新选择开发目录".to_string());
+    }
     let clean = sanitize_skill_id(skill_id);
     let _guard = skills_lock()
         .lock()
@@ -1243,10 +1311,447 @@ pub fn load_skill_package(skill_id: &str) -> Result<SkillPackage, String> {
     serde_json::from_str::<SkillPackage>(&raw).map_err(|e| format!("解析本地技能包失败: {e}"))
 }
 
+fn contains_ident_token(haystack: &str, ident: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let needle = ident.as_bytes();
+    if needle.is_empty() || bytes.len() < needle.len() {
+        return false;
+    }
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let mut pos = 0usize;
+    while let Some(found) = haystack[pos..].find(ident) {
+        let start = pos + found;
+        let end = start + needle.len();
+        let left_ok = start == 0 || !is_word(bytes[start - 1]);
+        let right_ok = end == bytes.len() || !is_word(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        pos = start + 1;
+    }
+    false
+}
+
+fn contains_call_pattern(haystack: &str, ident: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let needle = ident.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let mut pos = 0usize;
+    while let Some(found) = haystack[pos..].find(ident) {
+        let start = pos + found;
+        let end = start + needle.len();
+        let left_ok = start == 0 || !is_word(bytes[start - 1]);
+        if left_ok {
+            let mut cur = end;
+            while cur < bytes.len() && bytes[cur].is_ascii_whitespace() {
+                cur += 1;
+            }
+            if cur < bytes.len() && bytes[cur] == b'(' {
+                return true;
+            }
+        }
+        pos = start + 1;
+    }
+    false
+}
+
+/// Pure-Rust static security audit mirroring `KuroCat-Skills/scripts/build-skills.mjs`
+/// so local developer sideloads get immediate, identical security enforcement.
+pub fn audit_dev_skill_text(file_label: &str, text: &str) -> Result<(), String> {
+    for call in ["fetch", "eval"] {
+        if contains_call_pattern(text, call) {
+            return Err(format!(
+                "[安全审计] {file_label} 中禁止调用 {call}()（离线沙盒不允许直连外网或动态执行）"
+            ));
+        }
+    }
+    for ident in [
+        "XMLHttpRequest",
+        "WebSocket",
+        "EventSource",
+        "sendBeacon",
+        "localStorage",
+        "sessionStorage",
+    ] {
+        if contains_ident_token(text, ident) {
+            return Err(format!(
+                "[安全审计] {file_label} 中禁止使用 {ident}（请改用 window.KuroSkill.storage / visit.coop）"
+            ));
+        }
+    }
+    if text.contains("__TAURI") {
+        return Err(format!("[安全审计] {file_label} 禁止引用 __TAURI 内部对象"));
+    }
+    if text.contains("new Function") || text.contains("document.cookie") {
+        return Err(format!(
+            "[安全审计] {file_label} 包含受限 API（new Function / document.cookie）"
+        ));
+    }
+    let lower = text.to_ascii_lowercase();
+    for tag in ["<script", "<link", "<iframe", "<object", "<embed"] {
+        let mut search_from = 0usize;
+        while let Some(idx) = lower[search_from..].find(tag) {
+            let abs = search_from + idx;
+            let close = lower[abs..].find('>').map(|o| abs + o).unwrap_or(lower.len());
+            let snippet = &lower[abs..close];
+            if snippet.contains("http://") || snippet.contains("https://") {
+                return Err(format!(
+                    "[安全审计] {file_label} 禁止在 {tag}> 中加载外部 http(s) 资源"
+                ));
+            }
+            search_from = close.saturating_add(1).min(lower.len());
+        }
+    }
+    Ok(())
+}
+
+fn read_safe_local_dev_asset(skill_dir: &Path, rel_ref: &str, expected_ext: &str) -> Result<String, String> {
+    let clean = rel_ref.trim();
+    if !clean.starts_with("./")
+        || clean.contains("..")
+        || clean.contains('\\')
+        || clean.contains("://")
+        || !clean.to_ascii_lowercase().ends_with(expected_ext)
+    {
+        return Err(format!("本地技能资源路径不合法: {rel_ref}"));
+    }
+    let full = skill_dir.join(&clean[2..]);
+    let canon_root = fs::canonicalize(skill_dir).map_err(|e| format!("无法访问技能目录: {e}"))?;
+    let canon_asset = fs::canonicalize(&full).map_err(|_| format!("找不到本地资源文件: {rel_ref}"))?;
+    if !canon_asset.starts_with(&canon_root) {
+        return Err(format!("资源路径越出技能目录: {rel_ref}"));
+    }
+    let content = fs::read_to_string(&canon_asset)
+        .map_err(|e| format!("读取本地资源 {rel_ref} 失败: {e}"))?;
+    audit_dev_skill_text(clean, &content)?;
+    Ok(content)
+}
+
+const MAX_DEV_INLINE_ASSETS: usize = 32;
+
+fn build_dev_bundle_html(skill_dir: &Path, html: &str, css: &str, js: &str) -> Result<String, String> {
+    let mut out = html.to_string();
+    let mut inlined_count: usize = 0;
+
+    // 1) Inline <link rel="stylesheet" href="./..." /> with a monotonic byte cursor
+    {
+        let mut cursor = 0usize;
+        while cursor < out.len() {
+            let Some(rel_start) = out[cursor..].to_ascii_lowercase().find("<link") else {
+                break;
+            };
+            let start = cursor + rel_start;
+            let after_name = start + "<link".len();
+            if let Some(&next_b) = out.as_bytes().get(after_name) {
+                if !matches!(next_b, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>') {
+                    cursor = after_name;
+                    continue;
+                }
+            }
+            let Some(rel_end) = out[start..].find('>') else {
+                break;
+            };
+            let end = start + rel_end + 1;
+            let tag = &out[start..end];
+            let rel_val = extract_attr_value(tag, "rel")
+                .map(|v| v.to_ascii_lowercase())
+                .unwrap_or_default();
+            let is_stylesheet = rel_val
+                .split_ascii_whitespace()
+                .any(|tok| tok == "stylesheet");
+            let href = extract_attr_value(tag, "href").unwrap_or_default();
+            if is_stylesheet && href.starts_with("./") {
+                if inlined_count >= MAX_DEV_INLINE_ASSETS {
+                    return Err(format!(
+                        "本地开发技能引用的内联资源超过上限 ({MAX_DEV_INLINE_ASSETS})"
+                    ));
+                }
+                let inlined = if href == "./style.css" {
+                    css.trim().to_string()
+                } else {
+                    read_safe_local_dev_asset(skill_dir, &href, ".css")?
+                        .trim()
+                        .to_string()
+                };
+                let replacement = format!("<style>\n{inlined}\n</style>");
+                let rep_len = replacement.len();
+                out.replace_range(start..end, &replacement);
+                inlined_count += 1;
+                cursor = start + rep_len;
+            } else {
+                cursor = end;
+            }
+        }
+    }
+
+    // 2) Inline <script src="./..."></script> with a monotonic byte cursor
+    {
+        let mut cursor = 0usize;
+        while cursor < out.len() {
+            let Some(rel_start) = out[cursor..].to_ascii_lowercase().find("<script") else {
+                break;
+            };
+            let start = cursor + rel_start;
+            let after_name = start + "<script".len();
+            if let Some(&next_b) = out.as_bytes().get(after_name) {
+                if !matches!(next_b, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>') {
+                    cursor = after_name;
+                    continue;
+                }
+            }
+            let Some(rel_gt) = out[start..].find('>') else {
+                break;
+            };
+            let open_end = start + rel_gt + 1;
+            let open_tag = &out[start..open_end];
+            let src = extract_attr_value(open_tag, "src").unwrap_or_default();
+            if src.starts_with("./") {
+                if let Some(rel_close) = out[open_end..].to_ascii_lowercase().find("</script>") {
+                    if inlined_count >= MAX_DEV_INLINE_ASSETS {
+                        return Err(format!(
+                            "本地开发技能引用的内联资源超过上限 ({MAX_DEV_INLINE_ASSETS})"
+                        ));
+                    }
+                    let end = open_end + rel_close + "</script>".len();
+                    let inlined = if src == "./skill.js" {
+                        js.trim().to_string()
+                    } else {
+                        read_safe_local_dev_asset(skill_dir, &src, ".js")?
+                            .trim()
+                            .to_string()
+                    };
+                    let replacement = format!("<script>\n{inlined}\n</script>");
+                    let rep_len = replacement.len();
+                    out.replace_range(start..end, &replacement);
+                    inlined_count += 1;
+                    cursor = start + rep_len;
+                    continue;
+                }
+            }
+            // Skip past inline script bodies too so JS string literals cannot be mistaken for script tags
+            if let Some(rel_close) = out[open_end..].to_ascii_lowercase().find("</script>") {
+                cursor = open_end + rel_close + "</script>".len();
+            } else {
+                cursor = open_end;
+            }
+        }
+    }
+
+    Ok(out)
+}
+
+fn extract_attr_value(tag: &str, attr_name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let needle = format!("{attr_name}=");
+    let bytes = lower.as_bytes();
+    let mut search_from = 0usize;
+    while let Some(rel) = lower[search_from..].find(&needle) {
+        let pos = search_from + rel;
+        let boundary_ok =
+            pos == 0 || matches!(bytes[pos - 1], b' ' | b'\t' | b'\r' | b'\n' | b'/');
+        if boundary_ok {
+            let rest = tag[pos + needle.len()..].trim_start();
+            let mut chars = rest.chars();
+            if let Some(quote) = chars.next() {
+                if quote == '"' || quote == '\'' {
+                    let after = &rest[1..];
+                    if let Some(end) = after.find(quote) {
+                        return Some(after[..end].trim().to_string());
+                    }
+                }
+            }
+        }
+        search_from = pos + needle.len();
+    }
+    None
+}
+
+/// Sideloads an unpacked local community skill directory into RAM under `dev:<id>` for rapid testing.
+/// Enforces the exact same manifest validation & static security audit as `KuroCat-Skills` CI.
+pub fn load_dev_skill_from_dir(dir_path: &str) -> Result<InstalledSkillMeta, String> {
+    let root = PathBuf::from(dir_path.trim());
+    if !root.is_dir() {
+        return Err(format!("本地技能目录不存在: {}", root.display()));
+    }
+    let manifest_raw = fs::read_to_string(root.join("manifest.json"))
+        .map_err(|e| format!("缺少或无法读取 manifest.json: {e}"))?;
+    let manifest_val: serde_json::Value =
+        serde_json::from_str(&manifest_raw).map_err(|e| format!("manifest.json 格式错误: {e}"))?;
+
+    let schema_ver = manifest_val
+        .get("schemaVersion")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
+    if schema_ver != 1 {
+        return Err("manifest.json 的 schemaVersion 必须为 1".to_string());
+    }
+    let api_version = manifest_val
+        .get("apiVersion")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1) as u32;
+    if api_version == 0 || api_version > SUPPORTED_SKILL_API_VERSION {
+        return Err(format!(
+            "不支持的 apiVersion: {}（当前客户端支持 1..={}）",
+            api_version, SUPPORTED_SKILL_API_VERSION
+        ));
+    }
+    let raw_id = manifest_val
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let clean_base_id = sanitize_skill_id(raw_id);
+    if clean_base_id.len() < 2 || clean_base_id.len() > 44 {
+        return Err("manifest.json 缺少有效的 id（2~44 位小写字母/数字/连字符）".to_string());
+    }
+    let dev_id = format!("dev:{clean_base_id}");
+    let code = manifest_val
+        .get("code")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("KCS-DEV-{}", clean_base_id.to_ascii_uppercase()));
+    let version = manifest_val
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("0.1.0-dev")
+        .to_string();
+    let min_client_version = manifest_val
+        .get("minClientVersion")
+        .and_then(|v| v.as_str())
+        .unwrap_or("5.2.7")
+        .to_string();
+    let author = manifest_val
+        .get("author")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Local Dev")
+        .to_string();
+    let permissions: Vec<String> = manifest_val
+        .get("permissions")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    for perm in &permissions {
+        if !ALLOWED_PERMISSIONS.contains(&perm.as_str()) {
+            return Err(format!("manifest.json 声明了不受支持的权限: {perm}"));
+        }
+    }
+    let window: SkillWindowSpec = manifest_val
+        .get("window")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let name: BTreeMap<String, String> = manifest_val
+        .get("name")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_else(|| {
+            let mut m = BTreeMap::new();
+            m.insert("zh-CN".to_string(), format!("{clean_base_id} (本地开发)"));
+            m
+        });
+    let tagline: BTreeMap<String, String> = manifest_val
+        .get("tagline")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let icon_svg = fs::read_to_string(root.join("icon.svg")).unwrap_or_default();
+    if !icon_svg.is_empty() {
+        audit_dev_skill_text("icon.svg", &icon_svg)?;
+    }
+
+    let html = fs::read_to_string(root.join("index.html"))
+        .map_err(|e| format!("缺少或无法读取 index.html: {e}"))?;
+    let css = fs::read_to_string(root.join("style.css"))
+        .map_err(|e| format!("缺少或无法读取 style.css: {e}"))?;
+    let js = fs::read_to_string(root.join("skill.js"))
+        .map_err(|e| format!("缺少或无法读取 skill.js: {e}"))?;
+
+    audit_dev_skill_text("index.html", &html)?;
+    audit_dev_skill_text("style.css", &css)?;
+    audit_dev_skill_text("skill.js", &js)?;
+
+    let bundle_html = build_dev_bundle_html(&root, &html, &css, &js)?;
+    if bundle_html.len() > MAX_SKILL_PACK_BYTES {
+        return Err("本地开发技能打包体积超过 2 MB 上限".to_string());
+    }
+    let pack_sha = crate::updater::sha256_hex(bundle_html.as_bytes());
+    let mut patched_manifest = manifest_val;
+    if let Some(obj) = patched_manifest.as_object_mut() {
+        obj.insert("id".to_string(), serde_json::Value::String(dev_id.clone()));
+        obj.insert("isDev".to_string(), serde_json::Value::Bool(true));
+    }
+
+    let pkg = SkillPackage {
+        schema_version: 1,
+        id: dev_id.clone(),
+        code: code.clone(),
+        version: version.clone(),
+        api_version,
+        min_client_version: min_client_version.clone(),
+        manifest: patched_manifest,
+        bundle_html,
+    };
+    let meta = InstalledSkillMeta {
+        id: dev_id.clone(),
+        code,
+        version,
+        api_version,
+        min_client_version,
+        author,
+        official: false,
+        enabled: true,
+        permissions,
+        name,
+        tagline,
+        source_url: String::new(),
+        icon_svg,
+        pack_sha256: pack_sha,
+        installed_source: "dev-local".to_string(),
+        installed_at: now_unix_secs(),
+        window,
+    };
+
+    let mut store = dev_skill_store()
+        .lock()
+        .map_err(|_| "Dev skills lock poisoned".to_string())?;
+    store.insert(dev_id, (root, meta.clone(), pkg));
+    Ok(meta)
+}
+
+pub fn reload_dev_skill_package(skill_id: &str) -> Result<SkillPackage, String> {
+    let clean_dev = sanitize_skill_id_allow_dev(skill_id);
+    let dir = {
+        let store = dev_skill_store()
+            .lock()
+            .map_err(|_| "Dev skills lock poisoned".to_string())?;
+        store
+            .get(&clean_dev)
+            .map(|(p, _, _)| p.clone())
+            .ok_or_else(|| "找不到该本地开发技能目录".to_string())?
+    };
+    let _ = load_dev_skill_from_dir(&dir.to_string_lossy())?;
+    load_skill_package(&clean_dev)
+}
+
+pub fn remove_dev_skill(skill_id: &str) -> Vec<InstalledSkillMeta> {
+    let clean_dev = sanitize_skill_id_allow_dev(skill_id);
+    if let Ok(mut store) = dev_skill_store().lock() {
+        store.remove(&clean_dev);
+    }
+    if !clean_dev.is_empty() {
+        let _ = clear_skill_reminders(&clean_dev);
+    }
+    list_installed_skills()
+}
+
 pub fn get_skill_storage(skill_id: &str, key: &str) -> Result<serde_json::Value, String> {
-    let clean = sanitize_skill_id(skill_id);
+    let clean = sanitize_skill_id_allow_dev(skill_id);
     let clean_key = key.trim();
-    if clean_key.is_empty() || clean_key.len() > 64 {
+    if clean.is_empty() || clean_key.is_empty() || clean_key.len() > 64 {
         return Err("无效的存储键名".to_string());
     }
     let _guard = skills_lock()
@@ -1265,9 +1770,9 @@ pub fn set_skill_storage(
     key: &str,
     value: serde_json::Value,
 ) -> Result<(), String> {
-    let clean = sanitize_skill_id(skill_id);
+    let clean = sanitize_skill_id_allow_dev(skill_id);
     let clean_key = key.trim();
-    if clean_key.is_empty() || clean_key.len() > 64 {
+    if clean.is_empty() || clean_key.is_empty() || clean_key.len() > 64 {
         return Err("无效的存储键名".to_string());
     }
     let _guard = skills_lock()
@@ -1291,7 +1796,7 @@ pub fn set_skill_storage(
 }
 
 pub fn list_skill_storage_keys(skill_id: &str) -> Result<Vec<String>, String> {
-    let clean = sanitize_skill_id(skill_id);
+    let clean = sanitize_skill_id_allow_dev(skill_id);
     if clean.is_empty() {
         return Err("无效的技能 ID".to_string());
     }
@@ -1316,7 +1821,7 @@ pub fn step_skill_storage_counter(
     min_val: i64,
     max_val: i64,
 ) -> Result<i64, String> {
-    let clean = sanitize_skill_id(skill_id);
+    let clean = sanitize_skill_id_allow_dev(skill_id);
     let clean_key = key.trim();
     if clean.is_empty() || clean_key.is_empty() || clean_key.len() > 64 {
         return Err("无效的计数器参数".to_string());
@@ -1688,7 +2193,7 @@ pub fn upsert_skill_reminder(
     skill_id: &str,
     input: SkillReminderInput,
 ) -> Result<SkillReminderRule, String> {
-    let clean_skill = sanitize_skill_id(skill_id);
+    let clean_skill = sanitize_skill_id_allow_dev(skill_id);
     let clean_id = sanitize_rule_id(&input.id);
     if clean_skill.is_empty() || clean_id.is_empty() {
         return Err("无效的提醒 ID".to_string());
@@ -1869,7 +2374,7 @@ pub fn upsert_skill_reminder(
 }
 
 pub fn list_skill_reminders(skill_id: &str) -> Result<Vec<SkillReminderRule>, String> {
-    let clean = sanitize_skill_id(skill_id);
+    let clean = sanitize_skill_id_allow_dev(skill_id);
     if clean.is_empty() {
         return Ok(Vec::new());
     }
@@ -1885,7 +2390,7 @@ pub fn list_skill_reminders(skill_id: &str) -> Result<Vec<SkillReminderRule>, St
 }
 
 pub fn remove_skill_reminder(skill_id: &str, rule_id: &str) -> Result<(), String> {
-    let clean_skill = sanitize_skill_id(skill_id);
+    let clean_skill = sanitize_skill_id_allow_dev(skill_id);
     let clean_id = sanitize_rule_id(rule_id);
     let _guard = skills_lock()
         .lock()
@@ -1902,7 +2407,7 @@ pub fn remove_skill_reminder(skill_id: &str, rule_id: &str) -> Result<(), String
 }
 
 pub fn clear_skill_reminders(skill_id: &str) -> Result<(), String> {
-    let clean_skill = sanitize_skill_id(skill_id);
+    let clean_skill = sanitize_skill_id_allow_dev(skill_id);
     let _guard = skills_lock()
         .lock()
         .map_err(|_| "Skills lock poisoned".to_string())?;
@@ -2001,6 +2506,15 @@ fn evaluate_reminder_due(
 }
 
 pub fn poll_due_custom_reminders() -> Vec<SkillReminderDue> {
+    let dev_reminder_skills: Vec<String> = dev_skill_store()
+        .lock()
+        .map(|devs| {
+            devs.values()
+                .filter(|(_, m, _)| m.enabled && m.permissions.iter().any(|p| p == "pet.reminder"))
+                .map(|(_, m, _)| m.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
     let _guard = match skills_lock().lock() {
         Ok(g) => g,
         Err(_) => return Vec::new(),
@@ -2010,12 +2524,13 @@ pub fn poll_due_custom_reminders() -> Vec<SkillReminderDue> {
         return Vec::new();
     }
     let idx = load_installed_index_unlocked();
-    let enabled_reminder_skills: std::collections::HashSet<&str> = idx
+    let mut enabled_reminder_skills: std::collections::HashSet<String> = idx
         .skills
         .iter()
         .filter(|s| s.enabled && s.permissions.iter().any(|p| p == "pet.reminder"))
-        .map(|s| s.id.as_str())
+        .map(|s| s.id.clone())
         .collect();
+    enabled_reminder_skills.extend(dev_reminder_skills);
     if enabled_reminder_skills.is_empty() {
         return Vec::new();
     }
@@ -2121,10 +2636,12 @@ mod tests {
         assert!(validate_entry_compatibility(&entry, "5.2.3").is_ok());
         assert!(validate_entry_compatibility(&entry, "5.2.2").is_err());
 
-        // API v2 is supported alongside v1, while future v3 is cleanly rejected
+        // API v2 & v3 are supported alongside v1, while future v4 is cleanly rejected
         entry.api_version = 2;
         assert!(validate_entry_compatibility(&entry, "5.3.0").is_ok());
         entry.api_version = 3;
+        assert!(validate_entry_compatibility(&entry, "5.3.0").is_ok());
+        entry.api_version = 4;
         assert!(validate_entry_compatibility(&entry, "5.3.0").is_err());
         entry.api_version = 1;
 
@@ -2373,6 +2890,62 @@ mod tests {
         assert_eq!(pruned.available_count, 1);
         assert_eq!(pruned.compatible_count, 0);
         assert_eq!(pruned.updates[0].id, "starlight-pinball");
+    }
+
+    #[test]
+    fn api_v3_permissions_and_dev_sideload_audit_work() {
+        for perm in ["pet.stage", "pet.pose", "pet.overlay", "pet.events", "visit.coop"] {
+            assert!(ALLOWED_PERMISSIONS.contains(&perm), "missing v3 perm {perm}");
+        }
+        assert!(ALLOWED_PERMISSIONS.contains(&"pet.rhythm"), "missing v3 perm pet.rhythm");
+        assert_eq!(SUPPORTED_SKILL_API_VERSION, 3);
+        assert_eq!(sanitize_skill_id_allow_dev("dev:Laser-Toy_1"), "dev:laser-toy_1");
+        assert!(storage_file_path("dev:laser-toy").to_string_lossy().ends_with("dev_laser-toy.json"));
+
+        // Static security audit blocks network/eval/storage escapes
+        assert!(audit_dev_skill_text("skill.js", "fetch('https://evil.com')").is_err());
+        assert!(audit_dev_skill_text("skill.js", "new WebSocket('wss://x')").is_err());
+        assert!(audit_dev_skill_text("index.html", "<script src=\"https://cdn.evil/x.js\"></script>").is_err());
+        assert!(audit_dev_skill_text("skill.js", "window.KuroSkill.visit.send({x:1})").is_ok());
+
+        // Sideload a valid local API v3 interactive skill from temp dir
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("kurocat_dev_skill_test_{}_{}", std::process::id(), stamp));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("manifest.json"),
+            r#"{"schemaVersion":1,"apiVersion":3,"id":"test-laser","code":"KCS-TEST-LASER","version":"1.0.0","minClientVersion":"5.2.7","permissions":["pet.stage","pet.pose","pet.overlay","pet.events","visit.coop"],"window":{"mode":"interactive","width":320,"height":44}}"#,
+        ).unwrap();
+        fs::write(
+            dir.join("index.html"),
+            r#"<!doctype html><html><head><link rel="icon" href="./favicon.ico" /><link rel="stylesheet" href="./style.css" /></head><body><script data-src="./ignored.js" src="./skill.js"></script></body></html>"#,
+        ).unwrap();
+        fs::write(dir.join("style.css"), "body{margin:0}").unwrap();
+        fs::write(
+            dir.join("skill.js"),
+            r#"const fake = '<script src="./skill.js"></script>'; console.log('ok', fake);"#,
+        ).unwrap();
+
+        assert_eq!(
+            extract_attr_value(r#"<script data-src="./nope.js" src="./real.js">"#, "src").as_deref(),
+            Some("./real.js")
+        );
+        assert_eq!(
+            extract_attr_value(r#"<script data-src="./nope.js">"#, "src"),
+            None
+        );
+
+        let meta = load_dev_skill_from_dir(&dir.to_string_lossy()).expect("dev sideload should pass");
+        assert_eq!(meta.id, "dev:test-laser");
+        assert_eq!(meta.api_version, 3);
+        assert_eq!(meta.window.mode, "interactive");
+        let pkg = load_skill_package("dev:test-laser").expect("load dev package");
+        assert!(pkg.bundle_html.contains("body{margin:0}"));
+        assert!(pkg.bundle_html.contains("console.log('ok', fake);"));
+        assert!(pkg.bundle_html.contains(r#"<link rel="icon" href="./favicon.ico" />"#));
+        let _ = remove_dev_skill("dev:test-laser");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

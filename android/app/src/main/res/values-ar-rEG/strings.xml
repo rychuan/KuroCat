@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">KuroCat</string>
+    <string name="accessibility_service_label">KuroCat مزامنة الكتابة وحماية كلمات المرور</string>
+    <string name="accessibility_service_desc">تزامن إيقاع الكتابة مع القطة العائمة وتحجب حقول كلمات المرور تلقائيًا. لا يقرأ KuroCat أو يحفظ أو يرفع أي نصوص أو كلمات مرور أبدًا.</string>
+    <string name="treat_chicken">مكافأة الدجاج</string>
+    <string name="treat_salmon">مكافأة السلمون</string>
+    <string name="treat_lobster">مكافأة جراد البحر</string>
+    <string name="fishing_title">الصيد بالقارب</string>
+    <string name="fishing_start">بدء الصيد</string>
+    <string name="fishing_stop">إيقاف الصيد</string>
+    <string name="fishing_mode_auto">تلقائي</string>
+    <string name="fishing_mode_manual">يدوي</string>
+    <string name="fishing_typing_cast">500 ضغطة = رمية واحدة</string>
+    <string name="fishing_crown">التاج الذهبي</string>
+    <string name="fishing_gold_rod">الصنارة الذهبية</string>
+</resources>

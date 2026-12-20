@@ -263,75 +263,234 @@ function makeSoftShadowTex(): THREE.CanvasTexture {
   return tex;
 }
 
-function makeCounterSignTex(maxAnisotropy = 8): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 1024;
-  c.height = 256;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#2b160a';
-  ctx.fillRect(0, 0, 1024, 256);
-  ctx.strokeStyle = '#f2c67d';
-  ctx.lineWidth = 10;
-  ctx.strokeRect(14, 14, 996, 228);
-  ctx.strokeStyle = 'rgba(242, 198, 125, 0.34)';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(30, 30, 964, 196);
-  ctx.fillStyle = '#f8d594';
-  for (const [rx, ry] of [[42, 42], [982, 42], [42, 214], [982, 214]]) {
+/** Crisp unlit plaque material with subtle negative mip LOD bias so counter signage stays razor-sharp at compact desktop widths. */
+function createCrispSignMaterial(map: THREE.Texture, lodBias = -0.5): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uMap: { value: map },
+      uLodBias: { value: lodBias },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uMap;
+      uniform float uLodBias;
+      varying vec2 vUv;
+      void main() {
+        gl_FragColor = texture2D(uMap, vUv, uLodBias);
+      }
+    `,
+  });
+}
+
+const SOLO_SIGN_FONT_FAMILY =
+  '"Segoe UI", "Inter", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+
+interface MeasuredSoloSignGlyph {
+  ch: string;
+  uCenter: number;
+}
+
+interface MeasuredSoloSignLayout {
+  fontSizeNorm: number;
+  baselineV: number;
+  glyphs: MeasuredSoloSignGlyph[];
+}
+
+function measureCounterSignLayout(baseW: number, baseH: number): MeasuredSoloSignLayout {
+  const probe = document.createElement('canvas');
+  probe.width = 16;
+  probe.height = 16;
+  const ctx = probe.getContext('2d')!;
+
+  const text = 'KUROCAT CAFÉ';
+  const maxTextWidth = baseW - 356; // clean breathing room inside left cup & right paw emblems
+  const trackingRatio = 0.055;
+
+  const measureTextRow = (fontSize: number): { widths: number[]; total: number; tracking: number } => {
+    ctx.font = `700 ${fontSize}px ${SOLO_SIGN_FONT_FAMILY}`;
+    const tracking = fontSize * trackingRatio;
+    const widths: number[] = [];
+    let total = 0;
+    for (let i = 0; i < text.length; i++) {
+      const w = ctx.measureText(text[i]).width;
+      widths.push(w);
+      total += w;
+      if (i < text.length - 1) total += tracking;
+    }
+    return { widths, total, tracking };
+  };
+
+  let fontSize = 122;
+  let meas = measureTextRow(fontSize);
+  if (meas.total > maxTextWidth && meas.total > 0) {
+    fontSize = Math.floor(fontSize * (maxTextWidth / meas.total));
+    meas = measureTextRow(fontSize);
+  }
+
+  ctx.font = `700 ${fontSize}px ${SOLO_SIGN_FONT_FAMILY}`;
+  const capMetrics = ctx.measureText('KUROCAT');
+  const capAscent = capMetrics.actualBoundingBoxAscent || fontSize * 0.72;
+  const capDescent = capMetrics.actualBoundingBoxDescent || 0;
+  const baselineY = baseH * 0.5 + (capAscent - capDescent) * 0.5 + 3;
+
+  const glyphs: MeasuredSoloSignGlyph[] = [];
+  let cursorX = (baseW - meas.total) * 0.5;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const w = meas.widths[i];
+    if (ch !== ' ') {
+      glyphs.push({ ch, uCenter: (cursorX + w * 0.5) / baseW });
+    }
+    cursorX += w + (i < text.length - 1 ? meas.tracking : 0);
+  }
+
+  probe.width = 0;
+  probe.height = 0;
+  return {
+    fontSizeNorm: fontSize / baseH,
+    baselineV: baselineY / baseH,
+    glyphs,
+  };
+}
+
+function paintCounterSignCanvas(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  layout: MeasuredSoloSignLayout,
+): void {
+  const s = h / 256;
+
+  // Deep high-contrast espresso panel (>16:1 contrast against cream-white lettering)
+  const bg = ctx.createLinearGradient(0, 0, 0, h);
+  bg.addColorStop(0, '#22130a');
+  bg.addColorStop(1, '#180c06');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Clean single solid brass border (no noisy subpixel inner hairline)
+  ctx.strokeStyle = '#f3c87d';
+  ctx.lineWidth = Math.max(1, 10 * s);
+  ctx.beginPath();
+  drawRoundRect(ctx, 12 * s, 12 * s, w - 24 * s, h - 24 * s, 10 * s);
+  ctx.stroke();
+
+  // Four crisp brass corner rivets
+  ctx.fillStyle = '#f8da9c';
+  const rivetInset = 34 * s;
+  const rivetR = Math.max(0.8, 7.5 * s);
+  for (const [rx, ry] of [
+    [rivetInset, rivetInset],
+    [w - rivetInset, rivetInset],
+    [rivetInset, h - rivetInset],
+    [w - rivetInset, h - rivetInset],
+  ]) {
     ctx.beginPath();
-    ctx.arc(rx, ry, 8, 0, Math.PI * 2);
+    ctx.arc(rx, ry, rivetR, 0, Math.PI * 2);
     ctx.fill();
   }
+
+  // Left steaming espresso cup emblem
   ctx.save();
-  ctx.translate(114, 138);
-  ctx.fillStyle = '#f8cf86';
-  ctx.strokeStyle = '#f8cf86';
-  ctx.lineWidth = 7;
+  ctx.translate(98 * s, 138 * s);
+  ctx.fillStyle = '#f6cf84';
+  ctx.strokeStyle = '#f6cf84';
+  ctx.lineWidth = Math.max(1, 8.5 * s);
   ctx.lineCap = 'round';
   ctx.beginPath();
-  drawRoundRect(ctx, -30, -16, 54, 42, [6, 6, 18, 18]);
+  drawRoundRect(ctx, -28 * s, -15 * s, 50 * s, 40 * s, [6 * s, 6 * s, 17 * s, 17 * s]);
   ctx.fill();
   ctx.beginPath();
-  ctx.arc(26, 4, 14, -Math.PI * 0.45, Math.PI * 0.45);
+  ctx.arc(24 * s, 4 * s, 13 * s, -Math.PI * 0.45, Math.PI * 0.45);
   ctx.stroke();
   ctx.beginPath();
-  ctx.moveTo(-38, 34);
-  ctx.lineTo(34, 34);
+  ctx.moveTo(-36 * s, 34 * s);
+  ctx.lineTo(32 * s, 34 * s);
   ctx.stroke();
-  for (const sx of [-13, 6]) {
+  for (const sx of [-12, 6]) {
     ctx.beginPath();
-    ctx.moveTo(sx, -26);
-    ctx.quadraticCurveTo(sx - 8, -38, sx + 2, -48);
+    ctx.moveTo(sx * s, -25 * s);
+    ctx.quadraticCurveTo((sx - 8) * s, -37 * s, (sx + 2) * s, -47 * s);
     ctx.stroke();
   }
   ctx.restore();
 
+  // Crisp high-contrast tracked lettering locked to exact base UV centers across all mip levels (zero shadowBlur!)
   ctx.save();
-  ctx.font = '900 84px "Segoe UI", "Arial Black", -apple-system, BlinkMacSystemFont, sans-serif';
   ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.shadowColor = 'rgba(10, 4, 1, 0.85)';
-  ctx.shadowBlur = 4;
-  ctx.shadowOffsetY = 4;
-  ctx.fillStyle = '#fffdf8';
-  ctx.fillText('KUROCAT CAFÉ', 514, 132);
-  ctx.restore();
-
-  ctx.save();
-  ctx.translate(910, 136);
-  ctx.fillStyle = '#f8cf86';
-  ctx.beginPath();
-  ctx.ellipse(0, 14, 24, 18, 0, 0, Math.PI * 2);
-  ctx.fill();
-  for (const [tx, ty, tr] of [[-26, -13, 9.2], [-9, -24, 10], [9, -24, 10], [26, -13, 9.2]]) {
-    ctx.beginPath();
-    ctx.arc(tx, ty, tr, 0, Math.PI * 2);
-    ctx.fill();
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = `700 ${layout.fontSizeNorm * h}px ${SOLO_SIGN_FONT_FAMILY}`;
+  ctx.fillStyle = '#fffdf5';
+  const baselineY = layout.baselineV * h;
+  for (const g of layout.glyphs) {
+    ctx.fillText(g.ch, g.uCenter * w, baselineY);
   }
   ctx.restore();
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
+  // Right golden cat paw emblem
+  ctx.save();
+  ctx.translate(w - 98 * s, 136 * s);
+  ctx.fillStyle = '#f6cf84';
+  ctx.beginPath();
+  ctx.ellipse(0, 14 * s, 23 * s, 17 * s, 0, 0, Math.PI * 2);
+  ctx.fill();
+  for (const [tx, ty, tr] of [
+    [-25, -12, 9.2],
+    [-8.5, -23, 9.8],
+    [8.5, -23, 9.8],
+    [25, -12, 9.2],
+  ]) {
+    ctx.beginPath();
+    ctx.arc(tx * s, ty * s, tr * s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** Razor-sharp HiDPI front signboard with POT (1024x256) vector-rasterized mipmaps (WebGL 1 & WebGL 2 safe; design space 1280x256 matches PlaneGeometry 1.44 x 0.288). */
+function makeCounterSignTex(maxAnisotropy = 8): THREE.CanvasTexture {
+  const designW = 1280;
+  const designH = 256;
+  const baseW = 1024;
+  const baseH = 256;
+  const layout = measureCounterSignLayout(designW, designH);
+
+  const mipmaps: HTMLCanvasElement[] = [];
+  let mw = baseW;
+  let mh = baseH;
+  while (true) {
+    const mc = document.createElement('canvas');
+    mc.width = mw;
+    mc.height = mh;
+    const mctx = mc.getContext('2d')!;
+    if (mh >= 32) {
+      mctx.save();
+      mctx.scale(mw / designW, mh / designH);
+      paintCounterSignCanvas(mctx, designW, designH, layout);
+      mctx.restore();
+    } else {
+      mctx.imageSmoothingEnabled = true;
+      mctx.imageSmoothingQuality = 'high';
+      mctx.drawImage(mipmaps[mipmaps.length - 1], 0, 0, mw, mh);
+    }
+    mipmaps.push(mc);
+    if (mw === 1 && mh === 1) break;
+    mw = Math.max(1, Math.floor(mw / 2));
+    mh = Math.max(1, Math.floor(mh / 2));
+  }
+
+  const tex = new THREE.CanvasTexture(mipmaps[0]);
+  tex.mipmaps = mipmaps;
+  tex.generateMipmaps = false;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.anisotropy = Math.max(1, Math.min(16, maxAnisotropy));
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
@@ -847,13 +1006,13 @@ export class CatCafeController3D {
     topSlab.position.set(0, 0.442, 0.01);
     counterGroup.add(topSlab);
 
-    // Razor-sharp HiDPI KUROCAT CAFÉ wooden front signboard
+    // Razor-sharp HiDPI KUROCAT CAFÉ wooden front signboard (exact 5:1 aspect = 1280×256 zero UV stretch)
     const signTex = this.track(makeCounterSignTex(maxAniso));
-    const signBacking = new THREE.Mesh(this.track(new THREE.BoxGeometry(1.24, 0.27, 0.028)), woodDarkMat);
-    signBacking.position.set(0, 0.215, 0.252);
-    const signFrontMat = this.track(new THREE.MeshBasicMaterial({ map: signTex }));
-    const signFront = new THREE.Mesh(this.track(new THREE.PlaneGeometry(1.20, 0.245)), signFrontMat);
-    signFront.position.set(0, 0.215, 0.268);
+    const signBacking = new THREE.Mesh(this.track(new THREE.BoxGeometry(1.50, 0.312, 0.028)), woodDarkMat);
+    signBacking.position.set(0, 0.212, 0.252);
+    const signFrontMat = this.track(createCrispSignMaterial(signTex, -0.5));
+    const signFront = new THREE.Mesh(this.track(new THREE.PlaneGeometry(1.44, 0.288)), signFrontMat);
+    signFront.position.set(0, 0.212, 0.268);
     counterGroup.add(signBacking, signFront);
 
     // Right-Side Dedicated 3-Cup Wooden Serving Tray Mat (x = +0.44 .. +1.18)
@@ -1479,7 +1638,28 @@ export class CatCafeController3D {
     this.root.removeFromParent();
     for (const res of this.disposables) {
       try {
-        res.dispose();
+        if (res instanceof THREE.CanvasTexture) {
+          const img = res.image as HTMLCanvasElement | null | undefined;
+          const mips = Array.isArray(res.mipmaps) ? [...res.mipmaps] : [];
+          res.dispose();
+          if (typeof HTMLCanvasElement !== 'undefined') {
+            if (img instanceof HTMLCanvasElement) {
+              img.width = 0;
+              img.height = 0;
+            }
+            for (const m of mips) {
+              if (m instanceof HTMLCanvasElement && m !== img) {
+                m.width = 0;
+                m.height = 0;
+              }
+            }
+          }
+          if (Array.isArray(res.mipmaps)) {
+            res.mipmaps.length = 0;
+          }
+        } else {
+          res.dispose();
+        }
       } catch {
         // ignore
       }

@@ -2280,7 +2280,7 @@ export function apply(ctx, config = {{}}) {{
                 return Ok(());
             }
         }
-        std::fs::write(path, content.as_bytes())
+        crate::config::write_file_safely(&path, content.as_bytes())
     };
 
     write_if_changed(plugin_dir.join("package.json"), &package_json).ok()?;
@@ -2297,7 +2297,7 @@ export function apply(ctx, config = {{}}) {{
     let tgz_path = plugin_dir.join("dsh-kurocat.tgz");
     let tgz_same = std::fs::read(&tgz_path).map(|b| b == tgz_bytes).unwrap_or(false);
     if !tgz_same {
-        let _ = std::fs::write(&tgz_path, &tgz_bytes);
+        let _ = crate::config::write_file_safely(&tgz_path, &tgz_bytes);
     }
     Some(plugin_dir)
 }

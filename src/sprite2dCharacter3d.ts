@@ -45,6 +45,7 @@ export class Sprite2DCharacter3DAdapter implements Character3DAdapter {
 
   private readonly input: Sprite2DCharacter3DInput;
   private readonly onLoaded?: () => void;
+  private readonly onError?: (err: unknown) => void;
   private readonly cardGroup = new THREE.Group();
   private readonly planeGeo: THREE.PlaneGeometry;
   private readonly planeMat: THREE.MeshBasicMaterial;
@@ -60,6 +61,7 @@ export class Sprite2DCharacter3DAdapter implements Character3DAdapter {
 
   private visible = false;
   private ready = false;
+  private failed = false;
   private disposed = false;
   private dirty = true;
   private lastDrawAt = -1;
@@ -74,10 +76,11 @@ export class Sprite2DCharacter3DAdapter implements Character3DAdapter {
   private rightKickUntil = 0;
   private boopBounce = 0;
 
-  constructor(input: Sprite2DCharacter3DInput, onLoaded?: () => void) {
+  constructor(input: Sprite2DCharacter3DInput, onLoaded?: () => void, onError?: (err: unknown) => void) {
     this.input = input;
     this.id = input.id;
     this.onLoaded = onLoaded;
+    this.onError = onError;
     this.root.name = `Sprite2DCharacter3D_${input.kind}_${input.id}`;
     this.root.visible = false;
 
@@ -170,7 +173,17 @@ export class Sprite2DCharacter3DAdapter implements Character3DAdapter {
 
   private loadSprite2DLayers(spec: Sprite2DSpec): void {
     const layers = spec.layers || {};
-    for (const [k, ref] of Object.entries(layers)) {
+    const validEntries = Object.entries(layers).filter(
+      ([, ref]) => Boolean(ref && (ref.dataUrl || ref.url)),
+    );
+    if (validEntries.length === 0) {
+      this.failed = true;
+      this.onError?.(new Error('Missing Sprite2D layer sources'));
+      return;
+    }
+    let remaining = validEntries.length;
+    let loadedCount = 0;
+    for (const [k, ref] of validEntries) {
       if (!ref) continue;
       const src = ref.dataUrl || ref.url;
       if (!src) continue;
@@ -183,6 +196,9 @@ export class Sprite2DCharacter3DAdapter implements Character3DAdapter {
       this.trackedImages.push(img);
       img.onload = () => {
         if (this.disposed) return;
+        loadedCount += 1;
+        remaining -= 1;
+        this.failed = false;
         this.spriteImages.set(layerKey, img);
         if (layerKey === 'base') {
           this.applySprite2DAspect(spec, img);
@@ -194,7 +210,12 @@ export class Sprite2DCharacter3DAdapter implements Character3DAdapter {
         this.onLoaded?.();
       };
       img.onerror = () => {
-        // Ignore individual broken optional layers
+        if (this.disposed) return;
+        remaining -= 1;
+        if (remaining <= 0 && loadedCount === 0 && !this.ready) {
+          this.failed = true;
+          this.onError?.(new Error(`Failed to load Sprite2D character layers: ${this.id}`));
+        }
       };
       img.src = src;
     }
@@ -202,6 +223,10 @@ export class Sprite2DCharacter3DAdapter implements Character3DAdapter {
 
   public isReady(): boolean {
     return this.ready && !this.disposed;
+  }
+
+  public hasFailed(): boolean {
+    return this.failed && !this.disposed;
   }
 
   public setVisible(visible: boolean): void {

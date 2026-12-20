@@ -14,11 +14,12 @@ import {
   type CafeDrinkId,
   type CafeDrinkSpec,
 } from '../../catCafeTypes';
-import { KuroCatEngine3D, type DuoChoreoPose } from '../../catEngine3d';
+import { KuroCatEngine3D, type CustomCharacter3DInput, type DuoChoreoPose } from '../../catEngine3d';
 import { TaperTube3D, clamp, mix, smoothstep } from '../../keyboard3d';
 import { drawRoundRect } from '../../roundRectCompat';
 import {
   DEMO_BREED_OPTIONS,
+  buildCoopAppearanceApplyKey,
   resolveDemoCatSkin,
   type CoopDemoModule,
   type CoopDemoMountContext,
@@ -363,13 +364,24 @@ function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): void {
 function disposeTextureAndBackingCanvas(tex: THREE.Texture | null | undefined): void {
   if (!tex) return;
   const img = tex.image as HTMLCanvasElement | null | undefined;
+  const mips = Array.isArray(tex.mipmaps) ? [...tex.mipmaps] : [];
   try {
     tex.dispose();
   } catch {
     // ignore
   }
-  if (typeof HTMLCanvasElement !== 'undefined' && img instanceof HTMLCanvasElement) {
-    releaseCanvas(img);
+  if (typeof HTMLCanvasElement !== 'undefined') {
+    if (img instanceof HTMLCanvasElement) {
+      releaseCanvas(img);
+    }
+    for (const m of mips) {
+      if (m instanceof HTMLCanvasElement && m !== img) {
+        releaseCanvas(m);
+      }
+    }
+  }
+  if (Array.isArray(tex.mipmaps)) {
+    tex.mipmaps.length = 0;
   }
 }
 
@@ -477,95 +489,267 @@ function makeSoftShadowTex(): THREE.CanvasTexture {
   return tex;
 }
 
-/** Razor-sharp HiDPI front nameplate for the wide Dual-Cat Espresso Bar Counter. */
-function makeDuoBarSignTex(maxAnisotropy = 8): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 1408;
-  c.height = 256;
-  const ctx = c.getContext('2d')!;
+/** Crisp unlit plaque material with subtle negative mip LOD bias so counter signage stays razor-sharp at compact desktop widths. */
+function createCrispSignMaterial(map: THREE.Texture, lodBias = -0.5): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uMap: { value: map },
+      uLodBias: { value: lodBias },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uMap;
+      uniform float uLodBias;
+      varying vec2 vUv;
+      void main() {
+        gl_FragColor = texture2D(uMap, vUv, uLodBias);
+      }
+    `,
+  });
+}
 
-  ctx.fillStyle = '#2b160a';
-  ctx.fillRect(0, 0, 1408, 256);
+const DUO_SIGN_FONT_FAMILY =
+  '"Segoe UI", "Inter", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
 
-  // Double brass frame
-  ctx.strokeStyle = '#f2c67d';
-  ctx.lineWidth = 10;
-  ctx.strokeRect(14, 14, 1380, 228);
-  ctx.strokeStyle = 'rgba(242, 198, 125, 0.34)';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(30, 30, 1348, 196);
+interface MeasuredSignGlyph {
+  ch: string;
+  uCenter: number;
+}
 
-  // Corner brass rivets
-  ctx.fillStyle = '#f8d594';
+interface MeasuredDuoSignLayout {
+  fontSizeNorm: number;
+  baselineV: number;
+  dotUCenter: number;
+  dotRadiusNorm: number;
+  glyphs: MeasuredSignGlyph[];
+}
+
+function measureDuoBarSignLayout(baseW: number, baseH: number): MeasuredDuoSignLayout {
+  const probe = document.createElement('canvas');
+  probe.width = 16;
+  probe.height = 16;
+  const ctx = probe.getContext('2d')!;
+
+  const leftText = 'KUROCAT CAFÉ';
+  const rightText = 'DUO BAR';
+  const maxTextWidth = baseW - 348; // clean breathing margin inside left cup & right paw emblems
+  const trackingRatio = 0.055;
+  const dotGapRatio = 0.34;
+  const dotRadiusRatio = 0.11;
+
+  const measurePhrase = (text: string, fontSize: number): { widths: number[]; total: number; tracking: number } => {
+    ctx.font = `700 ${fontSize}px ${DUO_SIGN_FONT_FAMILY}`;
+    const tracking = fontSize * trackingRatio;
+    const widths: number[] = [];
+    let total = 0;
+    for (let i = 0; i < text.length; i++) {
+      const w = ctx.measureText(text[i]).width;
+      widths.push(w);
+      total += w;
+      if (i < text.length - 1) total += tracking;
+    }
+    return { widths, total, tracking };
+  };
+
+  let fontSize = 108;
+  let leftMeas = measurePhrase(leftText, fontSize);
+  let rightMeas = measurePhrase(rightText, fontSize);
+  let dotBlockW = fontSize * (dotGapRatio * 2 + dotRadiusRatio * 2);
+  let totalW = leftMeas.total + dotBlockW + rightMeas.total;
+  if (totalW > maxTextWidth && totalW > 0) {
+    fontSize = Math.floor(fontSize * (maxTextWidth / totalW));
+    leftMeas = measurePhrase(leftText, fontSize);
+    rightMeas = measurePhrase(rightText, fontSize);
+    dotBlockW = fontSize * (dotGapRatio * 2 + dotRadiusRatio * 2);
+    totalW = leftMeas.total + dotBlockW + rightMeas.total;
+  }
+
+  // Optical cap-height vertical centering (using unaccented caps so 'É' acute stays cleanly clear of top border)
+  ctx.font = `700 ${fontSize}px ${DUO_SIGN_FONT_FAMILY}`;
+  const capMetrics = ctx.measureText('KUROCAT');
+  const capAscent = capMetrics.actualBoundingBoxAscent || fontSize * 0.72;
+  const capDescent = capMetrics.actualBoundingBoxDescent || 0;
+  const baselineY = baseH * 0.5 + (capAscent - capDescent) * 0.5 + 3;
+
+  const glyphs: MeasuredSignGlyph[] = [];
+  let cursorX = (baseW - totalW) * 0.5;
+  for (let i = 0; i < leftText.length; i++) {
+    const ch = leftText[i];
+    const w = leftMeas.widths[i];
+    if (ch !== ' ') {
+      glyphs.push({ ch, uCenter: (cursorX + w * 0.5) / baseW });
+    }
+    cursorX += w + (i < leftText.length - 1 ? leftMeas.tracking : 0);
+  }
+
+  const dotUCenter = (cursorX + dotBlockW * 0.5) / baseW;
+  cursorX += dotBlockW;
+
+  for (let i = 0; i < rightText.length; i++) {
+    const ch = rightText[i];
+    const w = rightMeas.widths[i];
+    if (ch !== ' ') {
+      glyphs.push({ ch, uCenter: (cursorX + w * 0.5) / baseW });
+    }
+    cursorX += w + (i < rightText.length - 1 ? rightMeas.tracking : 0);
+  }
+
+  releaseCanvas(probe);
+  return {
+    fontSizeNorm: fontSize / baseH,
+    baselineV: baselineY / baseH,
+    dotUCenter,
+    dotRadiusNorm: (fontSize * dotRadiusRatio) / baseH,
+    glyphs,
+  };
+}
+
+function paintDuoBarSignCanvas(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  layout: MeasuredDuoSignLayout,
+): void {
+  const s = h / 256;
+
+  // Deep high-contrast espresso wood panel (>16:1 contrast against cream-white lettering)
+  const bg = ctx.createLinearGradient(0, 0, 0, h);
+  bg.addColorStop(0, '#22130a');
+  bg.addColorStop(1, '#180c06');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Clean single solid brass border (no subpixel inner hairline that aliases at compact widget sizes)
+  ctx.strokeStyle = '#f3c87d';
+  ctx.lineWidth = Math.max(1, 10 * s);
+  ctx.beginPath();
+  drawRoundRect(ctx, 12 * s, 12 * s, w - 24 * s, h - 24 * s, 10 * s);
+  ctx.stroke();
+
+  // Four crisp brass corner rivets
+  ctx.fillStyle = '#f8da9c';
+  const rivetInset = 34 * s;
+  const rivetR = Math.max(0.8, 7.5 * s);
   for (const [rx, ry] of [
-    [42, 42],
-    [1366, 42],
-    [42, 214],
-    [1366, 214],
+    [rivetInset, rivetInset],
+    [w - rivetInset, rivetInset],
+    [rivetInset, h - rivetInset],
+    [w - rivetInset, h - rivetInset],
   ]) {
     ctx.beginPath();
-    ctx.arc(rx, ry, 8, 0, TAU);
+    ctx.arc(rx, ry, rivetR, 0, TAU);
     ctx.fill();
   }
 
-  // Left steaming cup emblem
+  // Left steaming espresso cup emblem (bold strokes stay crisp down to 384x64 mip)
   ctx.save();
-  ctx.translate(116, 138);
-  ctx.fillStyle = '#f8cf86';
-  ctx.strokeStyle = '#f8cf86';
-  ctx.lineWidth = 7;
+  ctx.translate(96 * s, 138 * s);
+  ctx.fillStyle = '#f6cf84';
+  ctx.strokeStyle = '#f6cf84';
+  ctx.lineWidth = Math.max(1, 8.5 * s);
   ctx.lineCap = 'round';
   ctx.beginPath();
-  drawRoundRect(ctx, -30, -16, 54, 42, [6, 6, 18, 18]);
+  drawRoundRect(ctx, -28 * s, -15 * s, 50 * s, 40 * s, [6 * s, 6 * s, 17 * s, 17 * s]);
   ctx.fill();
   ctx.beginPath();
-  ctx.arc(26, 4, 14, -Math.PI * 0.45, Math.PI * 0.45);
+  ctx.arc(24 * s, 4 * s, 13 * s, -Math.PI * 0.45, Math.PI * 0.45);
   ctx.stroke();
   ctx.beginPath();
-  ctx.moveTo(-38, 34);
-  ctx.lineTo(34, 34);
+  ctx.moveTo(-36 * s, 34 * s);
+  ctx.lineTo(32 * s, 34 * s);
   ctx.stroke();
-  for (const sx of [-13, 6]) {
+  for (const sx of [-12, 6]) {
     ctx.beginPath();
-    ctx.moveTo(sx, -26);
-    ctx.quadraticCurveTo(sx - 8, -38, sx + 2, -48);
+    ctx.moveTo(sx * s, -25 * s);
+    ctx.quadraticCurveTo((sx - 8) * s, -37 * s, (sx + 2) * s, -47 * s);
     ctx.stroke();
   }
   ctx.restore();
 
-  // Centered brand title + DUO BAR subtitle
+  // Crisp high-contrast tracked lettering locked to exact base UV centers across all mip levels (zero shadowBlur!)
   ctx.save();
   ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.shadowColor = 'rgba(10, 4, 1, 0.88)';
-  ctx.shadowBlur = 4;
-  ctx.shadowOffsetY = 4;
-  ctx.font = '900 76px "Segoe UI", "Arial Black", -apple-system, BlinkMacSystemFont, sans-serif';
-  ctx.fillStyle = '#fffdf8';
-  ctx.fillText('KUROCAT CAFÉ · DUO BAR', 704, 132);
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = `700 ${layout.fontSizeNorm * h}px ${DUO_SIGN_FONT_FAMILY}`;
+  ctx.fillStyle = '#fffdf5';
+  const baselineY = layout.baselineV * h;
+  for (const g of layout.glyphs) {
+    ctx.fillText(g.ch, g.uCenter * w, baselineY);
+  }
+  // Crisp warm-brass center separator dot between "KUROCAT CAFÉ" and "DUO BAR"
+  ctx.fillStyle = '#f4c97e';
+  ctx.beginPath();
+  ctx.arc(layout.dotUCenter * w, h * 0.5 + 2 * s, Math.max(1, layout.dotRadiusNorm * h), 0, TAU);
+  ctx.fill();
   ctx.restore();
 
   // Right golden cat paw emblem
   ctx.save();
-  ctx.translate(1292, 136);
-  ctx.fillStyle = '#f8cf86';
+  ctx.translate(w - 96 * s, 136 * s);
+  ctx.fillStyle = '#f6cf84';
   ctx.beginPath();
-  ctx.ellipse(0, 14, 24, 18, 0, 0, TAU);
+  ctx.ellipse(0, 14 * s, 23 * s, 17 * s, 0, 0, TAU);
   ctx.fill();
   for (const [tx, ty, tr] of [
-    [-26, -13, 9.2],
-    [-9, -24, 10],
-    [9, -24, 10],
-    [26, -13, 9.2],
+    [-25, -12, 9.2],
+    [-8.5, -23, 9.8],
+    [8.5, -23, 9.8],
+    [25, -12, 9.2],
   ]) {
     ctx.beginPath();
-    ctx.arc(tx, ty, tr, 0, TAU);
+    ctx.arc(tx * s, ty * s, tr * s, 0, TAU);
     ctx.fill();
   }
   ctx.restore();
+}
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
+/** Razor-sharp HiDPI front nameplate with POT (2048x256) vector-rasterized mipmaps (WebGL 1 & WebGL 2 safe; design space 1536x256 matches PlaneGeometry 2.16 x 0.36). */
+function makeDuoBarSignTex(maxAnisotropy = 8): THREE.CanvasTexture {
+  const designW = 1536;
+  const designH = 256;
+  const baseW = 2048;
+  const baseH = 256;
+  const layout = measureDuoBarSignLayout(designW, designH);
+
+  // Build full WebGL1/WebGL2 power-of-two mipmap chain (2048x256 -> 1024x128 -> 512x64 -> 256x32 -> ... -> 1x1).
+  // Top 4 levels (h >= 32) are rasterized natively from vectors at locked UV centers so desktop widgets
+  // never suffer 2x2 GPU box-filter text blur or inter-mip ghosting.
+  const mipmaps: HTMLCanvasElement[] = [];
+  let mw = baseW;
+  let mh = baseH;
+  while (true) {
+    const mc = document.createElement('canvas');
+    mc.width = mw;
+    mc.height = mh;
+    const mctx = mc.getContext('2d')!;
+    if (mh >= 32) {
+      mctx.save();
+      mctx.scale(mw / designW, mh / designH);
+      paintDuoBarSignCanvas(mctx, designW, designH, layout);
+      mctx.restore();
+    } else {
+      mctx.imageSmoothingEnabled = true;
+      mctx.imageSmoothingQuality = 'high';
+      mctx.drawImage(mipmaps[mipmaps.length - 1], 0, 0, mw, mh);
+    }
+    mipmaps.push(mc);
+    if (mw === 1 && mh === 1) break;
+    mw = Math.max(1, Math.floor(mw / 2));
+    mh = Math.max(1, Math.floor(mh / 2));
+  }
+
+  const tex = new THREE.CanvasTexture(mipmaps[0]);
+  tex.mipmaps = mipmaps;
+  tex.generateMipmaps = false;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.anisotropy = Math.max(1, Math.min(16, maxAnisotropy));
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
@@ -1043,15 +1227,15 @@ class WideDualCafeBar3D {
     topSlab.position.set(0, 0.70, 0.02);
     counterGroup.add(topUnder, topSlab);
 
-    // Centered Brass-Trimmed "☕ KUROCAT CAFÉ · DUO BAR 🐾" Front Nameplate
+    // Centered Brass-Trimmed "☕ KUROCAT CAFÉ · DUO BAR 🐾" Front Nameplate (exact 6:1 aspect = 1536×256 zero UV stretch)
     const signTex = this.track(makeDuoBarSignTex(this.maxAniso));
-    const signBacking = new THREE.Mesh(this.track(new THREE.BoxGeometry(1.56, 0.285, 0.032)), woodPlinthMat);
-    signBacking.position.set(0, 0.365, 0.296);
+    const signBacking = new THREE.Mesh(this.track(new THREE.BoxGeometry(2.22, 0.39, 0.032)), woodPlinthMat);
+    signBacking.position.set(0, 0.368, 0.296);
     const signFront = new THREE.Mesh(
-      this.track(new THREE.PlaneGeometry(1.51, 0.26)),
-      this.track(new THREE.MeshBasicMaterial({ map: signTex })),
+      this.track(new THREE.PlaneGeometry(2.16, 0.36)),
+      this.track(createCrispSignMaterial(signTex, -0.5)),
     );
-    signFront.position.set(0, 0.365, 0.314);
+    signFront.position.set(0, 0.368, 0.314);
     counterGroup.add(signBacking, signFront);
 
     // Center Co-op Latte-Art Oak Coaster Strip (right between both elbow-to-elbow cats!)
@@ -4797,6 +4981,10 @@ export function createCatCafeDuoDemo(): CoopDemoModule {
   let desktopAppB: VisitCatAppearance | null = null;
   let desktopPartsA: CustomCatParts2D | null = null;
   let desktopPartsB: CustomCatParts2D | null = null;
+  let desktopPlazaCharA: CustomCharacter3DInput | null = null;
+  let desktopPlazaCharB: CustomCharacter3DInput | null = null;
+  let lastAppliedAppearanceKeyA = '';
+  let lastAppliedAppearanceKeyB = '';
   let desktopNameA = '';
   let desktopNameB = '';
   let stationsSwapped = false;
@@ -6758,22 +6946,39 @@ export function createCatCafeDuoDemo(): CoopDemoModule {
   }
 
   function applyCatAppearanceToCafeEngine(
+    station: 'a' | 'b',
     cat: KuroCatEngine3D | null,
     ctrl: VisitAppearance3DController | null,
     beret: { group: THREE.Group; dispose(): void } | null,
     app: VisitCatAppearance | null | undefined,
     overrideCustomParts3D: CustomCatParts2D | null,
+    overridePlazaCharacter: CustomCharacter3DInput | null,
     fallbackBreed: string,
     fallbackName: string,
     fallbackCollar: 'green' | 'red',
     fallbackTagMaterial: 'gold' | 'silver' | 'rose',
   ): void {
+    if (!cat) return;
+    const nextKey = buildCoopAppearanceApplyKey(
+      app,
+      overrideCustomParts3D,
+      overridePlazaCharacter,
+      fallbackBreed,
+      fallbackName,
+    );
+    if (station === 'a') {
+      if (nextKey === lastAppliedAppearanceKeyA) return;
+      lastAppliedAppearanceKeyA = nextKey;
+    } else {
+      if (nextKey === lastAppliedAppearanceKeyB) return;
+      lastAppliedAppearanceKeyB = nextKey;
+    }
     const syncBeretVisibility = (isOpen3d: boolean) => {
       if (beret) {
         beret.group.visible = !isOpen3d && !appearanceHasHeadTopGear(app);
       }
     };
-    syncBeretVisibility(app?.skin?.id === 'naiwa');
+    syncBeretVisibility(Boolean(overridePlazaCharacter) || app?.skin?.id === 'naiwa');
     if (ctrl) {
       ctrl.apply(app, {
         fallbackSkin: resolveDemoCatSkin(fallbackBreed),
@@ -6781,6 +6986,7 @@ export function createCatCafeDuoDemo(): CoopDemoModule {
         fallbackCollar,
         fallbackTagMaterial,
         overrideCustomParts3D,
+        overridePlazaCharacter,
         onOpen3DChanged: (isOpen3d) => {
           syncBeretVisibility(isOpen3d);
           wakeCatEngine(cat);
@@ -6793,22 +6999,26 @@ export function createCatCafeDuoDemo(): CoopDemoModule {
   function applyCatSkins(): void {
     if (desktopCfg) {
       applyCatAppearanceToCafeEngine(
+        'a',
         catA,
         accCtrlA,
         beretA,
         desktopAppA,
         desktopPartsA,
+        desktopPlazaCharA,
         breedA,
         desktopNameA || getBreedTagName(breedA),
         'green',
         'gold',
       );
       applyCatAppearanceToCafeEngine(
+        'b',
         catB,
         accCtrlB,
         beretB,
         desktopAppB,
         desktopPartsB,
+        desktopPlazaCharB,
         breedB,
         desktopNameB || getBreedTagName(breedB),
         'red',
@@ -7108,6 +7318,9 @@ export function createCatCafeDuoDemo(): CoopDemoModule {
     const prevParts = desktopPartsA;
     desktopPartsA = desktopPartsB;
     desktopPartsB = prevParts;
+    const prevPlazaChar = desktopPlazaCharA;
+    desktopPlazaCharA = desktopPlazaCharB;
+    desktopPlazaCharB = prevPlazaChar;
     const prevName = desktopNameA;
     desktopNameA = desktopNameB;
     desktopNameB = prevName;
@@ -8910,6 +9123,7 @@ export function createCatCafeDuoDemo(): CoopDemoModule {
     desktopAmbBtnEl = document.createElement('button');
     desktopAmbBtnEl.type = 'button';
     desktopAmbBtnEl.className = 'kcd-dp-btn';
+    desktopAmbBtnEl.dataset.role = 'dp-mute';
     desktopAmbBtnEl.title = '切换咖啡厅白噪音';
     desktopAmbBtnEl.textContent = '🔇';
     desktopAmbBtnEl.addEventListener('click', (ev) => {
@@ -9465,6 +9679,8 @@ export function createCatCafeDuoDemo(): CoopDemoModule {
         desktopAppB = desktopCfg.peerAppearance ?? null;
         desktopPartsA = desktopCfg.hostCustomParts3D ?? null;
         desktopPartsB = desktopCfg.peerCustomParts3D ?? null;
+        desktopPlazaCharA = desktopCfg.hostPlazaCharacter ?? null;
+        desktopPlazaCharB = null;
         desktopNameA = desktopCfg.hostNick || '';
         desktopNameB = desktopCfg.peerNick || '';
       } else {
@@ -9472,9 +9688,13 @@ export function createCatCafeDuoDemo(): CoopDemoModule {
         desktopAppB = null;
         desktopPartsA = null;
         desktopPartsB = null;
+        desktopPlazaCharA = null;
+        desktopPlazaCharB = null;
         desktopNameA = '';
         desktopNameB = '';
       }
+      lastAppliedAppearanceKeyA = '';
+      lastAppliedAppearanceKeyB = '';
       stationsSwapped = false;
 
       // Reset session state
@@ -9930,6 +10150,10 @@ export function createCatCafeDuoDemo(): CoopDemoModule {
       desktopAppB = null;
       desktopPartsA = null;
       desktopPartsB = null;
+      desktopPlazaCharA = null;
+      desktopPlazaCharB = null;
+      lastAppliedAppearanceKeyA = '';
+      lastAppliedAppearanceKeyB = '';
       stationsSwapped = false;
       desktopPillEl = null;
       desktopAmbBtnEl = null;
@@ -10035,6 +10259,7 @@ export function createCatCafeDuoDemo(): CoopDemoModule {
       peerApp: VisitCatAppearance | null,
       hostCustomParts3D?: CustomCatParts2D | null,
       peerCustomParts3D?: CustomCatParts2D | null,
+      hostPlazaCharacter?: CustomCharacter3DInput | null,
     ): void {
       if (!desktopCfg || !mounted) return;
       const nextHostParts =
@@ -10049,6 +10274,8 @@ export function createCatCafeDuoDemo(): CoopDemoModule {
           : peerApp?.hasCustomParts3D === false
             ? null
             : desktopCfg.peerCustomParts3D;
+      const nextHostPlazaChar =
+        hostPlazaCharacter !== undefined ? hostPlazaCharacter : desktopCfg.hostPlazaCharacter ?? null;
       desktopCfg = {
         ...desktopCfg,
         hostAppearance: hostApp,
@@ -10057,6 +10284,7 @@ export function createCatCafeDuoDemo(): CoopDemoModule {
         peerBreed: peerApp?.skin?.id || desktopCfg.peerBreed,
         ...(nextHostParts !== undefined ? { hostCustomParts3D: nextHostParts } : {}),
         ...(nextPeerParts !== undefined ? { peerCustomParts3D: nextPeerParts } : {}),
+        hostPlazaCharacter: nextHostPlazaChar,
       };
       if (stationsSwapped) {
         breedA = desktopCfg.peerBreed || 'orange-tabby';
@@ -10065,6 +10293,8 @@ export function createCatCafeDuoDemo(): CoopDemoModule {
         desktopAppB = hostApp;
         desktopPartsA = desktopCfg.peerCustomParts3D ?? null;
         desktopPartsB = desktopCfg.hostCustomParts3D ?? null;
+        desktopPlazaCharA = null;
+        desktopPlazaCharB = nextHostPlazaChar;
       } else {
         breedA = desktopCfg.hostBreed || 'black';
         breedB = desktopCfg.peerBreed || 'orange-tabby';
@@ -10072,6 +10302,8 @@ export function createCatCafeDuoDemo(): CoopDemoModule {
         desktopAppB = peerApp;
         desktopPartsA = desktopCfg.hostCustomParts3D ?? null;
         desktopPartsB = desktopCfg.peerCustomParts3D ?? null;
+        desktopPlazaCharA = nextHostPlazaChar;
+        desktopPlazaCharB = null;
       }
       applyCatSkins();
     },

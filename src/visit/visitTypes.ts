@@ -9,8 +9,27 @@ export type VisitRoomRole = 'host' | 'guest';
 export type VisitGuestDockMode = 'co-type' | 'beside' | 'stack' | 'stack-host-top' | 'free' | 'edge-left' | 'edge-right';
 export type VisitDoorPolicy = 'all' | 'friends' | 'dnd';
 export type VisitGuestProp = 'pure' | 'cushion' | 'scratcher' | 'cafe' | 'book';
-export type VisitMatchVibe = 'any' | 'chill' | 'piano' | 'fishing';
+export type VisitMatchVibe = 'any' | 'chill' | 'piano' | 'fishing' | 'cafe' | `plugin:${string}`;
 export type VisitFriendExchangeState = 'none' | 'sent' | 'received' | 'friends' | 'declined';
+
+export interface VisitMatchLobbyStats {
+  online: number;
+  playing: {
+    any: number;
+    fishing: number;
+    cafe: number;
+    piano: number;
+    plugins: Record<string, number>;
+  };
+  waiting: {
+    any: number;
+    fishing: number;
+    cafe: number;
+    piano: number;
+    plugins: Record<string, number>;
+  };
+  updatedAt: number;
+}
 
 export interface VisitStrangerPreset {
   id: string;
@@ -28,12 +47,23 @@ export const VISIT_STRANGER_PRESETS: readonly VisitStrangerPreset[] = [
   { id: 'bye', emoji: '👋', shortLabel: '先撤啦', text: '👋 今天很开心，先撤啦~' },
 ];
 
-export const VISIT_MATCH_VIBE_META: Record<VisitMatchVibe, { emoji: string; label: string }> = {
+export const VISIT_MATCH_VIBE_META: Record<string, { emoji: string; label: string }> = {
   any: { emoji: '🎲', label: '随便偶遇' },
-  chill: { emoji: '☕', label: '摸鱼陪坐' },
-  piano: { emoji: '🎹', label: '找人音游' },
-  fishing: { emoji: '🎣', label: '出海钓鱼' },
+  chill: { emoji: '🐾', label: '摸鱼陪坐' },
+  fishing: { emoji: '🎣', label: '双猫钓鱼' },
+  cafe: { emoji: '☕', label: '双猫咖啡厅' },
+  piano: { emoji: '🎹', label: '4K 音游' },
 };
+
+export function getVisitMatchVibeMeta(vibe: VisitMatchVibe, customLabel?: string): { emoji: string; label: string } {
+  if (vibe in VISIT_MATCH_VIBE_META) {
+    return VISIT_MATCH_VIBE_META[vibe];
+  }
+  if (vibe.startsWith('plugin:')) {
+    return { emoji: '🎮', label: customLabel || vibe.slice('plugin:'.length) };
+  }
+  return VISIT_MATCH_VIBE_META.any;
+}
 
 export interface VisitGuestPropMeta {
   id: VisitGuestProp;
@@ -134,6 +164,8 @@ export interface VisitCatAppearance {
   plazaShortCode?: string;
   /** True when this cat uses 3D custom painted/cropped parts so peers can request P2P fallback chunks if plazaShortCode is absent/local or CDN fetch fails. */
   hasCustomParts3D?: boolean;
+  /** True when this character is a Skin Plaza `glb_3d` / `procedural_3d` open 3D character. */
+  hasOpen3D?: boolean;
   /** True when this character is a Skin Plaza `sprite_2d` character. */
   hasSprite2D?: boolean;
   accessories?: VisitAccessoryPayload;
@@ -178,6 +210,9 @@ export interface VisitRoomState {
   anonymous?: boolean;
   freeChatUnlocked?: boolean;
   matchVibe?: VisitMatchVibe;
+  autoStartVibe?: VisitMatchVibe;
+  suggestedVibe?: VisitMatchVibe;
+  suggestedBy?: VisitRoomRole;
   friendState?: VisitFriendExchangeState;
   friendReqUsed?: boolean;
   incomingFriendReqNick?: string;
@@ -224,6 +259,7 @@ export type VisitMenuCommand =
   | { action: 'cancel-knock' }
   | { action: 'match-join'; vibe?: VisitMatchVibe }
   | { action: 'match-cancel' }
+  | { action: 'request-match-stats' }
   | { action: 'friend-request' }
   | { action: 'friend-reply'; accept: boolean }
   | { action: 'send-preset-bubble'; presetId: string }
@@ -245,6 +281,7 @@ export type VisitMenuCommand =
   | { action: 'send-bubble'; text: string }
   | { action: 'pet-guest'; kind?: 'head' | 'chin' }
   | { action: 'open-piano-coop' }
+  | { action: 'invite-coop-skill'; pluginId: string; skillCode: string; skillName: string; version: string }
   | { action: 'demo-knock'; breed?: string; nick?: string }
   | { action: 'update-nick'; nick: string };
 
@@ -264,6 +301,7 @@ export interface VisitPublicSnapshot {
   matching?: boolean;
   matchVibe?: VisitMatchVibe;
   matchQueueSize?: number;
+  matchLobbyStats?: VisitMatchLobbyStats | null;
   pendingKnock: VisitIncomingKnock | null;
   outgoingKnock?: VisitOutgoingKnock | null;
   room: VisitRoomState | null;
@@ -309,7 +347,18 @@ export type VisitGuestFxPayload =
   | { kind: 'boop' }
   | { kind: 'pet'; zone: 'head' | 'chin'; petX?: number }
   | { kind: 'pat' }
-  | { kind: 'capture-request'; reqId: string };
+  | { kind: 'skill-pose'; channels: Record<string, number | boolean> | null }
+  | {
+      kind: 'skill-motion';
+      preset: string;
+      facing?: number;
+      gazeX?: number;
+      gazeYUp?: number;
+      progress?: number;
+      velX?: number;
+      velY?: number;
+    }
+  | { kind: 'capture-request'; reqId: string; purpose?: 'polaroid' | 'skill-avatars' };
 
 export type VisitGuestActionPayload =
   | { action: 'ready' }
@@ -334,7 +383,15 @@ export type VisitGuestActionPayload =
   | { action: 'toy-snap' }
   | { action: 'toy-note'; text: string; gift: string }
   | { action: 'leave' }
-  | { action: 'capture-response'; reqId: string; dataUrl: string | null }
+  | {
+      action: 'capture-response';
+      reqId: string;
+      dataUrl: string | null;
+      headDataUrl?: string | null;
+      pawDataUrl?: string | null;
+      alreadyProcessed?: boolean;
+    }
+  | { action: 'guest-skin-ready' }
   | { action: 'request-skin-parts'; skinId: string; shortCode?: string };
 
 export const VISIT_UID_STORAGE_KEY = 'kurocat_visit_uid_v1';
@@ -377,22 +434,42 @@ const UID_LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ';
 export const UID_NEW_PATTERN = /^KC-[2-9A-HJ-KM-NP-Z]{7}$/;
 /** Legacy 6-digit UID (`KC-123456`), still accepted for backward-compatible knocking/friends */
 export const UID_LEGACY_PATTERN = /^KC-\d{6}$/;
-/** Unified UID validator accepting both 7-char alphanumeric and legacy 6-digit formats */
-export const UID_PATTERN = /^KC-(?:[2-9A-HJ-KM-NP-Z]{7}|\d{6})$/;
+/** Admin-assigned custom vanity UID (`kuroboss`, `kurocat`), canonical lowercase 3-20 ASCII chars */
+export const UID_VANITY_PATTERN = /^(?!kc-|anon-)[a-z][a-z0-9_-]{2,19}$/;
+/** Unified UID validator accepting standard 7-char, legacy 6-digit, and canonical vanity formats */
+export const UID_PATTERN = /^(?:KC-(?:[2-9A-HJ-KM-NP-Z]{7}|\d{6})|(?!kc-|anon-)[a-z][a-z0-9_-]{2,19})$/;
+
+export function isCanonicalOwnUid(uid: string): boolean {
+  return UID_NEW_PATTERN.test(uid) || UID_VANITY_PATTERN.test(uid);
+}
 
 export function normalizeUidInput(raw: string): string {
-  const compact = raw.trim().toUpperCase().replace(/\s+/g, '');
-  if (!compact) return '';
-  if (UID_PATTERN.test(compact)) return compact;
-  // Strip leading `KC` / `KC-` and any internal hyphens so `7k9m-3p2`, `kc7k9m3p2`, `132118` all normalize cleanly
-  const body = compact.replace(/^KC-?/, '').replace(/-/g, '');
-  if (/^[2-9A-HJ-KM-NP-Z]{7}$/.test(body)) {
-    return `KC-${body}`;
+  const trimmed = raw.trim().replace(/\s+/g, '');
+  if (!trimmed) return '';
+  const upper = trimmed.toUpperCase();
+  if (UID_NEW_PATTERN.test(upper) || UID_LEGACY_PATTERN.test(upper)) return upper;
+  if (/^KC-?/i.test(trimmed)) {
+    const body = upper.replace(/^KC-?/, '').replace(/-/g, '');
+    if (/^[2-9A-HJ-KM-NP-Z]{7}$/.test(body)) return `KC-${body}`;
+    if (/^\d{6}$/.test(body)) return `KC-${body}`;
+    return upper;
   }
-  if (/^\d{6}$/.test(body)) {
-    return `KC-${body}`;
+  // Shorthand numeric 6-digit legacy UID (`132118`) or 7-char alphanumeric UID containing >=1 digit (`7k9m3p2` / `7k9m-3p2`)
+  const bodyNoDash = upper.replace(/-/g, '');
+  if (/^\d{6}$/.test(bodyNoDash)) {
+    return `KC-${bodyNoDash}`;
   }
-  return compact;
+  if (/^[2-9A-HJ-KM-NP-Z]{7}$/.test(bodyNoDash) && /[2-9]/.test(bodyNoDash) && !/[_-]/.test(trimmed.replace(/-/g, ''))) {
+    // Only auto-prefix `KC-` when it contains a digit (all generated KC-7 UIDs have >=1 digit); pure-letter 7-char IDs like `kurocat`/`catboss` stay vanity!
+    if (!trimmed.includes('_')) {
+      return `KC-${bodyNoDash}`;
+    }
+  }
+  const lower = trimmed.toLowerCase();
+  if (UID_VANITY_PATTERN.test(lower)) {
+    return lower;
+  }
+  return upper;
 }
 
 export function generateAlphanumericVisitUid(): string {
@@ -440,8 +517,8 @@ export function saveVisitUid(uid: string): string {
 export function getOrCreateVisitUid(): string {
   try {
     const existing = localStorage.getItem(VISIT_UID_STORAGE_KEY);
-    // Keep any already-upgraded 7-char alphanumeric UID; auto-upgrade legacy 6-digit UIDs cleanly!
-    if (existing && UID_NEW_PATTERN.test(existing)) return existing;
+    // Keep any already-upgraded 7-char alphanumeric UID or admin-assigned vanity UID; auto-upgrade legacy 6-digit UIDs cleanly!
+    if (existing && isCanonicalOwnUid(existing)) return existing;
   } catch {
     // ignore storage errors
   }

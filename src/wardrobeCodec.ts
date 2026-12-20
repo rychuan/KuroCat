@@ -76,27 +76,79 @@ function resolvePlazaAssetUrl(rawUrl: string | undefined, assetId: string | unde
   return undefined;
 }
 
-async function fetchUrlAsDataUrl(url: string, timeoutMs = 10_000): Promise<string | null> {
-  if (!url || url.startsWith('data:')) return url || null;
+function isTauriOfficialPlazaUrl(url: string): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    '__TAURI_INTERNALS__' in window &&
+    /^https:\/\/kurocat\.org\/(?:api\/v1\/assets\/|skins\/api\/(?:v1\/)?(?:skins|accessories)\/code\/)/i.test(
+      url.trim(),
+    )
+  );
+}
+
+function decodeTauriBinaryResponse(raw: unknown): Uint8Array | null {
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  if (ArrayBuffer.isView(raw)) {
+    const v = raw as ArrayBufferView;
+    return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+  }
+  if (Array.isArray(raw) && raw.length > 0) {
+    return Uint8Array.from(raw as number[]);
+  }
+  return null;
+}
+
+async function fetchOfficialPlazaBytesViaTauri(url: string): Promise<Uint8Array | null> {
+  if (!isTauriOfficialPlazaUrl(url)) return null;
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    const resp = await fetch(url, { signal: ctrl.signal });
-    clearTimeout(timer);
-    if (!resp.ok) return null;
-    const blob = await resp.blob();
-    const ab = await blob.arrayBuffer();
-    const bytes = new Uint8Array(ab);
-    let bin = '';
-    const chunk = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunk) {
-      bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-    }
-    const mime = blob.type || (url.endsWith('.glb') ? 'model/gltf-binary' : 'image/png');
-    return `data:${mime};base64,${btoa(bin)}`;
+    const raw = await invoke<ArrayBuffer>('fetch_plaza_asset_bytes', { url });
+    return decodeTauriBinaryResponse(raw);
   } catch {
     return null;
   }
+}
+
+function bytesToDataUrl(bytes: Uint8Array, mime: string): string {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return `data:${mime};base64,${btoa(bin)}`;
+}
+
+function inferAssetMimeFromUrl(url: string): string {
+  const cleanPath = url.split('?')[0].split('#')[0].toLowerCase();
+  if (cleanPath.endsWith('.glb')) return 'model/gltf-binary';
+  if (cleanPath.endsWith('.webp')) return 'image/webp';
+  if (cleanPath.endsWith('.jpg') || cleanPath.endsWith('.jpeg')) return 'image/jpeg';
+  return 'image/png';
+}
+
+async function fetchUrlAsDataUrl(url: string, timeoutMs = 10_000): Promise<string | null> {
+  if (!url || url.startsWith('data:')) return url || null;
+  const fallbackMime = inferAssetMimeFromUrl(url);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { signal: ctrl.signal });
+    if (resp.ok) {
+      const ab = await resp.arrayBuffer();
+      const bytes = new Uint8Array(ab);
+      const headerMime = resp.headers.get('content-type')?.split(';')[0]?.trim() || '';
+      const mime = headerMime && headerMime !== 'application/octet-stream' ? headerMime : fallbackMime;
+      return bytesToDataUrl(bytes, mime);
+    }
+  } catch {
+    // fall through to Tauri proxy-resilient fallback below
+  } finally {
+    clearTimeout(timer);
+  }
+  const tauriBytes = await fetchOfficialPlazaBytesViaTauri(url);
+  if (tauriBytes && tauriBytes.byteLength > 0) {
+    return bytesToDataUrl(tauriBytes, fallbackMime);
+  }
+  return null;
 }
 
 export interface ResolveAdoptCodeOptions {
@@ -592,6 +644,21 @@ export async function resolveAdoptCode(
         await new Promise((r) => setTimeout(r, 450));
         continue;
       }
+      // Browser fetch failed (e.g. broken system proxy in WebView2): try Rust proxy-resilient fetch!
+      const tauriBytes = await fetchOfficialPlazaBytesViaTauri(endpoint);
+      if (tauriBytes && tauriBytes.byteLength > 0) {
+        try {
+          const textJson = new TextDecoder().decode(tauriBytes);
+          const data = JSON.parse(textJson) as { ok?: boolean; item?: unknown };
+          const parsed = data.ok ? normalizeAdoptPackage(data.item, base) : null;
+          if (parsed) {
+            const hydrated = await hydrateOpenCharacterAssetsOffline(parsed, base, options);
+            return { ok: true, pkg: hydrated, source: 'plaza' };
+          }
+        } catch {
+          // fall through to offline seed presets
+        }
+      }
       // Plaza server offline or unreachable; fall through to offline seed presets
     }
   }
@@ -630,16 +697,15 @@ export async function openPackageInStudioWeb(
       ? `&tab=acc${options.slot ? `&slot=${encodeURIComponent(options.slot)}` : ''}`
       : '';
 
+  const editCtrl = new AbortController();
+  const editTimer = setTimeout(() => editCtrl.abort(), 5000);
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 5000);
     const resp = await fetch(`${base}/api/studio/edit-session`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(pkg),
-      signal: ctrl.signal,
+      signal: editCtrl.signal,
     });
-    clearTimeout(timer);
     if (resp.ok) {
       const data = (await resp.json()) as { ok?: boolean; editId?: string };
       if (data.ok && data.editId) {
@@ -650,6 +716,8 @@ export async function openPackageInStudioWeb(
     }
   } catch {
     // Fallback to offline hash payload when local plaza server is unreachable
+  } finally {
+    clearTimeout(editTimer);
   }
 
   const offlineCode = await encodeOfflineAdoptCode(pkg);
@@ -1021,11 +1089,10 @@ export async function resolveAccessoryCodeAsync(
 
   let sawNetworkError = false;
   for (const url of endpoints) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10_000);
     try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 10_000);
       const resp = await fetch(url, { signal: ctrl.signal });
-      clearTimeout(timer);
       if (resp.status === 404) continue;
       if (!resp.ok) {
         sawNetworkError = true;
@@ -1038,6 +1105,8 @@ export async function resolveAccessoryCodeAsync(
       }
     } catch {
       sawNetworkError = true;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

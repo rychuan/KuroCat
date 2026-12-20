@@ -1920,6 +1920,18 @@ export class DaFeiYuRenderer {
     return g;
   }
 
+  /** Draws a standalone navy sailor-maid sleeve + lace cuff + chibi hand for co-op skill placement animations. */
+  public drawStandaloneArm(
+    ctx: CanvasRenderingContext2D,
+    side: 'left' | 'right',
+    sx: number,
+    sy: number,
+    px: number,
+    py: number,
+  ): void {
+    this.drawChubbyArm(ctx, sx, sy, px, py, side, 0, 88);
+  }
+
   /** Draws DaFeiYu's authentic navy sailor-maid sleeve + lace cuff + round chibi hand for 2D Fishing. */
   public drawFishingArm(
     ctx: CanvasRenderingContext2D,

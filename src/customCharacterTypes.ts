@@ -150,12 +150,38 @@ export interface Character3DAccessoryFit {
   allowedSlots: ReadonlyArray<'headTop' | 'face' | 'neck' | 'headset'>;
 }
 
+export type CharacterArmCaptureSpec =
+  | {
+      kind: 'objects';
+      objects: THREE.Object3D[];
+      shoulderWorld: THREE.Vector3;
+      handWorld: THREE.Vector3;
+    }
+  | {
+      kind: 'skinned';
+      root: THREE.Object3D;
+      upperArmBone: THREE.Bone;
+      lowerArmBone: THREE.Bone;
+      handBone: THREE.Bone;
+      sideSign: -1 | 1;
+    };
+
+export interface Character3DFramingBounds {
+  /** Maximum horizontal reach toward viewer-left (-X) from adapter root origin, in adapter local units (including worst-case mouse shift). */
+  leftExtent: number;
+  /** Maximum horizontal reach toward viewer-right (+X) from adapter root origin, in adapter local units. */
+  rightExtent: number;
+  /** Topmost Y above floor (y = 0) in adapter local units. */
+  topY: number;
+}
+
 export interface Character3DAdapter {
   readonly id: string;
   readonly root: THREE.Group;
   setVisible(visible: boolean): void;
   update(state: Character3DFrameState): void;
   isReady?(): boolean;
+  hasFailed?(): boolean;
   preload?(): void;
   isAnimating?(): boolean;
   isActionBlockingKnit?(): boolean;
@@ -165,6 +191,9 @@ export interface Character3DAdapter {
   updateFishingPose?(fishing: Character3DFishingState): void;
   updateCafePose?(cafe: Character3DCafeState): void;
   getAccessoryFit?(): Character3DAccessoryFit | null;
+  getHeadFocusBox?(): THREE.Box3 | null;
+  getFramingBounds?(): Character3DFramingBounds | null;
+  getArmCaptureSpec?(side: 'left' | 'right'): CharacterArmCaptureSpec | null;
   setSkin?(skin: CatSkinConfig): void;
   dispose(): void;
 }

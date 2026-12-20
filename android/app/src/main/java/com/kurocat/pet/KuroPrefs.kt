@@ -1,9 +1,12 @@
 package com.kurocat.pet
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.security.SecureRandom
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -46,11 +49,14 @@ data class KuroFishingState(
     val wearDiamondCrown: Boolean = false,
     val diamondRodUnlocked: Boolean = false,
     val useDiamondRod: Boolean = false,
+    val twinCrownUnlocked: Boolean = false,
+    val wearTwinCrown: Boolean = false,
     val dexDrumstick: Int = 0,
     val dexSalmon: Int = 0,
     val dexLobster: Int = 0,
     val dexCrown: Int = 0,
     val dexDiamondCrown: Int = 0,
+    val dexTwinBondCrown: Int = 0,
     val extraDexCounts: Map<String, Int> = emptyMap(),
 ) {
     fun treatStock(flavor: String): Int = when (flavor) {
@@ -66,8 +72,27 @@ data class KuroKnittingState(
     val santaHatUnlocked: Boolean = false,
     val wearSantaHat: Boolean = false,
     val santaHatBubbleDismissed: Boolean = false,
+    val scarfSeconds: Double = 0.0,
+    val christmasScarfUnlocked: Boolean = false,
+    val wearChristmasScarf: Boolean = false,
+    val christmasScarfBubbleDismissed: Boolean = false,
     val sessionsCount: Int = 0,
 )
+
+data class KuroVisitFriend(
+    val uid: String,
+    val remark: String = "",
+    val lastNick: String = "",
+    val lastBreed: String = "black",
+    val savedAt: Long = 0L,
+    val lastVisitAt: Long = 0L,
+    val online: Boolean = false,
+) {
+    fun displayName(): String =
+        remark.trim().takeIf { it.isNotEmpty() && !it.equals(uid, ignoreCase = true) }
+            ?: lastNick.trim().takeIf { it.isNotEmpty() }
+            ?: uid
+}
 
 object KuroPrefs {
     private const val PREF_NAME = "kurocat_prefs"
@@ -81,6 +106,11 @@ object KuroPrefs {
     const val KEYS_PER_FISHING_CAST = 500
     const val INITIAL_FISHING_CASTS = 5
     const val KNITTING_TARGET_SECONDS = 5400.0
+    const val KNITTING_SCARF_TARGET_SECONDS = 5400.0
+
+    val NAME_TAG_MATERIALS = listOf(
+        "silver", "gold", "rose", "cobalt", "obsidian", "cream", "crimson"
+    )
 
     private val progressLock = Any()
     private val progressWriteSeq = AtomicInteger(0)
@@ -189,6 +219,37 @@ object KuroPrefs {
                 put("name", normalizeTagName(cur.optString("name", "")))
             }
             put("material", normalizeTagMaterial(cur?.optString("material", "silver")))
+        }
+        map.put(id, next)
+        sp(ctx).edit().putString("cat_name_tags", map.toString()).apply()
+    }
+
+    fun setCatNameTagName(ctx: Context, catId: String, rawName: String) {
+        val id = catId.trim().ifEmpty { "black" }
+        if (id == "dafeiyu") return
+        val map = loadCatNameTagsJson(ctx)
+        val cur = map.optJSONObject(id)
+        val cleanName = normalizeTagName(rawName)
+        val next = JSONObject().apply {
+            put("hidden", cur?.optBoolean("hidden", false) ?: false)
+            put("name", cleanName)
+            put("material", normalizeTagMaterial(cur?.optString("material", "silver")))
+        }
+        map.put(id, next)
+        sp(ctx).edit().putString("cat_name_tags", map.toString()).apply()
+    }
+
+    fun setCatNameTagMaterial(ctx: Context, catId: String, rawMaterial: String) {
+        val id = catId.trim().ifEmpty { "black" }
+        if (id == "dafeiyu") return
+        val map = loadCatNameTagsJson(ctx)
+        val cur = map.optJSONObject(id)
+        val next = JSONObject().apply {
+            put("hidden", cur?.optBoolean("hidden", false) ?: false)
+            if (cur != null && cur.has("name")) {
+                put("name", normalizeTagName(cur.optString("name", "")))
+            }
+            put("material", normalizeTagMaterial(rawMaterial))
         }
         map.put(id, next)
         sp(ctx).edit().putString("cat_name_tags", map.toString()).apply()
@@ -330,7 +391,7 @@ object KuroPrefs {
 
     // ---- 3D & 2D Sailboat Fishing Persistent State (Desktop V5.2.2 Monotonic Parity, #243) ----
 
-    private val CORE_FISHING_DEX_KEYS = setOf("drumstick", "salmon", "lobster", "crown", "diamond_crown")
+    private val CORE_FISHING_DEX_KEYS = setOf("drumstick", "salmon", "lobster", "crown", "diamond_crown", "twin_bond_crown")
     private val LIVE_FISH_DEX_KEYS = listOf(
         "puffer", "turtle", "koi", "octopus", "crab",
         "arowana", "manta", "narwhal", "angler", "oarfish"
@@ -340,6 +401,7 @@ object KuroPrefs {
         obj.has("dexCounts") ||
             obj.has("crownUnlocked") ||
             obj.has("diamondCrownUnlocked") ||
+            obj.has("twinCrownUnlocked") ||
             obj.has("caughtCount") ||
             obj.has("goldRodUnlocked") ||
             obj.has("diamondRodUnlocked") ||
@@ -361,11 +423,13 @@ object KuroPrefs {
             state.goldRodUnlocked ||
             state.diamondCrownUnlocked ||
             state.diamondRodUnlocked ||
+            state.twinCrownUnlocked ||
             state.dexDrumstick > 0 ||
             state.dexSalmon > 0 ||
             state.dexLobster > 0 ||
             state.dexCrown > 0 ||
             state.dexDiamondCrown > 0 ||
+            state.dexTwinBondCrown > 0 ||
             state.extraDexCounts.values.any { it > 0 }
 
     private fun hasStrictFishingGain(merged: KuroFishingState, baseline: KuroFishingState): Boolean =
@@ -376,11 +440,13 @@ object KuroPrefs {
             (merged.goldRodUnlocked && !baseline.goldRodUnlocked) ||
             (merged.diamondCrownUnlocked && !baseline.diamondCrownUnlocked) ||
             (merged.diamondRodUnlocked && !baseline.diamondRodUnlocked) ||
+            (merged.twinCrownUnlocked && !baseline.twinCrownUnlocked) ||
             merged.dexDrumstick > baseline.dexDrumstick ||
             merged.dexSalmon > baseline.dexSalmon ||
             merged.dexLobster > baseline.dexLobster ||
             merged.dexCrown > baseline.dexCrown ||
             merged.dexDiamondCrown > baseline.dexDiamondCrown ||
+            merged.dexTwinBondCrown > baseline.dexTwinBondCrown ||
             merged.extraDexCounts.any { (k, v) -> v > (baseline.extraDexCounts[k] ?: 0) }
 
     private fun sanitizeExtraDexCounts(raw: Map<String, Int>): Map<String, Int> {
@@ -406,8 +472,11 @@ object KuroPrefs {
         val dexDiamondCrown = state.dexDiamondCrown.coerceAtLeast(0)
         val diamondCrownUnlocked = state.diamondCrownUnlocked || dexDiamondCrown > 0
         val diamondRodUnlocked = state.diamondRodUnlocked || diamondCrownUnlocked
-        val wearDiamondCrown = diamondCrownUnlocked && state.wearDiamondCrown
-        val wearCrown = crownUnlocked && state.wearCrown && !wearDiamondCrown
+        val dexTwinBondCrown = state.dexTwinBondCrown.coerceAtLeast(0)
+        val twinCrownUnlocked = state.twinCrownUnlocked || dexTwinBondCrown > 0
+        val wearTwinCrown = twinCrownUnlocked && state.wearTwinCrown
+        val wearDiamondCrown = diamondCrownUnlocked && state.wearDiamondCrown && !wearTwinCrown
+        val wearCrown = crownUnlocked && state.wearCrown && !wearTwinCrown && !wearDiamondCrown
         val useDiamondRod = diamondRodUnlocked && state.useDiamondRod
         val useGoldRod = goldRodUnlocked && state.useGoldRod && !useDiamondRod
         val ruleMode = normalizeFishingRuleMode(state.ruleMode, state.typingCountEnabled)
@@ -435,11 +504,14 @@ object KuroPrefs {
             wearDiamondCrown = wearDiamondCrown,
             diamondRodUnlocked = diamondRodUnlocked,
             useDiamondRod = useDiamondRod,
+            twinCrownUnlocked = twinCrownUnlocked,
+            wearTwinCrown = wearTwinCrown,
             dexDrumstick = state.dexDrumstick.coerceAtLeast(0),
             dexSalmon = state.dexSalmon.coerceAtLeast(0),
             dexLobster = state.dexLobster.coerceAtLeast(0),
             dexCrown = dexCrown,
             dexDiamondCrown = dexDiamondCrown,
+            dexTwinBondCrown = dexTwinBondCrown,
             extraDexCounts = sanitizeExtraDexCounts(state.extraDexCounts),
         )
     }
@@ -459,6 +531,7 @@ object KuroPrefs {
         val dexLobster = (dex?.optInt("lobster", fallback.dexLobster) ?: fallback.dexLobster).coerceAtLeast(0)
         val dexCrown = (dex?.optInt("crown", fallback.dexCrown) ?: fallback.dexCrown).coerceAtLeast(0)
         val dexDiamondCrown = (dex?.optInt("diamond_crown", fallback.dexDiamondCrown) ?: fallback.dexDiamondCrown).coerceAtLeast(0)
+        val dexTwinBondCrown = (dex?.optInt("twin_bond_crown", fallback.dexTwinBondCrown) ?: fallback.dexTwinBondCrown).coerceAtLeast(0)
         val extraDex = LinkedHashMap<String, Int>(fallback.extraDexCounts)
         if (dex != null) {
             val keys = dex.keys()
@@ -478,8 +551,12 @@ object KuroPrefs {
         val explicitDiamondRod = obj.optBoolean("diamondRodUnlocked", fallback.diamondRodUnlocked) || explicitDiamondCrown
         val diamondRodUnlocked = explicitDiamondRod || diamondCrownUnlocked
 
-        val wearDiamondCrown = diamondCrownUnlocked && obj.optBoolean("wearDiamondCrown", fallback.wearDiamondCrown)
-        val wearCrown = crownUnlocked && !wearDiamondCrown && obj.optBoolean("wearCrown", fallback.wearCrown)
+        val explicitTwinCrown = obj.optBoolean("twinCrownUnlocked", fallback.twinCrownUnlocked)
+        val twinCrownUnlocked = explicitTwinCrown || dexTwinBondCrown > 0
+
+        val wearTwinCrown = twinCrownUnlocked && obj.optBoolean("wearTwinCrown", fallback.wearTwinCrown)
+        val wearDiamondCrown = diamondCrownUnlocked && !wearTwinCrown && obj.optBoolean("wearDiamondCrown", fallback.wearDiamondCrown)
+        val wearCrown = crownUnlocked && !wearTwinCrown && !wearDiamondCrown && obj.optBoolean("wearCrown", fallback.wearCrown)
 
         val useDiamondRod = if (diamondRodUnlocked) {
             if (obj.has("useDiamondRod") && (explicitDiamondRod || obj.optBoolean("useDiamondRod", false))) {
@@ -530,11 +607,14 @@ object KuroPrefs {
                 wearDiamondCrown = wearDiamondCrown,
                 diamondRodUnlocked = diamondRodUnlocked,
                 useDiamondRod = useDiamondRod,
+                twinCrownUnlocked = twinCrownUnlocked,
+                wearTwinCrown = wearTwinCrown,
                 dexDrumstick = dexDrumstick,
                 dexSalmon = dexSalmon,
                 dexLobster = dexLobster,
                 dexCrown = dexCrown,
                 dexDiamondCrown = dexDiamondCrown,
+                dexTwinBondCrown = dexTwinBondCrown,
                 extraDexCounts = extraDex,
             )
         )
@@ -563,6 +643,7 @@ object KuroPrefs {
         incomingHasExplicitGoldRod: Boolean = incoming.goldRodUnlocked || incoming.crownUnlocked,
         incomingHasExplicitDiamondCrown: Boolean = incoming.diamondCrownUnlocked,
         incomingHasExplicitDiamondRod: Boolean = incoming.diamondRodUnlocked || incoming.diamondCrownUnlocked,
+        incomingHasExplicitTwinCrown: Boolean = incoming.twinCrownUnlocked,
     ): KuroFishingState {
         val cur = sanitizeFishingState(existing)
         val inc = sanitizeFishingState(incoming)
@@ -576,6 +657,7 @@ object KuroPrefs {
         val dexLobster = maxOf(cur.dexLobster, inc.dexLobster)
         val dexCrown = maxOf(cur.dexCrown, inc.dexCrown)
         val dexDiamondCrown = maxOf(cur.dexDiamondCrown, inc.dexDiamondCrown)
+        val dexTwinBondCrown = maxOf(cur.dexTwinBondCrown, inc.dexTwinBondCrown)
         val mergedExtra = LinkedHashMap<String, Int>()
         for (k in LIVE_FISH_DEX_KEYS) {
             mergedExtra[k] = maxOf(cur.extraDexCounts[k] ?: 0, inc.extraDexCounts[k] ?: 0)
@@ -591,9 +673,18 @@ object KuroPrefs {
         val goldRodUnlocked = cur.goldRodUnlocked || inc.goldRodUnlocked || crownUnlocked
         val diamondCrownUnlocked = cur.diamondCrownUnlocked || inc.diamondCrownUnlocked || dexDiamondCrown > 0
         val diamondRodUnlocked = cur.diamondRodUnlocked || inc.diamondRodUnlocked || diamondCrownUnlocked
+        val twinCrownUnlocked = cur.twinCrownUnlocked || inc.twinCrownUnlocked || dexTwinBondCrown > 0
+
+        val wearTwinCrown = when {
+            !twinCrownUnlocked -> false
+            preferExistingMutable -> cur.wearTwinCrown
+            incomingHasExplicitTwinCrown -> inc.wearTwinCrown
+            cur.twinCrownUnlocked -> cur.wearTwinCrown
+            else -> inc.wearTwinCrown || cur.wearTwinCrown
+        }
 
         val wearDiamondCrown = when {
-            !diamondCrownUnlocked -> false
+            !diamondCrownUnlocked || wearTwinCrown -> false
             preferExistingMutable -> cur.wearDiamondCrown
             incomingHasExplicitDiamondCrown -> inc.wearDiamondCrown
             cur.diamondCrownUnlocked -> cur.wearDiamondCrown
@@ -601,7 +692,7 @@ object KuroPrefs {
         }
 
         val wearCrown = when {
-            !crownUnlocked || wearDiamondCrown -> false
+            !crownUnlocked || wearTwinCrown || wearDiamondCrown -> false
             preferExistingMutable -> cur.wearCrown
             incomingHasExplicitCrown -> inc.wearCrown
             cur.crownUnlocked -> cur.wearCrown
@@ -651,11 +742,14 @@ object KuroPrefs {
                 wearDiamondCrown = wearDiamondCrown,
                 diamondRodUnlocked = diamondRodUnlocked,
                 useDiamondRod = useDiamondRod,
+                twinCrownUnlocked = twinCrownUnlocked,
+                wearTwinCrown = wearTwinCrown,
                 dexDrumstick = dexDrumstick,
                 dexSalmon = dexSalmon,
                 dexLobster = dexLobster,
                 dexCrown = dexCrown,
                 dexDiamondCrown = dexDiamondCrown,
+                dexTwinBondCrown = dexTwinBondCrown,
                 extraDexCounts = mergedExtra,
             )
         ).copy(active = incoming.active)
@@ -695,12 +789,15 @@ object KuroPrefs {
             put("wearDiamondCrown", clean.wearDiamondCrown)
             put("diamondRodUnlocked", clean.diamondRodUnlocked)
             put("useDiamondRod", clean.useDiamondRod)
+            put("twinCrownUnlocked", clean.twinCrownUnlocked)
+            put("wearTwinCrown", clean.wearTwinCrown)
             put("dexCounts", JSONObject().apply {
                 put("drumstick", clean.dexDrumstick)
                 put("salmon", clean.dexSalmon)
                 put("lobster", clean.dexLobster)
                 put("crown", clean.dexCrown)
                 put("diamond_crown", clean.dexDiamondCrown)
+                put("twin_bond_crown", clean.dexTwinBondCrown)
                 for ((k, v) in clean.extraDexCounts) {
                     put(k, v)
                 }
@@ -757,6 +854,7 @@ object KuroPrefs {
                     val spGold = spObj.optBoolean("goldRodUnlocked", false) || spCrown
                     val spDiamondCrown = spObj.optBoolean("diamondCrownUnlocked", false)
                     val spDiamondRod = spObj.optBoolean("diamondRodUnlocked", false) || spDiamondCrown
+                    val spTwinCrown = spObj.optBoolean("twinCrownUnlocked", false)
                     mergeFishingStates(
                         existing = fileState,
                         incoming = spState,
@@ -764,6 +862,7 @@ object KuroPrefs {
                         incomingHasExplicitGoldRod = spGold,
                         incomingHasExplicitDiamondCrown = spDiamondCrown,
                         incomingHasExplicitDiamondRod = spDiamondRod,
+                        incomingHasExplicitTwinCrown = spTwinCrown,
                     )
                 } else {
                     fileState
@@ -794,6 +893,7 @@ object KuroPrefs {
         val incGoldExplicit = obj.optBoolean("goldRodUnlocked", false) || incCrownExplicit
         val incDiamondCrownExplicit = obj.optBoolean("diamondCrownUnlocked", false)
         val incDiamondRodExplicit = obj.optBoolean("diamondRodUnlocked", false) || incDiamondCrownExplicit
+        val incTwinCrownExplicit = obj.optBoolean("twinCrownUnlocked", false)
         val parsed = parseFishingStateFromObj(obj, KuroFishingState())
         // Preserve `cur` defaults for omitted optional fields when incoming is partial
         val incoming = parsed.copy(
@@ -803,6 +903,7 @@ object KuroPrefs {
             useGoldRod = if (obj.has("useGoldRod")) parsed.useGoldRod else cur.useGoldRod,
             wearDiamondCrown = if (obj.has("wearDiamondCrown")) parsed.wearDiamondCrown else cur.wearDiamondCrown,
             useDiamondRod = if (obj.has("useDiamondRod")) parsed.useDiamondRod else cur.useDiamondRod,
+            wearTwinCrown = if (obj.has("wearTwinCrown")) parsed.wearTwinCrown else cur.wearTwinCrown,
         )
         val merged = mergeFishingStates(
             existing = cur,
@@ -811,9 +912,13 @@ object KuroPrefs {
             incomingHasExplicitGoldRod = incGoldExplicit,
             incomingHasExplicitDiamondCrown = incDiamondCrownExplicit,
             incomingHasExplicitDiamondRod = incDiamondRodExplicit,
+            incomingHasExplicitTwinCrown = incTwinCrownExplicit,
         )
         persistFishingLocked(ctx, merged, mirrorToFile = true)
-        if ((merged.wearCrown && !cur.wearCrown) || (merged.wearDiamondCrown && !cur.wearDiamondCrown)) {
+        if ((merged.wearCrown && !cur.wearCrown) ||
+            (merged.wearDiamondCrown && !cur.wearDiamondCrown) ||
+            (merged.wearTwinCrown && !cur.wearTwinCrown)
+        ) {
             val curKnitting = getKnittingStateLocked(ctx)
             if (curKnitting.wearSantaHat) {
                 persistKnittingLocked(ctx, curKnitting.copy(wearSantaHat = false), mirrorToFile = true)
@@ -847,7 +952,8 @@ object KuroPrefs {
             if (cur.crownUnlocked) {
                 cur.copy(
                     wearCrown = wear,
-                    wearDiamondCrown = if (wear) false else cur.wearDiamondCrown
+                    wearDiamondCrown = if (wear) false else cur.wearDiamondCrown,
+                    wearTwinCrown = if (wear) false else cur.wearTwinCrown
                 )
             } else {
                 cur.copy(wearCrown = false)
@@ -869,7 +975,8 @@ object KuroPrefs {
             if (cur.diamondCrownUnlocked) {
                 cur.copy(
                     wearDiamondCrown = wear,
-                    wearCrown = if (wear) false else cur.wearCrown
+                    wearCrown = if (wear) false else cur.wearCrown,
+                    wearTwinCrown = if (wear) false else cur.wearTwinCrown
                 )
             } else {
                 cur.copy(wearDiamondCrown = false)
@@ -877,6 +984,29 @@ object KuroPrefs {
         )
         persistFishingLocked(ctx, next, mirrorToFile = true)
         if (next.wearDiamondCrown) {
+            val curKnitting = getKnittingStateLocked(ctx)
+            if (curKnitting.wearSantaHat) {
+                persistKnittingLocked(ctx, curKnitting.copy(wearSantaHat = false), mirrorToFile = true)
+            }
+        }
+        next
+    }
+
+    fun setFishingWearTwinCrown(ctx: Context, wear: Boolean): KuroFishingState = synchronized(progressLock) {
+        val cur = getFishingStateLocked(ctx)
+        val next = sanitizeFishingState(
+            if (cur.twinCrownUnlocked) {
+                cur.copy(
+                    wearTwinCrown = wear,
+                    wearCrown = if (wear) false else cur.wearCrown,
+                    wearDiamondCrown = if (wear) false else cur.wearDiamondCrown
+                )
+            } else {
+                cur.copy(wearTwinCrown = false)
+            }
+        )
+        persistFishingLocked(ctx, next, mirrorToFile = true)
+        if (next.wearTwinCrown) {
             val curKnitting = getKnittingStateLocked(ctx)
             if (curKnitting.wearSantaHat) {
                 persistKnittingLocked(ctx, curKnitting.copy(wearSantaHat = false), mirrorToFile = true)
@@ -938,6 +1068,8 @@ object KuroPrefs {
         obj.has("totalSeconds") ||
             obj.has("progressSeconds") ||
             obj.has("santaHatUnlocked") ||
+            obj.has("scarfSeconds") ||
+            obj.has("christmasScarfUnlocked") ||
             obj.has("sessionsCount")
 
     private fun extractKnittingSeconds(obj: JSONObject): Double {
@@ -956,11 +1088,23 @@ object KuroPrefs {
         return maxOf(total, prog)
     }
 
+    private fun extractScarfSeconds(obj: JSONObject): Double {
+        val raw = if (obj.has("scarfSeconds")) obj.optDouble("scarfSeconds", 0.0) else 0.0
+        return if (raw.isFinite() && raw > 0.0) {
+            raw.coerceAtMost(KNITTING_SCARF_TARGET_SECONDS * 99.0)
+        } else {
+            0.0
+        }
+    }
+
     private fun hasStrictKnittingGain(merged: KuroKnittingState, baseline: KuroKnittingState): Boolean =
         merged.totalSeconds > baseline.totalSeconds + 0.01 ||
+            merged.scarfSeconds > baseline.scarfSeconds + 0.01 ||
             merged.sessionsCount > baseline.sessionsCount ||
             (merged.santaHatUnlocked && !baseline.santaHatUnlocked) ||
-            (merged.santaHatBubbleDismissed && !baseline.santaHatBubbleDismissed)
+            (merged.santaHatBubbleDismissed && !baseline.santaHatBubbleDismissed) ||
+            (merged.christmasScarfUnlocked && !baseline.christmasScarfUnlocked) ||
+            (merged.christmasScarfBubbleDismissed && !baseline.christmasScarfBubbleDismissed)
 
     private fun sanitizeKnittingState(state: KuroKnittingState): KuroKnittingState {
         val cleanSeconds = if (state.totalSeconds.isFinite() && state.totalSeconds > 0.0) {
@@ -968,15 +1112,27 @@ object KuroPrefs {
         } else {
             0.0
         }
+        val cleanScarfSeconds = if (state.scarfSeconds.isFinite() && state.scarfSeconds > 0.0) {
+            state.scarfSeconds.coerceAtMost(KNITTING_SCARF_TARGET_SECONDS * 99.0)
+        } else {
+            0.0
+        }
         val unlocked = state.santaHatUnlocked || cleanSeconds >= KNITTING_TARGET_SECONDS
         val wearHat = unlocked && state.wearSantaHat
         val bubbleDismissed = unlocked && state.santaHatBubbleDismissed
+        val scarfUnlocked = state.christmasScarfUnlocked || cleanScarfSeconds >= KNITTING_SCARF_TARGET_SECONDS
+        val wearScarf = scarfUnlocked && state.wearChristmasScarf
+        val scarfBubbleDismissed = scarfUnlocked && state.christmasScarfBubbleDismissed
         return state.copy(
             enabled = state.enabled,
             totalSeconds = cleanSeconds,
             santaHatUnlocked = unlocked,
             wearSantaHat = wearHat,
             santaHatBubbleDismissed = bubbleDismissed,
+            scarfSeconds = cleanScarfSeconds,
+            christmasScarfUnlocked = scarfUnlocked,
+            wearChristmasScarf = wearScarf,
+            christmasScarfBubbleDismissed = scarfBubbleDismissed,
             sessionsCount = state.sessionsCount.coerceAtLeast(0),
         )
     }
@@ -988,6 +1144,8 @@ object KuroPrefs {
         val cur = sanitizeKnittingState(existing)
         val incSec = extractKnittingSeconds(obj)
         val totalSeconds = maxOf(cur.totalSeconds, incSec).coerceAtMost(KNITTING_TARGET_SECONDS * 99.0)
+        val incScarfSec = extractScarfSeconds(obj)
+        val scarfSeconds = maxOf(cur.scarfSeconds, incScarfSec).coerceAtMost(KNITTING_SCARF_TARGET_SECONDS * 99.0)
         val incSessions = if (obj.has("sessionsCount")) obj.optInt("sessionsCount", 0).coerceAtLeast(0) else 0
         val sessionsCount = maxOf(cur.sessionsCount, incSessions)
         val incUnlocked = obj.optBoolean("santaHatUnlocked", false) || incSec >= KNITTING_TARGET_SECONDS
@@ -995,23 +1153,35 @@ object KuroPrefs {
         val santaHatBubbleDismissed =
             santaHatUnlocked && (cur.santaHatBubbleDismissed || obj.optBoolean("santaHatBubbleDismissed", false))
 
-        val curHasProgress = cur.totalSeconds > 0.0 || cur.santaHatUnlocked || cur.sessionsCount > 0
+        val incScarfUnlocked = obj.optBoolean("christmasScarfUnlocked", false) || incScarfSec >= KNITTING_SCARF_TARGET_SECONDS
+        val christmasScarfUnlocked = cur.christmasScarfUnlocked || incScarfUnlocked || scarfSeconds >= KNITTING_SCARF_TARGET_SECONDS
+        val christmasScarfBubbleDismissed =
+            christmasScarfUnlocked && (cur.christmasScarfBubbleDismissed || obj.optBoolean("christmasScarfBubbleDismissed", false))
+
+        val curHasProgress = cur.totalSeconds > 0.0 || cur.santaHatUnlocked || cur.scarfSeconds > 0.0 || cur.christmasScarfUnlocked || cur.sessionsCount > 0
         val hasProgressKeys =
             obj.length() == 0 ||
                 obj.has("totalSeconds") ||
                 obj.has("progressSeconds") ||
                 obj.has("santaHatUnlocked") ||
+                obj.has("scarfSeconds") ||
+                obj.has("christmasScarfUnlocked") ||
                 obj.has("sessionsCount")
         val incWearExplicitTrue = obj.has("wearSantaHat") && obj.optBoolean("wearSantaHat", false)
+        val incScarfWearExplicitTrue = obj.has("wearChristmasScarf") && obj.optBoolean("wearChristmasScarf", false)
         val incDismissedExplicitTrue =
-            obj.has("santaHatBubbleDismissed") && obj.optBoolean("santaHatBubbleDismissed", false)
+            (obj.has("santaHatBubbleDismissed") && obj.optBoolean("santaHatBubbleDismissed", false)) ||
+                (obj.has("christmasScarfBubbleDismissed") && obj.optBoolean("christmasScarfBubbleDismissed", false))
         val incEnabledExplicitFalse = obj.has("enabled") && !obj.optBoolean("enabled", true)
         val incomingIsUnhydratedDefault =
             hasProgressKeys &&
                 incSec == 0.0 &&
                 !incUnlocked &&
+                incScarfSec == 0.0 &&
+                !incScarfUnlocked &&
                 incSessions == 0 &&
                 !incWearExplicitTrue &&
+                !incScarfWearExplicitTrue &&
                 !incDismissedExplicitTrue &&
                 !incEnabledExplicitFalse
         val preferCurMutable = curHasProgress && incomingIsUnhydratedDefault
@@ -1024,6 +1194,16 @@ object KuroPrefs {
             obj.has("wearSantaHat") -> obj.optBoolean("wearSantaHat", cur.wearSantaHat)
             else -> cur.wearSantaHat
         }
+
+        val incScarfExplicitlyLocked =
+            obj.has("christmasScarfUnlocked") && !obj.optBoolean("christmasScarfUnlocked", false) && !incScarfUnlocked
+        val wearChristmasScarf = when {
+            !christmasScarfUnlocked -> false
+            preferCurMutable || (incScarfExplicitlyLocked && cur.christmasScarfUnlocked) -> cur.wearChristmasScarf
+            obj.has("wearChristmasScarf") -> obj.optBoolean("wearChristmasScarf", cur.wearChristmasScarf)
+            else -> cur.wearChristmasScarf
+        }
+
         val enabled = when {
             preferCurMutable -> cur.enabled
             obj.has("enabled") -> obj.optBoolean("enabled", cur.enabled)
@@ -1037,6 +1217,10 @@ object KuroPrefs {
                 santaHatUnlocked = santaHatUnlocked,
                 wearSantaHat = wearSantaHat,
                 santaHatBubbleDismissed = santaHatBubbleDismissed,
+                scarfSeconds = scarfSeconds,
+                christmasScarfUnlocked = christmasScarfUnlocked,
+                wearChristmasScarf = wearChristmasScarf,
+                christmasScarfBubbleDismissed = christmasScarfBubbleDismissed,
                 sessionsCount = sessionsCount,
             )
         )
@@ -1067,6 +1251,10 @@ object KuroPrefs {
             put("santaHatUnlocked", clean.santaHatUnlocked)
             put("wearSantaHat", clean.wearSantaHat)
             put("santaHatBubbleDismissed", clean.santaHatBubbleDismissed)
+            put("scarfSeconds", clean.scarfSeconds)
+            put("christmasScarfUnlocked", clean.christmasScarfUnlocked)
+            put("wearChristmasScarf", clean.wearChristmasScarf)
+            put("christmasScarfBubbleDismissed", clean.christmasScarfBubbleDismissed)
             put("sessionsCount", clean.sessionsCount)
         }
     }
@@ -1146,10 +1334,10 @@ object KuroPrefs {
         persistKnittingLocked(ctx, merged, mirrorToFile = true)
         if (merged.wearSantaHat && !cur.wearSantaHat) {
             val curFishing = getFishingStateLocked(ctx)
-            if (curFishing.wearCrown || curFishing.wearDiamondCrown) {
+            if (curFishing.wearCrown || curFishing.wearDiamondCrown || curFishing.wearTwinCrown) {
                 persistFishingLocked(
                     ctx,
-                    curFishing.copy(wearCrown = false, wearDiamondCrown = false),
+                    curFishing.copy(wearCrown = false, wearDiamondCrown = false, wearTwinCrown = false),
                     mirrorToFile = true
                 )
             }
@@ -1163,14 +1351,25 @@ object KuroPrefs {
         persistKnittingLocked(ctx, next, mirrorToFile = true)
         if (next.wearSantaHat) {
             val curFishing = getFishingStateLocked(ctx)
-            if (curFishing.wearCrown || curFishing.wearDiamondCrown) {
+            if (curFishing.wearCrown || curFishing.wearDiamondCrown || curFishing.wearTwinCrown) {
                 persistFishingLocked(
                     ctx,
-                    curFishing.copy(wearCrown = false, wearDiamondCrown = false),
+                    curFishing.copy(wearCrown = false, wearDiamondCrown = false, wearTwinCrown = false),
                     mirrorToFile = true
                 )
             }
         }
+        next
+    }
+
+    fun setKnittingWearChristmasScarf(ctx: Context, wear: Boolean): KuroKnittingState = synchronized(progressLock) {
+        val cur = getKnittingStateLocked(ctx)
+        val next = if (cur.christmasScarfUnlocked) {
+            cur.copy(wearChristmasScarf = wear)
+        } else {
+            cur.copy(wearChristmasScarf = false)
+        }
+        persistKnittingLocked(ctx, next, mirrorToFile = true)
         next
     }
 
@@ -1211,6 +1410,18 @@ object KuroPrefs {
     fun isTypingSoundEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("typing_sound_enabled", false)
     fun setTypingSoundEnabled(ctx: Context, v: Boolean) =
         sp(ctx).edit().putBoolean("typing_sound_enabled", v).apply()
+
+    fun getMasterVolume(ctx: Context): Float = sp(ctx).getFloat("sound_volume", 1.0f).coerceIn(0f, 1.0f)
+    fun setMasterVolume(ctx: Context, v: Float) =
+        sp(ctx).edit().putFloat("sound_volume", v.coerceIn(0f, 1.0f)).apply()
+
+    fun isMasterMuted(ctx: Context): Boolean = sp(ctx).getBoolean("sound_muted", false)
+    fun setMasterMuted(ctx: Context, v: Boolean) =
+        sp(ctx).edit().putBoolean("sound_muted", v).apply()
+
+    fun isIdlePurrEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("idle_purr_enabled", false)
+    fun setIdlePurrEnabled(ctx: Context, v: Boolean) =
+        sp(ctx).edit().putBoolean("idle_purr_enabled", v).apply()
 
     fun isPrivacyGuardEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("privacy_guard", true)
     fun setPrivacyGuardEnabled(ctx: Context, v: Boolean) =
@@ -1270,10 +1481,289 @@ object KuroPrefs {
     fun clearOverlayPos(ctx: Context) =
         sp(ctx).edit().remove("overlay_x").remove("overlay_y").apply()
 
+    // ---- Online Visit Multiplayer Prefs (Supports both KC-XXXXXXX & Server-Assigned Vanity UIDs) ----
+
+    private const val VISIT_UID_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+    private const val VISIT_UID_DIGITS = "23456789"
+    private const val VISIT_UID_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ"
+    private val VISIT_STD_UID_REGEX = Regex("^KC-(?:[2-9A-HJ-KM-NP-Z]{7}|\\d{6})$")
+    private val VISIT_VANITY_UID_REGEX = Regex("^[A-Za-z][A-Za-z0-9_-]{2,19}$")
+    private val VISIT_TOKEN_REGEX = Regex("^[0-9a-fA-F]{32,64}$")
+    private val visitSecureRng = SecureRandom()
+
+    fun isValidVisitUid(raw: String?): Boolean {
+        val trimmed = raw?.trim() ?: return false
+        if (trimmed.isEmpty()) return false
+        val upper = trimmed.uppercase(Locale.ROOT)
+        return VISIT_STD_UID_REGEX.matches(upper) || VISIT_VANITY_UID_REGEX.matches(trimmed)
+    }
+
+    fun normalizeVisitUidInput(raw: String?): String {
+        val compact = raw?.trim()?.replace(Regex("\\s+"), "") ?: return ""
+        if (compact.isEmpty()) return ""
+        val upper = compact.uppercase(Locale.ROOT)
+        if (VISIT_STD_UID_REGEX.matches(upper)) return upper
+        val kcStripped = upper.removePrefix("KC-").removePrefix("KC").replace("-", "")
+        if (upper.startsWith("KC")) {
+            if (Regex("^[2-9A-HJ-KM-NP-Z]{7}$").matches(kcStripped) || Regex("^\\d{6}$").matches(kcStripped)) {
+                return "KC-$kcStripped"
+            }
+        }
+        if (Regex("^\\d{6}$").matches(compact)) {
+            return "KC-$compact"
+        }
+        // Only auto-prefix `KC-` onto bare 7-char codes that contain at least 1 digit AND only valid UID alphabet chars
+        // so pure-letter vanity IDs like `kurocat` or `kuroboss` stay untouched!
+        if (compact.length == 7 &&
+            compact.any { it in '2'..'9' } &&
+            upper.all { it in VISIT_UID_ALPHABET }
+        ) {
+            return "KC-$upper"
+        }
+        if (VISIT_VANITY_UID_REGEX.matches(compact)) {
+            return compact
+        }
+        return compact
+    }
+
+    fun generateAlphanumericVisitUid(): String {
+        val chars = CharArray(7) {
+            VISIT_UID_ALPHABET[visitSecureRng.nextInt(VISIT_UID_ALPHABET.length)]
+        }
+        if (chars.none { it in VISIT_UID_DIGITS }) {
+            chars[visitSecureRng.nextInt(7)] = VISIT_UID_DIGITS[visitSecureRng.nextInt(VISIT_UID_DIGITS.length)]
+        }
+        if (chars.none { it in VISIT_UID_LETTERS }) {
+            var pos = visitSecureRng.nextInt(7)
+            val digitCount = chars.count { it in VISIT_UID_DIGITS }
+            if (chars[pos] in VISIT_UID_DIGITS && digitCount == 1) {
+                pos = (pos + 1) % 7
+            }
+            chars[pos] = VISIT_UID_LETTERS[visitSecureRng.nextInt(VISIT_UID_LETTERS.length)]
+        }
+        return "KC-${String(chars)}"
+    }
+
+    fun getOrCreateVisitUid(ctx: Context): String {
+        val existing = sp(ctx).getString("visit_uid", null)?.trim()
+        if (!existing.isNullOrEmpty() && isValidVisitUid(existing)) {
+            return existing
+        }
+        val fresh = generateAlphanumericVisitUid()
+        sp(ctx).edit().putString("visit_uid", fresh).apply()
+        return fresh
+    }
+
+    fun setVisitUid(ctx: Context, rawUid: String): String {
+        val clean = normalizeVisitUidInput(rawUid)
+        if (!isValidVisitUid(clean)) return getOrCreateVisitUid(ctx)
+        sp(ctx).edit().putString("visit_uid", clean).apply()
+        return clean
+    }
+
+    fun getOrCreateVisitToken(ctx: Context): String {
+        val existing = sp(ctx).getString("visit_token", null)?.trim()
+        if (!existing.isNullOrEmpty() && VISIT_TOKEN_REGEX.matches(existing)) {
+            return existing
+        }
+        val bytes = ByteArray(16)
+        visitSecureRng.nextBytes(bytes)
+        val hex = bytes.joinToString("") { "%02x".format(it) }
+        sp(ctx).edit().putString("visit_token", hex).apply()
+        return hex
+    }
+
+    fun setVisitToken(ctx: Context, rawToken: String) {
+        val clean = rawToken.trim()
+        if (VISIT_TOKEN_REGEX.matches(clean)) {
+            sp(ctx).edit().putString("visit_token", clean).apply()
+        }
+    }
+
+    fun isVisitEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("visit_enabled", false)
+    fun setVisitEnabled(ctx: Context, enabled: Boolean) =
+        sp(ctx).edit().putBoolean("visit_enabled", enabled).apply()
+
+    fun getVisitNick(ctx: Context): String {
+        val saved = sp(ctx).getString("visit_nick", null)?.trim()
+        if (!saved.isNullOrEmpty()) return saved.take(16)
+        val curBreed = getBreed(ctx)
+        val tagName = getCatNameTagEntry(ctx, curBreed).name.trim()
+        if (tagName.isNotEmpty()) return tagName.take(16)
+        return KuroI18n.skinName(ctx, curBreed).take(16).ifEmpty { "KuroCat" }
+    }
+
+    fun setVisitNick(ctx: Context, rawNick: String): String {
+        val clean = rawNick.trim().take(16)
+        if (clean.isEmpty()) {
+            sp(ctx).edit().remove("visit_nick").apply()
+            return getVisitNick(ctx)
+        }
+        sp(ctx).edit().putString("visit_nick", clean).apply()
+        return clean
+    }
+
+    fun getVisitDoorPolicy(ctx: Context): String =
+        when (val v = sp(ctx).getString("visit_door_policy", "friends")) {
+            "all", "friends", "dnd" -> v
+            else -> "friends"
+        }
+
+    fun setVisitDoorPolicy(ctx: Context, raw: String): String {
+        val norm = if (raw == "all" || raw == "friends" || raw == "dnd") raw else "friends"
+        sp(ctx).edit().putString("visit_door_policy", norm).apply()
+        return norm
+    }
+
+    fun getVisitGuestProp(ctx: Context): String =
+        when (val v = sp(ctx).getString("visit_guest_prop", "cushion")) {
+            "pure", "cushion", "scratcher", "cafe", "book" -> v
+            else -> "cushion"
+        }
+
+    fun setVisitGuestProp(ctx: Context, raw: String): String {
+        val norm = if (raw in setOf("pure", "cushion", "scratcher", "cafe", "book")) raw else "cushion"
+        sp(ctx).edit().putString("visit_guest_prop", norm).apply()
+        return norm
+    }
+
+    fun getVisitFriends(ctx: Context): List<KuroVisitFriend> {
+        val raw = sp(ctx).getString("visit_friends_v1", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val out = ArrayList<KuroVisitFriend>(arr.length())
+            for (i in 0 until arr.length().coerceAtMost(200)) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val uid = normalizeVisitUidInput(obj.optString("uid", ""))
+                if (!isValidVisitUid(uid)) continue
+                out.add(
+                    KuroVisitFriend(
+                        uid = uid,
+                        remark = obj.optString("remark", "").trim().take(16),
+                        lastNick = obj.optString("lastNick", "").trim().take(16),
+                        lastBreed = obj.optString("lastBreed", "black").trim().ifEmpty { "black" },
+                        savedAt = obj.optLong("savedAt", 0L),
+                        lastVisitAt = obj.optLong("lastVisitAt", 0L),
+                        online = false,
+                    )
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun saveVisitFriends(ctx: Context, list: List<KuroVisitFriend>) {
+        val arr = JSONArray()
+        for (f in list.take(200)) {
+            arr.put(JSONObject().apply {
+                put("uid", f.uid)
+                put("remark", f.remark)
+                put("lastNick", f.lastNick)
+                put("lastBreed", f.lastBreed)
+                put("savedAt", f.savedAt)
+                put("lastVisitAt", f.lastVisitAt)
+            })
+        }
+        sp(ctx).edit().putString("visit_friends_v1", arr.toString()).apply()
+    }
+
+    fun upsertVisitFriend(
+        ctx: Context,
+        rawUid: String,
+        lastNick: String = "",
+        remark: String = "",
+        lastBreed: String = "black"
+    ): List<KuroVisitFriend> {
+        val uid = normalizeVisitUidInput(rawUid)
+        if (!isValidVisitUid(uid)) return getVisitFriends(ctx)
+        val cur = getVisitFriends(ctx).toMutableList()
+        val idx = cur.indexOfFirst { it.uid.equals(uid, ignoreCase = true) }
+        val now = System.currentTimeMillis()
+        val cleanNick = lastNick.trim().take(16)
+        val cleanRemark = remark.trim().take(16)
+        val cleanBreed = lastBreed.trim().ifEmpty { "black" }
+        if (idx >= 0) {
+            val prev = cur.removeAt(idx)
+            cur.add(
+                0,
+                prev.copy(
+                    uid = uid,
+                    remark = cleanRemark.ifEmpty { prev.remark },
+                    lastNick = cleanNick.ifEmpty { prev.lastNick },
+                    lastBreed = cleanBreed.ifEmpty { prev.lastBreed },
+                    lastVisitAt = now,
+                )
+            )
+        } else {
+            cur.add(
+                0,
+                KuroVisitFriend(
+                    uid = uid,
+                    remark = cleanRemark.ifEmpty { cleanNick.ifEmpty { uid } },
+                    lastNick = cleanNick,
+                    lastBreed = cleanBreed,
+                    savedAt = now,
+                    lastVisitAt = now,
+                )
+            )
+        }
+        saveVisitFriends(ctx, cur)
+        return cur
+    }
+
+    fun removeVisitFriend(ctx: Context, rawUid: String): List<KuroVisitFriend> {
+        val uid = normalizeVisitUidInput(rawUid)
+        val next = getVisitFriends(ctx).filterNot { it.uid.equals(uid, ignoreCase = true) }
+        saveVisitFriends(ctx, next)
+        return next
+    }
+
+    fun isEdgePeekEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("edge_peek_enabled", true)
+    fun setEdgePeekEnabled(ctx: Context, v: Boolean) =
+        sp(ctx).edit().putBoolean("edge_peek_enabled", v).apply()
+
+    fun isTeaserWandHideHud(ctx: Context): Boolean = sp(ctx).getBoolean("teaser_wand_hide_hud", false)
+    fun setTeaserWandHideHud(ctx: Context, v: Boolean) =
+        sp(ctx).edit().putBoolean("teaser_wand_hide_hud", v).apply()
+
+    fun getPianoMode(ctx: Context): String {
+        val raw = sp(ctx).getString("piano_mode", "auto") ?: "auto"
+        return if (raw == "typing") "typing" else "auto"
+    }
+    fun setPianoMode(ctx: Context, v: String) {
+        val norm = if (v == "typing") "typing" else "auto"
+        sp(ctx).edit().putString("piano_mode", norm).apply()
+    }
+
+    fun getPianoAttire(ctx: Context): String {
+        val raw = sp(ctx).getString("piano_attire", "white-tie") ?: "white-tie"
+        return if (raw in setOf("white-tie", "white-tux", "chopin-cravat", "none")) raw else "white-tie"
+    }
+    fun setPianoAttire(ctx: Context, v: String) {
+        val norm = if (v in setOf("white-tie", "white-tux", "chopin-cravat", "none")) v else "white-tie"
+        sp(ctx).edit().putString("piano_attire", norm).apply()
+    }
+
+    fun getPianoFinish(ctx: Context): String {
+        val raw = sp(ctx).getString("piano_finish", "ebony") ?: "ebony"
+        return if (raw == "walnut") "walnut" else "ebony"
+    }
+    fun setPianoFinish(ctx: Context, v: String) {
+        val norm = if (v == "walnut") "walnut" else "ebony"
+        sp(ctx).edit().putString("piano_finish", norm).apply()
+    }
+
+    fun isPianoPrivacyEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("piano_privacy_enabled", false)
+    fun setPianoPrivacyEnabled(ctx: Context, v: Boolean) =
+        sp(ctx).edit().putBoolean("piano_privacy_enabled", v).apply()
+
     fun nextBreed(ctx: Context): String {
         val cur = getBreed(ctx)
-        val idx = SKINS.indexOfFirst { it.id == cur }
-        val next = SKINS[(idx + 1) % SKINS.size].id
+        val allIds = SKINS.map { it.id } + KuroWardrobeStore.listSkins(ctx).map { it.id }
+        val idx = allIds.indexOfFirst { it == cur }
+        val next = allIds[(idx + 1) % allIds.size]
         setBreed(ctx, next)
         return next
     }
@@ -1285,8 +1775,10 @@ object KuroPrefs {
         hostRole: String = "preview",
         countTypingKeys: Boolean = true
     ): String {
+        val effectiveMuted = audioMuted || isMasterMuted(ctx)
+        val curBreed = getBreed(ctx)
         return JSONObject().apply {
-            put("catBreed", getBreed(ctx))
+            put("catBreed", curBreed)
             put("renderMode", getRenderMode(ctx))
             put("collarColor", getCollarColor(ctx))
             put("catNameTags", getCatNameTagsJsonObject(ctx))
@@ -1296,9 +1788,12 @@ object KuroPrefs {
             put("keyboardOrientation", getOrientation(ctx))
             put("opacity", getOpacity(ctx).toDouble())
             put("showKeyBubbles", isShowKeyBubbles(ctx))
-            put("soundEnabled", !audioMuted && isSoundEnabled(ctx))
-            put("typingSoundEnabled", !audioMuted && isTypingSoundEnabled(ctx))
-            put("audioMuted", audioMuted)
+            put("soundVolume", getMasterVolume(ctx).toDouble())
+            put("soundMuted", effectiveMuted)
+            put("soundEnabled", !effectiveMuted && isSoundEnabled(ctx))
+            put("idlePurrEnabled", !effectiveMuted && isIdlePurrEnabled(ctx))
+            put("typingSoundEnabled", !effectiveMuted && isTypingSoundEnabled(ctx))
+            put("audioMuted", effectiveMuted)
             put("privacyMode", privacyActive && isPrivacyGuardEnabled(ctx))
             put("headphones", isHeadphonesEnabled(ctx))
             put("gamepadMode", getGamepadMode(ctx))
@@ -1313,6 +1808,7 @@ object KuroPrefs {
             put("countTypingKeys", countTypingKeys)
             put("fishingState", fishingStateToJson(getFishingState(ctx), forceInactive = true))
             put("knittingState", knittingStateToJson(getKnittingState(ctx)))
+            put("wardrobe", KuroWardrobeStore.getBridgeJson(ctx, curBreed))
         }.toString()
     }
 }

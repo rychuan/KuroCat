@@ -25,8 +25,8 @@ test('multi-window targeted Tauri events scope listeners by window label to prev
     ['src/obsMain.ts', 'kuro-input', 'currentWin.label'],
     ['src/obsMain.ts', 'kuro-gamepad', 'currentWin.label'],
     ['src/skillDock.ts', 'kuro-activity-tick', "'main'"],
-    ['src/skillHostMain.ts', 'kuro-activity-tick', "'skill-host'"],
-    ['src/skillHostMain.ts', 'kuro-skill-select', "'skill-host'"],
+    ['src/skillHostMain.ts', 'kuro-activity-tick', 'currentWindowLabel'],
+    ['src/skillHostMain.ts', 'kuro-skill-select', 'currentWindowLabel'],
   ];
 
   for (const [file, eventName, expectedTarget] of cases) {

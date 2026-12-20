@@ -908,13 +908,40 @@ impl Default for AppSettings {
     }
 }
 
+/// Optional sanitized profile name from `KUROCAT_DEV_PROFILE` (e.g. `cat2`) for running an
+/// isolated second desktop instance alongside the primary KuroCat during local co-op testing.
+/// Unset or invalid values return `None`, leaving normal single-instance behavior untouched.
+pub fn sanitize_dev_profile_suffix(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 24 {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+pub fn dev_profile_suffix() -> Option<String> {
+    std::env::var("KUROCAT_DEV_PROFILE")
+        .ok()
+        .and_then(|v| sanitize_dev_profile_suffix(&v))
+}
+
 pub fn app_data_dir() -> PathBuf {
+    let folder = match dev_profile_suffix() {
+        Some(profile) => format!("kuro-cat-pet-profile-{profile}"),
+        None => "kuro-cat-pet".to_string(),
+    };
     #[cfg(windows)]
     {
         let base = std::env::var("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("."));
-        base.join("kuro-cat-pet")
+        base.join(folder)
     }
     #[cfg(target_os = "macos")]
     {
@@ -923,14 +950,14 @@ pub fn app_data_dir() -> PathBuf {
             .unwrap_or_else(|_| PathBuf::from("."));
         home.join("Library")
             .join("Application Support")
-            .join("kuro-cat-pet")
+            .join(folder)
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let home = std::env::var("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("."));
-        home.join(".config").join("kuro-cat-pet")
+        home.join(".config").join(folder)
     }
 }
 

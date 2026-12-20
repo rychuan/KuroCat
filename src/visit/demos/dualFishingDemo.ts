@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import kurocatSailIconUrl from '../../assets/kurocat-sail-icon.webp';
-import { KuroCatEngine3D, type DuoChoreoPose } from '../../catEngine3d';
+import { KuroCatEngine3D, type CustomCharacter3DInput, type DuoChoreoPose } from '../../catEngine3d';
 import {
   createCatchModelsBundle,
   drawCatchMiniIcon,
@@ -23,6 +23,7 @@ import { setActiveLocale } from '../../i18n';
 import { TaperTube3D, clamp, mix, smoothstep } from '../../keyboard3d';
 import {
   DEMO_BREED_OPTIONS,
+  buildCoopAppearanceApplyKey,
   resolveDemoCatSkin,
   type CoopDemoModule,
   type CoopDemoMountContext,
@@ -3983,6 +3984,8 @@ export function createDualFishingDemo(): CoopDemoModule {
   let catBHatRig: AttachedCatHatRig | null = null;
   let accCtrlA: VisitAppearance3DController | null = null;
   let accCtrlB: VisitAppearance3DController | null = null;
+  let lastAppliedAppearanceKeyA = '';
+  let lastAppliedAppearanceKeyB = '';
   let audio: BigBoatFishingAudio | null = null;
   let resizeObserver: ResizeObserver | null = null;
 
@@ -6227,20 +6230,36 @@ export function createDualFishingDemo(): CoopDemoModule {
   }
 
   function applyCatAppearanceToBoatEngine(
+    which: 'A' | 'B',
     engine: KuroCatEngine3D | null,
     accCtrl: VisitAppearance3DController | null,
     hatRig: AttachedCatHatRig | null,
     app: VisitCatAppearance | null | undefined,
     overrideCustomParts3D: CustomCatParts2D | null | undefined,
+    overridePlazaCharacter: CustomCharacter3DInput | null | undefined,
     fallbackBreed: string,
     fallbackName: string,
     fallbackCollar: 'blue' | 'pink',
     fallbackMat: 'silver' | 'gold',
   ): void {
     if (!engine) return;
+    const nextKey = buildCoopAppearanceApplyKey(
+      app,
+      overrideCustomParts3D,
+      overridePlazaCharacter,
+      fallbackBreed,
+      fallbackName,
+    );
+    if (which === 'A') {
+      if (nextKey === lastAppliedAppearanceKeyA) return;
+      lastAppliedAppearanceKeyA = nextKey;
+    } else {
+      if (nextKey === lastAppliedAppearanceKeyB) return;
+      lastAppliedAppearanceKeyB = nextKey;
+    }
     // Hide the built-in fishing straw hat when the cat already wears its own head-top gear so two hats never clip.
     if (hatRig) {
-      hatRig.hatGroup.visible = !appearanceHasHeadTopGear(app);
+      hatRig.hatGroup.visible = !overridePlazaCharacter && !appearanceHasHeadTopGear(app);
     }
     const fallbackSkin = resolveDemoCatSkin(fallbackBreed);
     if (accCtrl) {
@@ -6253,6 +6272,7 @@ export function createDualFishingDemo(): CoopDemoModule {
         suppressNeck: false,
         suppressEngineHeadgear: false,
         overrideCustomParts3D: overrideCustomParts3D ?? null,
+        overridePlazaCharacter: overridePlazaCharacter ?? null,
         onOpen3DChanged: (isOpen3d) => {
           if (hatRig) {
             hatRig.hatGroup.visible = !isOpen3d && !appearanceHasHeadTopGear(app);
@@ -6286,22 +6306,26 @@ export function createDualFishingDemo(): CoopDemoModule {
   function applyCatBreeds(): void {
     if (desktopCfg) {
       applyCatAppearanceToBoatEngine(
+        'A',
         catAEngine,
         accCtrlA,
         catAHatRig,
         desktopCfg.hostAppearance,
         desktopCfg.hostCustomParts3D ?? null,
+        desktopCfg.hostPlazaCharacter ?? null,
         desktopCfg.hostBreed || catABreed,
         desktopCfg.hostNick || shortBreedName(catABreed),
         'blue',
         'silver',
       );
       applyCatAppearanceToBoatEngine(
+        'B',
         catBEngine,
         accCtrlB,
         catBHatRig,
         desktopCfg.peerAppearance,
         desktopCfg.peerCustomParts3D ?? null,
+        null,
         desktopCfg.peerBreed || catBBreed,
         desktopCfg.peerNick || shortBreedName(catBBreed),
         'pink',
@@ -10527,6 +10551,8 @@ export function createDualFishingDemo(): CoopDemoModule {
         setupCatEngineForBoat(catBEngine, 'B');
         catBHatRig = attachStrawHatToCat(catBEngine, 'mate');
         accCtrlB = new VisitAppearance3DController(catBEngine);
+        lastAppliedAppearanceKeyA = '';
+        lastAppliedAppearanceKeyB = '';
 
         desktopCfg?.onLoadingProgress?.('正在架设双竿浮漂与渔具…', 0.88);
         if (!(await waitAfterPaint(gen))) return;
@@ -10762,6 +10788,8 @@ export function createDualFishingDemo(): CoopDemoModule {
     catBEngine = null;
     catAHatRig = null;
     catBHatRig = null;
+    lastAppliedAppearanceKeyA = '';
+    lastAppliedAppearanceKeyB = '';
 
     // 2. Cleanly dispose sail icon image/canvas, catchBundle, dual rods, & BOTH 3D scenes/renderers
     if (sailIconImg) {
@@ -11174,6 +11202,7 @@ export function createDualFishingDemo(): CoopDemoModule {
     peerApp: VisitCatAppearance | null,
     hostCustomParts3D?: CustomCatParts2D | null,
     peerCustomParts3D?: CustomCatParts2D | null,
+    hostPlazaCharacter?: CustomCharacter3DInput | null,
   ): void {
     if (!desktopCfg || !mounted) return;
     const nextHostBreed = hostApp?.skin?.id || desktopCfg.hostBreed;
@@ -11186,6 +11215,7 @@ export function createDualFishingDemo(): CoopDemoModule {
       peerBreed: nextPeerBreed,
       ...(hostCustomParts3D !== undefined ? { hostCustomParts3D } : {}),
       ...(peerCustomParts3D !== undefined ? { peerCustomParts3D } : {}),
+      ...(hostPlazaCharacter !== undefined ? { hostPlazaCharacter } : {}),
     };
     catABreed = nextHostBreed || catABreed;
     catBBreed = nextPeerBreed || catBBreed;

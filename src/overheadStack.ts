@@ -26,12 +26,35 @@ export interface SkillHudBroadcastMessage {
     | 'bubble-show'
     | 'bubble-dismiss'
     | 'pet-react'
-    | 'pet-sfx';
+    | 'pet-sfx'
+    | 'stage-acquire'
+    | 'stage-release'
+    | 'stage-force-released'
+    | 'pose-set'
+    | 'pose-motion'
+    | 'pose-lookat'
+    | 'pose-facing'
+    | 'pose-clear'
+    | 'peer-pose-set'
+    | 'peer-pose-motion'
+    | 'peer-pose-clear'
+    | 'overlay-vfx'
+    | 'pet-event'
+    | 'rhythm-start'
+    | 'rhythm-stop'
+    | 'rhythm-lane'
+    | 'visit-state-req'
+    | 'visit-state-push'
+    | 'visit-social-action'
+    | 'visit-plugin-send'
+    | 'visit-plugin-recv'
+    | 'visit-plugin-error';
   skillId: string;
   payload?: Record<string, unknown>;
 }
 
 export const SKILL_HUD_CHANNEL_NAME = 'kurocat-skill-hud-v1';
+export const SKILL_COOP_LOOPBACK_CHANNEL = 'kurocat-skill-coop-loopback-v1';
 export const SKILL_DOCK_CUSTOM_SLOTS_KEY = 'kurocat_skill_dock_custom_slots_v1';
 
 interface LiveSkillBubble {

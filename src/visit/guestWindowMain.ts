@@ -1,9 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
-import { emit, listen } from '@tauri-apps/api/event';
+import { emit, emitTo, listen } from '@tauri-apps/api/event';
 import { catAudio } from '../audio';
 import { BUILTIN_WEB_CATS } from '../builtinCats';
 import { KuroCatEngine3D } from '../catEngine3d';
 import { disposeCatDeskOccluderCache, setCatDeskRenderMode } from '../core/catRigPort';
+import {
+  centerSquareFromDirectHeadCapture,
+  cropHeadPortraitFromDataUrl,
+  trimVerticalArmSpriteFromDataUrl,
+} from './headPortrait';
 import {
   GuestCompanionStage,
   computeCatVisualBounds,
@@ -129,6 +134,20 @@ try {
   return;
 }
 engine.showKeyBubbles = false;
+engine.setKnittingSuppressed(true);
+let guestSkinReadyTimer: number | null = null;
+const scheduleGuestSkinReadyNotify = () => {
+  if (guestSkinReadyTimer !== null) window.clearTimeout(guestSkinReadyTimer);
+  guestSkinReadyTimer = window.setTimeout(() => {
+    guestSkinReadyTimer = null;
+    if (guestSyncActive) {
+      emitAction({ action: 'guest-skin-ready' });
+    }
+  }, 160);
+};
+engine.setOnCustomCharacterLoaded(() => {
+  scheduleGuestSkinReadyNotify();
+});
 engine.onInteractionSync = (ev) => {
   if (ev.kind === 'emotion' && ev.emotion === 'dizzy') {
     showBubble('🌀 呜哇晃晕啦…天旋地转喵~', 2800);
@@ -256,6 +275,12 @@ let tailPokeTimes: number[] = [];
 
 function emitAction(payload: VisitGuestActionPayload): void {
   void emit(VISIT_GUEST_EVENT_ACTION, payload).catch(() => {});
+}
+
+function emitActionToMain(payload: VisitGuestActionPayload): void {
+  void emitTo('main', VISIT_GUEST_EVENT_ACTION, payload).catch(() => {
+    void emit(VISIT_GUEST_EVENT_ACTION, payload).catch(() => {});
+  });
 }
 
 function isGuestPillSuppressed(): boolean {
@@ -735,6 +760,9 @@ function applySyncPayload(sync: ExtendedVisitGuestSyncPayload): void {
           setDeskAndShadowForMode(currentMode, currentDockSide);
         }
       },
+      onApplied: () => {
+        scheduleGuestSkinReadyNotify();
+      },
     });
   }
 
@@ -761,6 +789,52 @@ function applySyncPayload(sync: ExtendedVisitGuestSyncPayload): void {
 }
 
 const activeCoKeys = new Set<number>();
+let guestSkillPoseWatchdog: number | null = null;
+const GUEST_MOTION_MAP: Record<string, { btState: 'watch' | 'stalk' | 'pounce' | 'chase' | 'bonk' | 'catch'; aloof?: boolean; stalkMode?: 'crouch_wiggle' | 'creep_ambush'; isSkidding?: boolean }> = {
+  watch: { btState: 'watch' },
+  stalk: { btState: 'stalk', stalkMode: 'crouch_wiggle' },
+  creep: { btState: 'stalk', stalkMode: 'creep_ambush' },
+  pounce: { btState: 'pounce' },
+  chase: { btState: 'chase' },
+  skid: { btState: 'pounce', isSkidding: true },
+  bonk: { btState: 'bonk' },
+  catch: { btState: 'catch' },
+  celebrate: { btState: 'catch' },
+  idle: { btState: 'watch', aloof: true },
+};
+function clearGuestSkillPose(): void {
+  if (guestSkillPoseWatchdog !== null) {
+    window.clearTimeout(guestSkillPoseWatchdog);
+    guestSkillPoseWatchdog = null;
+  }
+  engine.setSkillPoseOverride(null);
+  engine.setTeaserWandVisuals({
+    active: false,
+    btState: 'watch',
+    moodTier: 'calm',
+    aloof: false,
+    stalkMode: 'crouch_wiggle',
+    stalkProgress: 0,
+    creepStep: 0,
+    maxCreepSteps: 0,
+    trajectory: 'parabola',
+    pounceProgress: 0,
+    facing: 1,
+    velX: 0,
+    velY: 0,
+    isDrifting: false,
+    isSkidding: false,
+    gazeX: 0,
+    gazeYUp: 0,
+  });
+}
+function bumpGuestSkillPoseWatchdog(): void {
+  if (guestSkillPoseWatchdog !== null) window.clearTimeout(guestSkillPoseWatchdog);
+  guestSkillPoseWatchdog = window.setTimeout(() => {
+    guestSkillPoseWatchdog = null;
+    clearGuestSkillPose();
+  }, 560);
+}
 
 function handleFx(fx: VisitGuestFxPayload): void {
   if (fx.kind === 'co-key-down') {
@@ -848,9 +922,78 @@ function handleFx(fx: VisitGuestFxPayload): void {
     spawnHearts(3);
     return;
   }
+  if (fx.kind === 'skill-pose') {
+    if (!fx.channels) {
+      clearGuestSkillPose();
+    } else {
+      engine.setSkillPoseOverride({ weight: 1, ...fx.channels });
+      bumpGuestSkillPoseWatchdog();
+    }
+    return;
+  }
+  if (fx.kind === 'skill-motion') {
+    const mapped = GUEST_MOTION_MAP[fx.preset] || GUEST_MOTION_MAP.watch;
+    const progress = typeof fx.progress === 'number' ? Math.max(0, Math.min(1, fx.progress)) : 0.5;
+    const velX = typeof fx.velX === 'number' ? Math.max(-1, Math.min(1, fx.velX)) : 0;
+    const velY = typeof fx.velY === 'number' ? Math.max(-1, Math.min(1, fx.velY)) : 0;
+    engine.setSkillPoseOverride(null);
+    engine.setTeaserWandVisuals({
+      active: true,
+      btState: mapped.btState,
+      moodTier: fx.preset === 'bonk' ? 'grumpy' : fx.preset === 'pounce' || fx.preset === 'chase' ? 'heated' : 'calm',
+      aloof: Boolean(mapped.aloof),
+      stalkMode: mapped.stalkMode || 'crouch_wiggle',
+      stalkProgress: progress,
+      creepStep: Math.floor(progress * 3),
+      maxCreepSteps: 3,
+      trajectory: 'parabola',
+      pounceProgress: progress,
+      facing: typeof fx.facing === 'number' && fx.facing < 0 ? -1 : 1,
+      velX,
+      velY,
+      isDrifting: Math.abs(velX) > 0.72,
+      isSkidding: Boolean(mapped.isSkidding),
+      gazeX: typeof fx.gazeX === 'number' ? Math.max(-1, Math.min(1, fx.gazeX)) : 0,
+      gazeYUp: typeof fx.gazeYUp === 'number' ? Math.max(-1, Math.min(1, fx.gazeYUp)) : 0,
+    });
+    bumpGuestSkillPoseWatchdog();
+    return;
+  }
   if (fx.kind === 'capture-request') {
+    if (fx.purpose === 'skill-avatars') {
+      // Compress head portrait (144px WebP) and arm sprite (<=280px WebP) LOCALLY inside
+      // the guest window (~10 KB total instead of 3× full-canvas PNGs ~2 MB over Tauri IPC),
+      // so high-detail GLB textures like Thanos never stall or overflow IPC!
+      const headRaw = engine.captureHeadPortraitDataUrl() ?? null;
+      const frameRaw = headRaw ? null : (engine.captureFrameDataUrl() ?? null);
+      const pawRaw = engine.captureArmPawDataUrl('right') ?? null;
+      void (async () => {
+        let headDataUrl: string | null = null;
+        if (headRaw) {
+          headDataUrl = await centerSquareFromDirectHeadCapture(headRaw, 144).catch(() => null);
+        }
+        if (!headDataUrl) {
+          const fallbackFrame = frameRaw ?? engine.captureFrameDataUrl() ?? null;
+          if (fallbackFrame) {
+            headDataUrl = await cropHeadPortraitFromDataUrl(fallbackFrame, 144).catch(() => null);
+          }
+        }
+        const pawDataUrl = pawRaw
+          ? await trimVerticalArmSpriteFromDataUrl(pawRaw, 280).catch(() => null)
+          : null;
+        emitActionToMain({
+          action: 'capture-response',
+          reqId: fx.reqId,
+          dataUrl: null,
+          headDataUrl,
+          pawDataUrl,
+          alreadyProcessed: true,
+        });
+      })();
+      return;
+    }
     const dataUrl = engine.captureFrameDataUrl() ?? null;
-    emitAction({ action: 'capture-response', reqId: fx.reqId, dataUrl });
+    emitActionToMain({ action: 'capture-response', reqId: fx.reqId, dataUrl });
   }
 }
 
