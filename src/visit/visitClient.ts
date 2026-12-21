@@ -639,6 +639,7 @@ export class KuroVisitClient {
           piano: Math.max(0, Math.floor(Number(w.piano ?? 0) || 0)),
           plugins: parseNumMap(w.plugins),
         },
+        pluginRooms: parseNumMap(msg.pluginRooms),
         updatedAt: Date.now(),
       };
       if (stats.online > 0) this.onlineCount = stats.online;

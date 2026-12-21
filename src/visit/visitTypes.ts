@@ -28,6 +28,8 @@ export interface VisitMatchLobbyStats {
     piano: number;
     plugins: Record<string, number>;
   };
+  /** Live active room count per community co-op plugin ID (from visit-relay-rs). */
+  pluginRooms?: Record<string, number>;
   updatedAt: number;
 }
 

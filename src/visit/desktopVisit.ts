@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emit, emitTo, listen } from '@tauri-apps/api/event';
 import { catAudio } from '../audio';
+import { copyTextToClipboard } from '../clipboardText';
 import { BUILTIN_WEB_CATS } from '../builtinCats';
 import { KuroCatEngine3D } from '../catEngine3d';
 import { disposeCatDeskOccluderCache, setCatDeskRenderMode } from '../core/catRigPort';
@@ -33,6 +34,22 @@ import {
   clearVisitPlazaSkinCache,
 } from './visitAccessories3d';
 import { KuroVisitClient } from './visitClient';
+import {
+  VISIT_CHAT_HISTORY_UPDATED_EVENT,
+  VISIT_CHAT_MAX_PER_PEER,
+  appendVisitChatBatch,
+  appendVisitChatRecord,
+  clearVisitChatHistory,
+  createVisitChatRecordId,
+  formatVisitChatTime,
+  listVisitChatHistory,
+  setVisitChatHistoryEnabled,
+  updateVisitChatRecordText,
+  type VisitChatDirection,
+  type VisitChatHistoryUpdatedEvent,
+  type VisitChatKind,
+  type VisitChatRecord,
+} from './visitChatHistory';
 import {
   TREAT_FLAVOR_META,
   VisitYarnBallController,
@@ -431,9 +448,9 @@ function buildPianoPickerCatalog(backendPieces: readonly ImportedPianoPiece[] = 
     items.push({
       key: bp.customId,
       title: (bp.title || bp.customId).trim(),
-      sub: (bp.composer || '我的曲库乐谱').trim(),
+      sub: (bp.composer || (bp.backendSource === 'local' ? '本地导入乐谱' : '我的曲库乐谱')).trim(),
       isCustom: true,
-      sourceKind: 'mcp',
+      sourceKind: bp.backendSource === 'local' ? 'local' : 'mcp',
     });
   }
   const customPieces = loadStoredCustomPianoPieces();
@@ -751,6 +768,26 @@ export class DesktopVisitManager {
   private hitRectSyncRaf = 0;
   private chatOpen = false;
   private coopChatOpen = false;
+  private chatHistoryEnabled = true;
+  private currentChatRecords: VisitChatRecord[] = [];
+  private unreadChatCount = 0;
+  private lastOutgoingBubbleRecordId: string | null = null;
+  private lastOutgoingNoteRecordId: string | null = null;
+  private chatClearConfirmUntil = 0;
+  private chatClearConfirmTimer: number | null = null;
+  private chatHistoryLoadSeq = 0;
+  private chatHistoryUnlisten: (() => void) | null = null;
+  private chatHistoryMetaEl: HTMLElement | null = null;
+  private chatHistoryListEl: HTMLElement | null = null;
+  private btnChatSaveToggleEl: HTMLButtonElement | null = null;
+  private btnChatClearEl: HTMLButtonElement | null = null;
+  private btnChatCloseEl: HTMLButtonElement | null = null;
+  private chatPillBadgeEl: HTMLElement | null = null;
+  private coopChatHistoryMetaEl: HTMLElement | null = null;
+  private coopChatHistoryListEl: HTMLElement | null = null;
+  private btnCoopChatSaveToggleEl: HTMLButtonElement | null = null;
+  private btnCoopChatClearEl: HTMLButtonElement | null = null;
+  private coopChatBadgeEl: HTMLElement | null = null;
   private uidFriendReqSentRoomId: string | null = null;
   private coopSocialDockEl: HTMLElement | null = null;
   private coopSocialInlineSlotEl: HTMLElement | null = null;
@@ -764,6 +801,12 @@ export class DesktopVisitManager {
   private btnCoopChatEl: HTMLButtonElement | null = null;
   private btnCoopFriendEl: HTMLButtonElement | null = null;
   private btnCoopPopoverReqFriendEl: HTMLButtonElement | null = null;
+  private readonly handleDeskChatOutsidePointerDown = (e: PointerEvent): void => {
+    if (!this.chatOpen) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.closest('#visit-chat-popover') || t.closest('#btn-visit-pill-chat'))) return;
+    this.toggleChatPopover(false);
+  };
   private readonly handleCoopSocialOutsidePointerDown = (e: PointerEvent): void => {
     if (!this.coopChatOpen) return;
     const t = e.target as HTMLElement | null;
@@ -859,6 +902,12 @@ export class DesktopVisitManager {
     this.posePopoverEl = document.getElementById('visit-pose-popover') as HTMLElement;
     this.propPopoverEl = document.getElementById('visit-prop-popover') as HTMLElement;
     this.chatPopoverEl = document.getElementById('visit-chat-popover') as HTMLElement;
+    this.chatHistoryMetaEl = document.getElementById('visit-chat-history-meta');
+    this.chatHistoryListEl = document.getElementById('visit-chat-history-list');
+    this.btnChatSaveToggleEl = document.getElementById('btn-visit-chat-save-toggle') as HTMLButtonElement | null;
+    this.btnChatClearEl = document.getElementById('btn-visit-chat-clear') as HTMLButtonElement | null;
+    this.btnChatCloseEl = document.getElementById('btn-visit-chat-close') as HTMLButtonElement | null;
+    this.chatPillBadgeEl = document.getElementById('visit-pill-chat-badge');
     this.chatPresetWrapEl = document.getElementById('visit-chat-preset-wrap') as HTMLElement;
     this.chatFreeRowEl = document.getElementById('visit-chat-free-row') as HTMLElement;
     this.btnChatReqFriendEl = document.getElementById('btn-visit-chat-req-friend') as HTMLButtonElement;
@@ -888,6 +937,11 @@ export class DesktopVisitManager {
     this.coopFriendReqToastEl = document.getElementById('visit-coop-friend-req-toast');
     this.coopFriendReqTextEl = document.getElementById('visit-coop-friend-req-text');
     this.coopChatPopoverEl = document.getElementById('visit-coop-chat-popover');
+    this.coopChatHistoryMetaEl = document.getElementById('visit-coop-chat-history-meta');
+    this.coopChatHistoryListEl = document.getElementById('visit-coop-chat-history-list');
+    this.btnCoopChatSaveToggleEl = document.getElementById('btn-visit-coop-chat-save-toggle') as HTMLButtonElement | null;
+    this.btnCoopChatClearEl = document.getElementById('btn-visit-coop-chat-clear') as HTMLButtonElement | null;
+    this.coopChatBadgeEl = document.getElementById('visit-coop-chat-badge');
     this.coopPresetWrapEl = document.getElementById('visit-coop-preset-wrap');
     this.coopFreeRowEl = document.getElementById('visit-coop-free-row');
     this.coopChatInputEl = document.getElementById('visit-coop-chat-input') as HTMLInputElement | null;
@@ -1132,6 +1186,7 @@ export class DesktopVisitManager {
                 this.doorPolicy,
                 this.savedFriends.map((f) => f.uid),
               );
+              this.promoteSessionChatHistoryToFriend(peerUid);
             }
             this.lastNotice = `🎉 已和 ${peerNick} (${peerUid}) 互加好友！自由打字聊天已解锁 ✨`;
             this.host.onVisitRoomChanged(this.room, this.demoMode, this.peerAppearance);
@@ -1346,6 +1401,7 @@ export class DesktopVisitManager {
       if (document.hidden || this.status !== 'online' || this.savedFriends.length === 0) return;
       this.refreshSavedFriendsStatus();
     }, FRIENDS_POLL_INTERVAL_MS);
+    this.initChatHistorySync();
   }
 
   private shouldMaintainConnection(): boolean {
@@ -1535,7 +1591,16 @@ export class DesktopVisitManager {
       this.layerResizeObserver = null;
     }
     window.removeEventListener('resize', this.handleWindowResize);
+    window.removeEventListener('pointerdown', this.handleDeskChatOutsidePointerDown, true);
     window.removeEventListener('pointerdown', this.handleCoopSocialOutsidePointerDown, true);
+    if (this.chatClearConfirmTimer !== null) {
+      window.clearTimeout(this.chatClearConfirmTimer);
+      this.chatClearConfirmTimer = null;
+    }
+    if (this.chatHistoryUnlisten) {
+      this.chatHistoryUnlisten();
+      this.chatHistoryUnlisten = null;
+    }
     if (this.bridgeChannel) {
       this.bridgeChannel.close();
       this.bridgeChannel = null;
@@ -3342,6 +3407,9 @@ export class DesktopVisitManager {
         horiz: Math.max(coTypeHoriz, Math.max(0, Math.ceil(336 - actualW))),
       };
     }
+    const chatPopoverTop = this.chatOpen
+      ? Math.max(bubbleTop, Math.min(260, Math.max(124, Math.ceil(268 - actualH))))
+      : bubbleTop;
     // Plan A independent guest window: guarantee >= 268px viewport width at small scales so hover pill,
     // knock/invite cards, and popovers NEVER clip on left/right, while staying flush during idle edge-peek!
     if (this.usesIndependentGuestWindow()) {
@@ -3358,22 +3426,22 @@ export class DesktopVisitManager {
           this.hasAnyPopoverOpen()
         ) {
           return {
-            top: Math.max(bubbleTop, 92),
+            top: Math.max(chatPopoverTop, this.chatOpen ? 168 : 92),
             horiz:
               this.hasVisibleKnockCard() || hasOutgoingInvite
                 ? Math.max(0, Math.ceil(256 - actualW))
                 : this.hasAnyPopoverOpen()
-                  ? Math.max(0, Math.ceil(236 - actualW))
+                  ? Math.max(0, Math.ceil((this.chatOpen ? 252 : 236) - actualW))
                   : 0,
           };
         }
         return { top: 0, horiz: 0 };
       }
       const visitUiHoriz = Math.max(0, Math.ceil(268 - actualW));
-      return { top: bubbleTop, horiz: Math.max(coTypeHoriz, visitUiHoriz) };
+      return { top: chatPopoverTop, horiz: Math.max(coTypeHoriz, visitUiHoriz) };
     }
     return {
-      top: bubbleTop,
+      top: chatPopoverTop,
       horiz: Math.max(
         Math.round(Math.min(this.guestAside ? 440 : 340, baseW * (this.guestAside ? 1.18 : 0.78))),
         Math.ceil(268 - actualW),
@@ -3700,7 +3768,7 @@ export class DesktopVisitManager {
       [this.posePopoverEl, 224],
       [this.propPopoverEl, 224],
       [this.toyPopoverEl, 184],
-      [this.chatPopoverEl, 216],
+      [this.chatPopoverEl, 236],
       [this.notePopoverEl, 216],
       [this.pianoInvitePopoverEl, 292],
     ];
@@ -4369,7 +4437,8 @@ export class DesktopVisitManager {
     const ordered: ImportedPianoPiece[] = [];
     for (const item of stored || []) {
       if (!item || typeof item.id !== 'string' || typeof item.payload !== 'string') continue;
-      const sig = `${item.id}|${item.kind}|${item.title}|${item.composer}|${item.createdAt ?? 0}|${item.payload.length}`;
+      const sourceTag: 'local' | 'mcp' = item.source === 'local' ? 'local' : 'mcp';
+      const sig = `${item.id}|${item.kind}|${item.title}|${item.composer}|${sourceTag}|${item.createdAt ?? 0}|${item.payload.length}`;
       const cached = this.backendCustomPianoPieces.get(item.id);
       if (cached && this.backendScoreSignatures.get(item.id) === sig) {
         nextIds.add(item.id);
@@ -4385,6 +4454,7 @@ export class DesktopVisitManager {
           piece = mod.parseKcScoreJson(item.payload, item.title || item.id);
         }
         piece.customId = item.id;
+        piece.backendSource = sourceTag;
         if (item.title?.trim()) piece.title = item.title.trim();
         if (item.composer?.trim()) piece.composer = item.composer.trim();
         this.backendCustomPianoPieces.set(item.id, piece);
@@ -4792,7 +4862,37 @@ export class DesktopVisitManager {
       }
     });
 
-    // Bubble chat input (prevent mousedown on send button from blurring & collapsing popover early)
+    // Bubble chat input & local chat history drawer controls
+    const keepChatFocus = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+    this.chatHistoryListEl?.addEventListener('mousedown', keepChatFocus);
+    this.coopChatHistoryListEl?.addEventListener('mousedown', keepChatFocus);
+    this.btnChatSaveToggleEl?.addEventListener('mousedown', keepChatFocus);
+    this.btnChatSaveToggleEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.toggleChatHistoryEnabled();
+    });
+    this.btnChatClearEl?.addEventListener('mousedown', keepChatFocus);
+    this.btnChatClearEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.handleChatHistoryClearClick();
+    });
+    this.btnChatCloseEl?.addEventListener('mousedown', keepChatFocus);
+    this.btnChatCloseEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleChatPopover(false);
+    });
+    this.btnCoopChatSaveToggleEl?.addEventListener('mousedown', keepChatFocus);
+    this.btnCoopChatSaveToggleEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.toggleChatHistoryEnabled();
+    });
+    this.btnCoopChatClearEl?.addEventListener('mousedown', keepChatFocus);
+    this.btnCoopChatClearEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.handleChatHistoryClearClick();
+    });
     document.getElementById('btn-visit-desk-chat-send')?.addEventListener('mousedown', (e) => {
       e.preventDefault();
     });
@@ -4812,11 +4912,16 @@ export class DesktopVisitManager {
     });
     this.chatInputEl.addEventListener('blur', () => {
       window.setTimeout(() => {
-        if (this.chatOpen && document.activeElement !== this.chatInputEl) {
+        if (
+          this.chatOpen &&
+          document.activeElement !== this.chatInputEl &&
+          !(document.activeElement instanceof Node && this.chatPopoverEl.contains(document.activeElement))
+        ) {
           this.toggleChatPopover(false);
         }
       }, 150);
     });
+    window.addEventListener('pointerdown', this.handleDeskChatOutsidePointerDown, true);
 
     // Unified In-Game Co-op Social Dock listeners (Inline left of volume in Fishing / Cafe / 4K Piano)
     this.coopSocialInlineSlotEl?.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -5384,8 +5489,10 @@ export class DesktopVisitManager {
     const gift = this.selectedNoteGift || '📝';
     if (this.room && !this.demoMode) {
       this.client.sendRelay({ t: 'v_note', text: txt, gift });
+      this.lastOutgoingNoteRecordId = this.recordChatMessage('self', 'note', txt, gift);
       this.showHostBubble(`${gift} 已把小纸条贴到 ${this.room.peer.nick} 桌面！`, 2600);
     } else {
+      this.lastOutgoingNoteRecordId = this.recordChatMessage('self', 'note', txt, gift);
       // Demo mode: pin immediately onto local desktop so user can see the sticky note live!
       this.pinStickyNote({
         fromNick: this.room?.peer.nick ?? '大橘猫',
@@ -6545,11 +6652,15 @@ export class DesktopVisitManager {
           (s.name ? Object.values(s.name)[0] : '') ||
           s.code ||
           s.id!;
+        const liveRooms = this.matchLobbyStats?.pluginRooms?.[s.id!] || 0;
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'vt-btn accent vt-coop-skill-btn';
-        btn.title = `邀请好友一起玩《${title}》`;
-        btn.textContent = `🎮 ${title.slice(0, 8)}`;
+        btn.title =
+          liveRooms > 0
+            ? `邀请好友一起玩《${title}》· 当前 ${liveRooms} 房热玩中`
+            : `邀请好友一起玩《${title}》`;
+        btn.textContent = liveRooms > 0 ? `🎮 ${title.slice(0, 6)} · ${liveRooms}房` : `🎮 ${title.slice(0, 8)}`;
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
           this.toggleToyPopover(false);
@@ -6697,6 +6808,7 @@ export class DesktopVisitManager {
     this.showGuestBubble(`嗨 ${this.myNick}！我来串门啦 🐾`, 3200);
     this.spawnHearts(true, 5);
     this.playPurrBurst('normal');
+    this.loadChatHistoryForRoom(room, isDemo);
 
     if (isDemo) {
       this.startDemoCompanionLoop();
@@ -6799,6 +6911,7 @@ export class DesktopVisitManager {
     this.clearPeerCustomPartsState();
     this.scoreAssembler.clear();
     this.room = null;
+    this.resetSessionChatHistory();
     this.syncHostKnittingSuppression();
 
     this.layerEl.dataset.phase = 'idle';
@@ -7082,16 +7195,19 @@ export class DesktopVisitManager {
         return;
       }
       this.showHostBubble(`💬 ${matchedPreset.text}`, 3200);
+      this.lastOutgoingBubbleRecordId = this.recordChatMessage('self', 'bubble', matchedPreset.text);
       this.client.sendRelay({ t: 'v_bubble', presetId: matchedPreset.id, text: matchedPreset.text });
       return;
     }
     this.showHostBubble(`💬 ${txt}`, 3200);
+    this.lastOutgoingBubbleRecordId = this.recordChatMessage('self', 'bubble', txt);
     if (this.room && !this.demoMode) {
       this.client.sendRelay({ t: 'v_bubble', text: txt });
     } else if (this.demoMode) {
       window.setTimeout(() => {
         if (this.phase === 'visiting' && this.demoMode) {
           this.showGuestBubble('收到啦喵！一起冲 🐾', 2600);
+          this.recordChatMessage('peer', 'bubble', '收到啦喵！一起冲 🐾');
         }
       }, 650);
     }
@@ -7100,8 +7216,14 @@ export class DesktopVisitManager {
   private submitChatInput(): void {
     const txt = this.chatInputEl.value.trim().slice(0, 24);
     this.chatInputEl.value = '';
-    this.toggleChatPopover(false);
-    if (txt) this.sendBubble(txt);
+    if (txt) {
+      this.sendBubble(txt);
+      if (this.chatOpen) {
+        this.chatInputEl.focus();
+      }
+    } else {
+      this.toggleChatPopover(false);
+    }
   }
 
   public isChatInputFocused(): boolean {
@@ -7160,6 +7282,8 @@ export class DesktopVisitManager {
     this.coopChatPopoverEl?.classList.toggle('hidden', !open);
     this.btnCoopChatEl?.classList.toggle('active', open);
     if (open) {
+      this.clearUnreadChatCount();
+      this.renderChatHistoryViews(true);
       this.syncCoopSocialDockUI();
       const freeUnlocked = !this.room || this.room.freeChatUnlocked !== false;
       if (freeUnlocked) {
@@ -7169,6 +7293,7 @@ export class DesktopVisitManager {
         window.setTimeout(() => this.coopChatInputEl?.focus(), 40);
       }
     } else {
+      this.resetChatClearConfirm();
       if (document.activeElement === this.coopChatInputEl) {
         this.coopChatInputEl?.blur();
       }
@@ -7451,13 +7576,18 @@ export class DesktopVisitManager {
       this.togglePosePopover(false);
       this.togglePropPopover(false);
       this.togglePianoInvitePopover(false);
+      this.clearUnreadChatCount();
       this.syncHostHoverPillUI();
+      this.renderChatHistoryViews(true);
       this.wakeHoverPill(true);
+    } else {
+      this.resetChatClearConfirm();
     }
     this.chatOpen = open;
     this.chatPopoverEl.classList.toggle('hidden', !open);
     if (open) this.repositionVisitFloatingControls();
     this.syncMainPriorityOnTop();
+    this.host.requestLayoutRefresh();
     if (this.host.isTauri) {
       void invoke('set_visit_chat_focus', { focused: open || this.noteOpen }).catch(() => {});
     }
@@ -7466,10 +7596,327 @@ export class DesktopVisitManager {
       if (freeUnlocked) {
         window.setTimeout(() => this.chatInputEl.focus(), 40);
       }
+      window.setTimeout(() => {
+        if (this.chatOpen) {
+          this.repositionVisitFloatingControls();
+          this.syncHitRectsNow();
+        }
+      }, 160);
     } else {
       this.scheduleHoverPillFade();
     }
     this.scheduleHitRectSync();
+  }
+
+  // ─── Local-Only Visit Chat History (Zero Server Storage) ───
+
+  private initChatHistorySync(): void {
+    void listVisitChatHistory(null).then((res) => {
+      this.chatHistoryEnabled = res.enabled;
+      this.renderChatHistoryViews(false);
+    });
+    if (this.host.isTauri) {
+      void listen<VisitChatHistoryUpdatedEvent>(VISIT_CHAT_HISTORY_UPDATED_EVENT, (ev) => {
+        const payload = ev.payload;
+        if (!payload) return;
+        this.chatHistoryEnabled = payload.enabled !== false;
+        const persistUid = this.getPersistablePeerUid();
+        if (persistUid && (!payload.peerUid || payload.peerUid === persistUid)) {
+          const seq = ++this.chatHistoryLoadSeq;
+          void listVisitChatHistory(persistUid).then((res) => {
+            if (seq !== this.chatHistoryLoadSeq || this.getPersistablePeerUid() !== persistUid) return;
+            this.chatHistoryEnabled = res.enabled;
+            this.currentChatRecords = res.records.slice(-VISIT_CHAT_MAX_PER_PEER);
+            this.renderChatHistoryViews(false);
+          });
+        } else {
+          this.renderChatHistoryViews(false);
+        }
+      }).then((unlisten) => {
+        this.chatHistoryUnlisten = unlisten;
+      });
+    }
+  }
+
+  private getPersistablePeerUid(): string | null {
+    if (this.phase !== 'visiting' || !this.room || this.demoMode || this.room.anonymous) return null;
+    return UID_PATTERN.test(this.room.peer.uid) ? this.room.peer.uid : null;
+  }
+
+  private loadChatHistoryForRoom(room: VisitRoomState, isDemo: boolean): void {
+    this.resetChatClearConfirm();
+    this.unreadChatCount = 0;
+    this.lastOutgoingBubbleRecordId = null;
+    this.lastOutgoingNoteRecordId = null;
+    this.currentChatRecords = [];
+    this.syncUnreadChatBadges();
+    const seq = ++this.chatHistoryLoadSeq;
+    const persistUid = !isDemo && !room.anonymous && UID_PATTERN.test(room.peer.uid) ? room.peer.uid : null;
+    if (!persistUid) {
+      void listVisitChatHistory(null).then((res) => {
+        if (seq !== this.chatHistoryLoadSeq) return;
+        this.chatHistoryEnabled = res.enabled;
+        this.renderChatHistoryViews(false);
+      });
+      this.renderChatHistoryViews(false);
+      return;
+    }
+    this.renderChatHistoryViews(false);
+    void listVisitChatHistory(persistUid).then((res) => {
+      if (seq !== this.chatHistoryLoadSeq || this.room?.roomId !== room.roomId) return;
+      this.chatHistoryEnabled = res.enabled;
+      const merged = new Map<string, VisitChatRecord>();
+      for (const r of res.records) merged.set(r.id, r);
+      for (const r of this.currentChatRecords) merged.set(r.id, r);
+      this.currentChatRecords = Array.from(merged.values())
+        .sort((a, b) => a.ts - b.ts)
+        .slice(-VISIT_CHAT_MAX_PER_PEER);
+      this.renderChatHistoryViews(true);
+    });
+  }
+
+  private resetSessionChatHistory(): void {
+    this.chatHistoryLoadSeq += 1;
+    this.resetChatClearConfirm();
+    this.currentChatRecords = [];
+    this.unreadChatCount = 0;
+    this.lastOutgoingBubbleRecordId = null;
+    this.lastOutgoingNoteRecordId = null;
+    this.syncUnreadChatBadges();
+    this.renderChatHistoryViews(false);
+  }
+
+  private promoteSessionChatHistoryToFriend(peerUid: string): void {
+    if (!UID_PATTERN.test(peerUid)) return;
+    const sessionRecords = [...this.currentChatRecords];
+    const seq = ++this.chatHistoryLoadSeq;
+    const syncAfterPromote = () => {
+      void listVisitChatHistory(peerUid).then((res) => {
+        if (seq !== this.chatHistoryLoadSeq || this.getPersistablePeerUid() !== peerUid) return;
+        this.chatHistoryEnabled = res.enabled;
+        const merged = new Map<string, VisitChatRecord>();
+        for (const r of res.records) merged.set(r.id, r);
+        for (const r of this.currentChatRecords) merged.set(r.id, r);
+        this.currentChatRecords = Array.from(merged.values())
+          .sort((a, b) => a.ts - b.ts)
+          .slice(-VISIT_CHAT_MAX_PER_PEER);
+        this.renderChatHistoryViews(true);
+      });
+    };
+    if (this.chatHistoryEnabled && sessionRecords.length > 0) {
+      void appendVisitChatBatch(peerUid, sessionRecords).finally(syncAfterPromote);
+    } else {
+      syncAfterPromote();
+    }
+  }
+
+  private recordChatMessage(
+    dir: VisitChatDirection,
+    kind: VisitChatKind,
+    rawText: string,
+    gift?: string,
+  ): string | null {
+    const text = rawText.trim().slice(0, 80);
+    if (!text) return null;
+    const rec: VisitChatRecord = {
+      id: createVisitChatRecordId(),
+      dir,
+      kind,
+      text,
+      ts: Date.now(),
+      senderNick: dir === 'self' ? this.myNick : this.getPeerDisplayName(),
+      ...(gift ? { gift: gift.slice(0, 8) } : {}),
+    };
+    this.currentChatRecords.push(rec);
+    if (this.currentChatRecords.length > VISIT_CHAT_MAX_PER_PEER) {
+      this.currentChatRecords = this.currentChatRecords.slice(-VISIT_CHAT_MAX_PER_PEER);
+    }
+    const persistUid = this.getPersistablePeerUid();
+    if (persistUid && this.chatHistoryEnabled) {
+      void appendVisitChatRecord(persistUid, rec);
+    }
+    if (dir === 'peer' && !this.chatOpen && !this.coopChatOpen) {
+      this.unreadChatCount = Math.min(99, this.unreadChatCount + 1);
+      this.syncUnreadChatBadges();
+    }
+    this.renderChatHistoryViews(true);
+    return rec.id;
+  }
+
+  private syncModeratedChatRecord(kind: VisitChatKind, moderatedText: string): void {
+    const clean = moderatedText.trim().slice(0, 80);
+    if (!clean) return;
+    const targetId = kind === 'note' ? this.lastOutgoingNoteRecordId : this.lastOutgoingBubbleRecordId;
+    if (!targetId) return;
+    const rec = [...this.currentChatRecords].reverse().find((r) => r.id === targetId);
+    if (rec) {
+      rec.text = clean;
+      this.renderChatHistoryViews(false);
+    }
+    const persistUid = this.getPersistablePeerUid();
+    if (persistUid && this.chatHistoryEnabled) {
+      void updateVisitChatRecordText(persistUid, targetId, clean);
+    }
+  }
+
+  private clearUnreadChatCount(): void {
+    if (this.unreadChatCount === 0) return;
+    this.unreadChatCount = 0;
+    this.syncUnreadChatBadges();
+  }
+
+  private syncUnreadChatBadges(): void {
+    const label = this.unreadChatCount > 99 ? '99+' : this.unreadChatCount > 0 ? String(this.unreadChatCount) : '';
+    const badges = [this.chatPillBadgeEl, this.coopChatBadgeEl];
+    for (const el of badges) {
+      if (!el) continue;
+      el.textContent = label;
+      el.classList.toggle('hidden', this.unreadChatCount <= 0);
+    }
+  }
+
+  private resetChatClearConfirm(): void {
+    this.chatClearConfirmUntil = 0;
+    if (this.chatClearConfirmTimer !== null) {
+      window.clearTimeout(this.chatClearConfirmTimer);
+      this.chatClearConfirmTimer = null;
+    }
+    for (const btn of [this.btnChatClearEl, this.btnCoopChatClearEl]) {
+      if (!btn) continue;
+      btn.classList.remove('is-confirm');
+      btn.textContent = '🗑️';
+    }
+  }
+
+  private async toggleChatHistoryEnabled(): Promise<void> {
+    const next = await setVisitChatHistoryEnabled(!this.chatHistoryEnabled);
+    this.chatHistoryEnabled = next;
+    this.renderChatHistoryViews(false);
+    this.showHostBubble(
+      next ? '💾 已开启本机留存（仅存本机，服务端不存）' : '🫥 已切换阅后即焚（后续聊天不写入本机）',
+      2400,
+    );
+  }
+
+  private async handleChatHistoryClearClick(): Promise<void> {
+    if (this.currentChatRecords.length === 0) return;
+    const now = Date.now();
+    if (now > this.chatClearConfirmUntil) {
+      this.chatClearConfirmUntil = now + 3500;
+      for (const btn of [this.btnChatClearEl, this.btnCoopChatClearEl]) {
+        if (!btn) continue;
+        btn.classList.add('is-confirm');
+        btn.textContent = '确认?';
+      }
+      if (this.chatClearConfirmTimer !== null) window.clearTimeout(this.chatClearConfirmTimer);
+      this.chatClearConfirmTimer = window.setTimeout(() => {
+        this.resetChatClearConfirm();
+      }, 3550);
+      return;
+    }
+    this.resetChatClearConfirm();
+    this.currentChatRecords = [];
+    this.renderChatHistoryViews(false);
+    const persistUid = this.getPersistablePeerUid();
+    if (persistUid) {
+      await clearVisitChatHistory(persistUid);
+    }
+  }
+
+  private renderChatHistoryViews(scrollToBottom = false): void {
+    const isAnon = Boolean(this.room?.anonymous);
+    const isDemo = this.demoMode;
+    const metaText = isDemo
+      ? '🐾 演示仅本次可见'
+      : isAnon
+        ? '🎲 匿名仅本局 · 加好友留存'
+        : this.chatHistoryEnabled
+          ? '🔒 仅存本机 · 服务端不存'
+          : '🫥 阅后即焚 · 不写硬盘';
+    const isEphemeral = isDemo || isAnon || !this.chatHistoryEnabled;
+
+    for (const metaEl of [this.chatHistoryMetaEl, this.coopChatHistoryMetaEl]) {
+      if (!metaEl) continue;
+      metaEl.textContent = metaText;
+      metaEl.classList.toggle('is-ephemeral', isEphemeral);
+    }
+
+    for (const toggleBtn of [this.btnChatSaveToggleEl, this.btnCoopChatSaveToggleEl]) {
+      if (!toggleBtn) continue;
+      toggleBtn.textContent = this.chatHistoryEnabled ? '💾 留存' : '🫥 不存';
+      toggleBtn.classList.toggle('is-off', !this.chatHistoryEnabled);
+      toggleBtn.title = this.chatHistoryEnabled
+        ? '当前会保存在本机（最多保留200条/30天，服务端从不留存）；点击切换为阅后即焚'
+        : '当前为阅后即焚模式（新消息仅本次会话可见，退出即清空）；点击恢复本机留存';
+    }
+
+    for (const clearBtn of [this.btnChatClearEl, this.btnCoopChatClearEl]) {
+      if (!clearBtn) continue;
+      clearBtn.disabled = this.currentChatRecords.length === 0;
+    }
+
+    const containers = [this.chatHistoryListEl, this.coopChatHistoryListEl];
+    const nowMs = Date.now();
+    const peerLabel = this.getPeerDisplayName();
+
+    for (const container of containers) {
+      if (!container) continue;
+      const wasNearBottom =
+        scrollToBottom || container.scrollHeight - container.scrollTop - container.clientHeight < 28;
+      container.innerHTML = '';
+
+      if (this.currentChatRecords.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'vcp-history-empty';
+        empty.textContent = isAnon
+          ? '本局匿名气泡会暂存在这里，离开自动清空'
+          : this.chatHistoryEnabled
+            ? '暂无聊天记录 · 发气泡或小纸条会保存在本机'
+            : '阅后即焚中 · 本次对话离开房间后自动清空';
+        container.appendChild(empty);
+        continue;
+      }
+
+      const frag = document.createDocumentFragment();
+      for (const rec of this.currentChatRecords) {
+        const row = document.createElement('div');
+        row.className = `vcp-msg-row ${rec.dir === 'self' ? 'is-self' : 'is-peer'}${rec.kind === 'note' ? ' is-note' : ''}`;
+
+        const bubble = document.createElement('button');
+        bubble.type = 'button';
+        bubble.className = 'vcp-msg-bubble';
+        bubble.title = '点击复制此消息';
+        const prefix = rec.kind === 'note' ? `${rec.gift || '📝'} ` : '';
+        bubble.textContent = `${prefix}${rec.text}`;
+        bubble.addEventListener('mousedown', (e) => e.preventDefault());
+        bubble.addEventListener('click', (e) => {
+          e.stopPropagation();
+          void copyTextToClipboard(rec.text).then((ok) => {
+            if (!ok) return;
+            bubble.classList.add('is-copied');
+            const prevMeta = meta.textContent;
+            meta.textContent = '✓ 已复制';
+            window.setTimeout(() => {
+              bubble.classList.remove('is-copied');
+              meta.textContent = prevMeta;
+            }, 900);
+          });
+        });
+
+        const meta = document.createElement('span');
+        meta.className = 'vcp-msg-meta';
+        const who = rec.dir === 'self' ? '我' : (rec.senderNick || peerLabel);
+        const timeStr = formatVisitChatTime(rec.ts, nowMs);
+        meta.textContent = timeStr ? `${who} · ${timeStr}` : who;
+
+        row.append(bubble, meta);
+        frag.appendChild(row);
+      }
+      container.appendChild(frag);
+      if (wasNearBottom) {
+        container.scrollTop = container.scrollHeight;
+      }
+    }
   }
 
   private handleRelayMessage(msg: Record<string, unknown>): void {
@@ -7741,12 +8188,14 @@ export class DesktopVisitManager {
       const gift = typeof msg.gift === 'string' && msg.gift ? msg.gift.slice(0, 6) : '📝';
       if (text) {
         this.pinStickyNote({ fromNick: peerNick, text, gift, createdAt: Date.now() });
+        this.recordChatMessage('peer', 'note', text, gift);
       }
       return;
     }
     if (t === 'v_note_moderated') {
       const text = typeof msg.text === 'string' ? msg.text.trim().slice(0, 36) : '喵喵喵~';
       const muted = Boolean(msg.muted);
+      this.syncModeratedChatRecord('note', text);
       this.lastNotice = muted
         ? '🐾 触发敏感词过多，自由聊天暂时冷却中~'
         : `🐾 便签已自动转为「${text}」`;
@@ -7760,6 +8209,7 @@ export class DesktopVisitManager {
       const level = String(msg.level || 'l2');
       const muted = Boolean(msg.muted);
       if (txt) {
+        this.syncModeratedChatRecord('bubble', txt);
         this.showHostBubble(`💬 ${txt}`, 3600);
       }
       if (muted) {
@@ -7775,7 +8225,10 @@ export class DesktopVisitManager {
     }
     if (t === 'v_bubble' || t === 'p_bubble') {
       const txt = String(msg.text || '').trim().slice(0, 32);
-      if (txt) this.showGuestBubble(`💬 ${txt}`, 4800);
+      if (txt) {
+        this.showGuestBubble(`💬 ${txt}`, 4800);
+        this.recordChatMessage('peer', 'bubble', txt);
+      }
       return;
     }
     if (t === 'p_score_chunk') {

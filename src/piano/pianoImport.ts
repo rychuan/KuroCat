@@ -57,6 +57,8 @@ export interface KcScoreJson {
 export interface ImportedPianoPiece extends ClassicalPiece {
   customId: string;
   sourceKind: 'midi' | 'json' | 'v2';
+  /** Origin when persisted in Rust disk-backed `piano_scores.json` (`'local'` vs `'mcp'`). */
+  backendSource?: 'local' | 'mcp';
   audit?: PianoScoreAudit;
 }
 
@@ -245,13 +247,18 @@ function deriveHarmonyMidis(activeMidis: number[], fallback: number[]): number[]
   return Array.from(new Set(pool)).slice(0, 5);
 }
 
+let customIdSeq = 0;
+
 function sanitizeId(raw: string): string {
   const base = raw
     .toLowerCase()
-    .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-')
+    .replace(/[^\p{L}\p{N}_-]+/gu, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 28);
-  return `custom-${base || 'score'}-${Date.now().toString(36).slice(-4)}`;
+  customIdSeq = (customIdSeq + 1) & 0xfff;
+  const rand = Math.random().toString(36).slice(2, 6);
+  const stamp = Date.now().toString(36).slice(-5);
+  return `custom-${base || 'score'}-${stamp}-${customIdSeq.toString(36)}${rand}`;
 }
 
 // =============================================================================
@@ -357,7 +364,11 @@ export function extractJsonBlock(rawText: string): string {
   return trimmed;
 }
 
-export function parseKcScoreJson(rawText: string, fallbackTitle = pt('defaultCustomTitle')): ImportedPianoPiece {
+export function parseKcScoreJson(
+  rawText: string,
+  fallbackTitle = pt('defaultCustomTitle'),
+  preserveExplicitId = false,
+): ImportedPianoPiece {
   const isZhLoc = resolvePianoLocale().startsWith('zh');
   const jsonStr = extractJsonBlock(rawText);
   let parsed: unknown;
@@ -394,7 +405,7 @@ export function parseKcScoreJson(rawText: string, fallbackTitle = pt('defaultCus
           : fallbackTitle,
     });
     const customId =
-      typeof maybeV2.id === 'string' && maybeV2.id.startsWith('custom-')
+      preserveExplicitId && typeof maybeV2.id === 'string' && maybeV2.id.startsWith('custom-')
         ? maybeV2.id
         : sanitizeId(compiled.piece.title);
     return {
@@ -486,7 +497,10 @@ export function parseKcScoreJson(rawText: string, fallbackTitle = pt('defaultCus
     );
   }
 
-  const customId = typeof obj.id === 'string' && obj.id.startsWith('custom-') ? obj.id : sanitizeId(title);
+  const customId =
+    preserveExplicitId && typeof obj.id === 'string' && obj.id.startsWith('custom-')
+      ? obj.id
+      : sanitizeId(title);
   return {
     id: 'fur-elise', // kept typed; customId identifies custom pieces cleanly
     customId,

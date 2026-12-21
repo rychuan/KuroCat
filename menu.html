@@ -1463,6 +1463,20 @@
                     aria-label="搜索好友"
                   />
                   <div class="visit-friends-list" id="visit-friends-list"></div>
+                  <div class="visit-friend-chat-panel hidden" id="visit-friend-chat-panel" role="region" aria-label="好友本机聊天记录">
+                    <div class="vfcp-head">
+                      <div class="vfcp-title-wrap">
+                        <span class="vfcp-title" id="vfcp-title">💬 聊天记录</span>
+                        <span class="vfcp-privacy" id="vfcp-privacy">🔒 仅存本机</span>
+                      </div>
+                      <div class="vfcp-actions">
+                        <button class="vf-btn vfcp-btn" type="button" id="btn-vfcp-save-toggle" title="切换是否将好友聊天记录留存在本机（服务端从不留存）">💾</button>
+                        <button class="vf-btn del vfcp-btn" type="button" id="btn-vfcp-clear" title="清空与该好友的本机聊天记录">🗑️</button>
+                        <button class="vf-btn vfcp-btn" type="button" id="btn-vfcp-close" title="收起聊天记录">✕</button>
+                      </div>
+                    </div>
+                    <div class="vfcp-list" id="vfcp-list"></div>
+                  </div>
                 </div>
 
                 <div class="visit-recent-row hidden" id="visit-recent-row"></div>

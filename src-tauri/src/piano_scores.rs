@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_STORED_SCORES: usize = 32;
-const MAX_JSON_SCORE_BYTES: usize = 256 * 1024;
-const MAX_MIDI_RAW_BYTES: usize = 512 * 1024;
+const MAX_STORED_SCORES: usize = 200;
+const MAX_JSON_SCORE_BYTES: usize = 512 * 1024;
+const MAX_MIDI_RAW_BYTES: usize = 1024 * 1024;
+
+static LOCAL_ID_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 static PIANO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -160,15 +162,25 @@ fn decode_base64_std(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn sanitize_score_id(title: &str) -> String {
+fn now_unix_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn title_slug(title: &str) -> String {
     let mut slug = String::new();
     let mut last_dash = false;
     for ch in title.trim().chars() {
         if ch.is_ascii_alphanumeric() {
             slug.push(ch.to_ascii_lowercase());
             last_dash = false;
-        } else if ('\u{4e00}'..='\u{9fff}').contains(&ch) {
-            slug.push(ch);
+        } else if ch.is_alphanumeric() {
+            // Preserve CJK, Japanese Kana, Korean Hangul, accented Latin, etc.
+            for lower in ch.to_lowercase() {
+                slug.push(lower);
+            }
             last_dash = false;
         } else if !last_dash && !slug.is_empty() {
             slug.push('-');
@@ -178,12 +190,73 @@ fn sanitize_score_id(title: &str) -> String {
             break;
         }
     }
-    let clean = slug.trim_matches('-');
+    slug.trim_matches('-').to_string()
+}
+
+fn sanitize_score_id(title: &str) -> String {
+    let clean = title_slug(title);
     if clean.is_empty() {
-        format!("mcp-song-{}", now_unix_secs() % 100_000)
+        let seq = LOCAL_ID_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("mcp-song-{:x}-{seq}", now_unix_millis() & 0xFFFF_FFFF)
     } else {
         format!("mcp-{clean}")
     }
+}
+
+fn allocate_unique_local_score_id(
+    store: &PianoScoreStore,
+    title: &str,
+    preferred_id: Option<&str>,
+) -> String {
+    if let Some(raw_id) = preferred_id {
+        let trimmed = raw_id.trim();
+        if !trimmed.is_empty() && trimmed.chars().count() <= 80 {
+            return trimmed.to_string();
+        }
+    }
+    let slug = title_slug(title);
+    let base = if slug.is_empty() {
+        "song".to_string()
+    } else {
+        slug
+    };
+    let ts_hex = format!("{:x}", now_unix_millis() & 0xFFFF_FFFF);
+    for _ in 0..64 {
+        let seq = LOCAL_ID_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let candidate = format!("local-{base}-{ts_hex}-{seq:x}");
+        if !store.scores.iter().any(|s| s.id == candidate) {
+            return candidate;
+        }
+    }
+    format!("local-{base}-{ts_hex}-{}", store.scores.len() + 1)
+}
+
+fn resolve_mcp_score_id(store: &PianoScoreStore, base_id: &str, final_title: &str) -> String {
+    let norm_new = final_title.trim().to_lowercase();
+    if let Some(existing) = store.scores.iter().find(|s| s.id == base_id) {
+        // Only overwrite in-place when MCP intentionally re-teaches the exact same song title.
+        // Never overwrite a user's local imported song or a different song with a colliding slug prefix!
+        if existing.source == "mcp" && existing.title.trim().to_lowercase() == norm_new {
+            return base_id.to_string();
+        }
+    } else {
+        return base_id.to_string();
+    }
+    for idx in 2..=999 {
+        let cand = format!("{base_id}-{idx}");
+        match store.scores.iter().find(|s| s.id == cand) {
+            None => return cand,
+            Some(existing)
+                if existing.source == "mcp"
+                    && existing.title.trim().to_lowercase() == norm_new =>
+            {
+                return cand;
+            }
+            _ => continue,
+        }
+    }
+    let seq = LOCAL_ID_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{base_id}-{seq:x}")
 }
 
 fn extract_json_from_text(raw: &str) -> &str {
@@ -313,7 +386,7 @@ pub fn learn_piano_song_from_mcp(args: &Value) -> Result<(StoredPianoScore, usiz
             .unwrap_or(b64_raw.trim());
         let bytes = decode_base64_std(stripped)?;
         if bytes.len() < 14 || bytes.len() > MAX_MIDI_RAW_BYTES {
-            return Err("MIDI payload size must be between 14 bytes and 512 KB".to_string());
+            return Err("MIDI payload size must be between 14 bytes and 1 MB".to_string());
         }
         if &bytes[..4] != b"MThd" {
             return Err("Invalid MIDI file: missing 'MThd' header".to_string());
@@ -337,7 +410,7 @@ pub fn learn_piano_song_from_mcp(args: &Value) -> Result<(StoredPianoScore, usiz
         }
         let meta = fs::metadata(&p).map_err(|_| "MIDI file not found or unreadable".to_string())?;
         if !meta.is_file() || meta.len() < 14 || meta.len() > MAX_MIDI_RAW_BYTES as u64 {
-            return Err("MIDI file size must be between 14 bytes and 512 KB".to_string());
+            return Err("MIDI file size must be between 14 bytes and 1 MB".to_string());
         }
         let bytes = fs::read(&p).map_err(|_| "Failed to read MIDI file".to_string())?;
         if bytes.len() < 14 || &bytes[..4] != b"MThd" {
@@ -365,8 +438,13 @@ pub fn learn_piano_song_from_mcp(args: &Value) -> Result<(StoredPianoScore, usiz
 
     let final_title = strip_score_file_extension(&title_override.unwrap_or(derived_title));
     let final_composer = composer_override.unwrap_or(derived_composer);
-    let score_id = sanitize_score_id(&final_title);
+    let base_score_id = sanitize_score_id(&final_title);
 
+    let _guard = piano_lock()
+        .lock()
+        .map_err(|_| "Piano lock poisoned".to_string())?;
+    let mut store = load_store_unlocked();
+    let score_id = resolve_mcp_score_id(&store, &base_score_id, &final_title);
     let entry = StoredPianoScore {
         id: score_id.clone(),
         title: final_title,
@@ -376,11 +454,6 @@ pub fn learn_piano_song_from_mcp(args: &Value) -> Result<(StoredPianoScore, usiz
         created_at: now_unix_secs(),
         source: "mcp".to_string(),
     };
-
-    let _guard = piano_lock()
-        .lock()
-        .map_err(|_| "Piano lock poisoned".to_string())?;
-    let mut store = load_store_unlocked();
     store.scores.retain(|s| s.id != score_id);
     store.scores.insert(0, entry.clone());
     if store.scores.len() > MAX_STORED_SCORES {
@@ -392,6 +465,110 @@ pub fn learn_piano_song_from_mcp(args: &Value) -> Result<(StoredPianoScore, usiz
     }
     save_store_unlocked(&store)?;
     Ok((entry, store.scores.len(), play_now))
+}
+
+/// Persist a user-imported local piano score (MIDI `.mid` Base64 or JSON score) into disk-backed
+/// `piano_scores.json`, bypassing WebView2's 5 MB `localStorage` quota and eliminating 12-song
+/// truncation or accidental ID overwrite collisions.
+pub fn save_local_piano_score(
+    id: Option<String>,
+    title: String,
+    composer: String,
+    kind: String,
+    payload: String,
+    source: Option<String>,
+) -> Result<(StoredPianoScore, PianoScoreStore), String> {
+    let clean_kind = kind.trim().to_ascii_lowercase();
+    let normalized_payload = if clean_kind == "midi" {
+        let stripped = payload
+            .trim()
+            .strip_prefix("data:audio/midi;base64,")
+            .or_else(|| payload.trim().strip_prefix("data:audio/mid;base64,"))
+            .unwrap_or(payload.trim());
+        let bytes = decode_base64_std(stripped)?;
+        if bytes.len() < 14 || bytes.len() > MAX_MIDI_RAW_BYTES {
+            return Err("MIDI file size must be between 14 bytes and 1 MB".to_string());
+        }
+        if &bytes[..4] != b"MThd" {
+            return Err("Invalid MIDI file: missing 'MThd' header".to_string());
+        }
+        encode_base64_std(&bytes)
+    } else if clean_kind == "json" {
+        let sliced = extract_json_from_text(&payload);
+        if sliced.len() > MAX_JSON_SCORE_BYTES {
+            return Err("Score JSON exceeds 512 KB limit".to_string());
+        }
+        let parsed: Value = serde_json::from_str(sliced)
+            .map_err(|e| format!("Invalid score JSON: {e}"))?;
+        let Some(obj) = parsed.as_object() else {
+            return Err("Score JSON must be a JSON object".to_string());
+        };
+        let has_bars = obj
+            .get("bars")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false);
+        let has_steps = obj
+            .get("steps")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false);
+        if !has_bars && !has_steps {
+            return Err("Score JSON must contain non-empty 'bars' or 'steps'".to_string());
+        }
+        serde_json::to_string(&parsed).map_err(|e| format!("Failed to serialize score JSON: {e}"))?
+    } else {
+        return Err("Unsupported piano score kind (expected 'midi' or 'json')".to_string());
+    };
+
+    let clean_title: String = strip_score_file_extension(&title)
+        .chars()
+        .take(48)
+        .collect();
+    let final_title = if clean_title.is_empty() {
+        "本地导入曲谱".to_string()
+    } else {
+        clean_title
+    };
+    let final_composer: String = composer.trim().chars().take(64).collect();
+    let final_source = match source.as_deref().map(|s| s.trim()) {
+        Some("mcp") => "mcp".to_string(),
+        _ => "local".to_string(),
+    };
+
+    let _guard = piano_lock()
+        .lock()
+        .map_err(|_| "Piano lock poisoned".to_string())?;
+    let mut store = load_store_unlocked();
+
+    // If caller supplied an explicit id (e.g. migrating legacy localStorage or saving a friend's co-op song)
+    // and that exact id already exists on disk, return it without overwriting or duplicating!
+    if let Some(ref req_id) = id {
+        let trimmed = req_id.trim();
+        if !trimmed.is_empty() {
+            if let Some(existing) = store.scores.iter().find(|s| s.id == trimmed).cloned() {
+                return Ok((existing, store));
+            }
+        }
+    }
+
+    let score_id = allocate_unique_local_score_id(&store, &final_title, id.as_deref());
+    let entry = StoredPianoScore {
+        id: score_id,
+        title: final_title,
+        composer: final_composer,
+        kind: clean_kind,
+        payload: normalized_payload,
+        created_at: now_unix_secs(),
+        source: final_source,
+    };
+
+    store.scores.insert(0, entry.clone());
+    if store.scores.len() > MAX_STORED_SCORES {
+        store.scores.truncate(MAX_STORED_SCORES);
+    }
+    save_store_unlocked(&store)?;
+    Ok((entry, store))
 }
 
 pub fn piano_score_schema_guide() -> Value {
@@ -440,4 +617,72 @@ pub fn piano_score_schema_guide() -> Value {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_score(id: &str, title: &str, source: &str) -> StoredPianoScore {
+        StoredPianoScore {
+            id: id.to_string(),
+            title: title.to_string(),
+            composer: "Test".to_string(),
+            kind: "json".to_string(),
+            payload: r#"{"steps":[{"t":1,"r":["C5"]}]}"#.to_string(),
+            created_at: 1,
+            source: source.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_local_ids_never_collide_on_identical_titles_and_capacity_exceeds_12() {
+        let mut store = PianoScoreStore::default();
+        for i in 0..25 {
+            let id = allocate_unique_local_score_id(&store, "晴天", None);
+            assert!(
+                !store.scores.iter().any(|s| s.id == id),
+                "duplicate local id generated on iteration {i}: {id}"
+            );
+            store.scores.insert(0, sample_score(&id, "晴天", "local"));
+        }
+        assert_eq!(store.scores.len(), 25);
+        assert!(MAX_STORED_SCORES >= 200);
+    }
+
+    #[test]
+    fn test_mcp_id_disambiguates_prefix_collisions_and_protects_local_scores() {
+        let mut store = PianoScoreStore::default();
+        let long_a = "周杰伦最伟大的作品音乐会钢琴独奏完整原版第一乐章前奏版";
+        let long_b = "周杰伦最伟大的作品音乐会钢琴独奏完整原版第一乐章尾声版";
+        let base_a = sanitize_score_id(long_a);
+        let base_b = sanitize_score_id(long_b);
+        assert_eq!(base_a, base_b, "24-char prefix should match for this test");
+
+        // Store song A via MCP
+        let id_a = resolve_mcp_score_id(&store, &base_a, long_a);
+        store.scores.insert(0, sample_score(&id_a, long_a, "mcp"));
+
+        // Different song B sharing the same 24-char prefix MUST NOT overwrite song A!
+        let id_b = resolve_mcp_score_id(&store, &base_b, long_b);
+        assert_ne!(id_a, id_b);
+        store.scores.insert(0, sample_score(&id_b, long_b, "mcp"));
+
+        // Re-teaching exact same title A via MCP updates A in-place cleanly
+        let id_a_retry = resolve_mcp_score_id(&store, &base_a, long_a);
+        assert_eq!(id_a_retry, id_a);
+
+        // Japanese/Korean titles preserve non-empty slugs cleanly
+        let jp_id = sanitize_score_id("夜に駆ける");
+        assert!(jp_id.contains("夜に駆ける"));
+        let kr_id = sanitize_score_id("밤양갱");
+        assert!(kr_id.contains("밤양갱"));
+
+        // MCP must never overwrite a local-source song even if ID matches
+        let mut local_store = PianoScoreStore::default();
+        let base = sanitize_score_id("晴天");
+        local_store.scores.push(sample_score(&base, "晴天", "local"));
+        let mcp_id = resolve_mcp_score_id(&local_store, &base, "晴天");
+        assert_ne!(mcp_id, base);
+    }
 }

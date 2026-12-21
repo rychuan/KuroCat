@@ -185,7 +185,11 @@ pub fn sync_client_uid(preferred_uid: Option<&str>) -> String {
 }
 
 #[cfg(any(windows, test))]
-fn build_official_latest_headers_win(is_first: bool, client_uid: &str) -> String {
+fn build_official_latest_headers_win(
+    is_first: bool,
+    client_uid: &str,
+    client_uptime: &str,
+) -> String {
     let mut hdrs = String::from("Accept: application/json\r\nCache-Control: no-cache\r\n");
     if is_first {
         hdrs.push_str("X-KuroCat-First-Run: 1\r\n");
@@ -193,6 +197,11 @@ fn build_official_latest_headers_win(is_first: bool, client_uid: &str) -> String
     if !client_uid.is_empty() {
         hdrs.push_str("X-KuroCat-Uid: ");
         hdrs.push_str(client_uid);
+        hdrs.push_str("\r\n");
+    }
+    if !client_uptime.is_empty() {
+        hdrs.push_str("X-KuroCat-Uptime: ");
+        hdrs.push_str(client_uptime);
         hdrs.push_str("\r\n");
     }
     hdrs
@@ -1780,7 +1789,9 @@ fn fetch_latest_release_json(background: bool) -> Result<String, String> {
     // 3. GitHub Releases API fallback
     let is_first = has_pending_first_run();
     let client_uid = get_or_create_client_uid();
-    let mirror_hdrs_owned = build_official_latest_headers_win(is_first, &client_uid);
+    let client_uptime = crate::activity_stats::get_daily_uptime_header();
+    let mirror_hdrs_owned =
+        build_official_latest_headers_win(is_first, &client_uid, &client_uptime);
     let mirror_hdrs = Some(mirror_hdrs_owned.as_str());
     let plain_json_hdrs = Some("Accept: application/json\r\nCache-Control: no-cache\r\n");
 
@@ -1861,6 +1872,7 @@ fn fetch_json_from_url(
     max_secs: &str,
     first_run_hdr: bool,
     client_uid: Option<&str>,
+    client_uptime: Option<&str>,
 ) -> Result<String, String> {
     use std::process::Command;
 
@@ -1889,6 +1901,9 @@ fn fetch_json_from_url(
     }
     if let Some(uid) = client_uid.filter(|u| !u.is_empty()) {
         cmd.args(["-H", &format!("X-KuroCat-Uid: {}", uid)]);
+    }
+    if let Some(uptime) = client_uptime.filter(|u| !u.is_empty()) {
+        cmd.args(["-H", &format!("X-KuroCat-Uptime: {}", uptime)]);
     }
     let output = cmd
         .arg(url)
@@ -2065,6 +2080,7 @@ fn fetch_latest_release_json(background: bool) -> Result<String, String> {
     // 3. GitHub Releases API fallback
     let is_first = has_pending_first_run();
     let client_uid = get_or_create_client_uid();
+    let client_uptime = crate::activity_stats::get_daily_uptime_header();
     let (primary_conn, primary_max, cnb_conn, cnb_max, gh_conn, gh_max) = if background {
         ("5", "8", "4", "6", "5", "10")
     } else {
@@ -2079,6 +2095,7 @@ fn fetch_latest_release_json(background: bool) -> Result<String, String> {
         primary_max,
         is_first,
         Some(client_uid.as_str()),
+        Some(client_uptime.as_str()),
     ) {
         if serde_json::from_str::<GhRelease>(&text).is_ok() {
             if is_first {
@@ -2095,6 +2112,7 @@ fn fetch_latest_release_json(background: bool) -> Result<String, String> {
         cnb_max,
         false,
         None,
+        None,
     ) {
         if serde_json::from_str::<GhRelease>(&text).is_ok() {
             return Ok(text);
@@ -2107,6 +2125,7 @@ fn fetch_latest_release_json(background: bool) -> Result<String, String> {
         gh_conn,
         gh_max,
         false,
+        None,
         None,
     )
 }
@@ -2694,6 +2713,7 @@ fn sleep_interval_with_wake_detect(target_secs: u64) {
     while slept_secs < target_secs {
         let step = (target_secs - slept_secs).min(BG_UPDATE_SLEEP_STEP_SECS).max(1);
         std::thread::sleep(std::time::Duration::from_secs(step));
+        crate::activity_stats::tick_daily_uptime();
         slept_secs = slept_secs.saturating_add(step);
         if let Ok(wall_elapsed) = std::time::SystemTime::now().duration_since(start_wall) {
             if wall_elapsed.as_secs() >= target_secs {
@@ -3011,15 +3031,17 @@ mod tests {
     #[test]
     fn official_headers_include_client_uid_and_first_run_cleanly() {
         let uid = "KC-7K9M3P2";
-        let h0 = build_official_latest_headers_win(false, uid);
+        let h0 = build_official_latest_headers_win(false, uid, "142,68");
         assert!(h0.contains("Accept: application/json\r\n"));
         assert!(h0.contains("Cache-Control: no-cache\r\n"));
         assert!(!h0.contains("X-KuroCat-First-Run:"));
         assert!(h0.contains("X-KuroCat-Uid: KC-7K9M3P2\r\n"));
+        assert!(h0.contains("X-KuroCat-Uptime: 142,68\r\n"));
 
-        let h1 = build_official_latest_headers_win(true, uid);
+        let h1 = build_official_latest_headers_win(true, uid, "");
         assert!(h1.contains("X-KuroCat-First-Run: 1\r\n"));
         assert!(h1.contains("X-KuroCat-Uid: KC-7K9M3P2\r\n"));
+        assert!(!h1.contains("X-KuroCat-Uptime:"));
     }
 
     #[test]

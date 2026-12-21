@@ -89,6 +89,15 @@
           </div>
         </div>
         <div id="visit-chat-popover" class="visit-chat-popover hidden" role="dialog" aria-label="发桌面气泡">
+          <div class="vcp-history-head">
+            <span id="visit-chat-history-meta" class="vcp-history-meta" title="聊天记录仅保存在你的本地设备，服务端从不存储">🔒 仅存本机</span>
+            <div class="vcp-history-tools">
+              <button id="btn-visit-chat-save-toggle" class="vcp-mini-btn" type="button" title="切换是否将好友聊天记录留存在本机（服务端从不留存）">💾 留存</button>
+              <button id="btn-visit-chat-clear" class="vcp-mini-btn danger" type="button" title="清空当前聊天记录">🗑️</button>
+              <button id="btn-visit-chat-close" class="vcp-mini-btn" type="button" title="收起聊天框 (Esc)">✕</button>
+            </div>
+          </div>
+          <div id="visit-chat-history-list" class="vcp-history-list" aria-live="polite"></div>
           <div id="visit-chat-preset-wrap" class="vcp-preset-wrap hidden">
             <div class="vpp-hint">🔒 陌生人仅预设短语 · 互加解锁自由聊</div>
             <div class="vcp-preset-grid" id="visit-chat-preset-grid">
@@ -110,7 +119,7 @@
           <button id="btn-visit-pill-pose" class="vp-btn accent" type="button" title="切换姿势（共敲 / 叠叠乐 / 并排 / 自由放）">🐾 姿势</button>
           <button id="btn-visit-pill-prop" class="vp-btn accent" type="button" title="随时切换随身陪伴小道具">🛋️</button>
           <button id="btn-visit-pill-toys" class="vp-btn" type="button" title="邀请玩游戏（钓鱼 / 咖啡厅 / 音游）与拍立得合影">✨ 互动</button>
-          <button id="btn-visit-pill-chat" class="vp-btn" type="button" title="发气泡聊天">💬</button>
+          <button id="btn-visit-pill-chat" class="vp-btn vp-chat-btn" type="button" title="发气泡聊天与查看本机记录">💬<span id="visit-pill-chat-badge" class="vp-chat-badge hidden"></span></button>
           <button id="btn-visit-pill-leave" class="vp-btn danger" type="button" title="礼貌送客">👋</button>
         </div>
       </div>
@@ -165,6 +174,14 @@
     <div id="visit-coop-desktop-layer" class="visit-coop-desktop-layer hidden" aria-label="Dual-Cat Desktop Co-op Stage"></div>
     <div id="visit-coop-social-dock" class="visit-coop-social-dock hidden" aria-label="联机游戏内聊天与加好友">
       <div id="visit-coop-chat-popover" class="vcsd-chat-popover hidden" role="dialog" aria-label="游戏内发消息">
+        <div class="vcp-history-head is-coop">
+          <span id="visit-coop-chat-history-meta" class="vcp-history-meta" title="聊天记录仅保存在你的本地设备，服务端从不存储">🔒 仅存本机</span>
+          <div class="vcp-history-tools">
+            <button id="btn-visit-coop-chat-save-toggle" class="vcp-mini-btn" type="button" title="切换是否将好友聊天记录留存在本机（服务端从不留存）">💾 留存</button>
+            <button id="btn-visit-coop-chat-clear" class="vcp-mini-btn danger" type="button" title="清空当前聊天记录">🗑️</button>
+          </div>
+        </div>
+        <div id="visit-coop-chat-history-list" class="vcp-history-list is-coop" aria-live="polite"></div>
         <div id="visit-coop-preset-wrap" class="vcsd-preset-wrap hidden">
           <div class="vcsd-hint">🔒 陌生人快捷短语 · 互加解锁自由聊</div>
           <div class="vcsd-preset-grid" id="visit-coop-preset-grid">
@@ -198,7 +215,7 @@
       </div>
       <div id="visit-coop-bubble-feed" class="vcsd-bubble-feed" aria-live="polite"></div>
       <span id="visit-coop-social-inline" class="vcsd-inline-slot hidden" role="group" aria-label="游戏内聊天与加好友">
-        <button id="btn-visit-coop-chat" class="vcsd-btn" type="button" title="给对方发消息">💬</button>
+        <button id="btn-visit-coop-chat" class="vcsd-btn vcsd-chat-btn" type="button" title="给对方发消息与查看本机记录">💬<span id="visit-coop-chat-badge" class="vcsd-chat-badge hidden"></span></button>
         <button id="btn-visit-coop-friend" class="vcsd-btn accent hidden" type="button" title="申请与对方互加好友">⭐</button>
       </span>
     </div>

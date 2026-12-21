@@ -29,6 +29,7 @@ import {
   type PianoStageSnapshot,
 } from './pianoAudio';
 import {
+  exportPieceToKcScoreJson,
   getAgentAutoteachPrompt,
   getAiComposerPrompt,
   parseKcScoreJson,
@@ -616,6 +617,24 @@ function savePrefs(prefs: PersistedPianoPrefs): void {
   }
 }
 
+const MAX_CUSTOM_PIECES = 200;
+let legacyLocalScoresMigrationStarted = false;
+
+function encodeArrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  const chunkSize = 0x4000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const end = Math.min(i + chunkSize, bytes.length);
+    let chunk = '';
+    for (let j = i; j < end; j++) {
+      chunk += String.fromCharCode(bytes[j]);
+    }
+    binary += chunk;
+  }
+  return window.btoa(binary);
+}
+
 function loadCustomPieces(): ImportedPianoPiece[] {
   try {
     const raw = window.localStorage.getItem(CUSTOM_PIECES_STORAGE_KEY);
@@ -631,11 +650,17 @@ function loadCustomPieces(): ImportedPianoPiece[] {
   }
 }
 
-function saveCustomPieces(list: ImportedPianoPiece[]): void {
+function saveCustomPieces(list: ImportedPianoPiece[]): boolean {
   try {
-    window.localStorage.setItem(CUSTOM_PIECES_STORAGE_KEY, JSON.stringify(list.slice(0, 12)));
+    const trimmed = list.slice(0, MAX_CUSTOM_PIECES);
+    if (trimmed.length === 0) {
+      window.localStorage.removeItem(CUSTOM_PIECES_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(CUSTOM_PIECES_STORAGE_KEY, JSON.stringify(trimmed));
+    }
+    return true;
   } catch {
-    // ignore storage quota errors
+    return false;
   }
 }
 
@@ -732,6 +757,7 @@ export class DesktopPianoController {
   private readonly catalog: BuiltinPieceEntry[];
   private customPieces: ImportedPianoPiece[] = [];
   private mcpPieces: ImportedPianoPiece[] = [];
+  private parsedBackendScoreCache = new Map<string, { sig: string; piece: ImportedPianoPiece }>();
   private prefs: PersistedPianoPrefs;
 
   private active = false;
@@ -890,6 +916,9 @@ export class DesktopPianoController {
     this.customPieces = loadCustomPieces();
     this.prefs = loadPrefs();
     this.rhythmTipDismissed = loadRhythmTipDismissed();
+    if (this.useNativeSidePanel() && this.customPieces.length > 0) {
+      void this.migrateLegacyLocalStoragePiecesToBackend();
+    }
 
     this.playOrder =
       this.prefs.playOrder === 'list' || this.prefs.playOrder === 'single'
@@ -1212,11 +1241,35 @@ export class DesktopPianoController {
       this.customPieces.some((c) => c.customId === customId) ||
       this.mcpPieces.some((m) => m.customId === customId);
     if (!alreadySaved) {
-      this.customPieces = [piece, ...this.customPieces].slice(0, 12);
-      saveCustomPieces(this.customPieces);
+      if (this.useNativeSidePanel()) {
+        const localCopy: ImportedPianoPiece = { ...piece, backendSource: 'local' };
+        this.mcpPieces = [
+          localCopy,
+          ...this.mcpPieces.filter((m) => m.customId !== localCopy.customId),
+        ].slice(0, MAX_CUSTOM_PIECES);
+        const jsonPayload = exportPieceToKcScoreJson(localCopy);
+        void import('@tauri-apps/api/core')
+          .then(({ invoke }) =>
+            invoke<StoredMcpPianoScore>('piano_save_score', {
+              id: localCopy.customId,
+              title: localCopy.title,
+              composer: localCopy.composer || '',
+              kind: 'json',
+              payload: jsonPayload,
+              source: 'local',
+            }),
+          )
+          .catch((err) => {
+            console.warn('[KuroCat-Piano] failed to persist saved co-op piece to disk:', err);
+          });
+      } else {
+        this.customPieces = [piece, ...this.customPieces].slice(0, MAX_CUSTOM_PIECES);
+        saveCustomPieces(this.customPieces);
+      }
     }
     this.transientCoopPieces.delete(customId);
     if (this.menuOpen) this.renderPopover();
+    else if (this.useNativeSidePanel()) this.pushSidePanelState();
     return true;
   }
 
@@ -3104,8 +3157,17 @@ export class DesktopPianoController {
 
   public applyStoredMcpScores(stored: StoredMcpPianoScore[]): void {
     const parsed: ImportedPianoPiece[] = [];
+    const nextIds = new Set<string>();
     for (const item of stored || []) {
       if (!item || typeof item.id !== 'string' || typeof item.payload !== 'string') continue;
+      const sourceTag: 'local' | 'mcp' = item.source === 'local' ? 'local' : 'mcp';
+      const sig = `${item.id}|${item.kind}|${item.title}|${item.composer}|${sourceTag}|${item.createdAt ?? 0}|${item.payload.length}`;
+      const cached = this.parsedBackendScoreCache.get(item.id);
+      if (cached && cached.sig === sig) {
+        nextIds.add(item.id);
+        parsed.push(cached.piece);
+        continue;
+      }
       try {
         let piece: ImportedPianoPiece;
         if (item.kind === 'midi') {
@@ -3115,11 +3177,19 @@ export class DesktopPianoController {
           piece = parseKcScoreJson(item.payload, item.title || item.id);
         }
         piece.customId = item.id;
+        piece.backendSource = sourceTag;
         if (item.title?.trim()) piece.title = item.title.trim();
         if (item.composer?.trim()) piece.composer = item.composer.trim();
+        this.parsedBackendScoreCache.set(item.id, { sig, piece });
+        nextIds.add(item.id);
         parsed.push(piece);
       } catch (err) {
-        console.warn('[KuroCat-Piano] skipped malformed MCP score:', item.id, err);
+        console.warn('[KuroCat-Piano] skipped malformed stored score:', item.id, err);
+      }
+    }
+    for (const oldId of Array.from(this.parsedBackendScoreCache.keys())) {
+      if (!nextIds.has(oldId)) {
+        this.parsedBackendScoreCache.delete(oldId);
       }
     }
     this.mcpPieces = parsed;
@@ -3128,6 +3198,101 @@ export class DesktopPianoController {
     } else if (this.useNativeSidePanel()) {
       this.pushSidePanelState();
     }
+  }
+
+  private async migrateLegacyLocalStoragePiecesToBackend(): Promise<void> {
+    if (legacyLocalScoresMigrationStarted || !this.useNativeSidePanel() || this.customPieces.length === 0) {
+      return;
+    }
+    legacyLocalScoresMigrationStarted = true;
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const snapshot = [...this.customPieces];
+      const migratedIds = new Set<string>();
+      // Migrate oldest-first so newest stays at index 0 in Rust `piano_scores.json`
+      for (const piece of snapshot.reverse()) {
+        try {
+          const jsonPayload = exportPieceToKcScoreJson(piece);
+          await invoke<StoredMcpPianoScore>('piano_save_score', {
+            id: piece.customId,
+            title: piece.title,
+            composer: piece.composer || '',
+            kind: 'json',
+            payload: jsonPayload,
+            source: 'local',
+          });
+          migratedIds.add(piece.customId);
+        } catch (err) {
+          console.warn('[KuroCat-Piano] legacy localStorage score migration skipped:', piece.customId, err);
+        }
+      }
+      if (migratedIds.size > 0 && !this.disposed) {
+        this.customPieces = this.customPieces.filter((c) => !migratedIds.has(c.customId));
+        saveCustomPieces(this.customPieces);
+        this.refreshStoredMcpScoresFromBackend();
+      }
+    } catch {
+      legacyLocalScoresMigrationStarted = false;
+    }
+  }
+
+  private async persistAndActivateLocalPiece(
+    imported: ImportedPianoPiece,
+    rawKind: 'midi' | 'json',
+    rawPayload: string,
+    hintText: string,
+  ): Promise<void> {
+    if (this.useNativeSidePanel()) {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const saved = await invoke<StoredMcpPianoScore>('piano_save_score', {
+          id: null,
+          title: imported.title,
+          composer: imported.composer || '',
+          kind: rawKind,
+          payload: rawPayload,
+          source: 'local',
+        });
+        if (this.disposed) return;
+        imported.customId = saved.id;
+        imported.backendSource = 'local';
+        const sig = `${saved.id}|${saved.kind}|${saved.title}|${saved.composer}|local|${saved.createdAt ?? 0}|${saved.payload.length}`;
+        this.parsedBackendScoreCache.set(saved.id, { sig, piece: imported });
+        this.mcpPieces = [
+          imported,
+          ...this.mcpPieces.filter((m) => m.customId !== saved.id),
+        ].slice(0, MAX_CUSTOM_PIECES);
+      } catch (err) {
+        if (this.disposed) return;
+        this.importHintText = err instanceof Error ? err.message : String(err);
+        this.importHintIsErr = true;
+        if (this.menuOpen) this.renderPopover();
+        else this.pushSidePanelState();
+        return;
+      }
+    } else {
+      this.customPieces = [
+        imported,
+        ...this.customPieces.filter((c) => c.customId !== imported.customId),
+      ].slice(0, MAX_CUSTOM_PIECES);
+      const ok = saveCustomPieces(this.customPieces);
+      if (!ok) {
+        const isZh = curLocale().startsWith('zh');
+        this.importHintText = isZh
+          ? `已加载《${imported.title}》（浏览器本地存储空间不足，重启后可能不会保留）`
+          : `Loaded "${imported.title}" (browser storage full; may not persist after reload)`;
+        this.importHintIsErr = true;
+        this.activeCategory = 'custom';
+        this.ensureAutoPlayingForNewSong();
+        this.selectPieceByKey(imported.customId, true);
+        return;
+      }
+    }
+    this.importHintText = hintText;
+    this.importHintIsErr = false;
+    this.activeCategory = 'custom';
+    this.ensureAutoPlayingForNewSong();
+    this.selectPieceByKey(imported.customId, true);
   }
 
   private refreshStoredMcpScoresFromBackend(): void {
@@ -3533,12 +3698,11 @@ export class DesktopPianoController {
   }
 
   private buildSidePanelStatePayload(): PianoPanelStatePayload {
-    const mcpIdSet = new Set(this.mcpPieces.map((m) => m.customId));
     const customPieces = this.getMergedCustomPieces().map((c) => ({
       key: c.customId,
       title: c.title,
       sub: c.composer || 'MIDI',
-      isMcp: mcpIdSet.has(c.customId),
+      isMcp: c.backendSource === 'mcp',
     }));
     const curCamRaw = this.stageKind === '3d' ? this.stage.getCameraPreset?.() : this.cameraBeforeRhythm;
     const camera: PianoCameraPresetId =
@@ -3765,22 +3929,24 @@ export class DesktopPianoController {
         this.perf.synth.unlock();
         try {
           let imported: ImportedPianoPiece;
+          let rawKind: 'midi' | 'json';
+          let rawPayload: string;
           if (cmd.kind === 'midi') {
             const buf = decodeBase64ToArrayBuffer(cmd.data);
             imported = parseStandardMidiFile(buf, cmd.name);
+            rawKind = 'midi';
+            rawPayload = cmd.data;
           } else {
             imported = parseKcScoreJson(cmd.data, cmd.name);
+            rawKind = 'json';
+            rawPayload = cmd.data;
           }
-          this.customPieces = [
+          void this.persistAndActivateLocalPiece(
             imported,
-            ...this.customPieces.filter((c) => c.customId !== imported.customId),
-          ].slice(0, 12);
-          saveCustomPieces(this.customPieces);
-          this.importHintText = pt('hintImported', curLocale(), { title: imported.title });
-          this.importHintIsErr = false;
-          this.activeCategory = 'custom';
-          this.ensureAutoPlayingForNewSong();
-          this.selectPieceByKey(imported.customId, true);
+            rawKind,
+            rawPayload,
+            pt('hintImported', curLocale(), { title: imported.title }),
+          );
         } catch (err) {
           this.importHintText = err instanceof Error ? err.message : String(err);
           this.importHintIsErr = true;
@@ -5910,23 +6076,25 @@ export class DesktopPianoController {
     try {
       const lower = file.name.toLowerCase();
       let imported: ImportedPianoPiece;
+      let rawKind: 'midi' | 'json';
+      let rawPayload: string;
       if (lower.endsWith('.mid') || lower.endsWith('.midi')) {
         const buf = await file.arrayBuffer();
         imported = parseStandardMidiFile(buf, file.name);
+        rawKind = 'midi';
+        rawPayload = encodeArrayBufferToBase64(buf);
       } else {
         const text = await file.text();
         imported = parseKcScoreJson(text, file.name);
+        rawKind = 'json';
+        rawPayload = text;
       }
-      this.customPieces = [
+      await this.persistAndActivateLocalPiece(
         imported,
-        ...this.customPieces.filter((c) => c.customId !== imported.customId),
-      ].slice(0, 12);
-      saveCustomPieces(this.customPieces);
-      this.importHintText = pt('hintImported', curLocale(), { title: imported.title });
-      this.importHintIsErr = false;
-      this.activeCategory = 'custom';
-      this.ensureAutoPlayingForNewSong();
-      this.selectPieceByKey(imported.customId, true);
+        rawKind,
+        rawPayload,
+        pt('hintImported', curLocale(), { title: imported.title }),
+      );
     } catch (err) {
       this.importHintText = err instanceof Error ? err.message : String(err);
       this.importHintIsErr = true;
@@ -5945,18 +6113,14 @@ export class DesktopPianoController {
     }
     try {
       const imported = parseKcScoreJson(trimmed, pt('defaultAiPieceTitle', loc));
-      this.customPieces = [
-        imported,
-        ...this.customPieces.filter((c) => c.customId !== imported.customId),
-      ].slice(0, 12);
-      saveCustomPieces(this.customPieces);
       this.pasteDraft = '';
       this.aiImportOpen = false;
-      this.importHintText = pt('hintLearned', loc, { title: imported.title });
-      this.importHintIsErr = false;
-      this.activeCategory = 'custom';
-      this.ensureAutoPlayingForNewSong();
-      this.selectPieceByKey(imported.customId, true);
+      void this.persistAndActivateLocalPiece(
+        imported,
+        'json',
+        trimmed,
+        pt('hintLearned', loc, { title: imported.title }),
+      );
     } catch (err) {
       this.importHintText = err instanceof Error ? err.message : String(err);
       this.importHintIsErr = true;
@@ -6509,7 +6673,6 @@ export class DesktopPianoController {
     const q = this.searchQuery.trim().toLowerCase();
 
     const items: Array<{ key: string; title: string; sub: string; haystack: string; isCustom?: boolean; isMcp?: boolean }> = [];
-    const mcpIdSet = new Set(this.mcpPieces.map((m) => m.customId));
     if (this.activeCategory === 'all' || this.activeCategory === 'custom') {
       for (const c of this.getMergedCustomPieces()) {
         const sub = c.composer || 'MIDI';
@@ -6519,7 +6682,7 @@ export class DesktopPianoController {
           sub,
           haystack: `${c.title} ${sub}`.toLowerCase(),
           isCustom: true,
-          isMcp: mcpIdSet.has(c.customId),
+          isMcp: c.backendSource === 'mcp',
         });
       }
     }

@@ -6,8 +6,9 @@
 //!   2. Win32 Raw Input (`RIDEV_INPUTSINK` on an invisible `HWND_MESSAGE` window) + `hid.dll`
 //!      (`HidP_*`) for native USB & Bluetooth HID controllers: PlayStation 5 DualSense &
 //!      DualSense Edge (USB `0x01`, BT Simple `0x01`, BT Enhanced `0x31`), PlayStation 4
-//!      DualShock 4 (USB `0x01`, BT `0x11`), Nintendo Switch Pro (`0x30` / `0x3F`), and
-//!      generic DirectInput/HID gamepads.
+//!      DualShock 4 (USB `0x01`, BT `0x11`), Nintendo Switch Pro (`0x30` / `0x3F`), Valve
+//!      Steam Controllers (`0x28DE`), Flydigi V1/V2 DInput & Android vendor HID (`0x04B4:0x2412`
+//!      / `0x37D7:*` on `0xFFA0`), and generic DirectInput/HID gamepads.
 //!   Both engines are 100% read-only, work globally in the background even during fullscreen
 //!   games, and sleep at ~0% CPU when idle.
 //! - Linux: non-blocking read of `/dev/input/js0..js3` standard joystick events.
@@ -848,6 +849,129 @@ pub fn parse_valve_steam_triton_report(report: &[u8]) -> Option<GamepadSnapshot>
     })
 }
 
+/// Flydigi V1 USB Vendor/Product ID (Apex 2/3/4, Vader 2/3/4 Pro, Direwolf 1/2/3 in DInput /
+/// Android / native vendor HID mode via Usage Page `0xFFA0`).
+pub const FLYDIGI_V1_VID: u32 = 0x04B4;
+pub const FLYDIGI_V1_PID: u32 = 0x2412;
+
+/// Flydigi V2 official USB Vendor ID (Apex 5/6, Vader 5 Pro, Direwolf 4, etc. via `0xFFA0`).
+pub const FLYDIGI_V2_VID: u32 = 0x37D7;
+
+/// Returns `true` when `(vid, pid)` belongs to a Flydigi controller that streams native state
+/// reports on a vendor-defined HID Usage Page (`>= 0xFF00`, typically `0xFFA0`).
+pub fn is_flydigi_vendor_hid(vid: u32, pid: u32) -> bool {
+    (vid == FLYDIGI_V1_VID && pid == FLYDIGI_V1_PID) || vid == FLYDIGI_V2_VID
+}
+
+fn decode_flydigi_buttons(dpad_face: u8, shoulder_sys: u8, extra_paddles: u8, has_lmrm: bool) -> u16 {
+    let mut buttons: u16 = 0;
+    if (dpad_face & 0x01) != 0 {
+        buttons |= BTN_UP;
+    }
+    if (dpad_face & 0x02) != 0 {
+        buttons |= BTN_RIGHT;
+    }
+    if (dpad_face & 0x04) != 0 {
+        buttons |= BTN_DOWN;
+    }
+    if (dpad_face & 0x08) != 0 {
+        buttons |= BTN_LEFT;
+    }
+    if (dpad_face & 0x10) != 0 {
+        buttons |= BTN_A;
+    }
+    if (dpad_face & 0x20) != 0 {
+        buttons |= BTN_B;
+    }
+    if (dpad_face & 0x40) != 0 {
+        buttons |= BTN_BACK;
+    }
+    if (dpad_face & 0x80) != 0 {
+        buttons |= BTN_X;
+    }
+
+    if (shoulder_sys & 0x01) != 0 {
+        buttons |= BTN_Y;
+    }
+    if (shoulder_sys & 0x02) != 0 {
+        buttons |= BTN_START;
+    }
+    if (shoulder_sys & 0x04) != 0 {
+        buttons |= BTN_LB;
+    }
+    if (shoulder_sys & 0x08) != 0 {
+        buttons |= BTN_RB;
+    }
+
+    // Map rear paddles (M1/M3 -> LB, M2/M4 -> RB; V2 LM/RM -> LB/RB) and C/Z face extras so
+    // custom Flydigi buttons visibly animate the cat's paws too.
+    if (extra_paddles & (0x04 | 0x10)) != 0 || (has_lmrm && (extra_paddles & 0x40) != 0) {
+        buttons |= BTN_LB;
+    }
+    if (extra_paddles & (0x08 | 0x20)) != 0 || (has_lmrm && (extra_paddles & 0x80) != 0) {
+        buttons |= BTN_RB;
+    }
+    if (extra_paddles & 0x01) != 0 {
+        buttons |= BTN_A;
+    }
+    if (extra_paddles & 0x02) != 0 {
+        buttons |= BTN_B;
+    }
+    buttons
+}
+
+/// Passively parses a Flydigi V1 (`0x04B4:0x2412`) vendor HID state report (`0x04 0xFE`, 32 bytes,
+/// tolerating an optional leading `0x00` report ID), matching SDL3 `SDL_hidapi_flydigi.c`.
+pub fn parse_flydigi_v1_report(report: &[u8]) -> Option<GamepadSnapshot> {
+    let p = if report.len() >= 26 && report[0] == 0x00 && report[1] == 0x04 && report[2] == 0xFE {
+        &report[1..]
+    } else {
+        report
+    };
+    if p.len() < 25 || p[0] != 0x04 || p[1] != 0xFE {
+        return None;
+    }
+    let buttons = decode_flydigi_buttons(p[9], p[10], p[7], false);
+    Some(GamepadSnapshot {
+        active: false,
+        lx: normalize_u8_stick(p[17], 0.18, false),
+        ly: normalize_u8_stick(p[19], 0.18, true),
+        rx: normalize_u8_stick(p[21], 0.18, false),
+        ry: normalize_u8_stick(p[22], 0.18, true),
+        lt: normalize_trigger(p[23]),
+        rt: normalize_trigger(p[24]),
+        buttons,
+    })
+}
+
+/// Passively parses a Flydigi V2 (`0x37D7:*`) vendor HID state report (`0x5A 0xA5 0xEF`, >= 31
+/// bytes, tolerating an optional leading 1-byte HID Report ID), matching SDL3 `SDL_hidapi_flydigi.c`.
+pub fn parse_flydigi_v2_report(report: &[u8]) -> Option<GamepadSnapshot> {
+    let p = if report.len() >= 32 && report[0] != 0x5A && report[1] == 0x5A {
+        &report[1..]
+    } else {
+        report
+    };
+    if p.len() < 31 || p[0] != 0x5A || p[1] != 0xA5 || p[2] != 0xEF {
+        return None;
+    }
+    let buttons = decode_flydigi_buttons(p[11], p[12], p[13], true);
+    let lx = normalize_stick_axis(i16::from_le_bytes([p[3], p[4]]), 0.18);
+    let ly = normalize_stick_axis(i16::from_le_bytes([p[5], p[6]]), 0.18);
+    let rx = normalize_stick_axis(i16::from_le_bytes([p[7], p[8]]), 0.18);
+    let ry = normalize_stick_axis(i16::from_le_bytes([p[9], p[10]]), 0.18);
+    Some(GamepadSnapshot {
+        active: false,
+        lx,
+        ly,
+        rx,
+        ry,
+        lt: normalize_trigger(p[15]),
+        rt: normalize_trigger(p[16]),
+        buttons,
+    })
+}
+
 /// Converts raw Windows `XINPUT_GAMEPAD` fields into a clean `GamepadSnapshot`.
 pub fn parse_xinput_gamepad(
     w_buttons: u16,
@@ -925,6 +1049,8 @@ pub(crate) enum HidControllerKind {
     XboxModernBt,
     ValveSteamClassic,
     ValveSteamTriton,
+    FlydigiV1,
+    FlydigiV2,
     Generic,
 }
 
@@ -1264,13 +1390,14 @@ pub fn start_gamepad_watcher(app: AppHandle, paused_guard: Arc<AtomicBool>) {
 mod win_impl {
     use super::{
         arbitrate_windows_gamepad_snapshot, classify_hid_vid_pid, dpad_from_hat,
-        is_cad_spacemouse_vid_pid, is_valve_steam_controller_pid, is_xinput_device_path,
-        normalize_hid_stick, normalize_hid_trigger, parse_ds4_bt_0x11,
-        parse_dualsense_0x01_fallback, parse_dualsense_bt_0x31, parse_sony_classic_payload,
-        parse_switch_pro_0x30, parse_valve_steam_classic_report, parse_valve_steam_triton_report,
-        parse_xinput_gamepad, split_xinput_combined_z_triggers, GamepadSnapshot, HidControllerKind,
-        ValveSteamBleState, BTN_A, BTN_B, BTN_BACK, BTN_LB, BTN_RB, BTN_START, BTN_X, BTN_Y,
-        GAMEPAD_ACTIVE, VALVE_VID,
+        is_cad_spacemouse_vid_pid, is_flydigi_vendor_hid, is_valve_steam_controller_pid,
+        is_xinput_device_path, normalize_hid_stick, normalize_hid_trigger, parse_ds4_bt_0x11,
+        parse_dualsense_0x01_fallback, parse_dualsense_bt_0x31, parse_flydigi_v1_report,
+        parse_flydigi_v2_report, parse_sony_classic_payload, parse_switch_pro_0x30,
+        parse_valve_steam_classic_report, parse_valve_steam_triton_report, parse_xinput_gamepad,
+        split_xinput_combined_z_triggers, GamepadSnapshot, HidControllerKind, ValveSteamBleState,
+        BTN_A, BTN_B, BTN_BACK, BTN_LB, BTN_RB, BTN_START, BTN_X, BTN_Y, FLYDIGI_V1_PID,
+        FLYDIGI_V1_VID, FLYDIGI_V2_VID, GAMEPAD_ACTIVE, VALVE_VID,
     };
     use std::cell::RefCell;
     use std::ffi::c_void;
@@ -1583,6 +1710,12 @@ mod win_impl {
             if vid == VALVE_VID && is_valve_steam_controller_pid(pid) {
                 return classify_hid_vid_pid(vid, pid);
             }
+            if vid == FLYDIGI_V1_VID && pid == FLYDIGI_V1_PID {
+                return HidControllerKind::FlydigiV1;
+            }
+            if vid == FLYDIGI_V2_VID {
+                return HidControllerKind::FlydigiV2;
+            }
             return HidControllerKind::SkipNonGamepad;
         }
         if let (Ok(v), Ok(p)) = (u16::try_from(vid), u16::try_from(pid)) {
@@ -1668,7 +1801,9 @@ mod win_impl {
                 else {
                     continue;
                 };
-                if vid != VALVE_VID || !is_valve_steam_controller_pid(pid) || usage_page < 0xFF00 {
+                let is_vendor_gamepad = (vid == VALVE_VID && is_valve_steam_controller_pid(pid))
+                    || is_flydigi_vendor_hid(vid, pid);
+                if !is_vendor_gamepad || usage_page < 0xFF00 {
                     continue;
                 }
                 let key = (usage_page, usage);
@@ -1751,6 +1886,8 @@ mod win_impl {
             HidControllerKind::SkipNonGamepad
                 | HidControllerKind::ValveSteamClassic
                 | HidControllerKind::ValveSteamTriton
+                | HidControllerKind::FlydigiV1
+                | HidControllerKind::FlydigiV2
         ) {
             if let Some(hid_api) = hid {
                 let mut pp_size: u32 = 0;
@@ -2116,6 +2253,8 @@ mod win_impl {
             HidControllerKind::ValveSteamClassic => parse_valve_steam_classic_report(report)
                 .or_else(|| dev.ble_state.apply_report(report)),
             HidControllerKind::ValveSteamTriton => parse_valve_steam_triton_report(report),
+            HidControllerKind::FlydigiV1 => parse_flydigi_v1_report(report),
+            HidControllerKind::FlydigiV2 => parse_flydigi_v2_report(report),
             HidControllerKind::SonyDualSense => {
                 if report[0] == 0x31 {
                     parse_dualsense_bt_0x31(report)
@@ -3946,6 +4085,91 @@ mod tests {
         assert!(stri.ry < -0.99);
     }
 
+    #[test]
+    fn parses_flydigi_v1_and_v2_vendor_hid_reports() {
+        use super::{
+            is_flydigi_vendor_hid, parse_flydigi_v1_report, parse_flydigi_v2_report,
+            FLYDIGI_V1_PID, FLYDIGI_V1_VID, FLYDIGI_V2_VID,
+        };
+
+        assert!(is_flydigi_vendor_hid(FLYDIGI_V1_VID, FLYDIGI_V1_PID));
+        assert!(!is_flydigi_vendor_hid(FLYDIGI_V1_VID, 0x9999)); // non-Flydigi Cypress device
+        assert!(is_flydigi_vendor_hid(FLYDIGI_V2_VID, 0x2401)); // Vader 5 Pro
+        assert!(is_flydigi_vendor_hid(FLYDIGI_V2_VID, 0x2501)); // Apex 5
+        assert!(is_flydigi_vendor_hid(FLYDIGI_V2_VID, 0x2502)); // Apex 6
+
+        // Flydigi V1 (32-byte `0x04 0xFE` vendor report — Apex 2/3/4, Vader 2/3/4 Pro, Direwolf 1/2/3)
+        let mut v1 = [0u8; 32];
+        v1[0] = 0x04;
+        v1[1] = 0xFE;
+        v1[7] = 0x04; // M1 back paddle -> LB
+        v1[9] = 0x01 | 0x10 | 0x80; // D-Pad Up + A + X
+        v1[10] = 0x01 | 0x02 | 0x08; // Y + Start + RB
+        v1[17] = 0x00; // LX full left -> -1.0
+        v1[19] = 0x00; // LY full up (HID 0) -> +1.0
+        v1[21] = 0xFF; // RX full right -> +1.0
+        v1[22] = 0xFF; // RY full down (HID 255) -> -1.0
+        v1[23] = 220;  // LT analog
+        v1[24] = 0;    // RT released
+        let s1 = parse_flydigi_v1_report(&v1).expect("flydigi v1 report");
+        assert_eq!(s1.buttons, BTN_UP | BTN_A | BTN_X | BTN_Y | BTN_START | BTN_LB | BTN_RB);
+        assert!(s1.lx < -0.98);
+        assert!(s1.ly > 0.98);
+        assert!(s1.rx > 0.98);
+        assert!(s1.ry < -0.98);
+        assert!(s1.lt > 0.80);
+        assert_eq!(s1.rt, 0.0);
+
+        // V1 with optional leading 0x00 Report ID & neutral 0x7F sticks -> all zero
+        let mut v1_zero = [0u8; 33];
+        v1_zero[0] = 0x00;
+        v1_zero[1] = 0x04;
+        v1_zero[2] = 0xFE;
+        v1_zero[1 + 17] = 0x7F;
+        v1_zero[1 + 19] = 0x7F;
+        v1_zero[1 + 21] = 0x7F;
+        v1_zero[1 + 22] = 0x7F;
+        let s1z = parse_flydigi_v1_report(&v1_zero).expect("flydigi v1 neutral");
+        assert!(!s1z.has_input());
+
+        // Non-input V1 info/config reply must be ignored
+        let mut v1_info = [0u8; 32];
+        v1_info[0] = 0x04;
+        v1_info[1] = 0xEC;
+        assert!(parse_flydigi_v1_report(&v1_info).is_none());
+
+        // Flydigi V2 (Report ID 0x03 + `0x5A 0xA5 0xEF` — Apex 5/6, Vader 5 Pro, Direwolf 4)
+        let mut v2 = [0u8; 32];
+        v2[0] = 0x03; // HID Report ID
+        v2[1] = 0x5A;
+        v2[2] = 0xA5;
+        v2[3] = 0xEF; // FLYDIGI_V2_INPUT_REPORT
+        v2[1 + 3..1 + 5].copy_from_slice(&(32767i16).to_le_bytes()); // LX right -> +1.0
+        v2[1 + 5..1 + 7].copy_from_slice(&(32767i16).to_le_bytes()); // LY up -> +1.0
+        v2[1 + 7..1 + 9].copy_from_slice(&(-32768i16).to_le_bytes()); // RX left -> -1.0
+        v2[1 + 9..1 + 11].copy_from_slice(&(-32768i16).to_le_bytes()); // RY down -> -1.0
+        v2[1 + 11] = 0x04 | 0x20 | 0x40; // D-Pad Down + B + Back
+        v2[1 + 12] = 0x04; // LB
+        v2[1 + 13] = 0x80; // RM extra bumper -> RB
+        v2[1 + 15] = 0;    // LT
+        v2[1 + 16] = 255;  // RT full pull
+        let s2 = parse_flydigi_v2_report(&v2).expect("flydigi v2 report");
+        assert_eq!(s2.buttons, BTN_DOWN | BTN_B | BTN_BACK | BTN_LB | BTN_RB);
+        assert!(s2.lx > 0.99);
+        assert!(s2.ly > 0.99);
+        assert!(s2.rx < -0.99);
+        assert!(s2.ry < -0.99);
+        assert_eq!(s2.lt, 0.0);
+        assert!(s2.rt > 0.99);
+
+        // Unnumbered V2 status packet (cmd 0x10 != 0xEF) must be ignored
+        let mut v2_status = [0u8; 31];
+        v2_status[0] = 0x5A;
+        v2_status[1] = 0xA5;
+        v2_status[2] = 0x10;
+        assert!(parse_flydigi_v2_report(&v2_status).is_none());
+    }
+
     #[cfg(windows)]
     #[test]
     fn verifies_win32_raw_input_and_hidp_abi_sizes() {
@@ -3969,6 +4193,28 @@ mod tests {
         assert_eq!(
             super::win_impl::classify_hid_device(r"\\?\HID#VID_1532&PID_0084#1", 0x1532, 0x0084, 0xFF00),
             HidControllerKind::SkipNonGamepad
+        );
+        // Vendor 0xFFA0 accepts Flydigi V1 (0x04B4:0x2412) & V2 (0x37D7:*), skips non-Flydigi Cypress,
+        // and leaves standard HID (0x0001) on Generic so standard DInput HidP parsing still works.
+        assert_eq!(
+            super::win_impl::classify_hid_device(r"\\?\HID#VID_04B4&PID_2412&MI_02#1", 0x04B4, 0x2412, 0xFFA0),
+            HidControllerKind::FlydigiV1
+        );
+        assert_eq!(
+            super::win_impl::classify_hid_device(r"\\?\HID#VID_04B4&PID_2412&MI_00#1", 0x04B4, 0x2412, 0x0001),
+            HidControllerKind::Generic
+        );
+        assert_eq!(
+            super::win_impl::classify_hid_device(r"\\?\HID#VID_04B4&PID_1234#1", 0x04B4, 0x1234, 0xFFA0),
+            HidControllerKind::SkipNonGamepad
+        );
+        assert_eq!(
+            super::win_impl::classify_hid_device(r"\\?\HID#VID_37D7&PID_2401&MI_01#1", 0x37D7, 0x2401, 0xFFA0),
+            HidControllerKind::FlydigiV2
+        );
+        assert_eq!(
+            super::win_impl::classify_hid_device(r"\\?\HID#VID_37D7&PID_2501&MI_01#1", 0x37D7, 0x2501, 0xFFA0),
+            HidControllerKind::FlydigiV2
         );
         // Issue #261: Xbox `&IG_` HID devices are classified as XInputFallback (never permanently skipped)
         assert_eq!(

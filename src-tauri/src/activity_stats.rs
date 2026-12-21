@@ -416,8 +416,142 @@ struct RuntimeState {
 static TRACKING_ENABLED: AtomicBool = AtomicBool::new(false);
 static RUNTIME: OnceLock<Mutex<RuntimeState>> = OnceLock::new();
 static LAST_TICK_EMIT_MS: AtomicU64 = AtomicU64::new(0);
+/// Lock-free minute bucket of the most recent non-password keyboard or mouse interaction.
+/// Stores only epoch-minute integers (zero keystroke contents, zero disk writes on input).
+static LAST_INPUT_EPOCH_MIN: AtomicU64 = AtomicU64::new(0);
+static DAILY_UPTIME: OnceLock<Mutex<DailyUptimeState>> = OnceLock::new();
+const DAILY_UPTIME_FILE: &str = ".daily-uptime";
 #[cfg(not(windows))]
 static WRITE_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+fn current_epoch_min() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() / 60)
+        .unwrap_or(0)
+}
+
+#[inline]
+fn mark_recent_input_minute() {
+    let m = current_epoch_min();
+    if m > 0 {
+        LAST_INPUT_EPOCH_MIN.store(m, Ordering::Relaxed);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct DailyUptimeState {
+    date_iso: String,
+    open_min: u16,
+    active_min: u16,
+    last_tick_epoch_min: u64,
+    last_saved_open_min: u16,
+    last_saved_date: String,
+}
+
+impl DailyUptimeState {
+    fn parse_line(raw: &str, expected_date: &str) -> Option<(u16, u16)> {
+        let mut parts = raw.trim().split(',');
+        let d = parts.next()?.trim();
+        if d != expected_date {
+            return None;
+        }
+        let open_m = parts.next()?.trim().parse::<u16>().ok()?.min(1440);
+        let active_m = parts.next()?.trim().parse::<u16>().ok()?.min(open_m);
+        Some((open_m, active_m))
+    }
+
+    fn load_in(dir: &Path, today_iso: &str, now_epoch_min: u64) -> Self {
+        let p = dir.join(DAILY_UPTIME_FILE);
+        let (open_min, active_min) = fs::read_to_string(&p)
+            .ok()
+            .and_then(|s| Self::parse_line(&s, today_iso))
+            .unwrap_or((0, 0));
+        Self {
+            date_iso: today_iso.to_string(),
+            open_min,
+            active_min,
+            last_tick_epoch_min: now_epoch_min,
+            last_saved_open_min: open_min,
+            last_saved_date: today_iso.to_string(),
+        }
+    }
+
+    fn advance(&mut self, today_iso: &str, now_epoch_min: u64, last_input_min: u64) {
+        if self.date_iso != today_iso {
+            self.date_iso = today_iso.to_string();
+            self.open_min = 0;
+            self.active_min = 0;
+            self.last_tick_epoch_min = now_epoch_min;
+            return;
+        }
+        if now_epoch_min <= self.last_tick_epoch_min {
+            return;
+        }
+        let prev_min = self.last_tick_epoch_min;
+        let raw_delta = now_epoch_min - prev_min;
+        // Clamp per-tick delta to <= 2 minutes so OS sleep/hibernate never inflates open_min.
+        let delta = raw_delta.min(2) as u16;
+        self.open_min = self.open_min.saturating_add(delta).min(1440);
+        if last_input_min >= prev_min && last_input_min <= now_epoch_min && last_input_min > 0 {
+            self.active_min = self.active_min.saturating_add(delta).min(self.open_min);
+        }
+        self.last_tick_epoch_min = now_epoch_min;
+    }
+
+    fn persist_if_needed(&mut self, dir: &Path, force: bool) {
+        let need = force
+            || self.last_saved_date != self.date_iso
+            || self.open_min.saturating_sub(self.last_saved_open_min) >= 5;
+        if !need {
+            return;
+        }
+        let line = format!("{},{},{}", self.date_iso, self.open_min, self.active_min);
+        let path = dir.join(DAILY_UPTIME_FILE);
+        if crate::config::write_file_safely(&path, line.as_bytes()).is_ok() {
+            self.last_saved_open_min = self.open_min;
+            self.last_saved_date = self.date_iso.clone();
+        }
+    }
+}
+
+fn daily_uptime_mutex() -> &'static Mutex<DailyUptimeState> {
+    DAILY_UPTIME.get_or_init(|| {
+        let today = now_local_clock().date_iso();
+        let now_m = current_epoch_min();
+        Mutex::new(DailyUptimeState::load_in(
+            &crate::config::app_data_dir(),
+            &today,
+            now_m,
+        ))
+    })
+}
+
+/// Called every ~60s by the updater sleep loop to accumulate local daily open & active minutes.
+/// Zero keystroke content is stored or transmitted; sleep/hibernate gaps are clamped.
+pub fn tick_daily_uptime() {
+    let today = now_local_clock().date_iso();
+    let now_m = current_epoch_min();
+    let last_in = LAST_INPUT_EPOCH_MIN.load(Ordering::Relaxed);
+    if let Ok(mut st) = daily_uptime_mutex().lock() {
+        st.advance(&today, now_m, last_in);
+        st.persist_if_needed(&crate::config::app_data_dir(), false);
+    }
+}
+
+/// Returns compact `<open_min>,<active_min>` string for the `X-KuroCat-Uptime` heartbeat header
+/// sent solely to `kurocat.org/releases/latest.json`.
+pub fn get_daily_uptime_header() -> String {
+    let today = now_local_clock().date_iso();
+    let now_m = current_epoch_min();
+    let last_in = LAST_INPUT_EPOCH_MIN.load(Ordering::Relaxed);
+    let Ok(mut st) = daily_uptime_mutex().lock() else {
+        return String::new();
+    };
+    st.advance(&today, now_m, last_in);
+    st.persist_if_needed(&crate::config::app_data_dir(), true);
+    format!("{},{}", st.open_min, st.active_min)
+}
 
 pub fn activity_stats_path() -> PathBuf {
     crate::config::app_data_dir().join("activity_stats.json")
@@ -564,6 +698,7 @@ fn is_valid_iso_date(date: &str) -> bool {
 /// Pure numeric keystroke counter hook — never stores key codes or characters.
 /// Caller (`input_hook.rs`) has already filtered password privacy mode and key repeats.
 pub fn record_key_press() -> bool {
+    mark_recent_input_minute();
     if !TRACKING_ENABLED.load(Ordering::Relaxed) {
         return false;
     }
@@ -590,6 +725,7 @@ pub fn record_key_press() -> bool {
 
 /// Pure numeric mouse click counter hook.
 pub fn record_mouse_click() -> bool {
+    mark_recent_input_minute();
     if !TRACKING_ENABLED.load(Ordering::Relaxed) {
         return false;
     }
@@ -970,5 +1106,41 @@ mod tests {
         assert_eq!(s3.active_session_secs, 0);
         assert!(s3.idle_secs >= 301);
         assert_eq!(s3.cpm, 0);
+    }
+
+    #[test]
+    fn daily_uptime_tracks_open_active_rollover_and_clamps_sleep() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "kurocat_uptime_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        let mut st = DailyUptimeState::load_in(&tmp_dir, "2026-12-21", 1000);
+        assert_eq!((st.open_min, st.active_min), (0, 0));
+
+        // 1 min with input -> open=1, active=1
+        st.advance("2026-12-21", 1001, 1001);
+        assert_eq!((st.open_min, st.active_min), (1, 1));
+
+        // 1 min idle -> open=2, active=1
+        st.advance("2026-12-21", 1002, 1000);
+        assert_eq!((st.open_min, st.active_min), (2, 1));
+
+        // Laptop slept 8 hours (480m jump) -> clamped to +2m, NOT +480m
+        st.advance("2026-12-21", 1482, 1000);
+        assert_eq!((st.open_min, st.active_min), (4, 1));
+
+        // Persist and reload mid-day -> accumulates cleanly
+        st.persist_if_needed(&tmp_dir, true);
+        let mut st2 = DailyUptimeState::load_in(&tmp_dir, "2026-12-21", 1500);
+        assert_eq!((st2.open_min, st2.active_min), (4, 1));
+
+        // Midnight rollover resets cleanly to 0
+        st2.advance("2026-12-22", 1501, 1501);
+        assert_eq!((st2.open_min, st2.active_min), (0, 0));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

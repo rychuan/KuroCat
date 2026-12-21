@@ -108,6 +108,29 @@ let inlineSkillsLoadedOnce = false;
 let skillUpdatesMap: Map<string, SkillUpdateItem> = new Map();
 let todayActivity: DailyActivityMini | null = null;
 let visitMultiplayerActive = false;
+let coopLiveRoomsById: Record<string, number> = {};
+
+export function setCoopSkillLiveRooms(rooms?: Record<string, number> | null): void {
+  const next: Record<string, number> = {};
+  if (rooms && typeof rooms === 'object') {
+    for (const [k, v] of Object.entries(rooms)) {
+      const n = Math.max(0, Math.floor(Number(v) || 0));
+      if (k && n > 0) next[k] = n;
+    }
+  }
+  const prevKeys = Object.keys(coopLiveRoomsById);
+  const nextKeys = Object.keys(next);
+  if (
+    prevKeys.length === nextKeys.length &&
+    nextKeys.every((k) => coopLiveRoomsById[k] === next[k])
+  ) {
+    return;
+  }
+  coopLiveRoomsById = next;
+  if (installedSkills.some((s) => s.permissions.includes('visit.coop'))) {
+    renderSkillsList();
+  }
+}
 let installing = false;
 let checkingUpdates = false;
 let updatingAll = false;
@@ -267,7 +290,8 @@ function computeSkillsRenderSignature(visibleSkills: InstalledSkillMeta[]): stri
       const upd = skillUpdatesMap.get(s.id);
       const updKey = upd ? `${upd.latestVersion}:${upd.compatible ? 1 : 0}` : '';
       const busy = updatingSkillIds.has(s.id) ? 1 : 0;
-      return `${s.id}@${s.version}:${s.enabled ? 1 : 0}:${isSkillPinnedToDock(s.id) ? 1 : 0}:${dockPlacement}:${updKey}:${busy}`;
+      const rooms = coopLiveRoomsById[s.id] || 0;
+      return `${s.id}@${s.version}:${s.enabled ? 1 : 0}:${isSkillPinnedToDock(s.id) ? 1 : 0}:${dockPlacement}:${updKey}:${busy}:r${rooms}`;
     })
     .join(',');
   return `${loc}|n:${nonCat ? 1 : 0}|v:${visitMultiplayerActive ? 1 : 0}|ce:${isCoopSectionExpanded() ? 1 : 0}|bb:${bbKey}|${itemsKey}|d:${openDrawerSkillId ?? ''}|x:${pendingDeleteSkillId ?? ''}|u:${checkingUpdates ? 1 : 0}:${updatingAll ? 1 : 0}|c:${cafeOn ? 1 : 0}:${cafeCups}|p:${pianoOn ? 1 : 0}:${pianoTitle}|a:${actKey}`;
@@ -1179,7 +1203,22 @@ function renderSkillsList(force = false): void {
               ? (zh ? '🛠️ 串门中 · 点此邀请' : '🛠️ Click to Invite')
               : (zh ? '🛠️ DEV 本地调试' : '🛠️ DEV Local');
           } else if (isCoopGrid) {
-            if (visitMultiplayerActive) {
+            const liveRooms = coopLiveRoomsById[skill.id] || 0;
+            if (liveRooms > 0) {
+              if (visitMultiplayerActive) {
+                subEl.textContent = zh
+                  ? `🟢 ${liveRooms} 房热玩 · 点此邀请`
+                  : `🟢 ${liveRooms} live · Invite`;
+              } else if (isCoopSkillShownInBlindbox(skill.id)) {
+                subEl.textContent = zh
+                  ? `🟢 ${liveRooms} 房热玩 · 盲盒已钉`
+                  : `🟢 ${liveRooms} live · Match`;
+              } else {
+                subEl.textContent = zh
+                  ? `🟢 ${liveRooms} 房热玩 · 点此练手`
+                  : `🟢 ${liveRooms} live · Solo`;
+              }
+            } else if (visitMultiplayerActive) {
               subEl.textContent = zh ? '🎮 串门中 · 点此邀请' : '🎮 Click to Invite';
             } else if (isCoopSkillShownInBlindbox(skill.id)) {
               subEl.textContent = zh ? '📌 已在盲盒 · 点此练手' : '📌 In Blind-Box · Solo';
