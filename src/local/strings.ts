@@ -497,6 +497,10 @@ export interface OrcaBridgeMenuCopy {
   cliMissingBody: string;
   errorTitle: string;
   errorBody: string;
+  switchLabel: string;
+  switchBusy: string;
+  switchFailedTitle: string;
+  switchFailedBody: string;
 }
 
 const ORCA_BRIDGE_MENU_COPY: Record<string, OrcaBridgeMenuCopy> = {
@@ -508,6 +512,8 @@ const ORCA_BRIDGE_MENU_COPY: Record<string, OrcaBridgeMenuCopy> = {
     unloadedTitle: '插件未加载', unloadedBody: 'Orca 中没有运行这座桥；请加载并批准插件后重试。',
     cliMissingTitle: '找不到 orca 命令', cliMissingBody: '请确认 Orca 已安装且 CLI 可用。',
     errorTitle: '读取桥状态失败', errorBody: '未能读取桥状态，请稍后重试。',
+    switchLabel: '气泡范围', switchBusy: '正在切换…',
+    switchFailedTitle: '切换失败', switchFailedBody: '范围保持原值，请重试。',
   },
   'zh-TW': {
     versionLabel: '橋版本', scopeLabel: '目前範圍', focusLabel: '聚焦的工作區', connected: '已連接',
@@ -517,6 +523,8 @@ const ORCA_BRIDGE_MENU_COPY: Record<string, OrcaBridgeMenuCopy> = {
     unloadedTitle: '插件未載入', unloadedBody: 'Orca 中沒有執行這座橋；請載入並批准插件後重試。',
     cliMissingTitle: '找不到 orca 命令', cliMissingBody: '請確認 Orca 已安裝且 CLI 可用。',
     errorTitle: '讀取橋狀態失敗', errorBody: '未能讀取橋狀態，請稍後重試。',
+    switchLabel: '氣泡範圍', switchBusy: '正在切換…',
+    switchFailedTitle: '切換失敗', switchFailedBody: '範圍保持原值，請重試。',
   },
   'en-US': {
     versionLabel: 'Bridge version', scopeLabel: 'Current scope', focusLabel: 'Focused workspace', connected: 'Connected',
@@ -526,6 +534,8 @@ const ORCA_BRIDGE_MENU_COPY: Record<string, OrcaBridgeMenuCopy> = {
     unloadedTitle: 'Plugin not loaded', unloadedBody: 'The bridge is not running in Orca; load and approve the plugin, then retry.',
     cliMissingTitle: 'The orca command was not found', cliMissingBody: 'Check that Orca is installed and its CLI is available.',
     errorTitle: 'Could not read bridge status', errorBody: 'The bridge status could not be read; try again shortly.',
+    switchLabel: 'Bubble scope', switchBusy: 'Switching…',
+    switchFailedTitle: 'Could not switch scope', switchFailedBody: 'The scope is unchanged; try again.',
   },
 };
 

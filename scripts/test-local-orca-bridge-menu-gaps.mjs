@@ -82,6 +82,7 @@ class FakeEl {
     this.parentNode.children = this.parentNode.children.filter((child) => child !== this);
     this.parentNode = null;
   }
+  addEventListener() {}
   setAttribute(name, value) { this[name] = String(value); }
   walk(out = []) {
     for (const child of this.children) {
@@ -283,5 +284,10 @@ test('the menu call site and the Rust command registration survive as code, not 
     lib,
     /^\s*local::orca_bridge::local_orca_bridge_status,/m,
     lost('lib.rs 的 invoke_handler 不再登记 local_orca_bridge_status（或只剩注释）'),
+  );
+  assert.match(
+    lib,
+    /^\s*local::orca_bridge::local_orca_bridge_set_scope,/m,
+    lost('lib.rs 的 invoke_handler 不再登记 local_orca_bridge_set_scope（或只剩注释）'),
   );
 });

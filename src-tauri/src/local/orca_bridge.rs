@@ -154,6 +154,28 @@ fn status_arguments(target: &QueryTarget) -> Vec<String> {
         .collect()
 }
 
+fn set_scope_arguments(target: &QueryTarget, scope: &str) -> Vec<String> {
+    [
+        "plugin".to_string(),
+        "dev".to_string(),
+        "request".to_string(),
+        target.argument(),
+        "setScope".to_string(),
+        "--data".to_string(),
+        serde_json::json!({ "mode": scope }).to_string(),
+        "--json".to_string(),
+    ]
+    .into_iter()
+    .collect()
+}
+
+fn valid_scope(mode: &str) -> Option<&str> {
+    match mode {
+        "focused" | "all" => Some(mode),
+        _ => None,
+    }
+}
+
 fn is_plugin_not_found(value: &Value) -> bool {
     value.get("ok").and_then(Value::as_bool) == Some(false)
         && value.pointer("/error/code").and_then(Value::as_str) == Some("plugin_not_found")
@@ -287,18 +309,17 @@ fn cli_missing_status(mut base: OrcaBridgeStatus) -> OrcaBridgeStatus {
 }
 
 fn query_once(
-    target: &QueryTarget,
+    args: &[String],
     base: OrcaBridgeStatus,
     timeout: Duration,
 ) -> Result<Value, OrcaBridgeStatus> {
-    let args = status_arguments(target);
     let mut candidates = vec!["orca".to_string()];
     if cfg!(target_os = "macos") {
         candidates.push(BUNDLED_ORCA_CLI.to_string());
     }
     for program in candidates {
         let spawned = Command::new(program)
-            .args(&args)
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -324,17 +345,19 @@ fn query_once(
     Err(cli_missing_status(base))
 }
 
-fn status_blocking() -> OrcaBridgeStatus {
-    let dir = plugin_dir();
-    let base = current_base();
-    let targets = query_targets(EMBEDDED_MANIFEST, &dir);
+fn request_blocking(
+    dir: &Path,
+    base: OrcaBridgeStatus,
+    arguments: impl Fn(&QueryTarget) -> Vec<String>,
+) -> OrcaBridgeStatus {
+    let targets = query_targets(EMBEDDED_MANIFEST, dir);
     let deadline = Instant::now() + STATUS_TIMEOUT;
     for (index, target) in targets.iter().enumerate() {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return error_status(base, "timeout");
         }
-        match query_once(target, base.clone(), remaining) {
+        match query_once(&arguments(target), base.clone(), remaining) {
             Ok(value) => {
                 if next_query_index(&targets, index, &value).is_some() {
                     continue;
@@ -347,9 +370,29 @@ fn status_blocking() -> OrcaBridgeStatus {
     error_status(base, "invalid_response")
 }
 
+fn status_blocking() -> OrcaBridgeStatus {
+    request_blocking(&plugin_dir(), current_base(), status_arguments)
+}
+
+fn set_scope_blocking(mode: String) -> OrcaBridgeStatus {
+    let Some(scope) = valid_scope(&mode) else {
+        return error_status(current_base(), "invalid_scope");
+    };
+    request_blocking(&plugin_dir(), current_base(), |target| {
+        set_scope_arguments(target, scope)
+    })
+}
+
 #[tauri::command]
 pub async fn local_orca_bridge_status() -> OrcaBridgeStatus {
     tauri::async_runtime::spawn_blocking(status_blocking)
+        .await
+        .unwrap_or_else(|_| error_status(current_base(), "task_failed"))
+}
+
+#[tauri::command]
+pub async fn local_orca_bridge_set_scope(mode: String) -> OrcaBridgeStatus {
+    tauri::async_runtime::spawn_blocking(move || set_scope_blocking(mode))
         .await
         .unwrap_or_else(|_| error_status(current_base(), "task_failed"))
 }
@@ -371,6 +414,23 @@ mod tests {
                 "result": {
                     "ok": true,
                     "scope": "focused",
+                    "version": "0.2.8",
+                    "focusedWorkspace": "sockeye",
+                    "focusedWorkspaceId": "identity:wt2:local:66917128-a0b6-4c15-ac41-c1643faf799a"
+                }
+            }
+        })
+    }
+
+    fn real_set_scope(scope: &str) -> Value {
+        serde_json::json!({
+            "ok": true,
+            "result": {
+                "pluginKey": "local.kurocat-bridge",
+                "name": "setScope",
+                "result": {
+                    "ok": true,
+                    "scope": scope,
                     "version": "0.2.8",
                     "focusedWorkspace": "sockeye",
                     "focusedWorkspaceId": "identity:wt2:local:66917128-a0b6-4c15-ac41-c1643faf799a"
@@ -495,6 +555,40 @@ mod tests {
         let targets = query_targets("{\"version\":\"0.2.8\"}", dir);
         assert_eq!(targets, [QueryTarget::Directory(dir.to_path_buf())]);
         assert_eq!(next_query_index(&targets, 0, &real_plugin_not_found()), None);
+    }
+
+    #[test]
+    fn set_scope_validation_accepts_only_the_two_known_modes() {
+        assert_eq!(valid_scope("focused"), Some("focused"));
+        assert_eq!(valid_scope("all"), Some("all"));
+        for invalid in ["", "ALL", "focused ", "everything"] {
+            assert_eq!(valid_scope(invalid), None, "invalid scope must stop before spawning");
+        }
+    }
+
+    #[test]
+    fn set_scope_arguments_keep_json_and_a_spaced_path_as_single_argv_entries() {
+        let target = QueryTarget::Directory(Path::new("/tmp/Kuro Cat/Orca bridge").to_path_buf());
+        let args = set_scope_arguments(&target, "all");
+        assert_eq!(args, [
+            "plugin", "dev", "request", "/tmp/Kuro Cat/Orca bridge", "setScope", "--data",
+            "{\"mode\":\"all\"}", "--json"
+        ]);
+        assert_eq!(args.len(), 8, "--data and its JSON are separate argv entries; no shell");
+    }
+
+    #[test]
+    fn real_set_scope_reply_parses_and_uses_the_same_path_fallback() {
+        let status = parse_status_value(&real_set_scope("focused"), base());
+        assert_eq!(status.availability, BridgeAvailability::Ready);
+        assert_eq!(status.scope.as_deref(), Some("focused"));
+        assert_eq!(status.focused_workspace.as_deref(), Some("sockeye"));
+
+        let targets = query_targets(EMBEDDED_MANIFEST, Path::new("/tmp/Kuro Cat/app-data"));
+        assert_eq!(next_query_index(&targets, 0, &real_plugin_not_found()), Some(1));
+        let path_status = parse_status_value(&real_set_scope("all"), base());
+        assert_eq!(path_status.availability, BridgeAvailability::Ready);
+        assert_eq!(path_status.scope.as_deref(), Some("all"));
     }
 
     #[test]

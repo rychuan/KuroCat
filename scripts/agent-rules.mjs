@@ -269,6 +269,14 @@ export const AGENT_RULES = [
     note: 'Rust local::orca_bridge 单测锁 0.2.10 > 0.2.9、带空格路径的 argv 与状态归类；菜单脚本驱动真实 TS 控制器并断言计算样式。',
   },
   {
+    id: 'orca-bridge-scope-switch',
+    requirement: '菜单范围切换仅 ready 可用，忙碌单飞且不乐观改值；以真实回包更新版本/范围/焦点，失败保留旧值并可见报错',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-orca-bridge-menu.mjs'],
+    evidence: "assert.equal(calls.filter((call) => call.command === 'local_orca_bridge_set_scope').length, 1, '重复点击又发了一次切换')",
+    note: 'Rust 复用插件标识→路径回退和共享超时；真实 setScope 输出为 result.result，非法 mode 在 spawn 前拒绝。',
+  },
+  {
     id: 'merge-only-no-rebase',
     requirement: '同步上游只 merge 不 rebase；主线镜像先 git merge --ff-only upstream/main',
     enforcedBy: 'manual',

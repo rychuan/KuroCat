@@ -21,6 +21,7 @@ interface MenuElements {
   scope: HTMLElement;
   focus: HTMLElement;
   message: HTMLElement;
+  scopeButtons: HTMLButtonElement[];
 }
 
 type Issue = { title: string; body: string; tone: 'warn' | 'error' } | null;
@@ -68,14 +69,14 @@ function versionText(status: OrcaBridgeStatus): string {
   return status.embeddedVersion;
 }
 
-function render(elements: MenuElements, status: OrcaBridgeStatus): void {
+function render(elements: MenuElements, status: OrcaBridgeStatus, busy = false): void {
   const copy = orcaBridgeMenuCopy();
   const unavailable = status.availability !== 'ready';
   const issue = unavailable ? issueFor(status, copy) : versionIssue(status, copy);
-  elements.control.dataset.state = issue ? status.message || status.availability : 'ready';
-  elements.state.textContent = issue?.title ?? copy.connected;
-  elements.state.classList.toggle('is-warn', issue?.tone === 'warn');
-  elements.state.classList.toggle('is-error', issue?.tone === 'error');
+  elements.control.dataset.state = busy ? 'switching' : issue ? status.message || status.availability : 'ready';
+  elements.state.textContent = busy ? copy.switchBusy : issue?.title ?? copy.connected;
+  elements.state.classList.toggle('is-warn', busy || issue?.tone === 'warn');
+  elements.state.classList.toggle('is-error', !busy && issue?.tone === 'error');
   elements.version.textContent = versionText(status);
   elements.scope.textContent = !unavailable && status.scope
     ? copy.scopes[status.scope]
@@ -83,8 +84,24 @@ function render(elements: MenuElements, status: OrcaBridgeStatus): void {
   elements.focus.textContent = !unavailable
     ? status.focusedWorkspace ?? status.focusedWorkspaceId ?? copy.noFocus
     : copy.unavailable;
-  elements.message.hidden = !issue;
-  elements.message.textContent = issue?.body ?? '';
+  for (const button of elements.scopeButtons) {
+    button.disabled = unavailable || busy;
+    const active = !unavailable && button.dataset.scope === status.scope;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-pressed', String(active));
+  }
+  elements.message.hidden = busy || !issue;
+  elements.message.textContent = busy ? '' : issue?.body ?? '';
+}
+
+function renderSwitchError(elements: MenuElements): void {
+  const copy = orcaBridgeMenuCopy();
+  elements.control.dataset.state = 'error';
+  elements.state.textContent = copy.switchFailedTitle;
+  elements.state.classList.toggle('is-warn', false);
+  elements.state.classList.toggle('is-error', true);
+  elements.message.hidden = false;
+  elements.message.textContent = copy.switchFailedBody;
 }
 
 function makeElement(tag: string, id: string, className: string, text = ''): HTMLElement {
@@ -103,7 +120,7 @@ function makeField(id: string, label: string): { item: HTMLElement; value: HTMLE
   return { item, value };
 }
 
-function mount(): MenuElements | null {
+function mount(onScope: (scope: 'focused' | 'all') => void): MenuElements | null {
   const existing = document.getElementById('orca-bridge-control');
   if (existing) {
     return {
@@ -113,6 +130,9 @@ function mount(): MenuElements | null {
       scope: document.getElementById('orca-bridge-scope')!,
       focus: document.getElementById('orca-bridge-focus')!,
       message: document.getElementById('orca-bridge-message')!,
+      scopeButtons: (['focused', 'all'] as const).map(
+        (scope) => document.getElementById(`orca-bridge-scope-${scope}`) as HTMLButtonElement,
+      ),
     };
   }
   const row = document.getElementById('btn-copy-orca')?.parentElement;
@@ -133,37 +153,97 @@ function mount(): MenuElements | null {
   focus.item.classList.add('is-wide');
   grid.append(version.item, scope.item, focus.item);
   control.appendChild(grid);
+  const scopeRow = makeElement('div', '', 'orca-bridge-scope-row');
+  scopeRow.appendChild(makeElement('span', '', 'orca-bridge-scope-label', copy.switchLabel));
+  const segments = makeElement('div', '', 'orca-bridge-segments');
+  segments.setAttribute('role', 'group');
+  segments.setAttribute('aria-label', copy.switchLabel);
+  const scopeButtons = (['focused', 'all'] as const).map((scope) => {
+    const button = makeElement(
+      'button',
+      `orca-bridge-scope-${scope}`,
+      'orca-bridge-segment',
+      copy.scopes[scope],
+    ) as HTMLButtonElement;
+    button.type = 'button';
+    button.disabled = true;
+    button.dataset.scope = scope;
+    button.addEventListener('click', () => onScope(scope));
+    segments.appendChild(button);
+    return button;
+  });
+  scopeRow.appendChild(segments);
+  control.appendChild(scopeRow);
   const message = makeElement('p', 'orca-bridge-message', 'orca-bridge-message');
   message.hidden = true;
   control.appendChild(message);
   host.insertBefore(control, row.nextSibling);
-  return { control, state, version: version.value, scope: scope.value, focus: focus.value, message };
+  return { control, state, version: version.value, scope: scope.value, focus: focus.value, message, scopeButtons };
 }
 
 export function createOrcaBridgeMenu(deps: {
-  invoke: (command: string) => Promise<OrcaBridgeStatus>;
+  invoke: (command: string, args?: { mode: 'focused' | 'all' }) => Promise<OrcaBridgeStatus>;
   now?: () => number;
 }) {
   const now = deps.now ?? Date.now;
   let lastReadAt: number | null = null;
   let inFlight: Promise<void> | null = null;
+  let switchInFlight: Promise<void> | null = null;
+  let currentStatus: OrcaBridgeStatus | null = null;
+
+  const onScope = (scope: 'focused' | 'all'): void => {
+    void switchScope(scope);
+  };
+  const showCurrent = (status: OrcaBridgeStatus): void => {
+    const elements = mount(onScope);
+    if (!elements) return;
+    currentStatus = status;
+    render(elements, status, switchInFlight !== null);
+  };
+
+  function switchScope(scope: 'focused' | 'all'): Promise<void> | null {
+    if (switchInFlight) return switchInFlight;
+    if (inFlight || !currentStatus || currentStatus.availability !== 'ready') return null;
+    const previous = currentStatus;
+    const elements = mount(onScope);
+    if (!elements) return null;
+    render(elements, previous, true);
+    switchInFlight = (async () => {
+      try {
+        const status = await deps.invoke('local_orca_bridge_set_scope', { mode: scope });
+        switchInFlight = null;
+        showCurrent(status);
+      } catch {
+        switchInFlight = null;
+        const current = mount(onScope);
+        if (current) {
+          render(current, previous);
+          renderSwitchError(current);
+        }
+      } finally {
+        switchInFlight = null;
+      }
+    })();
+    return switchInFlight;
+  }
 
   return {
     sync(orcaHint: HTMLElement | null): Promise<void> | null {
       if (orcaHint && !orcaHint.classList.contains('copied')) {
         orcaHint.textContent = orcaBridgeLabel();
       }
-      const elements = mount();
+      const elements = mount(onScope);
       if (!elements) return null;
+      if (switchInFlight) return switchInFlight;
       if (inFlight) return inFlight;
       const startedAt = now();
       if (lastReadAt !== null && startedAt - lastReadAt < READ_INTERVAL_MS) return null;
       lastReadAt = startedAt;
       inFlight = (async () => {
         try {
-          render(elements, await deps.invoke('local_orca_bridge_status'));
+          showCurrent(await deps.invoke('local_orca_bridge_status'));
         } catch {
-          render(elements, {
+          showCurrent({
             availability: 'error',
             embeddedVersion: '…',
             installedVersion: null,
@@ -183,7 +263,7 @@ export function createOrcaBridgeMenu(deps: {
 }
 
 const defaultMenu = createOrcaBridgeMenu({
-  invoke: (command) => invoke<OrcaBridgeStatus>(command),
+  invoke: (command, args) => invoke<OrcaBridgeStatus>(command, args),
 });
 
 export function syncOrcaBridgeMenu(orcaHint: HTMLElement | null): void {

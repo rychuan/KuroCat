@@ -450,3 +450,40 @@
 #orca-bridge-control .orca-bridge-message[hidden] {
   display: none;
 }
+
+#orca-bridge-control .orca-bridge-scope-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+#orca-bridge-control .orca-bridge-segments {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 2px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.09));
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.2);
+}
+
+#orca-bridge-control .orca-bridge-segment {
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 5px;
+  color: var(--muted, #929cad);
+  background: transparent;
+  cursor: pointer;
+}
+
+#orca-bridge-control .orca-bridge-segment.is-active {
+  color: #172002;
+  background: var(--accent, #c8f538);
+  font-weight: 650;
+}
+
+#orca-bridge-control .orca-bridge-segment:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

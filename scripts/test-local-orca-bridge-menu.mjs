@@ -16,6 +16,8 @@ class FakeEl {
     this.dataset = {};
     this.style = {};
     this.hidden = false;
+    this.disabled = false;
+    this._listeners = new Map();
     this.textContent = '';
     this.id = '';
     this._classes = new Set();
@@ -55,6 +57,15 @@ class FakeEl {
     if (!this.parentNode) return;
     this.parentNode.children = this.parentNode.children.filter((child) => child !== this);
     this.parentNode = null;
+  }
+  addEventListener(type, listener) {
+    const listeners = this._listeners.get(type) ?? [];
+    listeners.push(listener);
+    this._listeners.set(type, listeners);
+  }
+  click() {
+    // Dispatch even when disabled: the controller's own availability/single-flight guards need testing.
+    for (const listener of this._listeners.get('click') ?? []) listener({ target: this });
   }
   setAttribute(name, value) { this[name] = String(value); }
   walk(out = []) {
@@ -117,6 +128,8 @@ function readyStatus(extra = {}) {
     ...extra,
   };
 }
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 async function show(status) {
   resetDom();
@@ -232,6 +245,137 @@ test('status reads are single-flight and throttled for ten seconds', async () =>
   now += 2;
   await menu.sync(hint);
   assert.equal(calls, 2, 'a genuinely stale state is read again');
+});
+
+test('clicking all sends one setScope request and renders its returned all scope', async () => {
+  resetDom();
+  const calls = [];
+  const menu = createOrcaBridgeMenu({
+    invoke: async (command, args) => {
+      calls.push({ command, args });
+      if (command === 'local_orca_bridge_set_scope') {
+        return readyStatus({ scope: 'all', focusedWorkspace: 'other', focusedWorkspaceId: 'identity:other' });
+      }
+      return readyStatus();
+    },
+    now: () => 100_000,
+  });
+  await menu.sync(hint);
+  document.getElementById('orca-bridge-scope-all').click();
+  await flush();
+  const setCalls = calls.filter((call) => call.command === 'local_orca_bridge_set_scope');
+  assert.deepEqual(setCalls, [{ command: 'local_orca_bridge_set_scope', args: { mode: 'all' } }]);
+  assert.equal(document.getElementById('orca-bridge-scope').textContent, '全部工作区');
+  assert.equal(document.getElementById('orca-bridge-focus').textContent, 'other');
+  assert.equal(document.getElementById('orca-bridge-version').textContent, '0.2.8');
+});
+
+test('the scope display follows the reply, not the requested value', async () => {
+  resetDom();
+  const menu = createOrcaBridgeMenu({
+    invoke: async (command) => command === 'local_orca_bridge_set_scope'
+      ? readyStatus({ scope: 'focused' })
+      : readyStatus(),
+    now: () => 100_000,
+  });
+  await menu.sync(hint);
+  document.getElementById('orca-bridge-scope-all').click();
+  await flush();
+  assert.equal(document.getElementById('orca-bridge-scope').textContent, '聚焦的工作区');
+  assert.equal(document.getElementById('orca-bridge-scope-focused').classList.contains('is-active'), true);
+  assert.equal(document.getElementById('orca-bridge-scope-all').classList.contains('is-active'), false);
+});
+
+test('a failed switch keeps the old scope, shows a visible error and re-enables the buttons', async () => {
+  resetDom();
+  const menu = createOrcaBridgeMenu({
+    invoke: async (command) => {
+      if (command === 'local_orca_bridge_set_scope') throw new Error('private failure');
+      return readyStatus();
+    },
+    now: () => 100_000,
+  });
+  await menu.sync(hint);
+  document.getElementById('orca-bridge-scope-all').click();
+  await flush();
+  assert.equal(document.getElementById('orca-bridge-scope').textContent, '聚焦的工作区');
+  assert.equal(document.getElementById('orca-bridge-state').textContent, '切换失败');
+  const message = document.getElementById('orca-bridge-message');
+  assert.equal(globalThis.getComputedStyle(message).display, 'block');
+  assert.match(message.textContent, /范围保持原值/);
+  assert.doesNotMatch(message.textContent, /private failure/);
+  assert.equal(document.getElementById('orca-bridge-scope-all').disabled, false);
+  assert.equal(document.getElementById('orca-bridge-scope-focused').disabled, false);
+});
+
+test('a non-ready bridge disables both scope buttons and ignores clicks', async () => {
+  resetDom();
+  const calls = [];
+  const menu = createOrcaBridgeMenu({
+    invoke: async (command) => {
+      calls.push(command);
+      return readyStatus({
+        availability: 'plugin_unavailable', runningVersion: null, scope: null,
+        focusedWorkspace: null, focusedWorkspaceId: null, message: 'plugin_unavailable',
+      });
+    },
+    now: () => 100_000,
+  });
+  await menu.sync(hint);
+  const focused = document.getElementById('orca-bridge-scope-focused');
+  const all = document.getElementById('orca-bridge-scope-all');
+  assert.equal(focused.disabled, true, 'focused must be disabled by the actual DOM property');
+  assert.equal(all.disabled, true, 'all must be disabled by the actual DOM property');
+  all.click();
+  await flush();
+  assert.deepEqual(calls, ['local_orca_bridge_status'], 'no setScope request is allowed while unavailable');
+});
+
+test('two clicks during a switch share one request and stay non-optimistic until it resolves', async () => {
+  resetDom();
+  let release;
+  const calls = [];
+  const menu = createOrcaBridgeMenu({
+    invoke: (command, args) => {
+      calls.push({ command, args });
+      if (command === 'local_orca_bridge_set_scope') {
+        return new Promise((resolve) => { release = () => resolve(readyStatus({ scope: 'all' })); });
+      }
+      return Promise.resolve(readyStatus());
+    },
+    now: () => 100_000,
+  });
+  await menu.sync(hint);
+  const all = document.getElementById('orca-bridge-scope-all');
+  all.click();
+  all.click();
+  assert.equal(calls.filter((call) => call.command === 'local_orca_bridge_set_scope').length, 1, '重复点击又发了一次切换');
+  assert.equal(document.getElementById('orca-bridge-state').textContent, '正在切换…');
+  assert.equal(document.getElementById('orca-bridge-scope').textContent, '聚焦的工作区', 'no optimistic scope change');
+  assert.equal(all.disabled, true);
+  assert.equal(document.getElementById('orca-bridge-scope-focused').disabled, true);
+  release();
+  await flush();
+  assert.equal(document.getElementById('orca-bridge-scope').textContent, '全部工作区');
+  assert.equal(all.disabled, false);
+});
+
+test('a read completing after menu DOM replacement renders into the new DOM', async () => {
+  resetDom();
+  let release;
+  const menu = createOrcaBridgeMenu({
+    invoke: () => new Promise((resolve) => {
+      release = () => resolve(readyStatus({ scope: 'all', focusedWorkspace: 'new-window' }));
+    }),
+    now: () => 100_000,
+  });
+  const reading = menu.sync(hint);
+  resetDom();
+  release();
+  await reading;
+  assert.equal(document.getElementById('orca-bridge-scope').textContent, '全部工作区');
+  assert.equal(document.getElementById('orca-bridge-focus').textContent, 'new-window');
+  assert.equal(body.children[1].id, 'orca-bridge-control');
 });
 
 test('menu wiring, scoped styles and Rust registration stay in their local homes', () => {
