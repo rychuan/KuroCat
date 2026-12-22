@@ -116,6 +116,40 @@ const friendBannerTextEl = document.getElementById('vg-friend-banner-text') as H
 const btnFriendAcceptEl = document.getElementById('vg-btn-friend-accept') as HTMLButtonElement;
 const btnFriendDeclineEl = document.getElementById('vg-btn-friend-decline') as HTMLButtonElement;
 const chatInputEl = document.getElementById('vg-chat-input') as HTMLInputElement;
+const opacitySliderEl = document.getElementById('vg-opacity-slider') as HTMLInputElement | null;
+const opacityResetEl = document.getElementById('vg-opacity-reset') as HTMLButtonElement | null;
+
+const GUEST_OPACITY_STORAGE_KEY = 'kurocat_visit_guest_opacity_v1';
+
+function normalizeGuestOpacity(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 1.0;
+  const val = raw >= 10 && raw <= 100 ? raw / 100 : raw;
+  return Math.max(0.2, Math.min(1.0, val));
+}
+
+function loadStoredGuestOpacityOverride(): number | null {
+  try {
+    const raw = window.localStorage.getItem(GUEST_OPACITY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return null;
+    return normalizeGuestOpacity(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredGuestOpacityOverride(val: number | null): void {
+  try {
+    if (val === null) {
+      window.localStorage.removeItem(GUEST_OPACITY_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(GUEST_OPACITY_STORAGE_KEY, normalizeGuestOpacity(val).toFixed(3));
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+}
 
 function bootstrapVisitGuestWindow(): void {
 let engine: KuroCatEngine3D;
@@ -258,6 +292,39 @@ let currentDisplayName = '好友猫';
 let currentAnonymous = false;
 let currentFreeChatUnlocked = true;
 let currentFriendState: VisitFriendExchangeState = 'friends';
+let hostOpacity = 1.0;
+let previewHostOpacity: number | null = null;
+let guestOpacityOverride: number | null = loadStoredGuestOpacityOverride();
+let guestOpacityDragging = false;
+let hostOpacityPreviewTimer: number | null = null;
+
+function applyGuestOpacityUI(): void {
+  const effective =
+    guestOpacityOverride !== null
+      ? guestOpacityOverride
+      : previewHostOpacity !== null
+        ? previewHostOpacity
+        : hostOpacity;
+  const clamped = normalizeGuestOpacity(effective);
+  canvasEl.style.opacity = clamped >= 0.999 ? '' : clamped.toFixed(3);
+
+  const pct = Math.round(clamped * 100);
+  if (opacitySliderEl) {
+    if (!guestOpacityDragging) {
+      opacitySliderEl.value = String(pct);
+    }
+    const fillPct = ((pct - 20) / 80) * 100;
+    opacitySliderEl.style.setProperty('--pct', `${Math.max(0, Math.min(100, fillPct)).toFixed(1)}%`);
+  }
+  if (opacityResetEl) {
+    const following = guestOpacityOverride === null;
+    opacityResetEl.textContent = following ? '跟随' : `${pct}%`;
+    opacityResetEl.classList.toggle('active', following);
+    opacityResetEl.title = following
+      ? `正在跟随自己猫咪的不透明度 (${pct}%)；拖动滑块可单独调节好友猫`
+      : `已单独设为 ${pct}%；点击恢复跟随自己猫咪 (${Math.round(hostOpacity * 100)}%)`;
+  }
+}
 let currentFriendReqUsed = false;
 let currentIncomingReqNick = '';
 let bubbleTimer: number | null = null;
@@ -1243,6 +1310,53 @@ btnPoseEl.addEventListener('click', (e) => {
   setActivePopover(activePopover === 'pose' ? 'none' : 'pose');
 });
 
+if (opacitySliderEl) {
+  opacitySliderEl.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    guestOpacityDragging = true;
+    canvasEl.classList.add('opacity-dragging');
+  });
+  opacitySliderEl.addEventListener('input', (e) => {
+    e.stopPropagation();
+    guestOpacityDragging = true;
+    const next = normalizeGuestOpacity(Number(opacitySliderEl.value) / 100);
+    guestOpacityOverride = next;
+    applyGuestOpacityUI();
+  });
+  const finishOpacityDrag = (e: Event) => {
+    e.stopPropagation();
+    guestOpacityDragging = false;
+    canvasEl.classList.remove('opacity-dragging');
+    const next = normalizeGuestOpacity(Number(opacitySliderEl.value) / 100);
+    guestOpacityOverride = next;
+    saveStoredGuestOpacityOverride(next);
+    applyGuestOpacityUI();
+  };
+  opacitySliderEl.addEventListener('change', finishOpacityDrag);
+  opacitySliderEl.addEventListener('pointerup', (e) => {
+    e.stopPropagation();
+    guestOpacityDragging = false;
+    canvasEl.classList.remove('opacity-dragging');
+  });
+}
+
+if (opacityResetEl) {
+  opacityResetEl.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+  });
+  opacityResetEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (guestOpacityOverride !== null) {
+      guestOpacityOverride = null;
+      saveStoredGuestOpacityOverride(null);
+      applyGuestOpacityUI();
+      showBubble(`💧 好友透明度已恢复跟随 (${Math.round(hostOpacity * 100)}%)`, 2000);
+    } else {
+      showBubble(`💧 当前已跟随自己猫咪 (${Math.round(hostOpacity * 100)}%)`, 1800);
+    }
+  });
+}
+
 btnCoTypeEl.addEventListener('click', (e) => {
   e.stopPropagation();
   setActivePopover('none');
@@ -1419,6 +1533,40 @@ if (typeof ResizeObserver !== 'undefined') {
 // ── Tauri Event Subscriptions ─────────────────────────────────────────────────
 async function bootListeners(): Promise<void> {
   syncGuestPillSuppression();
+  applyGuestOpacityUI();
+  void invoke<{ opacity?: number }>('get_settings')
+    .then((loaded) => {
+      if (loaded && typeof loaded.opacity === 'number' && Number.isFinite(loaded.opacity)) {
+        hostOpacity = normalizeGuestOpacity(loaded.opacity);
+        applyGuestOpacityUI();
+      }
+    })
+    .catch(() => {});
+  await listen<{ opacity?: number }>('kuro-settings', (ev) => {
+    if (ev.payload && typeof ev.payload.opacity === 'number' && Number.isFinite(ev.payload.opacity)) {
+      previewHostOpacity = null;
+      hostOpacity = normalizeGuestOpacity(ev.payload.opacity);
+      applyGuestOpacityUI();
+    }
+  });
+  await listen<number>('kuro-opacity-preview', (ev) => {
+    if (typeof ev.payload === 'number' && Number.isFinite(ev.payload)) {
+      previewHostOpacity = normalizeGuestOpacity(ev.payload);
+      if (guestOpacityOverride === null) {
+        canvasEl.classList.add('opacity-dragging');
+        if (hostOpacityPreviewTimer !== null) {
+          window.clearTimeout(hostOpacityPreviewTimer);
+        }
+        hostOpacityPreviewTimer = window.setTimeout(() => {
+          hostOpacityPreviewTimer = null;
+          if (!guestOpacityDragging) {
+            canvasEl.classList.remove('opacity-dragging');
+          }
+        }, 220);
+      }
+      applyGuestOpacityUI();
+    }
+  });
   await listen<ExtendedVisitGuestSyncPayload>(VISIT_GUEST_EVENT_SYNC, (ev) => {
     if (ev.payload) applySyncPayload(ev.payload);
   });

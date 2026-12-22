@@ -644,6 +644,7 @@ export class DesktopVisitManager {
   private guestSkinReadyTimer: number | null = null;
   private peekSide: 'left' | 'right' = 'right';
   private pendingKnock: VisitIncomingKnock | null = null;
+  private pendingKnockAppearance: VisitCatAppearance | null = null;
   private outgoingKnock: VisitOutgoingKnock | null = null;
   private outgoingKnockTimer: number | null = null;
   private lastCancelledKnock: { uid: string; at: number } | null = null;
@@ -1016,8 +1017,9 @@ export class DesktopVisitManager {
           }
         },
         onIncomingKnock: (knock) => {
-          this.demoMode = false;
-          this.stopDemoTimers();
+          if (this.demoMode) {
+            this.exitVisit(false);
+          }
           this.enterPeekingKnock(knock, false);
         },
         onKnockSent: (targetUid, targetNick) => {
@@ -1063,6 +1065,7 @@ export class DesktopVisitManager {
           const who = fromNick.trim() || this.pendingKnock.fromNick || '好友';
           this.stopKnockHopLoop();
           this.pendingKnock = null;
+          this.pendingKnockAppearance = null;
           document.body.classList.remove('visit-knock-priority');
           if (!this.room) {
             this.exitVisit(false);
@@ -1081,6 +1084,7 @@ export class DesktopVisitManager {
                 if (this.guestEngine3d) {
                   this.guestEngine3d.setPeekEdge('none');
                   setCatDeskRenderMode(this.guestEngine3d, this.guestAside ? 'hidden' : 'occluder');
+                  this.applyGuestSkin(this.room.peer.breed, this.room.peer.nick);
                 }
               }
             }
@@ -1282,19 +1286,27 @@ export class DesktopVisitManager {
           this.matching = false;
           this.matchQueueSize = 0;
           this.clearOutgoingKnock();
-          if (this.room && this.room.peer.uid !== room.peer.uid) {
+          const switchedPeer = Boolean(this.room && this.room.peer.uid !== room.peer.uid);
+          const acceptedKnockApp =
+            this.pendingKnock &&
+            this.pendingKnock.fromUid.trim().toUpperCase() === room.peer.uid.trim().toUpperCase()
+              ? this.pendingKnockAppearance
+              : null;
+          if (switchedPeer) {
             this.clearPeerCustomPartsState();
+            this.peerAppearance = null;
           }
-          if (peerAppearance) {
-            const nextApp = sanitizeIncomingAppearance(peerAppearance);
-            const nextSkinId = nextApp?.skin?.id ?? '';
+          const incomingApp = sanitizeIncomingAppearance(peerAppearance) ?? acceptedKnockApp;
+          if (incomingApp) {
+            const nextSkinId = incomingApp.skin?.id ?? '';
             if (this.peerCustomPartsSkinId && nextSkinId !== this.peerCustomPartsSkinId) {
               this.peerCustomParts3D = null;
               this.peerCustomPartsSkinId = '';
               this.skinPartsAssembler.clear();
             }
-            this.peerAppearance = nextApp;
+            this.peerAppearance = incomingApp;
           }
+          this.pendingKnockAppearance = null;
           if (room.matched && room.anonymous) {
             this.lastNotice = `🎲 匿名匹配成功！已和 ${room.peer.nick} 同桌（互加好友后解锁自由聊）`;
           } else if (room.matched) {
@@ -1351,13 +1363,20 @@ export class DesktopVisitManager {
           }
           if (
             (code === 'KNOCK_CANCELLED' || code === 'OFFLINE') &&
-            this.phase === 'peeking' &&
-            !this.room
+            this.pendingKnock
           ) {
             this.stopKnockHopLoop();
             this.pendingKnock = null;
+            this.pendingKnockAppearance = null;
             document.body.classList.remove('visit-knock-priority');
-            this.exitVisit(false);
+            if (!this.room) {
+              this.exitVisit(false);
+            } else {
+              this.knockCardEl.classList.add('hidden');
+              this.host.requestLayoutRefresh();
+              this.onStageLayoutUpdated();
+              this.syncMainPriorityOnTop();
+            }
           }
           this.lastNotice = msg;
           this.lastNoticeKind = code === 'KNOCK_CANCELLED' ? 'info' : 'error';
@@ -3365,7 +3384,8 @@ export class DesktopVisitManager {
       };
     }
     const hasIncomingCard = Boolean(
-      this.pendingPianoInvite ||
+      this.pendingKnock ||
+        this.pendingPianoInvite ||
         this.pendingGameInvite ||
         this.pendingPluginInvite ||
         this.pendingFriendReqCard,
@@ -3544,7 +3564,7 @@ export class DesktopVisitManager {
       document.documentElement.style.setProperty('--visit-host-shift-x', '0%');
       this.guestEngine3d?.stop();
 
-      if (this.pendingPianoInvite || this.pendingGameInvite || this.pendingPluginInvite) {
+      if (this.pendingKnock || this.pendingPianoInvite || this.pendingGameInvite || this.pendingPluginInvite) {
         this.layerEl.classList.remove('hidden');
         this.knockCardEl.classList.remove('hidden');
         this.positionFloatingKnockCard(50, 0.12);
@@ -3583,6 +3603,7 @@ export class DesktopVisitManager {
       this.repositionVisitFloatingControls();
       this.repositionVisitBubbles();
       if (
+        this.pendingKnock ||
         this.pendingPianoInvite ||
         this.pendingGameInvite ||
         this.pendingPluginInvite ||
@@ -3667,7 +3688,7 @@ export class DesktopVisitManager {
       return;
     }
     if (pianoActive) {
-      if (this.pendingPianoInvite || this.pendingGameInvite || this.pendingPluginInvite) {
+      if (this.pendingKnock || this.pendingPianoInvite || this.pendingGameInvite || this.pendingPluginInvite) {
         this.positionFloatingKnockCard(50, 0.12);
         this.scheduleHitRectSync();
       }
@@ -5948,28 +5969,36 @@ export class DesktopVisitManager {
     if (!this.guestAppearanceCtrl) {
       this.guestAppearanceCtrl = new VisitAppearance3DController(this.guestEngine3d);
     }
-    const resolvedBreed = breed ?? this.room?.peer.breed ?? this.pendingKnock?.fromBreed ?? 'orange-tabby';
-    const resolvedNick = nick ?? this.room?.peer.nick ?? this.pendingKnock?.fromNick ?? '好友猫';
-    const matchedParts = this.getMatchedPeerCustomParts3D();
+    const isPeeking = this.phase === 'peeking';
+    const targetAppearance = isPeeking ? this.pendingKnockAppearance : this.peerAppearance;
+    const resolvedBreed = isPeeking
+      ? (breed ?? this.pendingKnock?.fromBreed ?? 'orange-tabby')
+      : (breed ?? this.room?.peer.breed ?? this.pendingKnock?.fromBreed ?? 'orange-tabby');
+    const resolvedNick = isPeeking
+      ? (nick ?? this.pendingKnock?.fromNick ?? '好友猫')
+      : (nick ?? this.room?.peer.nick ?? this.pendingKnock?.fromNick ?? '好友猫');
+    const matchedParts = isPeeking ? null : this.getMatchedPeerCustomParts3D();
     const partsSig = matchedParts
       ? `${Object.keys(matchedParts).sort().join(',')}:${Object.values(matchedParts).reduce(
           (acc, p) => acc + (p?.croppedDataUrl?.length || 0) + (p?.keepDynamicFace ? 1 : 0),
           0,
         )}`
       : 'none';
-    const key = `${resolvedBreed}|${resolvedNick}|${this.focusActive ? 1 : 0}|${partsSig}|${JSON.stringify(this.peerAppearance ?? null)}`;
+    const key = `${isPeeking ? 'peek' : 'room'}|${resolvedBreed}|${resolvedNick}|${this.focusActive ? 1 : 0}|${partsSig}|${JSON.stringify(targetAppearance ?? null)}`;
     if (key === this.lastEmbeddedGuestAppearanceKey) return;
     this.lastEmbeddedGuestAppearanceKey = key;
-    this.guestAppearanceCtrl.apply(this.peerAppearance, {
+    this.guestAppearanceCtrl.apply(targetAppearance, {
       fallbackSkin: this.resolveSkinByBreed(resolvedBreed),
       fallbackNick: resolvedNick,
       fallbackCollar: resolvedBreed === 'orange-tabby' ? 'pink' : 'blue',
       fallbackTagMaterial: 'gold',
-      forceHeadset: this.focusActive,
+      forceHeadset: !isPeeking && this.focusActive,
       overrideCustomParts3D: matchedParts,
-      onPlazaPartsMissing: ({ skinId, shortCode }) => {
-        this.requestPeerSkinParts(skinId, shortCode);
-      },
+      onPlazaPartsMissing: isPeeking
+        ? undefined
+        : ({ skinId, shortCode }) => {
+            this.requestPeerSkinParts(skinId, shortCode);
+          },
     });
   }
 
@@ -6008,15 +6037,40 @@ export class DesktopVisitManager {
   }
 
   private enterPeekingKnock(knock: VisitIncomingKnock, isDemo: boolean): void {
+    const incomingKnockApp = sanitizeIncomingAppearance(knock.fromAppearance);
+    // Already hanging out with peer A: keep A's room, appearance, custom 3D parts, pose & guest window
+    // 100% untouched! Only show the knock notification card above the host cat so declining ("下次")
+    // or cancellation never overwrites A's outfit with B's.
+    if (this.room && !isDemo) {
+      this.pendingKnock = knock;
+      this.pendingKnockAppearance = incomingKnockApp;
+      this.pendingPianoInvite = null;
+      this.pendingGameInvite = null;
+      this.pendingPluginInvite = null;
+      this.pendingFriendReqCard = null;
+      this.knockTitleEl.textContent = `🚪 ${knock.fromNick} 来敲门啦！`;
+      this.btnAcceptEl.textContent = '🐾 开门';
+      this.btnDeclineEl.textContent = '下次';
+      this.knockCardEl.classList.remove('hidden');
+      catAudio.playAgentNotice('done');
+      this.host.requestLayoutRefresh();
+      this.onStageLayoutUpdated();
+      this.syncMainPriorityOnTop();
+      this.broadcastState();
+      return;
+    }
+
     this.cancelPendingGuestPeekBuild();
     this.cancelGuestEngineIdleReclaim();
     this.clearOutgoingInvite(false);
     this.clearPeerCustomPartsState();
     this.pendingKnock = knock;
+    this.pendingKnockAppearance = incomingKnockApp;
     this.pendingPianoInvite = null;
     this.pendingGameInvite = null;
     this.pendingPluginInvite = null;
-    this.peerAppearance = sanitizeIncomingAppearance(knock.fromAppearance);
+    this.pendingFriendReqCard = null;
+    this.peerAppearance = null;
     this.phase = 'peeking';
     this.demoMode = isDemo;
     this.guestAside = false;
@@ -6098,7 +6152,7 @@ export class DesktopVisitManager {
             this.onStageLayoutUpdated();
             requestAnimationFrame(() => {
               if (seq !== this.guestPeekBuildSeq || this.phase !== 'peeking') return;
-              this.guestCanvasEl.style.opacity = '1';
+              this.guestCanvasEl.style.opacity = '';
               this.startKnockHopLoop();
             });
           });
@@ -6146,6 +6200,7 @@ export class DesktopVisitManager {
     const knock = this.pendingKnock;
     this.stopKnockHopLoop();
     if (this.demoMode) {
+      this.peerAppearance = this.pendingKnockAppearance;
       const demoRoom: VisitRoomState = {
         roomId: 'demo-local',
         role: 'host',
@@ -6169,6 +6224,7 @@ export class DesktopVisitManager {
       this.client.replyKnock(knock.fromUid, false, knock.mode);
     }
     this.pendingKnock = null;
+    this.pendingKnockAppearance = null;
     document.body.classList.remove('visit-knock-priority');
     if (!this.room) {
       this.exitVisit(false);
@@ -6187,6 +6243,7 @@ export class DesktopVisitManager {
           if (this.guestEngine3d) {
             this.guestEngine3d.setPeekEdge('none');
             setCatDeskRenderMode(this.guestEngine3d, this.guestAside ? 'hidden' : 'occluder');
+            this.applyGuestSkin(this.room.peer.breed, this.room.peer.nick);
           }
         }
       }
@@ -6710,6 +6767,7 @@ export class DesktopVisitManager {
     this.clearOutgoingKnock();
     const keptAppearance = this.peerAppearance;
     this.pendingKnock = null;
+    this.pendingKnockAppearance = null;
     this.pendingPianoInvite = null;
     this.pendingGameInvite = null;
     this.pendingPluginInvite = null;
@@ -6899,6 +6957,7 @@ export class DesktopVisitManager {
     this.guestNearMain = true;
     this.syncIndependentGuestWindow(true);
     this.pendingKnock = null;
+    this.pendingKnockAppearance = null;
     this.pendingPianoInvite = null;
     this.pendingGameInvite = null;
     this.pendingPluginInvite = null;
@@ -8619,7 +8678,14 @@ export class DesktopVisitManager {
       const gxPct = 50 + guestShift;
       this.repositionVisitBubbles();
       let overlapsOverhead = false;
-      if (this.pendingPianoInvite || this.pendingGameInvite || this.pendingPluginInvite) {
+      if (
+        this.pendingKnock ||
+        this.pendingPianoInvite ||
+        this.pendingGameInvite ||
+        this.pendingPluginInvite ||
+        this.pendingFriendReqCard
+      ) {
+        this.knockCardEl.classList.remove('hidden');
         const stageRect = this.layerEl.getBoundingClientRect();
         const cardRect = this.knockCardEl.getBoundingClientRect();
         const cardW = Math.max(154, cardRect.width || 196);

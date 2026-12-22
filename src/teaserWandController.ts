@@ -3,10 +3,8 @@ import { TeaserWandBT } from './teaserWandBT';
 import { TeaserWandComicVfx } from './teaserWandVfx';
 import {
   createDefaultTeaserWandSnapshot,
-  type TeaserWandMoodTier,
   type TeaserWandScreenState,
   type TeaserWandSnapshot,
-  type TeaserWandTrajectoryKind,
   type TeaserWandVisualState,
 } from './teaserWandTypes';
 
@@ -18,19 +16,6 @@ export interface TeaserWandControllerCallbacks {
   onWallBonk?: () => void;
   onVisualsUpdate?: (visuals: TeaserWandVisualState) => void;
 }
-
-const MOOD_BADGE_ZH: Record<TeaserWandMoodTier, string> = {
-  calm: '🟢冷静',
-  heated: '🟡上头',
-  grumpy: '🔴暴躁',
-};
-
-const TRAJ_LABELS_ZH: Record<TeaserWandTrajectoryKind, string> = {
-  parabola: '抛物线扑',
-  curved_arc: '弧线绕扑',
-  flat_dash: '贴地冲刺',
-  overshoot: '过冲滑刹',
-};
 
 /**
  * Low-memory full-screen Teaser Wand controller.
@@ -51,8 +36,6 @@ export class TeaserWandController {
   private lastScreenState: TeaserWandScreenState | null = null;
   private savedWindowPos: { x: number; y: number } | null = null;
   private lastSyncMs = 0;
-  private hideHud = false;
-  private hudEl: HTMLDivElement | null = null;
   private readonly vfx = new TeaserWandComicVfx();
   private prevCatCenter: { x: number; y: number } | null = null;
   private lastFacing: -1 | 1 = 1;
@@ -71,16 +54,11 @@ export class TeaserWandController {
   }
 
   public getSnapshot(): TeaserWandSnapshot {
-    return { ...this.snapshot, hideHud: this.hideHud };
+    return { ...this.snapshot, hideHud: true };
   }
 
-  public setHideHud(hide: boolean): void {
-    this.hideHud = Boolean(hide);
-    this.snapshot.hideHud = this.hideHud;
-    if (this.hudEl) {
-      this.hudEl.style.display = this.hideHud ? 'none' : 'flex';
-    }
-    this.callbacks.onSnapshotChanged?.(this.getSnapshot());
+  public setHideHud(_hide: boolean): void {
+    this.snapshot.hideHud = true;
   }
 
   public async start(): Promise<void> {
@@ -134,7 +112,6 @@ export class TeaserWandController {
       },
     });
 
-    this.mountHud();
     this.vfx.mount();
     this.prevCatCenter = { ...initCenter };
     this.lastFacing = 1;
@@ -155,7 +132,6 @@ export class TeaserWandController {
       this.rafId = null;
     }
     this.unbindExitHotkeys();
-    this.unmountHud();
     this.vfx.unmount();
     this.prevCatCenter = null;
     document.documentElement.style.cursor = '';
@@ -403,7 +379,6 @@ export class TeaserWandController {
         this.lastSyncMs = now;
         this.syncSnapshotFromBT(false);
       }
-      this.updateHud();
     }
 
     this.scheduleNextFrame();
@@ -434,121 +409,10 @@ export class TeaserWandController {
       wiggleScore: Math.round(bb.wiggleScore * 100) / 100,
       lastAngerDelta: bb.lastAngerDelta,
       lastJumpDist: bb.lastJumpDist,
-      hideHud: this.hideHud,
+      hideHud: true,
     };
     if (emitBackend) {
       this.callbacks.onSnapshotChanged?.(this.getSnapshot());
-    }
-  }
-
-  private mountHud(): void {
-    if (this.hudEl) return;
-    const el = document.createElement('div');
-    el.id = 'teaser-wand-hud';
-    el.style.cssText = [
-      'position:fixed',
-      'left:50%',
-      'bottom:8px',
-      'transform:translateX(-50%)',
-      'z-index:9999',
-      'pointer-events:none',
-      'padding:6px 10px',
-      'border-radius:12px',
-      'background:rgba(16,20,30,0.86)',
-      'color:#f4f6fb',
-      'font:600 11px/1.3 system-ui,-apple-system,sans-serif',
-      'min-width:196px',
-      'box-shadow:0 3px 12px rgba(0,0,0,0.38)',
-      'border:1px solid rgba(255,255,255,0.14)',
-      'display:' + (this.hideHud ? 'none' : 'flex'),
-      'flex-direction:column',
-      'gap:4px',
-    ].join(';');
-    document.body.appendChild(el);
-    this.hudEl = el;
-    this.updateHud();
-  }
-
-  private updateHud(): void {
-    if (!this.hudEl || !this.bt) return;
-    const bb = this.bt.bb;
-    const moodText =
-      bb.anger >= 100 ? '💢满怒' : (MOOD_BADGE_ZH[bb.moodTier] ?? '🟢冷静');
-    let stateText = '观察中';
-    if (bb.state === 'watch') {
-      stateText = bb.watchMode === 'aloof' ? '高冷不理' : '专注盯梢';
-    } else if (bb.state === 'stalk') {
-      stateText =
-        bb.stalkMode === 'creep_ambush'
-          ? bb.maxCreepSteps > 1
-            ? `潜行靠近 ${bb.creepStep}/${bb.maxCreepSteps}`
-            : '潜行靠近'
-          : '飞机耳蓄力';
-    } else if (bb.state === 'pounce') {
-      const traj = TRAJ_LABELS_ZH[bb.trajectory] ?? '扑击';
-      stateText = bb.maxCombo > 1 ? `${traj} ${bb.comboStep}/${bb.maxCombo}` : traj;
-    } else if (bb.state === 'chase') {
-      const rem = Math.max(0, bb.chaseDuration - bb.chaseElapsed);
-      stateText = `追着跑 ${rem.toFixed(1)}s`;
-    } else if (bb.state === 'bonk') {
-      stateText = `💥撞墙戳鼻！+${bb.lastAngerDelta}怒`;
-    } else if (bb.state === 'rebound') {
-      stateText = `追扑蓄势 ${bb.comboStep + 1}/${bb.maxCombo}`;
-    } else if (bb.state === 'catch') {
-      stateText = '扑中！怒气清零';
-    } else if (bb.state === 'miss') {
-      stateText = '扑空！';
-    } else if (bb.state === 'rage_quit') {
-      stateText = '气炸退出！';
-    }
-
-    const isAloof = bb.state === 'watch' && bb.watchMode === 'aloof';
-    const isChase = bb.state === 'chase';
-    const isBonk = bb.state === 'bonk';
-    const bar1Label = isAloof ? '破功' : isChase ? '追击' : isBonk ? '缓神' : '蓄力';
-    const bar1Raw = isAloof
-      ? bb.aloofBreakProgress
-      : isChase
-        ? bb.chaseProgress
-        : isBonk
-          ? 1 - bb.bonkTimer / Math.max(0.1, bb.bonkDuration)
-          : bb.stalkProgress;
-    const bar1Pct = Math.round(Math.max(0, Math.min(1, bar1Raw)) * 100);
-    const bar1Color = isAloof
-      ? '#74c0fc'
-      : isBonk
-        ? '#ff8787'
-        : isChase || bb.state === 'pounce' || bb.state === 'rebound'
-          ? '#ff9f43'
-          : '#63e6be';
-
-    const angerPct = Math.round(Math.max(0, Math.min(100, bb.anger)));
-    const angerColor = angerPct >= 75 ? '#ff6b6b' : angerPct >= 10 ? '#ffd166' : '#8ce99a';
-    this.hudEl.innerHTML =
-      `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">` +
-      `<span>${moodText} · ${stateText}</span>` +
-      `<span style="opacity:0.78;font-weight:500;">中${bb.catchCount} 空${bb.missCount}</span>` +
-      `</div>` +
-      `<div style="display:flex;align-items:center;gap:6px;">` +
-      `<span style="width:28px;opacity:0.85;">${bar1Label}</span>` +
-      `<div style="flex:1;height:6px;border-radius:999px;background:rgba(255,255,255,0.14);overflow:hidden;">` +
-      `<div style="width:${bar1Pct}%;height:100%;border-radius:999px;background:${bar1Color};transition:width 40ms linear;"></div>` +
-      `</div>` +
-      `<span style="width:32px;text-align:right;font-variant-numeric:tabular-nums;">${bar1Pct}%</span>` +
-      `</div>` +
-      `<div style="display:flex;align-items:center;gap:6px;">` +
-      `<span style="width:28px;opacity:0.85;">怒气</span>` +
-      `<div style="flex:1;height:6px;border-radius:999px;background:rgba(255,255,255,0.14);overflow:hidden;">` +
-      `<div style="width:${angerPct}%;height:100%;border-radius:999px;background:${angerColor};transition:width 80ms ease-out;"></div>` +
-      `</div>` +
-      `<span style="width:32px;text-align:right;color:${angerColor};font-variant-numeric:tabular-nums;">${angerPct}%</span>` +
-      `</div>`;
-  }
-
-  private unmountHud(): void {
-    if (this.hudEl) {
-      this.hudEl.remove();
-      this.hudEl = null;
     }
   }
 

@@ -187,6 +187,7 @@ interface AppSettings {
   angerPlateContent?: AngerPlateContentSettings;
   keyboardOrientation: KeyboardOrientation;
   privacyPasswordGuard: boolean;
+  hideFromCapture?: boolean;
   tailKeyMode: TailKeyMode;
   tailKeyIds: string[];
   obsEnabled: boolean;
@@ -239,6 +240,7 @@ interface AdminStatus {
   elevated: boolean;
   macInputDiag?: boolean;
   linuxWaylandInputHint?: boolean;
+  captureExclusionSupported?: boolean;
 }
 
 interface PetRuntimeStatus {
@@ -273,7 +275,6 @@ type InteractSectionId =
   | 'display'
   | 'fishing'
   | 'treat'
-  | 'teaserWand'
   | 'piano'
   | 'companionMode'
   | SystemAccordionSectionId;
@@ -297,7 +298,6 @@ const DEFAULT_INTERACT_COLLAPSED: Record<InteractSectionId, boolean> = {
   display: true,
   fishing: true,
   treat: true,
-  teaserWand: true,
   piano: true,
   companionMode: true,
   sysAudio: true,
@@ -388,6 +388,7 @@ let settings: AppSettings = {
   whiteKeyboard: false,
   keyboardOrientation: 'cat',
   privacyPasswordGuard: true,
+  hideFromCapture: false,
   tailKeyMode: 'smart',
   tailKeyIds: [...DEFAULT_TAIL_KEY_IDS],
   obsEnabled: false,
@@ -1276,19 +1277,9 @@ const tileModeTeaserWandEl = document.getElementById('tile-mode-teaser-wand') as
 const btnTileTeaserWandEl = document.getElementById('btn-tile-teaser-wand') as HTMLButtonElement | null;
 const tileTeaserWandTitleEl = document.getElementById('tile-teaser-wand-title') as HTMLSpanElement | null;
 const tileTeaserWandSubEl = document.getElementById('tile-teaser-wand-sub') as HTMLSpanElement | null;
-const teaserWandSummaryPillEl = document.getElementById('teaser-wand-summary-pill') as HTMLSpanElement | null;
-const swTeaserWandHideHudEl = document.getElementById('sw-teaser-wand-hide-hud') as HTMLButtonElement | null;
-const TEASER_WAND_HIDE_HUD_STORAGE_KEY = 'kurocat_teaser_wand_hide_hud';
-function loadTeaserWandHideHudPref(): boolean {
-  try {
-    return window.localStorage.getItem(TEASER_WAND_HIDE_HUD_STORAGE_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
 let teaserWandState: TeaserWandSnapshot = {
   ...createDefaultTeaserWandSnapshot(),
-  hideHud: loadTeaserWandHideHudPref(),
+  hideHud: true,
 };
 const tileModeTreatEl = document.getElementById('tile-mode-treat') as HTMLDivElement | null;
 const btnTileTreatEl = document.getElementById('btn-tile-treat') as HTMLButtonElement | null;
@@ -2154,14 +2145,6 @@ function syncTeaserWandUI(): void {
         : '全屏逗猫 · 扑中消气';
     tileTeaserWandSubEl.title = lockNotice;
   }
-  const hideHud = Boolean(teaserWandState.hideHud);
-  if (swTeaserWandHideHudEl) {
-    swTeaserWandHideHudEl.setAttribute('aria-checked', hideHud ? 'true' : 'false');
-    swTeaserWandHideHudEl.classList.toggle('is-on', hideHud);
-  }
-  if (teaserWandSummaryPillEl) {
-    teaserWandSummaryPillEl.textContent = hideHud ? '状态栏已隐藏' : '状态栏显示';
-  }
 }
 
 async function sendFishingCommand(cmd: FishingMenuCommand): Promise<void> {
@@ -2703,9 +2686,21 @@ function syncInteractCollapseUI(): void {
       sysSumPrivacyEl.textContent = t('menu.summary_startup_paused');
       sysSumPrivacyEl.className = 'sys-acc-summary is-warn';
     } else {
-      sysSumPrivacyEl.textContent = t(
-        settings.privacyPasswordGuard !== false ? 'menu.summary_privacy_on' : 'menu.summary_privacy_off',
-      );
+      const captureHideSupported =
+        adminStatus.captureExclusionSupported !== undefined
+          ? adminStatus.captureExclusionSupported
+          : isWindowsPlatform() || isMacPlatform();
+      const captureHideOn = captureHideSupported && Boolean(settings.hideFromCapture);
+      const privacyOn = settings.privacyPasswordGuard !== false;
+      if (captureHideOn && privacyOn) {
+        sysSumPrivacyEl.textContent = `${t('menu.summary_privacy_on')} · ${t('menu.summary_capture_hide_on')}`;
+      } else if (captureHideOn) {
+        sysSumPrivacyEl.textContent = t('menu.summary_capture_hide_on');
+      } else {
+        sysSumPrivacyEl.textContent = t(
+          privacyOn ? 'menu.summary_privacy_on' : 'menu.summary_privacy_off',
+        );
+      }
       sysSumPrivacyEl.className = 'sys-acc-summary';
     }
   }
@@ -2875,6 +2870,15 @@ function syncUI(): void {
   });
 
   setToggleSwitch('sw-privacy', settings.privacyPasswordGuard !== false);
+  setToggleSwitch('sw-hide-from-capture', Boolean(settings.hideFromCapture));
+  const swHideFromCaptureEl = document.getElementById('sw-hide-from-capture');
+  if (swHideFromCaptureEl) {
+    const captureHideSupported =
+      adminStatus.captureExclusionSupported !== undefined
+        ? adminStatus.captureExclusionSupported
+        : isWindowsPlatform() || isMacPlatform();
+    swHideFromCaptureEl.classList.toggle('hidden', !captureHideSupported);
+  }
   setToggleSwitch('sw-bubbles', settings.showKeyBubbles);
   setToggleSwitch('sw-lock', settings.clickThroughLocked);
   setToggleSwitch('sw-sound', settings.soundEnabled);
@@ -3536,10 +3540,9 @@ async function bootstrap(): Promise<void> {
           if (section !== 'display') interactCollapsed.display = true;
         }
         // Keep the top Hero inline drawers mutually exclusive so Interact tab stays ultra clean
-        if (!nextCollapsed && (section === 'fishing' || section === 'treat' || section === 'teaserWand' || section === 'piano' || section === 'companionMode')) {
+        if (!nextCollapsed && (section === 'fishing' || section === 'treat' || section === 'piano' || section === 'companionMode')) {
           if (section !== 'fishing') interactCollapsed.fishing = true;
           if (section !== 'treat') interactCollapsed.treat = true;
-          if (section !== 'teaserWand') interactCollapsed.teaserWand = true;
           if (section !== 'piano') interactCollapsed.piano = true;
           if (section !== 'companionMode') interactCollapsed.companionMode = true;
         }
@@ -3760,6 +3763,9 @@ async function bootstrap(): Promise<void> {
       switch (target.dataset.action) {
         case 'toggle-privacy':
           void applySettingsPatch({ privacyPasswordGuard: !(settings.privacyPasswordGuard !== false) });
+          break;
+        case 'toggle-hide-from-capture':
+          void applySettingsPatch({ hideFromCapture: !settings.hideFromCapture });
           break;
         case 'toggle-bubbles':
           void applySettingsPatch({ showKeyBubbles: !settings.showKeyBubbles });
@@ -4143,18 +4149,6 @@ async function bootstrap(): Promise<void> {
           }
           void sendTeaserWandCommand({ action: teaserWandState.active ? 'stop' : 'start' });
           break;
-        case 'toggle-teaser-wand-hud': {
-          const nextHide = !Boolean(teaserWandState.hideHud);
-          teaserWandState.hideHud = nextHide;
-          try {
-            window.localStorage.setItem(TEASER_WAND_HIDE_HUD_STORAGE_KEY, nextHide ? '1' : '0');
-          } catch {
-            // ignore storage errors
-          }
-          syncTeaserWandUI();
-          void sendTeaserWandCommand({ action: 'set-hide-hud', hideHud: nextHide });
-          break;
-        }
         case 'toggle-cafe':
           if (settings.catBreed === 'dafeiyu' || isOpenCharacterSkinId(settings.catBreed)) break;
           if (!cafeActive && isVisitMultiplayerLocked()) {
@@ -5741,13 +5735,11 @@ async function bootstrap(): Promise<void> {
         if (
           drawerKey === 'fishing' ||
           drawerKey === 'treat' ||
-          drawerKey === 'teaserWand' ||
           drawerKey === 'piano' ||
           drawerKey === 'companionMode'
         ) {
           if (drawerKey !== 'fishing') interactCollapsed.fishing = true;
           if (drawerKey !== 'treat') interactCollapsed.treat = true;
-          if (drawerKey !== 'teaserWand') interactCollapsed.teaserWand = true;
           if (drawerKey !== 'piano') interactCollapsed.piano = true;
           if (drawerKey !== 'companionMode') interactCollapsed.companionMode = true;
         }
@@ -6994,15 +6986,18 @@ function renderMenuVisitSnapshot(snap: VisitPublicSnapshot): void {
   renderMenuMatchVibeGrid(snap);
 
   if (activeBox && activeLabel && peekActions && roomControls) {
-    if (snap.phase === 'peeking' && snap.pendingKnock) {
+    if (snap.pendingKnock) {
       const disp = resolveFriendDisplayName(snap.pendingKnock.fromUid, snap.pendingKnock.fromNick, savedFriends);
       activeBox.classList.remove('hidden');
       peekActions.classList.remove('hidden');
-      roomControls.classList.add('hidden');
+      roomControls.classList.toggle('hidden', !(snap.phase === 'visiting' && snap.room));
       savePeerBtn?.classList.add('hidden');
       reqFriendBtn?.classList.add('hidden');
       friendReqBar?.classList.add('hidden');
-      activeLabel.textContent = `🚪 ${disp} (${snap.pendingKnock.fromUid}) 正在桌面探头敲门！`;
+      activeLabel.textContent =
+        snap.phase === 'visiting' && snap.room
+          ? `🚪 ${disp} (${snap.pendingKnock.fromUid}) 来敲门啦（开门将切换串门对象）`
+          : `🚪 ${disp} (${snap.pendingKnock.fromUid}) 正在桌面探头敲门！`;
     } else if (snap.phase === 'visiting' && snap.room) {
       const isAnon = Boolean(snap.room.anonymous);
       const freeUnlocked = snap.room.freeChatUnlocked !== false;

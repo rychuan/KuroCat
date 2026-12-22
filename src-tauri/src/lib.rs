@@ -1081,18 +1081,16 @@ fn linux_keep_open_menu_above_pet(app: &AppHandle) {
 }
 
 pub fn set_pet_visible(app: &AppHandle, visible: bool) {
-    #[cfg(windows)]
-    let on_top = app
-        .state::<AppState>()
-        .settings
-        .lock()
-        .unwrap()
-        .always_on_top;
-    #[cfg(target_os = "macos")]
-    let (on_top, yield_on_fullscreen) = {
+    let (on_top, hide_from_capture) = {
         let state = app.state::<AppState>();
         let s = state.settings.lock().unwrap();
-        (s.always_on_top, s.yield_on_fullscreen)
+        (s.always_on_top, s.hide_from_capture)
+    };
+    #[cfg(target_os = "macos")]
+    let yield_on_fullscreen = {
+        let state = app.state::<AppState>();
+        let s = state.settings.lock().unwrap();
+        s.yield_on_fullscreen
     };
     #[cfg(target_os = "linux")]
     let saved_position = {
@@ -1157,6 +1155,9 @@ pub fn set_pet_visible(app: &AppHandle, visible: bool) {
                 win_keep_open_menu_above_pet(app);
                 panel::ensure_shell_cloak_guard(app);
             }
+            if hide_from_capture {
+                apply_window_capture_exclusion(&win, true);
+            }
         } else {
             #[cfg(target_os = "linux")]
             if let Some((px, py, _, _)) = linux_window_client_rect(&win) {
@@ -1220,6 +1221,167 @@ pub fn set_pet_always_on_top(app: &AppHandle, on_top: bool) {
         .map(|s| s.yield_on_fullscreen)
         .unwrap_or(false);
     set_pet_always_on_top_with_yield(app, on_top, yield_fs);
+}
+
+static HIDE_FROM_CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(any(windows, test))]
+pub(crate) fn win_build_supports_exclude_from_capture(major: u32, build: u32) -> bool {
+    // Windows 10 Version 2004 (Build 19041+) and Windows 11 support `WDA_EXCLUDEFROMCAPTURE`
+    // (`0x00000011`), which excludes windows transparently without drawing a black rectangle.
+    major > 10 || (major == 10 && build >= 19041)
+}
+
+#[cfg(windows)]
+type SetWindowDisplayAffinityFn = unsafe extern "system" fn(
+    windows_sys::Win32::Foundation::HWND,
+    u32,
+) -> windows_sys::Win32::Foundation::BOOL;
+
+#[cfg(windows)]
+fn resolve_set_window_display_affinity() -> Option<SetWindowDisplayAffinityFn> {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    static FN_PTR: OnceLock<Option<SetWindowDisplayAffinityFn>> = OnceLock::new();
+    *FN_PTR.get_or_init(|| unsafe {
+        const USER32: [u16; 11] = [
+            b'u' as u16, b's' as u16, b'e' as u16, b'r' as u16, b'3' as u16, b'2' as u16,
+            b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+        ];
+        let hmod = GetModuleHandleW(USER32.as_ptr());
+        if hmod.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(hmod, b"SetWindowDisplayAffinity\0".as_ptr());
+        proc.map(|p| std::mem::transmute::<_, SetWindowDisplayAffinityFn>(p))
+    })
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_hide_from_capture_active() -> bool {
+    HIDE_FROM_CAPTURE_ACTIVE.load(Ordering::Acquire)
+}
+
+pub(crate) fn capture_exclusion_supported() -> bool {
+    #[cfg(windows)]
+    {
+        use std::sync::OnceLock;
+        static SUPPORTED: OnceLock<bool> = OnceLock::new();
+        *SUPPORTED.get_or_init(|| {
+            if win_needs_win7_ulw() || resolve_set_window_display_affinity().is_none() {
+                return false;
+            }
+            #[repr(C)]
+            struct RtlOsVersionInfoW {
+                dw_os_version_info_size: u32,
+                dw_major_version: u32,
+                dw_minor_version: u32,
+                dw_build_number: u32,
+                dw_platform_id: u32,
+                sz_csd_version: [u16; 128],
+            }
+            #[link(name = "ntdll")]
+            extern "system" {
+                fn RtlGetVersion(lpVersionInformation: *mut RtlOsVersionInfoW) -> i32;
+            }
+            unsafe {
+                let mut info: RtlOsVersionInfoW = std::mem::zeroed();
+                info.dw_os_version_info_size = std::mem::size_of::<RtlOsVersionInfoW>() as u32;
+                if RtlGetVersion(&mut info) == 0 {
+                    return win_build_supports_exclude_from_capture(
+                        info.dw_major_version,
+                        info.dw_build_number,
+                    );
+                }
+            }
+            false
+        })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        true
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        false
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn win_apply_hwnd_capture_exclusion(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    exclude: bool,
+) {
+    if hwnd.is_null() || !capture_exclusion_supported() {
+        return;
+    }
+    // WDA_NONE (0x00) restores normal capture; WDA_EXCLUDEFROMCAPTURE (0x11) excludes the window
+    // transparently on Win10 2004+ / Win11. NEVER fall back to WDA_MONITOR (0x01), which leaves
+    // a solid black rectangle over the pet in screenshots.
+    const WDA_NONE: u32 = 0x0000_0000;
+    const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
+    let Some(set_affinity) = resolve_set_window_display_affinity() else {
+        return;
+    };
+    let affinity = if exclude {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    unsafe {
+        let _ = set_affinity(hwnd, affinity);
+    }
+}
+
+/// Excludes (or restores) a floating pet WebviewWindow from OS screenshots & screen capture.
+/// Always dispatches to the UI main thread so Win32 `SetWindowDisplayAffinity` and macOS AppKit
+/// `NSWindow.sharingType` run on the window-owning thread.
+pub(crate) fn apply_window_capture_exclusion(window: &tauri::WebviewWindow, exclude: bool) {
+    if !capture_exclusion_supported() {
+        return;
+    }
+    let win = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        #[cfg(windows)]
+        {
+            if let Ok(raw_hwnd) = win.hwnd() {
+                win_apply_hwnd_capture_exclusion(
+                    raw_hwnd.0 as windows_sys::Win32::Foundation::HWND,
+                    exclude,
+                );
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // On macOS, Tauri/tao `set_content_protected` maps to `NSWindowSharingNone` /
+            // `NSWindowSharingReadOnly`, transparently omitting the pet window from screenshots
+            // and screen sharing without black boxes.
+            let _ = win.set_content_protected(exclude);
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            let _ = (&win, exclude);
+        }
+    });
+}
+
+/// Applies capture exclusion to all floating desktop pet overlay windows (`main`, `aquarium`,
+/// `visit-guest`), while deliberately leaving the `live` capture window and transient menus
+/// capturable.
+pub(crate) fn apply_capture_exclusion_to_all_pet_windows(app: &AppHandle, exclude: bool) {
+    HIDE_FROM_CAPTURE_ACTIVE.store(exclude, Ordering::Release);
+    if !capture_exclusion_supported() {
+        return;
+    }
+    for label in [
+        "main",
+        aquarium_window::AQUARIUM_WINDOW_LABEL,
+        visit_guest_window::VISIT_GUEST_WINDOW_LABEL,
+    ] {
+        if let Some(win) = app.get_webview_window(label) {
+            apply_window_capture_exclusion(&win, exclude);
+        }
+    }
 }
 
 static APP_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
@@ -2362,6 +2524,7 @@ async fn update_settings(
             prev_hud_hotkey,
             prev_always_on_top,
             prev_yield_on_fullscreen,
+            prev_hide_from_capture,
             prev_render_mode,
             prev_cat_breed,
         ) = {
@@ -2378,6 +2541,7 @@ async fn update_settings(
                 s.hud_hotkey.clone(),
                 s.always_on_top,
                 s.yield_on_fullscreen,
+                s.hide_from_capture,
                 s.render_mode.clone(),
                 s.cat_breed.clone(),
             )
@@ -2423,6 +2587,9 @@ async fn update_settings(
             set_pet_always_on_top_with_yield(&app, patch.always_on_top, patch.yield_on_fullscreen);
         }
         local::scale_grip::end_preview_session(&app);
+        if patch.hide_from_capture != prev_hide_from_capture {
+            apply_capture_exclusion_to_all_pet_windows(&app, patch.hide_from_capture);
+        }
         if let Some(win) = app.get_webview_window("main") {
             if size_changed {
                 let resized = if resize_anchor.as_deref() == Some("top-left") {
@@ -6250,15 +6417,24 @@ fn run_windows_native_drag(app: AppHandle, initial_cursor: Option<(i32, i32)>) -
         win7_layered::release_fishing_capture();
     }
 
-    let ins = bubble_headroom::sanitize_insets_for_window(
+    let mut ins = bubble_headroom::sanitize_insets_for_window(
         bubble_headroom::insets_phys(&app),
         f64::from(win_w),
         f64::from(win_h),
     );
-    let pet_win_w = (win_w - ins.left - ins.right).max(1);
-    let pet_win_h = (win_h - ins.top).max(1);
-    let offset_x = start_cx - start_wx;
-    let offset_y = start_cy - start_wy;
+    let mut pet_win_w = (win_w - ins.left - ins.right).max(1);
+    let mut pet_win_h = (win_h - ins.top).max(1);
+    let mut offset_x = start_cx - start_wx;
+    let mut offset_y = start_cy - start_wy;
+    let mut drag_sf = if is_win7 {
+        1.0
+    } else {
+        win_window_scale_factor_fast(hwnd_raw as windows_sys::Win32::Foundation::HWND)
+            .or_else(|| win.scale_factor().ok())
+            .unwrap_or(1.0)
+            .max(0.1)
+    };
+    let mut dpi_changed_during_drag = false;
 
     let (dragging_flag, paused_guard, peek_edge_state, peek_preview_state, fishing_active_state) = {
         let state = app.state::<AppState>();
@@ -6330,7 +6506,7 @@ fn run_windows_native_drag(app: AppHandle, initial_cursor: Option<(i32, i32)>) -
     let mut emitted_preview: &'static str = "none";
     let mut suppress_edge: &'static str = pulled_from_edge;
     let hwnd = hwnd_raw as windows_sys::Win32::Foundation::HWND;
-    let guest_follower = if is_win7 {
+    let mut guest_follower = if is_win7 {
         None
     } else {
         let f = visit_guest_window::HostDragFollower::begin(&app, start_wx, start_wy);
@@ -6364,6 +6540,28 @@ fn run_windows_native_drag(app: AppHandle, initial_cursor: Option<(i32, i32)>) -
 
         let mut pt = POINT { x: 0, y: 0 };
         if unsafe { GetCursorPos(&mut pt) } != 0 {
+            if !is_win7 {
+                if let Some(cur_sf) = win_window_scale_factor_fast(hwnd) {
+                    if (cur_sf - drag_sf).abs() > 0.01 {
+                        // Rescale cursor anchor & window metrics proportionally across mixed-DPI
+                        // monitor seams so the pet stays glued under the cursor instead of
+                        // snapping back across the border and ping-ponging `WM_DPICHANGED`.
+                        let ratio = cur_sf / drag_sf;
+                        offset_x = (f64::from(offset_x) * ratio).round() as i32;
+                        offset_y = (f64::from(offset_y) * ratio).round() as i32;
+                        ins.top = (f64::from(ins.top) * ratio).round() as i32;
+                        ins.left = (f64::from(ins.left) * ratio).round() as i32;
+                        ins.right = (f64::from(ins.right) * ratio).round() as i32;
+                        pet_win_w = (f64::from(pet_win_w) * ratio).round().max(1.0) as i32;
+                        pet_win_h = (f64::from(pet_win_h) * ratio).round().max(1.0) as i32;
+                        if let Some(ref mut gf) = guest_follower {
+                            gf.on_host_dpi_changed(ratio);
+                        }
+                        drag_sf = cur_sf;
+                        dpi_changed_during_drag = true;
+                    }
+                }
+            }
             let (v_left, v_top, v_w, v_h) = unsafe {
                 (
                     GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -6500,16 +6698,18 @@ fn run_windows_native_drag(app: AppHandle, initial_cursor: Option<(i32, i32)>) -
     if from_fallback {
         let _ = finalize_peek_edge_for_app(&app);
         WIN_FALLBACK_FINALIZED.store(true, Ordering::Release);
-    } else if ins.is_active() {
+    } else if bubble_headroom::is_active(&app) || ins.is_active() {
         let will_peek = !fishing_active_state.load(Ordering::Relaxed)
             && (emitted_preview == "left" || emitted_preview == "right");
         if will_peek {
             bubble_headroom::collapse(&app);
         } else {
             // Re-clamp top/left/right bubble aprons to the new monitor & screen edges
-            // without collapsing to 0 first (#232).
+            // without collapsing to 0 first (#232), and heal any mixed-DPI stage drift.
             bubble_headroom::reclamp_after_drag(&app);
         }
+    } else if dpi_changed_during_drag {
+        bubble_headroom::ensure_canonical_size_after_dpi(&app);
     }
     drop(guard);
     if let Some(gf) = guest_follower {
@@ -7723,6 +7923,7 @@ struct AdminStatus {
     elevated: bool,
     mac_input_diag: bool,
     linux_wayland_input_hint: bool,
+    capture_exclusion_supported: bool,
 }
 
 #[tauri::command]
@@ -7734,6 +7935,7 @@ fn get_admin_status() -> AdminStatus {
             elevated: win_is_elevated(),
             mac_input_diag: false,
             linux_wayland_input_hint: false,
+            capture_exclusion_supported: capture_exclusion_supported(),
         }
     }
     #[cfg(target_os = "macos")]
@@ -7743,6 +7945,7 @@ fn get_admin_status() -> AdminStatus {
             elevated: false,
             mac_input_diag: true,
             linux_wayland_input_hint: false,
+            capture_exclusion_supported: capture_exclusion_supported(),
         }
     }
     #[cfg(target_os = "linux")]
@@ -7752,6 +7955,7 @@ fn get_admin_status() -> AdminStatus {
             elevated: false,
             mac_input_diag: false,
             linux_wayland_input_hint: input_hook::linux_hook::is_wayland_input_group_needed(),
+            capture_exclusion_supported: capture_exclusion_supported(),
         }
     }
     #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "linux")))]
@@ -7761,6 +7965,7 @@ fn get_admin_status() -> AdminStatus {
             elevated: false,
             mac_input_diag: false,
             linux_wayland_input_hint: false,
+            capture_exclusion_supported: capture_exclusion_supported(),
         }
     }
 }
@@ -8051,6 +8256,7 @@ pub fn reload_and_emit_all(app: &AppHandle) {
         disk_settings,
         size_changed,
         top_changed,
+        hide_capture_changed,
         display_changed,
         hide_pet_changed,
         live_needs_sync,
@@ -8064,6 +8270,7 @@ pub fn reload_and_emit_all(app: &AppHandle) {
             || s.keyboard_layout != disk_settings.keyboard_layout;
         let tc = s.always_on_top != disk_settings.always_on_top
             || s.yield_on_fullscreen != disk_settings.yield_on_fullscreen;
+        let hcc = s.hide_from_capture != disk_settings.hide_from_capture;
         let hpc = should_hide_desktop_pet(&s) != should_hide_desktop_pet(&disk_settings);
         let lns = s.live_capture_enabled != disk_settings.live_capture_enabled
             || (disk_settings.live_capture_enabled
@@ -8078,7 +8285,18 @@ pub fn reload_and_emit_all(app: &AppHandle) {
         #[cfg(all(not(windows), not(target_os = "macos")))]
         let display_changed = false;
         *s = disk_settings.clone();
-        (disk_settings, sc, tc, display_changed, hpc, lns, lc, bc, rmc)
+        (
+            disk_settings,
+            sc,
+            tc,
+            hcc,
+            display_changed,
+            hpc,
+            lns,
+            lc,
+            bc,
+            rmc,
+        )
     };
     let reloaded_wardrobe = if breed_changed || render_mode_changed {
         let mut w = state.wardrobe.lock().unwrap();
@@ -8123,6 +8341,9 @@ pub fn reload_and_emit_all(app: &AppHandle) {
 
     if top_changed {
         set_pet_always_on_top(app, disk_settings.always_on_top);
+    }
+    if hide_capture_changed {
+        apply_capture_exclusion_to_all_pet_windows(app, disk_settings.hide_from_capture);
     }
     #[cfg(windows)]
     if win_needs_win7_ulw() {
@@ -8460,7 +8681,7 @@ fn win_is_click_through_hwnd(hwnd: windows_sys::Win32::Foundation::HWND) -> Opti
 /// marshaling onto Tauri's main UI thread. Returns `None` on Win7/8/8.1 so callers fall back
 /// cleanly to a cached `win.scale_factor()`.
 #[cfg(windows)]
-fn win_window_scale_factor_fast(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<f64> {
+pub(crate) fn win_window_scale_factor_fast(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<f64> {
     use std::sync::OnceLock;
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -13407,10 +13628,8 @@ pub fn run() {
                         if let Ok(mut g) = macos_window_geom_cache().lock() {
                             g.update_scale_factor(*scale_factor);
                         }
-                        #[cfg(not(target_os = "macos"))]
-                        let _ = scale_factor;
                         handover_stage::dpi_changed(&stage_handle);
-                        bubble_headroom::dpi_changed(&stage_handle);
+                        bubble_headroom::dpi_changed(&stage_handle, *scale_factor);
                         let _ = aquarium_window::sync_if_docked(&stage_handle, None);
                         let _ = visit_guest_window::sync_if_docked(&stage_handle, None);
                         reposition_piano_menu_if_open(&stage_handle);
@@ -13755,6 +13974,11 @@ pub fn run() {
                         guard.mac_origin_y = Some(my);
                         save_settings(&guard);
                     }
+                }
+
+                HIDE_FROM_CAPTURE_ACTIVE.store(s.hide_from_capture, Ordering::Release);
+                if s.hide_from_capture {
+                    apply_window_capture_exclusion(&win, true);
                 }
             }
 
@@ -16595,5 +16819,18 @@ mod interactive_hit_rects_tests {
         );
         assert_eq!(map.len(), INTERACTIVE_HIT_MAX_OWNERS);
         assert!(map.contains_key("owner-new"));
+    }
+
+    #[test]
+    fn win_build_supports_exclude_from_capture_checks_win10_2004_floor() {
+        use crate::win_build_supports_exclude_from_capture;
+        assert!(!win_build_supports_exclude_from_capture(6, 7601)); // Win7 SP1
+        assert!(!win_build_supports_exclude_from_capture(6, 9600)); // Win8.1
+        assert!(!win_build_supports_exclude_from_capture(10, 18363)); // Win10 1909
+        assert!(!win_build_supports_exclude_from_capture(10, 19040));
+        assert!(win_build_supports_exclude_from_capture(10, 19041)); // Win10 2004
+        assert!(win_build_supports_exclude_from_capture(10, 22631)); // Win11 23H2
+        assert!(win_build_supports_exclude_from_capture(10, 26300)); // Win11 26H2
+        assert!(win_build_supports_exclude_from_capture(11, 0));
     }
 }

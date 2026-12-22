@@ -6399,6 +6399,7 @@ html.visit-coop-desktop-active #overhead-stack {
   height: 100%;
   z-index: 4;
   background: transparent;
+  opacity: var(--pet-canvas-opacity, 1);
   pointer-events: none;
   transform-origin: 50% 68%;
   transform: translate3d(var(--vg-x, 0%), var(--vg-y, 0%), 0)

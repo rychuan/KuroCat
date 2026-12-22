@@ -50,7 +50,11 @@
         height: 100%;
         background: transparent;
         transform-origin: 50% 78%;
-        transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+        transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease;
+      }
+
+      #vg-canvas.opacity-dragging {
+        transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1) !important;
       }
 
       #vg-canvas.is-riding {
@@ -353,6 +357,64 @@
         justify-content: center;
       }
 
+      .vg-opacity-row {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        margin-top: 5px;
+        padding-top: 5px;
+        border-top: 1px solid rgba(255, 255, 255, 0.1);
+        width: min(176px, calc(100vw - 20px));
+        box-sizing: border-box;
+      }
+
+      .vg-opacity-label {
+        flex-shrink: 0;
+        font-size: 10px;
+        line-height: 1;
+        color: rgba(226, 232, 240, 0.84);
+      }
+
+      .vg-opacity-slider {
+        flex: 1 1 auto;
+        min-width: 48px;
+        height: 4px;
+        margin: 0;
+        -webkit-appearance: none;
+        appearance: none;
+        border-radius: 999px;
+        background: linear-gradient(
+          90deg,
+          #c8f538 0%,
+          #c8f538 var(--pct, 100%),
+          rgba(255, 255, 255, 0.16) var(--pct, 100%),
+          rgba(255, 255, 255, 0.16) 100%
+        );
+        outline: none;
+        cursor: pointer;
+      }
+
+      .vg-opacity-slider::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        background: #e5ff70;
+        border: 1.5px solid #111827;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+        cursor: pointer;
+      }
+
+      .vg-opacity-val {
+        flex-shrink: 0;
+        min-width: 34px;
+        height: 19px !important;
+        padding: 0 5px !important;
+        font-size: 9px !important;
+        justify-content: center;
+      }
+
       .vg-toy-grid {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -527,6 +589,25 @@
           <button class="vg-btn accent" id="vg-btn-stack" type="button" title="切换叠叠乐（趴在主猫头顶）">🐱 叠叠乐</button>
           <button class="vg-btn" id="vg-btn-snap-back" type="button" title="磁吸回主猫身旁并排陪坐">🧲 并排</button>
           <button class="vg-btn" id="vg-btn-free" type="button" title="自由拖动摆放">🚀 自由放</button>
+        </div>
+        <div class="vg-opacity-row" id="vg-opacity-row" title="调整好友猫咪不透明度（默认跟随自己猫咪）">
+          <span class="vg-opacity-label" aria-hidden="true">💧</span>
+          <input
+            type="range"
+            id="vg-opacity-slider"
+            class="vg-opacity-slider"
+            min="20"
+            max="100"
+            step="1"
+            value="100"
+            aria-label="好友猫咪不透明度"
+          />
+          <button
+            class="vg-btn active vg-opacity-val"
+            id="vg-opacity-reset"
+            type="button"
+            title="点击恢复跟随自己猫咪的不透明度"
+          >跟随</button>
         </div>
       </div>
 

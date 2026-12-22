@@ -1472,6 +1472,13 @@ impl HostDragFollower {
         final_ok
     }
 
+    pub(crate) fn on_host_dpi_changed(&mut self, ratio: f64) {
+        if self.active && ratio.is_finite() && ratio > 0.05 {
+            self.dx = (f64::from(self.dx) * ratio).round() as i32;
+            self.dy = (f64::from(self.dy) * ratio).round() as i32;
+        }
+    }
+
     pub(crate) fn finish(mut self) {
         if self.active {
             self.active = false;
@@ -1637,12 +1644,15 @@ pub fn sync_visibility(app: &AppHandle, visible: bool) {
         if visible {
             let _ = sync_if_docked(app, None);
             let _ = win.show();
-            let (on_top, yield_fs) = state
+            let (on_top, yield_fs, hide_from_capture) = state
                 .settings
                 .lock()
-                .map(|s| (s.always_on_top, s.yield_on_fullscreen))
-                .unwrap_or((true, false));
+                .map(|s| (s.always_on_top, s.yield_on_fullscreen, s.hide_from_capture))
+                .unwrap_or((true, false, false));
             sync_always_on_top(app, on_top, yield_fs);
+            if hide_from_capture {
+                crate::apply_window_capture_exclusion(&win, true);
+            }
         } else {
             GUEST_INTERACTIVE_UI_ACTIVE.store(false, Ordering::Release);
             GUEST_CHAT_FOCUSED.store(false, Ordering::Release);
@@ -1716,11 +1726,11 @@ pub async fn open_visit_guest_window(
         return Err("visit-guest geometry unavailable (main window not ready)".into());
     };
 
-    let (on_top, yield_fs) = state
+    let (on_top, yield_fs, hide_from_capture) = state
         .settings
         .lock()
-        .map(|s| (s.always_on_top, s.yield_on_fullscreen))
-        .unwrap_or((true, false));
+        .map(|s| (s.always_on_top, s.yield_on_fullscreen, s.hide_from_capture))
+        .unwrap_or((true, false, false));
 
     let guest_win = if let Some(existing) = app.get_webview_window(VISIT_GUEST_WINDOW_LABEL) {
         existing
@@ -1804,6 +1814,13 @@ pub async fn open_visit_guest_window(
                         }
                     }
                 }
+                tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                    if !HOST_DRAG_FOLLOWING.load(Ordering::Acquire)
+                        && !VISIT_GUEST_DRAG_ACTIVE.load(Ordering::Acquire)
+                    {
+                        let _ = sync_if_docked(&app_ev, None);
+                    }
+                }
                 tauri::WindowEvent::Focused(_) => {
                     enforce_stack_z_order_if_needed(&app_ev);
                 }
@@ -1856,6 +1873,7 @@ pub async fn open_visit_guest_window(
             apply_stack_z_order(&app, &mode);
         }
     }
+    crate::apply_window_capture_exclusion(&guest_win, hide_from_capture);
 
     let info = build_dock_info(&app, &mode, out_side, target_x, target_y);
     record_and_emit_dock(&app, &info, true);
@@ -2030,15 +2048,18 @@ fn run_windows_guest_native_drag(app: AppHandle) -> Result<Option<VisitGuestDock
         return Ok(visit_guest_finish_drag(app));
     }
 
-    let offset_x = start_pt.x - start_pos.x;
-    let offset_y = start_pt.y - start_pos.y;
-    let win_w = start_sz.width as i32;
-    let win_h = start_sz.height as i32;
+    let mut offset_x = start_pt.x - start_pos.x;
+    let mut offset_y = start_pt.y - start_pos.y;
+    let mut win_w = start_sz.width as i32;
+    let mut win_h = start_sz.height as i32;
+    let mut drag_sf = crate::win_window_scale_factor_fast(hwnd)
+        .unwrap_or(sf)
+        .max(0.1);
     let geom_sf = beside_geom.map(|g| g.5).unwrap_or(sf);
-    let top_pad_phys = (GUEST_TOP_PAD_BESIDE * geom_sf).round() as i32;
-    let stage_h_phys = (win_h - top_pad_phys).max(1);
-    let top_sky_phys = top_pad_phys + (f64::from(stage_h_phys) * 0.14).round() as i32;
-    let side_air = (f64::from(win_w) * 0.16).round() as i32;
+    let mut top_pad_phys = (GUEST_TOP_PAD_BESIDE * geom_sf).round() as i32;
+    let mut stage_h_phys = (win_h - top_pad_phys).max(1);
+    let mut top_sky_phys = top_pad_phys + (f64::from(stage_h_phys) * 0.14).round() as i32;
+    let mut side_air = (f64::from(win_w) * 0.16).round() as i32;
 
     let monitors_info: Vec<((i32, i32, i32, i32), (i32, i32, i32, i32))> = win
         .available_monitors()
@@ -2054,12 +2075,12 @@ fn run_windows_guest_native_drag(app: AppHandle) -> Result<Option<VisitGuestDock
         })
         .collect();
 
-    let compute_preview = |cx: i32, cy: i32| -> &'static str {
+    let compute_preview = |cx: i32, cy: i32, cur_w: i32, cur_h: i32, cur_top_pad: i32| -> &'static str {
         let Some((ideal_x, ideal_y, _, _, _, g_sf, pet_rect, fallback_work)) = beside_geom else {
             return "";
         };
-        let center_x = cx + win_w / 2;
-        let center_y = cy + win_h / 2;
+        let center_x = cx + cur_w / 2;
+        let center_y = cy + cur_h / 2;
         let mon_work = monitors_info
             .iter()
             .find(|((mx, my, mw, mh), _)| {
@@ -2070,9 +2091,9 @@ fn run_windows_guest_native_drag(app: AppHandle) -> Result<Option<VisitGuestDock
         let intent = classify_guest_drop_zone(
             cx,
             cy,
-            win_w,
-            win_h,
-            top_pad_phys,
+            cur_w,
+            cur_h,
+            cur_top_pad,
             g_sf,
             pet_rect,
             mon_work,
@@ -2081,7 +2102,7 @@ fn run_windows_guest_native_drag(app: AppHandle) -> Result<Option<VisitGuestDock
         intent_preview_tag(intent)
     };
 
-    let mut last_preview = compute_preview(start_pos.x, start_pos.y);
+    let mut last_preview = compute_preview(start_pos.x, start_pos.y, win_w, win_h, top_pad_phys);
 
     // Immediately notify guest window to drop chin-rest, hide cushion/prop, and engage scruff dangle + live drop preview!
     let _ = win.emit(
@@ -2116,6 +2137,20 @@ fn run_windows_guest_native_drag(app: AppHandle) -> Result<Option<VisitGuestDock
 
         let mut pt = POINT { x: 0, y: 0 };
         if unsafe { GetCursorPos(&mut pt) } != 0 {
+            if let Some(cur_sf) = crate::win_window_scale_factor_fast(hwnd) {
+                if (cur_sf - drag_sf).abs() > 0.01 {
+                    let ratio = cur_sf / drag_sf;
+                    offset_x = (f64::from(offset_x) * ratio).round() as i32;
+                    offset_y = (f64::from(offset_y) * ratio).round() as i32;
+                    win_w = (f64::from(win_w) * ratio).round().max(1.0) as i32;
+                    win_h = (f64::from(win_h) * ratio).round().max(1.0) as i32;
+                    top_pad_phys = (f64::from(top_pad_phys) * ratio).round() as i32;
+                    stage_h_phys = (win_h - top_pad_phys).max(1);
+                    top_sky_phys = top_pad_phys + (f64::from(stage_h_phys) * 0.14).round() as i32;
+                    side_air = (f64::from(win_w) * 0.16).round() as i32;
+                    drag_sf = cur_sf;
+                }
+            }
             let (v_left, v_top, v_w, v_h) = unsafe {
                 (
                     GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -2149,7 +2184,7 @@ fn run_windows_guest_native_drag(app: AppHandle) -> Result<Option<VisitGuestDock
                 last_y = ny;
             }
 
-            let cur_preview = compute_preview(last_x, last_y);
+            let cur_preview = compute_preview(last_x, last_y, win_w, win_h, top_pad_phys);
             let preview_changed = cur_preview != last_preview;
             if preview_changed {
                 last_preview = cur_preview;

@@ -3254,6 +3254,7 @@ fn tool_definitions() -> Value {
                     "pauseHotkey": { "type": "string", "description": "Global shortcut to toggle Pause/Resume listening & hide pet (e.g. 'Alt+Shift+P', 'Ctrl+Alt+P', 'F9', or '' to disable)." },
                     "alwaysOnTop": { "type": "boolean" },
                     "yieldOnFullscreen": { "type": "boolean", "description": "Automatically yield behind fullscreen videos and games while keeping always-on-top over normal and maximized windows (default: false)." },
+                    "hideFromCapture": { "type": "boolean", "description": "Automatically exclude floating desktop pet windows from screenshots and screen sharing on Windows 10 (2004+)/11 and macOS without affecting OBS overlay or Live capture window (default: false)." },
                     "clickThroughLocked": { "type": "boolean" },
                     "hoverFadeMode": { "type": "string", "enum": ["off", "ctrl", "locked"], "description": "Hover-peek transparency to reveal content under the pet: 'off' (default), 'ctrl' (hold Ctrl / macOS Control + hover to fade to 14% and temporarily pass clicks through without breaking normal clicks), or 'locked' (supports Ctrl+hover and also auto-fades on hover while clickThroughLocked is enabled; hold Alt/Option to interact)." },
                     "eyeGazeMode": { "type": "string", "enum": ["screen", "window"], "description": "Eye tracking reference: 'screen' (screen-center basis to avoid corner eye-rolling, default) or 'window' (classic pet-window-relative tracking)." },
@@ -3647,6 +3648,9 @@ fn execute_tool(
             }
             if let Some(b) = args.get("yieldOnFullscreen").and_then(|v| v.as_bool()) {
                 s.yield_on_fullscreen = b;
+            }
+            if let Some(b) = args.get("hideFromCapture").and_then(|v| v.as_bool()) {
+                s.hide_from_capture = b;
             }
             if let Some(b) = args.get("clickThroughLocked").and_then(|v| v.as_bool()) {
                 s.click_through_locked = b;

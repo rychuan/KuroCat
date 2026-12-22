@@ -13,7 +13,7 @@ android {
         applicationId = "com.kurocat.pet"
         minSdk = 26
         targetSdk = 35
-        versionCode = 50208
+        versionCode = 50209
         versionName = "5.2.7"
     }
 

@@ -28,6 +28,13 @@
         overflow: hidden;
         background: transparent !important;
       }
+      .visit-host-layer {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        background: transparent !important;
+      }
       #pet-canvas,
       #pet-canvas-3d {
         display: block;
@@ -695,11 +702,10 @@
       }
 
       /* ---- Online Visit Multiplayer Side-by-Side Guest Layer & Floating Bubbles ---- */
-      body.visit-room-active #pet-canvas,
-      body.visit-room-active #pet-canvas-3d {
-        position: absolute;
+      body.visit-room-active .visit-host-layer {
         left: 0;
         top: 0;
+        right: auto;
         width: 56%;
         height: 100%;
       }
@@ -1225,8 +1231,10 @@
   </head>
   <body>
     <div id="pet-stage" class="pet-stage">
-      <canvas id="pet-canvas"></canvas>
-      <canvas id="pet-canvas-3d" class="hidden"></canvas>
+      <div id="visit-host-layer" class="visit-host-layer">
+        <canvas id="pet-canvas"></canvas>
+        <canvas id="pet-canvas-3d" class="hidden"></canvas>
+      </div>
       <div id="visit-guest-layer" class="visit-guest-layer hidden">
         <canvas id="visit-guest-canvas" class="visit-guest-canvas"></canvas>
       </div>

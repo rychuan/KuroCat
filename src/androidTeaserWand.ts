@@ -3,9 +3,7 @@ import { TeaserWandBT } from './teaserWandBT';
 import { createNeutralTeaserWandPose, type TeaserWandPose3D } from './teaserWandPose';
 import {
   createDefaultTeaserWandSnapshot,
-  type TeaserWandMoodTier,
   type TeaserWandSnapshot,
-  type TeaserWandTrajectoryKind,
   type TeaserWandVisualState,
 } from './teaserWandTypes';
 import { TeaserWandComicVfx } from './teaserWandVfx';
@@ -21,32 +19,6 @@ export interface AndroidTeaserWandCallbacks {
   onCatch?: () => void;
   onPounce?: () => void;
 }
-
-const MOOD_BADGE_ZH: Record<TeaserWandMoodTier, string> = {
-  calm: '🟢冷静',
-  heated: '🟡上头',
-  grumpy: '🔴暴躁',
-};
-
-const MOOD_BADGE_EN: Record<TeaserWandMoodTier, string> = {
-  calm: '🟢Calm',
-  heated: '🟡Hyped',
-  grumpy: '🔴Grumpy',
-};
-
-const TRAJ_ZH: Record<TeaserWandTrajectoryKind, string> = {
-  parabola: '抛物线扑',
-  curved_arc: '弧线绕扑',
-  flat_dash: '贴地冲刺',
-  overshoot: '过冲滑刹',
-};
-
-const TRAJ_EN: Record<TeaserWandTrajectoryKind, string> = {
-  parabola: 'Pounce',
-  curved_arc: 'Arc Leap',
-  flat_dash: 'Dash',
-  overshoot: 'Skid!',
-};
 
 const FEATHER_PALETTE = ['#fb923c', '#f43f5e', '#facc15', '#22d3ee'];
 
@@ -99,13 +71,12 @@ export class AndroidTeaserWandController {
   private active = false;
   private sleeping = false;
   private disposed = false;
-  private hideHud = false;
+  private hideHud = true;
   private snapshot: TeaserWandSnapshot = createDefaultTeaserWandSnapshot();
 
   private rafId: number | null = null;
   private lastFrameMs = 0;
   private lastSnapshotEmitMs = 0;
-  private lastHudKey = '';
 
   // Stage CSS dimensions & simulated cat center inside stage
   private stageW = 300;
@@ -130,15 +101,9 @@ export class AndroidTeaserWandController {
   private bellRingPhase = 0;
   private bellRingAmp = 0;
 
-  // HUD DOM refs
-  private fullCardEl: HTMLDivElement | null = null;
+  // Minimal exit chip ref (status/progress bars removed for a clean canvas)
   private miniChipEl: HTMLDivElement | null = null;
-  private moodStateEl: HTMLSpanElement | null = null;
-  private scoreEl: HTMLSpanElement | null = null;
-  private bar1LabelEl: HTMLSpanElement | null = null;
-  private bar1FillEl: HTMLDivElement | null = null;
-  private angerFillEl: HTMLDivElement | null = null;
-  private angerPctEl: HTMLSpanElement | null = null;
+  private miniExitBtnEl: HTMLButtonElement | null = null;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -166,16 +131,15 @@ export class AndroidTeaserWandController {
     }
 
     this.active = true;
-    this.hideHud = Boolean(hideHud);
+    this.hideHud = true;
     this.snapshot = createDefaultTeaserWandSnapshot();
     this.snapshot.active = true;
-    this.snapshot.hideHud = this.hideHud;
+    this.snapshot.hideHud = true;
     this.hasUserDragged = false;
     this.hintAlpha = 1;
     this.pointerActive = false;
     this.activePointerId = null;
     this.lastFacing = 1;
-    this.lastHudKey = '';
     this.featherSwayPhase = 0;
     this.idleBobPhase = 0;
     this.bellRingPhase = 0;
@@ -288,11 +252,9 @@ export class AndroidTeaserWandController {
     }
   }
 
-  public setHideHud(hide: boolean): void {
-    this.hideHud = Boolean(hide);
-    this.snapshot.hideHud = this.hideHud;
-    this.applyHudVisibility();
-    this.callbacks.onSnapshotChanged?.(this.getSnapshot());
+  public setHideHud(_hide: boolean): void {
+    this.hideHud = true;
+    this.snapshot.hideHud = true;
   }
 
   public setExternalPointer(nx: number, ny: number, pressed: boolean): void {
@@ -338,8 +300,9 @@ export class AndroidTeaserWandController {
 
   public refreshLocale(): void {
     if (!this.active) return;
-    this.lastHudKey = '';
-    this.updateHud();
+    if (this.miniExitBtnEl) {
+      this.miniExitBtnEl.title = isZhLocale() ? '退出逗猫棒' : 'Exit Teaser Wand';
+    }
   }
 
   public dispose(): void {
@@ -765,236 +728,38 @@ export class AndroidTeaserWandController {
     }
   }
 
-  // ---- Compact Touch HUD ----
+  // ---- Minimal Touch Exit Chip (status/progress bars removed) ----
 
   private mountHud(): void {
     this.hudEl.textContent = '';
 
-    const fullCard = document.createElement('div');
-    fullCard.className = 'kc-wand-hud-card';
-
-    const topRow = document.createElement('div');
-    topRow.className = 'kc-wand-hud-row';
-
-    const moodState = document.createElement('span');
-    moodState.className = 'kc-wand-mood-state';
-    topRow.appendChild(moodState);
-
-    const score = document.createElement('span');
-    score.className = 'kc-wand-score';
-    topRow.appendChild(score);
-
-    const hideBtn = document.createElement('button');
-    hideBtn.type = 'button';
-    hideBtn.className = 'kc-wand-icon-btn';
-    hideBtn.textContent = '👁';
-    hideBtn.title = isZhLocale() ? '隐藏面板' : 'Hide HUD';
-    hideBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
-    hideBtn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      this.setHideHud(true);
-    });
-    topRow.appendChild(hideBtn);
-
-    const exitBtn = document.createElement('button');
-    exitBtn.type = 'button';
-    exitBtn.className = 'kc-wand-exit-btn';
-    exitBtn.textContent = '✕';
-    exitBtn.title = isZhLocale() ? '退出逗猫棒' : 'Exit Teaser Wand';
-    exitBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
-    exitBtn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      this.stop('manual');
-    });
-    topRow.appendChild(exitBtn);
-
-    const meterRow = document.createElement('div');
-    meterRow.className = 'kc-wand-meters';
-
-    const bar1Wrap = document.createElement('div');
-    bar1Wrap.className = 'kc-wand-meter';
-    const bar1Label = document.createElement('span');
-    bar1Label.className = 'kc-wand-meter-lbl';
-    const bar1Track = document.createElement('div');
-    bar1Track.className = 'kc-wand-meter-track';
-    const bar1Fill = document.createElement('div');
-    bar1Fill.className = 'kc-wand-meter-fill';
-    bar1Track.appendChild(bar1Fill);
-    bar1Wrap.append(bar1Label, bar1Track);
-
-    const angerWrap = document.createElement('div');
-    angerWrap.className = 'kc-wand-meter';
-    const angerLabel = document.createElement('span');
-    angerLabel.className = 'kc-wand-meter-lbl';
-    angerLabel.textContent = isZhLocale() ? '怒气' : 'Rage';
-    const angerTrack = document.createElement('div');
-    angerTrack.className = 'kc-wand-meter-track';
-    const angerFill = document.createElement('div');
-    angerFill.className = 'kc-wand-meter-fill';
-    angerTrack.appendChild(angerFill);
-    const angerPct = document.createElement('span');
-    angerPct.className = 'kc-wand-meter-pct';
-    angerWrap.append(angerLabel, angerTrack, angerPct);
-
-    meterRow.append(bar1Wrap, angerWrap);
-    fullCard.append(topRow, meterRow);
-
-    // Mini restore/exit chip shown when HUD is hidden so touch users are never stuck
     const miniChip = document.createElement('div');
-    miniChip.className = 'kc-wand-mini-chip hidden';
-
-    const showBtn = document.createElement('button');
-    showBtn.type = 'button';
-    showBtn.className = 'kc-wand-icon-btn';
-    showBtn.textContent = '👁';
-    showBtn.title = isZhLocale() ? '显示面板' : 'Show HUD';
-    showBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
-    showBtn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      this.setHideHud(false);
-    });
+    miniChip.className = 'kc-wand-mini-chip';
 
     const miniExit = document.createElement('button');
     miniExit.type = 'button';
     miniExit.className = 'kc-wand-exit-btn';
     miniExit.textContent = '✕';
+    miniExit.title = isZhLocale() ? '退出逗猫棒' : 'Exit Teaser Wand';
     miniExit.addEventListener('pointerdown', (ev) => ev.stopPropagation());
     miniExit.addEventListener('click', (ev) => {
       ev.stopPropagation();
       this.stop('manual');
     });
 
-    miniChip.append(showBtn, miniExit);
-
-    this.hudEl.append(fullCard, miniChip);
-    this.fullCardEl = fullCard;
+    miniChip.append(miniExit);
+    this.hudEl.append(miniChip);
     this.miniChipEl = miniChip;
-    this.moodStateEl = moodState;
-    this.scoreEl = score;
-    this.bar1LabelEl = bar1Label;
-    this.bar1FillEl = bar1Fill;
-    this.angerFillEl = angerFill;
-    this.angerPctEl = angerPct;
-
-    this.applyHudVisibility();
-    this.updateHud();
-  }
-
-  private applyHudVisibility(): void {
-    this.fullCardEl?.classList.toggle('hidden', this.hideHud);
-    this.miniChipEl?.classList.toggle('hidden', !this.hideHud);
+    this.miniExitBtnEl = miniExit;
   }
 
   private updateHud(): void {
-    if (!this.bt || this.hideHud) return;
-    const bb = this.bt.bb;
-    const zh = isZhLocale();
-    const moodText =
-      bb.anger >= 100
-        ? zh
-          ? '💢满怒'
-          : '💢Max'
-        : (zh ? MOOD_BADGE_ZH : MOOD_BADGE_EN)[bb.moodTier];
-
-    let stateText = zh ? '观察中' : 'Watch';
-    if (bb.state === 'watch') {
-      stateText =
-        bb.watchMode === 'aloof' ? (zh ? '高冷不理' : 'Aloof') : zh ? '专注盯梢' : 'Locked';
-    } else if (bb.state === 'stalk') {
-      stateText =
-        bb.stalkMode === 'creep_ambush'
-          ? zh
-            ? `潜行 ${bb.creepStep}/${Math.max(1, bb.maxCreepSteps)}`
-            : `Creep ${bb.creepStep}/${Math.max(1, bb.maxCreepSteps)}`
-          : zh
-            ? '飞机耳蓄力'
-            : 'Wiggle!';
-    } else if (bb.state === 'pounce') {
-      stateText = (zh ? TRAJ_ZH : TRAJ_EN)[bb.trajectory];
-    } else if (bb.state === 'chase') {
-      stateText = zh ? '追着跑' : 'Chase';
-    } else if (bb.state === 'bonk') {
-      stateText = zh ? '💥撞墙！' : '💥Bonk!';
-    } else if (bb.state === 'rebound') {
-      stateText = zh ? '连扑蓄势' : 'Combo!';
-    } else if (bb.state === 'catch') {
-      stateText = zh ? '扑中！' : 'Caught!';
-    } else if (bb.state === 'miss') {
-      stateText = zh ? '扑空！' : 'Miss!';
-    }
-
-    const isAloof = bb.state === 'watch' && bb.watchMode === 'aloof';
-    const isChase = bb.state === 'chase';
-    const isBonk = bb.state === 'bonk';
-    const bar1Label = isAloof
-      ? zh
-        ? '破功'
-        : 'Coax'
-      : isChase
-        ? zh
-          ? '追击'
-          : 'Chase'
-        : isBonk
-          ? zh
-            ? '缓神'
-            : 'Stun'
-          : zh
-            ? '蓄力'
-            : 'Charge';
-
-    const bar1Raw = isAloof
-      ? bb.aloofBreakProgress
-      : isChase
-        ? bb.chaseProgress
-        : isBonk
-          ? 1 - bb.bonkTimer / Math.max(0.1, bb.bonkDuration)
-          : bb.stalkProgress;
-    const bar1Pct = Math.round(clamp(bar1Raw, 0, 1) * 100);
-    const bar1Color = isAloof
-      ? '#74c0fc'
-      : isBonk
-        ? '#ff8787'
-        : isChase || bb.state === 'pounce' || bb.state === 'rebound'
-          ? '#ff9f43'
-          : '#63e6be';
-
-    const angerPct = Math.round(clamp(bb.anger, 0, 100));
-    const angerColor = angerPct >= 75 ? '#ff6b6b' : angerPct >= 10 ? '#ffd166' : '#8ce99a';
-
-    const hudKey = `${moodText}|${stateText}|${bb.catchCount}|${bb.missCount}|${bar1Label}|${bar1Pct}|${angerPct}`;
-    if (hudKey === this.lastHudKey) return;
-    this.lastHudKey = hudKey;
-
-    if (this.moodStateEl) this.moodStateEl.textContent = `${moodText} · ${stateText}`;
-    if (this.scoreEl) {
-      this.scoreEl.textContent = zh
-        ? `中${bb.catchCount} 空${bb.missCount}`
-        : `${bb.catchCount}/${bb.missCount}`;
-    }
-    if (this.bar1LabelEl) this.bar1LabelEl.textContent = bar1Label;
-    if (this.bar1FillEl) {
-      this.bar1FillEl.style.width = `${bar1Pct}%`;
-      this.bar1FillEl.style.backgroundColor = bar1Color;
-    }
-    if (this.angerFillEl) {
-      this.angerFillEl.style.width = `${angerPct}%`;
-      this.angerFillEl.style.backgroundColor = angerColor;
-    }
-    if (this.angerPctEl) {
-      this.angerPctEl.textContent = `${angerPct}%`;
-      this.angerPctEl.style.color = angerColor;
-    }
+    // Status/progress bars intentionally removed; only the minimal exit chip is displayed.
   }
 
   private unmountHud(): void {
     this.hudEl.textContent = '';
-    this.fullCardEl = null;
     this.miniChipEl = null;
-    this.moodStateEl = null;
-    this.scoreEl = null;
-    this.bar1LabelEl = null;
-    this.bar1FillEl = null;
-    this.angerFillEl = null;
-    this.angerPctEl = null;
+    this.miniExitBtnEl = null;
   }
 }

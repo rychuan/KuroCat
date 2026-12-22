@@ -780,6 +780,8 @@ pub struct AppSettings {
     pub keyboard_orientation: String,
     #[serde(default = "default_privacy_password_guard")]
     pub privacy_password_guard: bool,
+    #[serde(default)]
+    pub hide_from_capture: bool,
     #[serde(default = "default_tail_key_mode")]
     pub tail_key_mode: String,
     #[serde(default = "default_tail_key_ids")]
@@ -880,6 +882,7 @@ impl Default for AppSettings {
             anger_plate_content: AngerPlateContentSettings::default(),
             keyboard_orientation: default_keyboard_orientation(),
             privacy_password_guard: default_privacy_password_guard(),
+            hide_from_capture: false,
             tail_key_mode: default_tail_key_mode(),
             tail_key_ids: default_tail_key_ids(),
             obs_enabled: default_obs_enabled(),
@@ -1934,5 +1937,26 @@ mod tests {
             .collect();
         assert_eq!(entries, vec!["aquarium.json".to_string()]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hide_from_capture_defaults_to_false_and_round_trips() {
+        let mut s = AppSettings::default();
+        assert!(!s.hide_from_capture);
+
+        let mut json_val = serde_json::to_value(&s).unwrap();
+        assert_eq!(json_val["hideFromCapture"].as_bool(), Some(false));
+
+        // Legacy settings.json without `hideFromCapture` must deserialize to `false`.
+        json_val.as_object_mut().unwrap().remove("hideFromCapture");
+        let legacy: AppSettings = serde_json::from_value(json_val).unwrap();
+        assert!(!legacy.hide_from_capture);
+
+        // Enabling `hide_from_capture` round-trips cleanly.
+        s.hide_from_capture = true;
+        let saved = serde_json::to_value(&s).unwrap();
+        assert_eq!(saved["hideFromCapture"].as_bool(), Some(true));
+        let back: AppSettings = serde_json::from_value(saved).unwrap();
+        assert!(back.hide_from_capture);
     }
 }

@@ -118,6 +118,6 @@ export function createDefaultTeaserWandSnapshot(): TeaserWandSnapshot {
     wiggleScore: 0,
     lastAngerDelta: 0,
     lastJumpDist: 0,
-    hideHud: false,
+    hideHud: true,
   };
 }

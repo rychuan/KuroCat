@@ -500,12 +500,15 @@ pub fn sync_visibility(app: &AppHandle, visible: bool) {
         if visible {
             let _ = sync_if_docked(app, None);
             let _ = win.show();
-            let (on_top, yield_fs) = state
+            let (on_top, yield_fs, hide_from_capture) = state
                 .settings
                 .lock()
-                .map(|s| (s.always_on_top, s.yield_on_fullscreen))
-                .unwrap_or((true, false));
+                .map(|s| (s.always_on_top, s.yield_on_fullscreen, s.hide_from_capture))
+                .unwrap_or((true, false, false));
             sync_always_on_top(app, on_top, yield_fs);
+            if hide_from_capture {
+                crate::apply_window_capture_exclusion(&win, true);
+            }
         } else {
             let _ = win.hide();
         }
@@ -555,12 +558,12 @@ pub async fn open_aquarium_window(app: AppHandle) -> Result<AquariumDockInfo, St
         layout.lh,
     );
 
-    let (on_top, yield_fs) = app
+    let (on_top, yield_fs, hide_from_capture) = app
         .state::<AppState>()
         .settings
         .lock()
-        .map(|s| (s.always_on_top, s.yield_on_fullscreen))
-        .unwrap_or((true, false));
+        .map(|s| (s.always_on_top, s.yield_on_fullscreen, s.hide_from_capture))
+        .unwrap_or((true, false, false));
 
     let aq_win = if let Some(existing) = app.get_webview_window(AQUARIUM_WINDOW_LABEL) {
         existing
@@ -694,6 +697,7 @@ pub async fn open_aquarium_window(app: AppHandle) -> Result<AquariumDockInfo, St
     if should_show {
         let _ = aq_win.show();
     }
+    crate::apply_window_capture_exclusion(&aq_win, hide_from_capture);
 
     let info = build_dock_info(&app, target_x, target_y, resolved_side);
     let _ = app.emit("kuro-aquarium-visibility", true);

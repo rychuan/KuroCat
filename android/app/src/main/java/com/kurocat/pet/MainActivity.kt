@@ -153,7 +153,6 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
     private lateinit var btnPianoModeTyping: TextView
     private lateinit var swPianoPrivacy: SwitchCompat
     private lateinit var btnWandToggle: TextView
-    private lateinit var swWandHideHud: SwitchCompat
     private lateinit var skillCodeInput: EditText
     private lateinit var btnSkillInstall: TextView
     private lateinit var btnSkillCheckUpdates: TextView
@@ -221,6 +220,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        KuroFirstRunTelemetry.initAndMaybeReport(this)
         KuroSkillsStore.init(this)
         KuroVisitManager.init(this)
         setContentView(buildUi())
@@ -638,8 +638,7 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
         previewTeaserWandActive = true
         KuroEventBus.previewTeaserWandActive.set(true)
         updatePreviewCardHeight()
-        val hideHud = KuroPrefs.isTeaserWandHideHud(this)
-        evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setTeaserWandActive(true, $hideHud);")
+        evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setTeaserWandActive(true, true);")
         if (::mainScrollView.isInitialized) mainScrollView.smoothScrollTo(0, 0)
         refreshWandUi()
     }
@@ -708,10 +707,6 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             btnWandToggle.text = t("btn_wand_start")
             btnWandToggle.setTextColor(0xFF0B0E15.toInt())
             btnWandToggle.background = roundedBg(0xFFC8F538.toInt(), 12)
-        }
-        if (::swWandHideHud.isInitialized) {
-            val hide = KuroPrefs.isTeaserWandHideHud(this)
-            if (swWandHideHud.isChecked != hide) swWandHideHud.isChecked = hide
         }
     }
 
@@ -2457,15 +2452,6 @@ class MainActivity : AppCompatActivity(), KuroPetListener {
             setOnClickListener { onClickWandToggle() }
         }
         wandCard.addView(btnWandToggle)
-        addDivider(wandCard)
-        swWandHideHud = addSwitchRow(wandCard, t("sw_wand_hide_hud_title"), t("sw_wand_hide_hud_desc")) { checked ->
-            KuroPrefs.setTeaserWandHideHud(this, checked)
-            if (KuroEventBus.overlayTeaserWandActive.get()) {
-                KuroEventBus.postOverlayTeaserWandCommand("hide-hud", checked.toString())
-            } else if (previewTeaserWandActive) {
-                evalPreviewJs("window.KuroAndroid && window.KuroAndroid.setTeaserWandActive(true, $checked);")
-            }
-        }
         wandCard.addView(TextView(this).apply {
             text = t("wand_desc")
             setTextColor(0xFF8C9AB3.toInt())

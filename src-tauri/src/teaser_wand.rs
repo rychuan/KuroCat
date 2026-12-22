@@ -669,6 +669,10 @@ mod win_wand_overlay {
             }
             let old_obj = SelectObject(hdc_mem, hbm);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let mut last_hide_capture = crate::is_hide_from_capture_active();
+            if last_hide_capture {
+                crate::win_apply_hwnd_capture_exclusion(hwnd, true);
+            }
 
             let mut pt = POINT { x: 400, y: 400 };
             let _ = GetCursorPos(&mut pt);
@@ -688,6 +692,11 @@ mod win_wand_overlay {
                 && SKILL_OVERLAY_GEN.load(Ordering::Acquire) == my_gen
                 && !WAND_OVERLAY_ACTIVE.load(Ordering::Acquire)
             {
+                let cur_hide_capture = crate::is_hide_from_capture_active();
+                if cur_hide_capture != last_hide_capture {
+                    last_hide_capture = cur_hide_capture;
+                    crate::win_apply_hwnd_capture_exclusion(hwnd, cur_hide_capture);
+                }
                 while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -1025,6 +1034,10 @@ mod win_wand_overlay {
             }
             let old_obj = SelectObject(hdc_mem, hbm);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let mut last_hide_capture = crate::is_hide_from_capture_active();
+            if last_hide_capture {
+                crate::win_apply_hwnd_capture_exclusion(hwnd, true);
+            }
 
             let mut pt = POINT { x: 400, y: 400 };
             let _ = GetCursorPos(&mut pt);
@@ -1050,6 +1063,11 @@ mod win_wand_overlay {
             let mut msg = std::mem::zeroed();
 
             while WAND_OVERLAY_ACTIVE.load(Ordering::Acquire) {
+                let cur_hide_capture = crate::is_hide_from_capture_active();
+                if cur_hide_capture != last_hide_capture {
+                    last_hide_capture = cur_hide_capture;
+                    crate::win_apply_hwnd_capture_exclusion(hwnd, cur_hide_capture);
+                }
                 while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);

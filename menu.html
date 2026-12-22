@@ -1179,7 +1179,7 @@
               </div>
             </section>
 
-            <!-- Hero Row 4: Full-Screen Teaser Wand Mini-Game + Inline Settings Drawer -->
+            <!-- Hero Row 4: Full-Screen Teaser Wand Mini-Game -->
             <div class="interact-mode-tile" id="tile-mode-teaser-wand" style="grid-column: 1 / -1;">
               <button
                 class="interact-tile-main"
@@ -1194,52 +1194,7 @@
                   <span class="interact-tile-sub" id="tile-teaser-wand-sub">全屏逗猫 · 扑中消气</span>
                 </span>
               </button>
-              <button
-                class="interact-tile-gear"
-                data-collapse-toggle="teaserWand"
-                type="button"
-                aria-expanded="false"
-                title="展开详细设置"
-                aria-label="Teaser wand settings"
-              >
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M6 9l6 6 6-6"></path>
-                </svg>
-              </button>
             </div>
-
-            <!-- Drawer 6: Teaser Wand Settings (Hidden when collapsed; opens directly below Teaser Wand tile) -->
-            <section class="menu-card collapsible-section interact-inline-drawer is-collapsed" id="teaser-wand-card" data-collapse-card="teaserWand" style="grid-column: 1 / -1;">
-              <button
-                class="card-head section-collapse-head"
-                data-collapse-toggle="teaserWand"
-                type="button"
-                aria-expanded="false"
-              >
-                <span class="card-head-left">
-                  <span class="card-title">🪶 逗猫棒设置</span>
-                  <span class="section-summary-pill" id="teaser-wand-summary-pill">状态栏显示</span>
-                </span>
-                <span class="card-head-right">
-                  <svg class="section-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M6 9l6 6 6-6"></path>
-                  </svg>
-                </span>
-              </button>
-              <div class="section-collapse-body">
-                <button
-                  class="toggle-row"
-                  data-action="toggle-teaser-wand-hud"
-                  type="button"
-                  role="switch"
-                  aria-checked="false"
-                  id="sw-teaser-wand-hide-hud"
-                >
-                  <span class="toggle-label">隐藏状态栏</span>
-                  <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
-                </button>
-              </div>
-            </section>
           </div>
 
           <!-- Installed Skills Tiles (auto-hidden when 0 skills installed; matches Fishing/Treat tile UI) -->
@@ -2051,6 +2006,20 @@
                 <div class="sys-acc-body">
                   <button class="toggle-row" data-action="toggle-privacy" type="button" role="switch" aria-checked="true" id="sw-privacy">
                     <span class="toggle-label" data-i18n="menu.toggle_privacy">输密码自动闭眼防偷窥</span>
+                    <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+                  </button>
+
+                  <button
+                    class="toggle-row"
+                    data-action="toggle-hide-from-capture"
+                    type="button"
+                    role="switch"
+                    aria-checked="false"
+                    id="sw-hide-from-capture"
+                    data-i18n-title="menu.toggle_hide_from_capture_title"
+                    title="开启后系统截图、微信/QQ 截图与共享屏幕时自动隐藏桌面猫（不影响 OBS 透明源与直播捕获窗）"
+                  >
+                    <span class="toggle-label" data-i18n="menu.toggle_hide_from_capture">截图时自动隐藏</span>
                     <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
                   </button>
 

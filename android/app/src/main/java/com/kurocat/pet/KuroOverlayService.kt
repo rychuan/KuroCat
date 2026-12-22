@@ -1331,8 +1331,7 @@ class KuroOverlayService : Service(), KuroPetListener {
         when (action) {
             "start" -> {
                 if (petHidden) return
-                val hideHud = KuroPrefs.isTeaserWandHideHud(this)
-                evalJs("window.KuroAndroid && window.KuroAndroid.setTeaserWandActive(true, $hideHud);")
+                evalJs("window.KuroAndroid && window.KuroAndroid.setTeaserWandActive(true, true);")
             }
             "stop" -> {
                 evalJs("window.KuroAndroid && window.KuroAndroid.setTeaserWandActive(false);")
