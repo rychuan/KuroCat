@@ -332,9 +332,10 @@ KuroCat is reachable, not whether the person has the pet in password/privacy mod
 - The **bubbles** are hidden downstream, by the frontend's `privacyPaused` gate — the bridge is not
   the thing that keeps the screen clear. A paused pet still parses the event (`dispatched: true`) and
   draws nothing.
-- Whether the **OBS browser-source path** honours the same switch was **not verified** for this
-  round (`local::obs_gate::emit_agent_event` only does the 100 ms frame merge; it makes no privacy
-  decision of its own on the way in).
+- The **OBS browser-source path** honours the same switch. `scripts/test-local-obs-privacy.mjs`
+  locks the Rust → server push → `obsMain.ts` → `AgentCompanionController.setPrivacyMode` chain:
+  pausing hides the bubble stack without a notification sound and resuming shows it again; the
+  effective rule is `.agent-bubble-stack.hidden { display: none }` in `obs.html`.
 
 What is *not* sent is worth knowing too: the payload has no prompt, no reply, no file content and no
 tool arguments — only ids, the workspace display name, a state, a tool name, a phase and a timestamp

@@ -253,6 +253,14 @@ export const AGENT_RULES = [
     note: '第 54 轮真凶：hidden 类没有 display:none 规则，三轮假 DOM/Chrome 只断言 classList 全绿，但画面没隐藏。',
   },
   {
+    id: 'obs-privacy-hides-bubbles',
+    requirement: 'OBS 浏览器源：猫开隐私模式时气泡堆隐藏（display:none 生效）且不出提示音，Rust→SSE→companion 调用链不缺环',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-obs-privacy.mjs'],
+    evidence: "assert.equal(sounds.length, 0, '暂停期间不得播放提示音（waiting 的 privacyPaused 守卫）')",
+    note: '调用链（obs.rs set_privacy_active → broadcast_raw("privacy") → obsMain privacy 监听 → setPrivacyMode）与行为（隐藏/静音/恢复）都在新脚本里；显隐断言 obs.html 规则算出的 display，dist 缺失时产物级检查显式跳过。',
+  },
+  {
     id: 'merge-only-no-rebase',
     requirement: '同步上游只 merge 不 rebase；主线镜像先 git merge --ff-only upstream/main',
     enforcedBy: 'manual',
