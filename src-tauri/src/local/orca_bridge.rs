@@ -188,7 +188,19 @@ fn parse_status_value(value: &Value, mut base: OrcaBridgeStatus) -> OrcaBridgeSt
     if value.get("ok").and_then(Value::as_bool) == Some(false) {
         return classify_error(base, &value.to_string(), "");
     }
-    let result = value.get("result").unwrap_or(value);
+    let mut result = value.get("result").unwrap_or(value);
+    for _ in 0..2 {
+        if result.get("ok").and_then(Value::as_bool) == Some(false) {
+            return classify_error(base, &value.to_string(), "");
+        }
+        if result.get("version").is_some() && result.get("scope").is_some() {
+            break;
+        }
+        let Some(nested) = result.get("result") else {
+            return error_status(base, "invalid_response");
+        };
+        result = nested;
+    }
     if result.get("ok").and_then(Value::as_bool) == Some(false) {
         return classify_error(base, &value.to_string(), "");
     }
@@ -313,7 +325,35 @@ mod tests {
     }
 
     #[test]
-    fn status_reply_parses_scope_focus_and_versions() {
+    fn real_status_reply_parses_scope_focus_and_versions() {
+        let value = serde_json::json!({
+            "ok": true,
+            "result": {
+                "pluginKey": "local.kurocat-bridge",
+                "name": "status",
+                "result": {
+                    "ok": true,
+                    "scope": "focused",
+                    "version": "0.2.8",
+                    "focusedWorkspace": "sockeye",
+                    "focusedWorkspaceId": "identity:wt2:local:66917128-a0b6-4c15-ac41-c1643faf799a"
+                }
+            }
+        });
+        let status = parse_status_value(&value, base());
+        assert_eq!(status.availability, BridgeAvailability::Ready);
+        assert_eq!(status.running_version.as_deref(), Some("0.2.8"));
+        assert_eq!(status.scope.as_deref(), Some("focused"));
+        assert_eq!(status.focused_workspace.as_deref(), Some("sockeye"));
+        assert_eq!(
+            status.focused_workspace_id.as_deref(),
+            Some("identity:wt2:local:66917128-a0b6-4c15-ac41-c1643faf799a")
+        );
+        assert_eq!(status.message, "");
+    }
+
+    #[test]
+    fn status_data_directly_under_the_first_result_still_parses() {
         let value = serde_json::json!({
             "ok": true,
             "result": {
@@ -326,16 +366,23 @@ mod tests {
         });
         let status = parse_status_value(&value, base());
         assert_eq!(status.availability, BridgeAvailability::Ready);
-        assert_eq!(status.running_version.as_deref(), Some("0.2.8"));
         assert_eq!(status.scope.as_deref(), Some("all"));
         assert_eq!(status.focused_workspace.as_deref(), Some("KuroCat › sockeye"));
-        assert_eq!(status.focused_workspace_id.as_deref(), Some("identity:wt2:local:1"));
-        assert_eq!(status.message, "");
     }
 
     #[test]
     fn availability_classification_distinguishes_old_unloaded_and_other_errors() {
-        let old = classify_error(base(), "", "{\"ok\":false,\"error\":{\"code\":\"unknown_method\"}}");
+        let old = parse_status_value(&serde_json::json!({
+            "ok": false,
+            "error": {
+                "code": "plugin_request_failed",
+                "message": "local.kurocat-bridge answered nosuchRequest with unknown_method: no panel handler named nosuchRequest",
+                "data": {
+                    "requestCode": "unknown_method",
+                    "nextSteps": ["Register it in the worker with orca.panels.handle('nosuchRequest', …);"]
+                }
+            }
+        }), base());
         assert_eq!(old.availability, BridgeAvailability::StatusUnsupported);
         assert_eq!(old.message, "reload_bridge");
 
@@ -357,7 +404,10 @@ mod tests {
         let invalid = parse_success_output("not json", "", base());
         assert_eq!(invalid.availability, BridgeAvailability::Error);
         assert_eq!(invalid.message, "invalid_response");
-        let incomplete = parse_status_value(&serde_json::json!({"result": {"ok": true}}), base());
+        let incomplete = parse_status_value(
+            &serde_json::json!({"result": {"name": "status", "result": {"ok": true}}}),
+            base(),
+        );
         assert_eq!(incomplete.availability, BridgeAvailability::Error);
         assert_eq!(incomplete.message, "invalid_response");
     }
