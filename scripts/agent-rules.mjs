@@ -261,6 +261,14 @@ export const AGENT_RULES = [
     note: '调用链（obs.rs set_privacy_active → broadcast_raw("privacy") → obsMain privacy 监听 → setPrivacyMode）与行为（隐藏/静音/恢复）都在新脚本里；显隐断言 obs.html 规则算出的 display，dist 缺失时产物级检查显式跳过。',
   },
   {
+    id: 'orca-bridge-menu-status',
+    requirement: '菜单真实显示桥版本/范围/焦点与不可用原因；状态读取单飞且 10 秒节流，版本按数字段比较',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-orca-bridge-menu.mjs'],
+    evidence: "assert.equal(calls, 1, 'repeated menu syncs do not fork a command each time')",
+    note: 'Rust local::orca_bridge 单测锁 0.2.10 > 0.2.9、带空格路径的 argv 与状态归类；菜单脚本驱动真实 TS 控制器并断言计算样式。',
+  },
+  {
     id: 'merge-only-no-rebase',
     requirement: '同步上游只 merge 不 rebase；主线镜像先 git merge --ff-only upstream/main',
     enforcedBy: 'manual',

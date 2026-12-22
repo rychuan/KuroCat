@@ -9,7 +9,7 @@ import './style.css';
 // window. One entry point per local stylesheet is what keeps that from coming back
 // (`scripts/test-local-customizations.mjs` fails if any src/local/*.css is imported twice).
 import './local/menu-overrides.css';
-import { attachAngerPlateMenu, headphoneAutoLabel, orcaBridgeLabel, type AngerPlateContentSettings, type AngerPlateMenuHandle } from './local';
+import { attachAngerPlateMenu, headphoneAutoLabel, orcaBridgeLabel, syncOrcaBridgeMenu, type AngerPlateContentSettings, type AngerPlateMenuHandle } from './local';
 import douyinFollowQrUrl from './assets/douyin-follow-qr.png';
 import { copyTextToClipboard } from './clipboardText';
 import { syncDeskOptions } from './deskOptions';
@@ -2995,9 +2995,7 @@ function syncUI(): void {
     hooksHint.textContent = t('menu.copy_hooks');
   }
   const orcaHint = document.getElementById('orca-copy-hint');
-  if (orcaHint && !orcaHint.classList.contains('copied')) {
-    orcaHint.textContent = orcaBridgeLabel();
-  }
+  syncOrcaBridgeMenu(orcaHint);
   const shortcutHint = document.getElementById('shortcut-hint');
   if (shortcutHint && !shortcutHint.classList.contains('copied')) {
     shortcutHint.textContent = t('menu.desktop_shortcut_short');

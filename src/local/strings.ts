@@ -478,3 +478,57 @@ const ANGER_PLATE_EDITOR_CONFIRM_RESTORE_HINT: Record<string, string> = {
 export function angerPlateEditorConfirmRestoreHint(locale: string = getActiveLocale()): string {
   return pickValue(ANGER_PLATE_EDITOR_CONFIRM_RESTORE_HINT, locale);
 }
+
+export interface OrcaBridgeMenuCopy {
+  versionLabel: string;
+  scopeLabel: string;
+  focusLabel: string;
+  connected: string;
+  unavailable: string;
+  noFocus: string;
+  scopes: { focused: string; all: string };
+  restartTitle: string;
+  restartBody: string;
+  reloadTitle: string;
+  reloadBody: string;
+  unloadedTitle: string;
+  unloadedBody: string;
+  cliMissingTitle: string;
+  cliMissingBody: string;
+  errorTitle: string;
+  errorBody: string;
+}
+
+const ORCA_BRIDGE_MENU_COPY: Record<string, OrcaBridgeMenuCopy> = {
+  'zh-CN': {
+    versionLabel: '桥版本', scopeLabel: '当前范围', focusLabel: '聚焦的工作区', connected: '已连接',
+    unavailable: '不可用', noFocus: '尚未报告', scopes: { focused: '聚焦的工作区', all: '全部工作区' },
+    restartTitle: '需要重启猫', restartBody: '装机副本过旧；猫会在下次启动时刷新它。',
+    reloadTitle: '需要重新加载桥', reloadBody: '装机副本已更新，但 Orca 中仍在运行旧版桥。',
+    unloadedTitle: '插件未加载', unloadedBody: 'Orca 中没有运行这座桥；请加载并批准插件后重试。',
+    cliMissingTitle: '找不到 orca 命令', cliMissingBody: '请确认 Orca 已安装且 CLI 可用。',
+    errorTitle: '读取桥状态失败', errorBody: '未能读取桥状态，请稍后重试。',
+  },
+  'zh-TW': {
+    versionLabel: '橋版本', scopeLabel: '目前範圍', focusLabel: '聚焦的工作區', connected: '已連接',
+    unavailable: '不可用', noFocus: '尚未回報', scopes: { focused: '聚焦的工作區', all: '全部工作區' },
+    restartTitle: '需要重新啟動貓', restartBody: '裝機副本過舊；貓會在下次啟動時刷新它。',
+    reloadTitle: '需要重新載入橋', reloadBody: '裝機副本已更新，但 Orca 中仍在執行舊版橋。',
+    unloadedTitle: '插件未載入', unloadedBody: 'Orca 中沒有執行這座橋；請載入並批准插件後重試。',
+    cliMissingTitle: '找不到 orca 命令', cliMissingBody: '請確認 Orca 已安裝且 CLI 可用。',
+    errorTitle: '讀取橋狀態失敗', errorBody: '未能讀取橋狀態，請稍後重試。',
+  },
+  'en-US': {
+    versionLabel: 'Bridge version', scopeLabel: 'Current scope', focusLabel: 'Focused workspace', connected: 'Connected',
+    unavailable: 'Unavailable', noFocus: 'Not reported yet', scopes: { focused: 'Focused workspace', all: 'All workspaces' },
+    restartTitle: 'Restart KuroCat', restartBody: 'The installed copy is old; KuroCat refreshes it on its next start.',
+    reloadTitle: 'Reload the bridge', reloadBody: 'The installed copy is current, but Orca is still running an older bridge.',
+    unloadedTitle: 'Plugin not loaded', unloadedBody: 'The bridge is not running in Orca; load and approve the plugin, then retry.',
+    cliMissingTitle: 'The orca command was not found', cliMissingBody: 'Check that Orca is installed and its CLI is available.',
+    errorTitle: 'Could not read bridge status', errorBody: 'The bridge status could not be read; try again shortly.',
+  },
+};
+
+export function orcaBridgeMenuCopy(locale: string = getActiveLocale()): OrcaBridgeMenuCopy {
+  return pickValue(ORCA_BRIDGE_MENU_COPY, locale);
+}

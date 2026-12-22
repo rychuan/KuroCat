@@ -539,6 +539,52 @@ test('missing and invalid scope settings both fall back to focused', async () =>
   }
 })
 
+test('status is read-only and setScope persists the selected scope', async () => {
+  const calls = fakeKurocat()
+  let settings: OrcaWorkerApi['settings'] | undefined
+  const worker = await mountWorker({
+    default: (orca: OrcaWorkerApi) => {
+      settings = orca.settings
+      main.default(orca)
+    }
+  }, {
+    host: mockHost({ results: { 'workspace.list': workspaces } })
+  })
+  await settle()
+  await worker.emit('workspace.changed', focusedOn('KuroCat › sockeye') as never)
+
+  const storedBefore = { ...worker.host.data().settings }
+  const before = (await worker.request('status' as never)) as {
+    ok: boolean
+    scope: string
+    version: string
+    focusedWorkspace: string | null
+    focusedWorkspaceId: string | null
+  }
+  assert.deepEqual(before, {
+    ok: true,
+    scope: 'focused',
+    version: '0.2.8',
+    focusedWorkspace: 'KuroCat › sockeye',
+    focusedWorkspaceId: FOCUSED_LIST_ID
+  })
+  assert.deepEqual(worker.host.data().settings, storedBefore, 'reading status does not write a setting')
+
+  const changed = (await worker.request('setScope' as never, { mode: 'all' } as never)) as {
+    ok: boolean
+    scope: string
+  }
+  assert.equal(changed.ok, true)
+  assert.equal(changed.scope, 'all')
+  assert.equal(await settings!.get('scope'), 'all', 'setScope survives through plugin settings')
+  const after = (await worker.request('status' as never)) as { scope: string }
+  assert.equal(after.scope, 'all', 'status reports the current scope without changing it')
+  assert.equal(await settings!.get('scope'), 'all')
+
+  await worker.deactivate()
+  restore(calls)
+})
+
 test('only the focused workspace earns an ordinary bubble', async () => {
   const calls = fakeKurocat()
   const twoWorkspaces = {

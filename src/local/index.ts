@@ -178,6 +178,7 @@ export type { PawReach, ReachKey } from './pawReach';
 export { attachAngerPlateMenu } from './angerPlateMenu';
 export type { AngerPlateMenuHandle, AngerPlateMenuHost, AngerPlateMenuSettings } from './angerPlateMenu';
 export { copyOrcaBridgeSetup } from './orcaBridgeSetup';
+export { syncOrcaBridgeMenu } from './orcaBridgeMenu';
 export { bellyTapEligible3d, triggerBellyPeek3d } from './bellyPeek3d';
 export type { BellyPeek3dHost, BellyTapEligibility } from './bellyPeek3d';
 export { attachBellyPeekRequest } from './bellyPeekWiring';

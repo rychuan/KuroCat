@@ -1236,10 +1236,11 @@ test('every anger plate editor style is scoped to #anger-plate-block', () => {
     if (!selector || selector.startsWith('@')) continue;
     // Round 52: the preset popup is appended to document.body (outside the block), so its own
     // class-prefixed selectors are the allowed second scope.
-    const scoped = selector.includes('#anger-plate-block') || /^\.anger-plate-preset-(list|option|dot|text)\b/.test(selector);
+    const orcaScoped = selector === '#orca-bridge-control' || selector.startsWith('#orca-bridge-control ');
+    const scoped = selector.includes('#anger-plate-block') || /^\.anger-plate-preset-(list|option|dot|text)\b/.test(selector) || orcaScoped;
     assert.ok(
       scoped,
-      lost(`menu-overrides.css 的选择器没有限定在 #anger-plate-block 或 .anger-plate-preset-* 下：${selector}`),
+      lost(`menu-overrides.css 的选择器没有限定在 #anger-plate-block、.anger-plate-preset-* 或 #orca-bridge-control 下：${selector}`),
     );
   }
   // The new editor's rules really are there (otherwise the loop above would pass vacuously).

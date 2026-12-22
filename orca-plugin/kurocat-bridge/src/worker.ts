@@ -612,25 +612,29 @@ export default function activate(orca: OrcaWorkerApi): void {
     onTool('after', event as OrcaToolPayload)
   })
 
+  const statusReply = () => ({
+    ok: true,
+    scope,
+    version: BRIDGE_VERSION,
+    focusedWorkspace: focusedWorkspace ?? null,
+    focusedWorkspaceId: focusedWorkspaceId ?? null
+  })
+  orca.panels.handle('status', () => statusReply())
+
   // `KUROCAT_URL` / `KUROCAT_PORT` need a restart of the Orca host process, so the same override
   // is also reachable at runtime:
   //   orca plugin dev request <dir> setEndpoint --data '{"url":"http://127.0.0.1:27520"}'
-  orca.panels.handle('setScope', (input) => {
+  orca.panels.handle('setScope', async (input) => {
     const raw = input as { mode?: unknown } | null | undefined
     const mode = typeof raw?.mode === 'string' ? raw.mode.trim().toLowerCase() : ''
     if (mode !== 'focused' && mode !== 'all') {
       return { ok: false, error: 'expected {"mode": "focused" | "all"}', scope }
     }
+    await orca.settings.set('scope', mode)
     applyScope(mode)
     // The id and the version are here so a person can check, from outside the app, that Orca
     // loaded the copy this repository builds: `orca plugin dev request . setScope --data ...`.
-    return {
-      ok: true,
-      scope,
-      version: BRIDGE_VERSION,
-      focusedWorkspace: focusedWorkspace ?? null,
-      focusedWorkspaceId: focusedWorkspaceId ?? null
-    }
+    return statusReply()
   })
 
   orca.panels.handle('setEndpoint', (input) => {

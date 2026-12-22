@@ -47,8 +47,8 @@ should not have to be answered by eye. Next to the sources the app therefore wri
 .install-stamp
 # sha256 covers, in this order and joined by one NUL byte: orca-plugin.json, src/kurocat.ts, src/worker.ts.
 # Do not edit by hand: the next app start rewrites it, and a hand edit is the drift the verifier reports.
-version=0.2.7
-sha256=b5e22b6df54205f6c5b6905eff5af788b2897f4cabb769a401d058ffc54d3b6c
+version=0.2.8
+sha256=26ef1a4df0abafdd134711f26377c531a23d07e4a8f718e7b18e863387acd926
 ```
 
 `version` is read out of the manifest that was just written, so a stamp cannot claim a version the
@@ -91,8 +91,8 @@ app:
 
 ```
 VERSION.lock
-version=0.2.7
-sha256=b5e22b6df54205f6c5b6905eff5af788b2897f4cabb769a401d058ffc54d3b6c
+version=0.2.8
+sha256=26ef1a4df0abafdd134711f26377c531a23d07e4a8f718e7b18e863387acd926
 ```
 
 Both fields are the install stamp's, in the stamp's own order and with the stamp's own hash — read
@@ -198,11 +198,17 @@ re-report about once a second). A clear for a pill the pet is not showing is a n
 
 Widen it to every workspace — the way a wall display would want — with the plugin's `scope` setting
 in Orca Settings, or with a runtime request, no restart. Both `focused` and `all` take effect through
-the same worker path:
+the same worker path, and `setScope` saves the choice to that setting so it survives an Orca restart:
 
 ```sh
 orca plugin dev request ./orca-plugin/kurocat-bridge setScope --data '{"mode":"all"}'
 orca plugin dev request ./orca-plugin/kurocat-bridge setScope --data '{"mode":"focused"}'
+```
+
+The read-only `status` request returns the same answer without changing any state:
+
+```sh
+orca plugin dev request ./orca-plugin/kurocat-bridge status --json
 ```
 
 The answer names the workspace the bridge believes is focused, which is the quickest way to see
@@ -212,7 +218,7 @@ why a given agent stayed quiet:
 {
   "ok": true,
   "scope": "focused",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "focusedWorkspace": "KuroCat 改造人",
   "focusedWorkspaceId": "folder:efaafdbc-..."
 }
