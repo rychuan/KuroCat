@@ -1,12 +1,33 @@
 import { invoke } from '@tauri-apps/api/core';
 import { t } from '../i18n';
-import { orcaBridgeLabel } from './strings';
+import { currentOrcaBridgeMenuStatus, type OrcaBridgeStatus } from './orcaBridgeMenu';
+import { orcaBridgeMenuCopy } from './strings';
 
-/** Copies the `orca plugin dev load` commands for the bridge KuroCat materialized in app data. */
+const ORCA_BRIDGE_CHECK_COMMANDS = [
+  '# Orca 桥状态检查',
+  'orca plugin list --json',
+  'orca plugin dev request local.kurocat-bridge status --json',
+].join('\n');
+
+export function orcaBridgeCopyText(
+  status: Pick<OrcaBridgeStatus, 'availability'> | null,
+  installCommands: string,
+): string {
+  return status && (status.availability === 'error' || status.availability === 'cli_missing')
+    ? ORCA_BRIDGE_CHECK_COMMANDS
+    : installCommands;
+}
+
+/** Copies the bridge setup, or read-only checks when availability cannot be established. */
 export async function copyOrcaBridgeSetup(): Promise<void> {
   const hint = document.getElementById('orca-copy-hint');
+  const copy = orcaBridgeMenuCopy();
+  const status = currentOrcaBridgeMenuStatus();
+  const checking = orcaBridgeCopyText(status, '') === ORCA_BRIDGE_CHECK_COMMANDS;
   try {
-    const setup = await invoke<string>('get_orca_bridge_setup');
+    const setup = checking
+      ? ORCA_BRIDGE_CHECK_COMMANDS
+      : await invoke<string>('get_orca_bridge_setup');
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(setup);
     } else {
@@ -20,10 +41,10 @@ export async function copyOrcaBridgeSetup(): Promise<void> {
       document.body.removeChild(ta);
     }
     if (hint) {
-      hint.textContent = t('menu.copied_hint');
+      hint.textContent = checking ? copy.copiedCheck : t('menu.copied_hint');
       hint.classList.add('copied');
       setTimeout(() => {
-        hint.textContent = orcaBridgeLabel();
+        hint.textContent = copy.copyButton;
         hint.classList.remove('copied');
       }, 1800);
     }

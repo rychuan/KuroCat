@@ -63,9 +63,23 @@ class FakeEl {
     listeners.push(listener);
     this._listeners.set(type, listeners);
   }
+  closest(selector) {
+    if (selector !== '[data-action]') return null;
+    let current = this;
+    while (current) {
+      if (current.dataset.action) return current;
+      current = current.parentNode;
+    }
+    return null;
+  }
   click() {
     // Dispatch even when disabled: the controller's own availability/single-flight guards need testing.
-    for (const listener of this._listeners.get('click') ?? []) listener({ target: this });
+    const event = { target: this };
+    let current = this;
+    while (current) {
+      for (const listener of current._listeners.get('click') ?? []) listener(event);
+      current = current.parentNode;
+    }
   }
   setAttribute(name, value) { this[name] = String(value); }
   walk(out = []) {
@@ -96,6 +110,7 @@ function resetDom() {
   row.className = 'mcp-copy-row';
   const button = new FakeEl('button');
   button.id = 'btn-copy-orca';
+  button.dataset.action = 'copy-orca';
   hint = new FakeEl('span');
   hint.id = 'orca-copy-hint';
   button.appendChild(hint);
@@ -114,6 +129,7 @@ after(() => vite.close());
 const i18n = await vite.ssrLoadModule('/src/i18n.ts');
 i18n.setActiveLocale('zh-CN');
 const { createOrcaBridgeMenu } = await vite.ssrLoadModule('/src/local/orcaBridgeMenu.ts');
+const { orcaBridgeCopyText } = await vite.ssrLoadModule('/src/local/orcaBridgeSetup.ts');
 
 function readyStatus(extra = {}) {
   return {
@@ -142,6 +158,9 @@ async function show(status) {
     scope: document.getElementById('orca-bridge-scope'),
     focus: document.getElementById('orca-bridge-focus'),
     message: document.getElementById('orca-bridge-message'),
+    install: document.getElementById('orca-bridge-install'),
+    confirmBox: document.getElementById('orca-bridge-confirm'),
+    confirmButton: document.getElementById('orca-bridge-confirm-action'),
   };
 }
 
@@ -154,7 +173,8 @@ test('ready shows version, scope and focus, with no visible error', async () => 
   assert.equal(dom.scope.textContent, '聚焦的工作区');
   assert.equal(dom.focus.textContent, 'sockeye');
   assert.equal(globalThis.getComputedStyle(dom.message).display, 'none');
-  assert.equal(hint.textContent, 'Orca 桥');
+  assert.equal(hint.textContent, '复制手动命令');
+  assert.equal(dom.control.children[0].children[0].textContent, 'Orca 桥', '卡片标题与复制按钮使用不同文案');
 });
 
 test('an installed bridge older than the app asks for a cat restart', async () => {
@@ -189,8 +209,8 @@ test('plugin_unavailable and cli_missing keep their distinct visible reasons', a
     availability: 'plugin_unavailable', runningVersion: null, scope: null,
     focusedWorkspace: null, focusedWorkspaceId: null, message: 'plugin_unavailable',
   }));
-  assert.equal(unloaded.state.textContent, '插件未加载');
-  assert.match(unloaded.message.textContent, /加载并批准/);
+  assert.equal(unloaded.state.textContent, '插件未运行');
+  assert.match(unloaded.message.textContent, /批准或启用/);
   assert.equal(unloaded.scope.textContent, '不可用');
   assert.equal(globalThis.getComputedStyle(unloaded.message).display, 'block');
 
@@ -376,6 +396,133 @@ test('a read completing after menu DOM replacement renders into the new DOM', as
   assert.equal(document.getElementById('orca-bridge-scope').textContent, '全部工作区');
   assert.equal(document.getElementById('orca-bridge-focus').textContent, 'new-window');
   assert.equal(body.children[1].id, 'orca-bridge-control');
+});
+
+test('only not_loaded shows the install button; loaded, unknown and unapproved states hide it', async () => {
+  for (const availability of ['ready', 'error', 'plugin_unavailable']) {
+    const dom = await show(readyStatus({
+      availability,
+      runningVersion: availability === 'ready' ? '0.2.8' : null,
+      scope: availability === 'ready' ? 'focused' : null,
+      focusedWorkspace: availability === 'ready' ? 'sockeye' : null,
+      focusedWorkspaceId: null,
+      message: availability === 'plugin_unavailable' ? 'plugin_unavailable' : '',
+    }));
+    assert.equal(dom.install.hidden, true, `${availability} must not show install`);
+    assert.equal(globalThis.getComputedStyle(dom.install).display, 'none');
+  }
+  const unloaded = await show(readyStatus({
+    availability: 'not_loaded', runningVersion: null, scope: null,
+    focusedWorkspace: null, focusedWorkspaceId: null, message: 'not_loaded',
+  }));
+  assert.equal(unloaded.state.textContent, '完全未加载');
+  assert.equal(unloaded.install.hidden, false);
+  assert.equal(globalThis.getComputedStyle(unloaded.install).display, 'block');
+  assert.equal(unloaded.install.disabled, false);
+});
+
+test('the first install click only arms confirmation; the second calls install once', async () => {
+  resetDom();
+  const calls = [];
+  const menu = createOrcaBridgeMenu({
+    invoke: async (command) => {
+      calls.push(command);
+      return command === 'local_orca_bridge_install'
+        ? readyStatus()
+        : readyStatus({ availability: 'not_loaded', runningVersion: null, scope: null, focusedWorkspace: null, focusedWorkspaceId: null, message: 'not_loaded' });
+    },
+    now: () => 100_000,
+  });
+  await menu.sync(hint);
+  calls.length = 0;
+  document.getElementById('orca-bridge-install').click();
+  assert.equal(calls.length, 0, '第一次点击不应调用安装命令');
+  const box = document.getElementById('orca-bridge-confirm');
+  assert.equal(globalThis.getComputedStyle(box).display, 'block');
+  assert.equal(document.getElementById('orca-bridge-permissions').children.length, 3);
+  assert.match(document.getElementById('orca-bridge-confirm-body').textContent, /第一次点击没有执行任何命令/);
+  document.getElementById('orca-bridge-confirm-action').click();
+  await flush();
+  assert.deepEqual(calls, ['local_orca_bridge_install']);
+  assert.equal(document.getElementById('orca-bridge-install').hidden, true);
+});
+
+test('confirmation expires after three seconds and the next click rearms without installing', async () => {
+  resetDom();
+  let now = 100_000;
+  const calls = [];
+  const menu = createOrcaBridgeMenu({
+    invoke: async (command) => {
+      calls.push(command);
+      return readyStatus({ availability: 'not_loaded', runningVersion: null, scope: null, focusedWorkspace: null, focusedWorkspaceId: null, message: 'not_loaded' });
+    },
+    now: () => now,
+  });
+  await menu.sync(hint);
+  calls.length = 0;
+  document.getElementById('orca-bridge-install').click();
+  now += 3_001;
+  document.getElementById('orca-bridge-confirm-action').click();
+  await flush();
+  assert.equal(calls.length, 0, '过期确认不得直接安装');
+  document.getElementById('orca-bridge-confirm-action').click();
+  await flush();
+  assert.deepEqual(calls, ['local_orca_bridge_install'], '重新确认后才允许安装');
+});
+
+test('an install failure is visible and restores a clickable install button without retrying', async () => {
+  resetDom();
+  const calls = [];
+  const menu = createOrcaBridgeMenu({
+    invoke: async (command) => {
+      calls.push(command);
+      if (command === 'local_orca_bridge_install') throw new Error('private install failure');
+      return readyStatus({ availability: 'not_loaded', runningVersion: null, scope: null, focusedWorkspace: null, focusedWorkspaceId: null, message: 'not_loaded' });
+    },
+    now: () => 100_000,
+  });
+  await menu.sync(hint);
+  calls.length = 0;
+  document.getElementById('orca-bridge-install').click();
+  document.getElementById('orca-bridge-confirm-action').click();
+  await flush();
+  assert.deepEqual(calls, ['local_orca_bridge_install'], '失败不能自动重试');
+  assert.equal(document.getElementById('orca-bridge-state').textContent, '安装失败');
+  const message = document.getElementById('orca-bridge-message');
+  assert.equal(globalThis.getComputedStyle(message).display, 'block');
+  assert.doesNotMatch(message.textContent, /private install failure/);
+  const install = document.getElementById('orca-bridge-install');
+  assert.equal(globalThis.getComputedStyle(install).display, 'block');
+  assert.equal(install.disabled, false);
+});
+
+test('the existing copy button moves into the card and still triggers delegated copying', async () => {
+  resetDom();
+  let copies = 0;
+  body.addEventListener('click', (event) => {
+    if (event.target.closest('[data-action]')?.dataset.action === 'copy-orca') copies += 1;
+  });
+  const dom = await show(readyStatus());
+  const copy = document.getElementById('btn-copy-orca');
+  assert.equal(copy.parentNode, dom.control, 'the existing button is inside the status card');
+  assert.equal(row.children.includes(copy), false, 'the original row no longer contains it');
+  copy.click();
+  assert.equal(copies, 1, 'moving the button did not break the delegated copy click');
+});
+
+test('copy text uses install commands when loaded or unloaded, and read-only checks when unknown', () => {
+  const install = 'INSTALL COMMANDS SENTINEL';
+  for (const availability of ['ready', 'not_loaded', 'plugin_unavailable', 'status_unsupported']) {
+    assert.equal(orcaBridgeCopyText({ availability }, install), install);
+  }
+  for (const availability of ['error', 'cli_missing']) {
+    const text = orcaBridgeCopyText({ availability }, install);
+    assert.match(text, /orca plugin list --json/);
+    assert.match(text, /orca plugin dev request local\.kurocat-bridge status --json/);
+    assert.doesNotMatch(text, /INSTALL COMMANDS SENTINEL/);
+    assert.doesNotMatch(text, /dev load/);
+  }
+  assert.ok(read('src/local/orcaBridgeSetup.ts').includes('copy.copiedCheck'), '检查命令的复制成功提示丢失');
 });
 
 test('menu wiring, scoped styles and Rust registration stay in their local homes', () => {

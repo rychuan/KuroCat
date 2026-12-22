@@ -238,6 +238,8 @@ test('the message hides and shows by real CSS, and warn/error tones are visibly 
   const message = document.getElementById('orca-bridge-message');
   const state = document.getElementById('orca-bridge-state');
   assert.equal(globalThis.getComputedStyle(message).display, 'none', lost('正常态的错误条应被 CSS 藏起来'));
+  const install = document.getElementById('orca-bridge-install');
+  assert.equal(globalThis.getComputedStyle(install).display, 'none', lost('已加载时安装按钮必须被真实 CSS 隐藏'));
   const normalColor = globalThis.getComputedStyle(state).color;
   assert.ok(normalColor.length > 0, lost('状态徽标没有从 CSS 算出颜色'));
 
@@ -289,5 +291,10 @@ test('the menu call site and the Rust command registration survive as code, not 
     lib,
     /^\s*local::orca_bridge::local_orca_bridge_set_scope,/m,
     lost('lib.rs 的 invoke_handler 不再登记 local_orca_bridge_set_scope（或只剩注释）'),
+  );
+  assert.match(
+    lib,
+    /^\s*local::orca_bridge::local_orca_bridge_install,/m,
+    lost('lib.rs 的 invoke_handler 不再登记 local_orca_bridge_install（或只剩注释）'),
   );
 });

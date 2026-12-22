@@ -7,6 +7,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const STATUS_TIMEOUT: Duration = Duration::from_millis(1_500);
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(10);
 const STATUS_POLL_STEP: Duration = Duration::from_millis(10);
 const BUNDLED_ORCA_CLI: &str = "/Applications/Orca.app/Contents/Resources/bin/orca";
 const EMBEDDED_MANIFEST: &str = include_str!("../../../orca-plugin/kurocat-bridge/orca-plugin.json");
@@ -15,6 +16,7 @@ const EMBEDDED_MANIFEST: &str = include_str!("../../../orca-plugin/kurocat-bridg
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BridgeAvailability {
     Ready,
+    NotLoaded,
     PluginUnavailable,
     CliMissing,
     StatusUnsupported,
@@ -308,11 +310,18 @@ fn cli_missing_status(mut base: OrcaBridgeStatus) -> OrcaBridgeStatus {
     base
 }
 
-fn query_once(
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CliOutput {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn run_cli(
     args: &[String],
     base: OrcaBridgeStatus,
     timeout: Duration,
-) -> Result<Value, OrcaBridgeStatus> {
+) -> Result<CliOutput, OrcaBridgeStatus> {
     let mut candidates = vec!["orca".to_string()];
     if cfg!(target_os = "macos") {
         candidates.push(BUNDLED_ORCA_CLI.to_string());
@@ -332,23 +341,20 @@ fn query_once(
         let Some(output) = wait_with_deadline(child, timeout) else {
             return Err(error_status(base, "timeout"));
         };
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if let Some(value) = output_json(&stdout, &stderr) {
-            return Ok(value);
-        }
-        if output.status.success() {
-            return Err(error_status(base, "invalid_response"));
-        }
-        return Err(classify_error(base, &stdout, &stderr));
+        return Ok(CliOutput {
+            code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+        });
     }
     Err(cli_missing_status(base))
 }
 
-fn request_blocking(
+fn request_with_runner(
     dir: &Path,
     base: OrcaBridgeStatus,
     arguments: impl Fn(&QueryTarget) -> Vec<String>,
+    runner: &mut dyn FnMut(&[String], Duration) -> Result<CliOutput, OrcaBridgeStatus>,
 ) -> OrcaBridgeStatus {
     let targets = query_targets(EMBEDDED_MANIFEST, dir);
     let deadline = Instant::now() + STATUS_TIMEOUT;
@@ -357,17 +363,41 @@ fn request_blocking(
         if remaining.is_zero() {
             return error_status(base, "timeout");
         }
-        match query_once(&arguments(target), base.clone(), remaining) {
-            Ok(value) => {
-                if next_query_index(&targets, index, &value).is_some() {
-                    continue;
-                }
-                return parse_status_value(&value, base);
-            }
+        let output = match runner(&arguments(target), remaining) {
+            Ok(output) => output,
             Err(status) => return status,
+        };
+        let Some(value) = output_json(&output.stdout, &output.stderr) else {
+            return if output.code == 0 {
+                error_status(base, "invalid_response")
+            } else {
+                classify_error(base, &output.stdout, &output.stderr)
+            };
+        };
+        if next_query_index(&targets, index, &value).is_some() {
+            continue;
         }
+        let mut status = parse_status_value(&value, base);
+        if index == 1
+            && matches!(targets.first(), Some(QueryTarget::PluginKey(_)))
+            && is_plugin_not_found(&value)
+        {
+            status.availability = BridgeAvailability::NotLoaded;
+            status.message = "not_loaded".to_string();
+        }
+        return status;
     }
     error_status(base, "invalid_response")
+}
+
+fn request_blocking(
+    dir: &Path,
+    base: OrcaBridgeStatus,
+    arguments: impl Fn(&QueryTarget) -> Vec<String>,
+) -> OrcaBridgeStatus {
+    let runner_base = base.clone();
+    let mut runner = |args: &[String], timeout: Duration| run_cli(args, runner_base.clone(), timeout);
+    request_with_runner(dir, base, arguments, &mut runner)
 }
 
 fn status_blocking() -> OrcaBridgeStatus {
@@ -383,6 +413,86 @@ fn set_scope_blocking(mode: String) -> OrcaBridgeStatus {
     })
 }
 
+fn load_arguments(dir: &Path, fingerprint: Option<&str>) -> Vec<String> {
+    let mut args = vec![
+        "plugin".to_string(),
+        "dev".to_string(),
+        "load".to_string(),
+        dir.to_string_lossy().to_string(),
+    ];
+    if let Some(fingerprint) = fingerprint {
+        args.extend(["--approve".to_string(), fingerprint.to_string()]);
+    }
+    args.push("--json".to_string());
+    args
+}
+
+fn approval_fingerprint(text: &str) -> Option<String> {
+    fn allowed(byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+    }
+    let bytes = text.as_bytes();
+    let mut candidates = std::collections::BTreeSet::new();
+    for (start, _) in text.match_indices("ap1-") {
+        if start > 0 && allowed(bytes[start - 1]) {
+            continue;
+        }
+        let mut end = start + 4;
+        while end < bytes.len() && allowed(bytes[end]) {
+            end += 1;
+        }
+        let length = end - start;
+        if (6..=256).contains(&length) {
+            candidates.insert(text[start..end].to_string());
+        }
+    }
+    if candidates.len() == 1 {
+        candidates.into_iter().next()
+    } else {
+        None
+    }
+}
+
+fn install_with_runner(
+    dir: &Path,
+    base: OrcaBridgeStatus,
+    runner: &mut dyn FnMut(&[String], Duration) -> Result<CliOutput, OrcaBridgeStatus>,
+) -> OrcaBridgeStatus {
+    let preflight = request_with_runner(dir, base.clone(), status_arguments, runner);
+    if preflight.availability != BridgeAvailability::NotLoaded {
+        return preflight;
+    }
+    let output = match runner(&load_arguments(dir, None), INSTALL_TIMEOUT) {
+        Ok(output) => output,
+        Err(status) => return status,
+    };
+    if output.code == 0 {
+        return request_with_runner(dir, base, status_arguments, runner);
+    }
+    if output.code != 3 {
+        return error_status(base, "load_failed");
+    }
+    let Some(fingerprint) = approval_fingerprint(&format!("{}\n{}", output.stdout, output.stderr)) else {
+        return error_status(base, "fingerprint_missing_or_ambiguous");
+    };
+    let approved = match runner(&load_arguments(dir, Some(&fingerprint)), INSTALL_TIMEOUT) {
+        Ok(output) => output,
+        Err(status) => return status,
+    };
+    if approved.code != 0 {
+        return error_status(base, "approve_failed");
+    }
+    request_with_runner(dir, base, status_arguments, runner)
+}
+
+fn install_blocking() -> OrcaBridgeStatus {
+    let dir = plugin_dir();
+    let base = current_base();
+    let runner_base = base.clone();
+    let mut runner = |args: &[String], timeout: Duration| run_cli(args, runner_base.clone(), timeout);
+    install_with_runner(&dir, base, &mut runner)
+}
+
 #[tauri::command]
 pub async fn local_orca_bridge_status() -> OrcaBridgeStatus {
     tauri::async_runtime::spawn_blocking(status_blocking)
@@ -393,6 +503,13 @@ pub async fn local_orca_bridge_status() -> OrcaBridgeStatus {
 #[tauri::command]
 pub async fn local_orca_bridge_set_scope(mode: String) -> OrcaBridgeStatus {
     tauri::async_runtime::spawn_blocking(move || set_scope_blocking(mode))
+        .await
+        .unwrap_or_else(|_| error_status(current_base(), "task_failed"))
+}
+
+#[tauri::command]
+pub async fn local_orca_bridge_install() -> OrcaBridgeStatus {
+    tauri::async_runtime::spawn_blocking(install_blocking)
         .await
         .unwrap_or_else(|_| error_status(current_base(), "task_failed"))
 }
@@ -451,6 +568,14 @@ mod tests {
                 }
             }
         })
+    }
+
+    fn cli_value(code: i32, value: Value) -> CliOutput {
+        CliOutput { code, stdout: value.to_string(), stderr: String::new() }
+    }
+
+    fn cli_text(code: i32, text: &str) -> CliOutput {
+        CliOutput { code, stdout: text.to_string(), stderr: String::new() }
     }
 
     #[test]
@@ -540,13 +665,19 @@ mod tests {
     }
 
     #[test]
-    fn plugin_not_found_from_both_targets_is_plugin_unavailable() {
+    fn plugin_not_found_from_both_targets_is_not_loaded() {
         let dir = Path::new("/tmp/Kuro Cat/app-data/orca-plugin/kurocat-bridge");
         let targets = query_targets(EMBEDDED_MANIFEST, dir);
         assert_eq!(next_query_index(&targets, 1, &real_plugin_not_found()), None);
-        let status = parse_status_value(&real_plugin_not_found(), base());
-        assert_eq!(status.availability, BridgeAvailability::PluginUnavailable);
-        assert_eq!(status.message, "plugin_unavailable");
+        let mut calls = 0;
+        let mut runner = |_: &[String], _: Duration| {
+            calls += 1;
+            Ok(cli_value(1, real_plugin_not_found()))
+        };
+        let status = request_with_runner(dir, base(), status_arguments, &mut runner);
+        assert_eq!(calls, 2);
+        assert_eq!(status.availability, BridgeAvailability::NotLoaded);
+        assert_eq!(status.message, "not_loaded");
     }
 
     #[test]
@@ -618,6 +749,140 @@ mod tests {
         let cli = cli_missing_status(base());
         assert_eq!(cli.availability, BridgeAvailability::CliMissing);
         assert_eq!(cli.message, "cli_missing");
+    }
+
+    #[test]
+    fn a_directory_timeout_after_key_not_found_is_not_proven_unloaded() {
+        let mut calls = 0;
+        let mut runner = |_: &[String], _: Duration| {
+            calls += 1;
+            if calls == 1 {
+                Ok(cli_value(1, real_plugin_not_found()))
+            } else {
+                Err(error_status(base(), "timeout"))
+            }
+        };
+        let status = request_with_runner(
+            Path::new("/tmp/Kuro Cat/app-data"),
+            base(),
+            status_arguments,
+            &mut runner,
+        );
+        assert_eq!(calls, 2);
+        assert_eq!(status.availability, BridgeAvailability::Error);
+        assert_ne!(status.availability, BridgeAvailability::NotLoaded);
+    }
+
+    #[test]
+    fn install_rechecks_and_does_not_load_when_the_bridge_is_already_ready() {
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        let mut runner = |args: &[String], _: Duration| {
+            calls.push(args.to_vec());
+            Ok(cli_value(0, real_success()))
+        };
+        let status = install_with_runner(Path::new("/tmp/Kuro Cat/app-data"), base(), &mut runner);
+        assert_eq!(status.availability, BridgeAvailability::Ready);
+        assert_eq!(calls.len(), 1, "the fresh ready answer is enough; no load follows");
+        assert_eq!(calls[0][2], "request");
+    }
+
+    #[test]
+    fn directory_success_after_key_not_found_also_blocks_install() {
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        let mut runner = |args: &[String], _: Duration| {
+            calls.push(args.to_vec());
+            if calls.len() == 1 {
+                Ok(cli_value(1, real_plugin_not_found()))
+            } else {
+                Ok(cli_value(0, real_success()))
+            }
+        };
+        let status = install_with_runner(Path::new("/tmp/Kuro Cat/app-data"), base(), &mut runner);
+        assert_eq!(status.availability, BridgeAvailability::Ready);
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|args| args[2] == "request"));
+    }
+
+    fn scripted_install(load_code: i32, load_text: &str, approve_code: i32) -> (OrcaBridgeStatus, Vec<Vec<String>>) {
+        let mut loaded = false;
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        let mut runner = |args: &[String], _: Duration| {
+            calls.push(args.to_vec());
+            if args[2] == "request" {
+                return Ok(cli_value(0, if loaded { real_success() } else { real_plugin_not_found() }));
+            }
+            if args.iter().any(|arg| arg == "--approve") {
+                if approve_code == 0 {
+                    loaded = true;
+                }
+                return Ok(cli_text(approve_code, ""));
+            }
+            if load_code == 0 {
+                loaded = true;
+            }
+            Ok(cli_text(load_code, load_text))
+        };
+        let status = install_with_runner(Path::new("/tmp/Kuro Cat/app-data"), base(), &mut runner);
+        (status, calls)
+    }
+
+    #[test]
+    fn install_exit_codes_zero_one_two_and_three_follow_their_distinct_paths() {
+        let (loaded, calls) = scripted_install(0, "", 0);
+        assert_eq!(loaded.availability, BridgeAvailability::Ready);
+        assert_eq!(calls.iter().filter(|args| args[2] == "load").count(), 1);
+        assert!(!calls.iter().flatten().any(|arg| arg == "--approve"));
+
+        for code in [1, 2] {
+            let (failed, calls) = scripted_install(code, "{}", 0);
+            assert_eq!(failed.availability, BridgeAvailability::Error);
+            assert_eq!(failed.message, "load_failed");
+            assert_eq!(calls.iter().filter(|args| args[2] == "load").count(), 1);
+            assert!(!calls.iter().flatten().any(|arg| arg == "--approve"));
+        }
+
+        let (approved, calls) = scripted_install(3, "rerun with --approve ap1-good_1 --json", 0);
+        assert_eq!(approved.availability, BridgeAvailability::Ready);
+        assert_eq!(calls.iter().filter(|args| args[2] == "load").count(), 2);
+        assert_eq!(calls.iter().flatten().filter(|arg| arg.as_str() == "--approve").count(), 1);
+    }
+
+    #[test]
+    fn approval_requires_exactly_one_distinct_valid_fingerprint() {
+        assert_eq!(approval_fingerprint("ap1-good_1"), Some("ap1-good_1".to_string()));
+        assert_eq!(
+            approval_fingerprint("ap1-good_1 and ap1-good_1"),
+            Some("ap1-good_1".to_string()),
+            "the same candidate twice is still one"
+        );
+        assert_eq!(approval_fingerprint("ap1-one1 ap1-two2"), None);
+        assert_eq!(approval_fingerprint("no fingerprint"), None);
+        assert_eq!(approval_fingerprint("ap1-a"), None, "shorter than six is rejected");
+        assert_eq!(approval_fingerprint("xap1-good"), None, "an embedded lookalike is rejected");
+        assert_eq!(approval_fingerprint(&format!("ap1-{}", "x".repeat(300))), None);
+        assert_eq!(
+            approval_fingerprint(&format!("ap1-{}", "x".repeat(252))),
+            Some(format!("ap1-{}", "x".repeat(252))),
+            "256 bytes is still valid"
+        );
+    }
+
+    #[test]
+    fn missing_or_ambiguous_fingerprints_never_trigger_approval() {
+        for output in ["no candidate", "ap1-one1 and ap1-two2"] {
+            let (failed, calls) = scripted_install(3, output, 0);
+            assert_eq!(failed.availability, BridgeAvailability::Error);
+            assert_eq!(failed.message, "fingerprint_missing_or_ambiguous");
+            assert!(!calls.iter().flatten().any(|arg| arg == "--approve"));
+        }
+    }
+
+    #[test]
+    fn load_arguments_keep_a_spaced_directory_and_fingerprint_as_argv_entries() {
+        let args = load_arguments(Path::new("/tmp/Kuro Cat/Orca bridge"), Some("ap1-good_1"));
+        assert_eq!(args, [
+            "plugin", "dev", "load", "/tmp/Kuro Cat/Orca bridge", "--approve", "ap1-good_1", "--json"
+        ]);
     }
 
     #[test]

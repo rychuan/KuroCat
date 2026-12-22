@@ -14324,6 +14324,7 @@ pub fn run() {
             local::orca_jump::local_orca_jump,
             local::orca_bridge::local_orca_bridge_status,
             local::orca_bridge::local_orca_bridge_set_scope,
+            local::orca_bridge::local_orca_bridge_install,
             local::scale_grip::set_scale_grip_hit_rect,
             obs::load_local_whale_avatar,
             get_settings,

@@ -9,7 +9,7 @@ import './style.css';
 // window. One entry point per local stylesheet is what keeps that from coming back
 // (`scripts/test-local-customizations.mjs` fails if any src/local/*.css is imported twice).
 import './local/menu-overrides.css';
-import { attachAngerPlateMenu, headphoneAutoLabel, orcaBridgeLabel, syncOrcaBridgeMenu, type AngerPlateContentSettings, type AngerPlateMenuHandle } from './local';
+import { attachAngerPlateMenu, copyOrcaBridgeSetup, headphoneAutoLabel, syncOrcaBridgeMenu, type AngerPlateContentSettings, type AngerPlateMenuHandle } from './local';
 import douyinFollowQrUrl from './assets/douyin-follow-qr.png';
 import { copyTextToClipboard } from './clipboardText';
 import { syncDeskOptions } from './deskOptions';
@@ -3336,25 +3336,6 @@ async function copyAgentHooksConfig(): Promise<void> {
     }
   } catch (err) {
     console.error('Failed to copy Agent hooks config:', err);
-  }
-}
-
-/** Copies the `orca plugin dev load` commands for the bridge KuroCat materialized in app data. */
-async function copyOrcaBridgeSetup(): Promise<void> {
-  const hint = document.getElementById('orca-copy-hint');
-  try {
-    const setup = await invoke<string>('get_orca_bridge_setup');
-    await copyTextToClipboard(setup);
-    if (hint) {
-      hint.textContent = t('menu.copied_hint');
-      hint.classList.add('copied');
-      setTimeout(() => {
-        hint.textContent = orcaBridgeLabel();
-        hint.classList.remove('copied');
-      }, 1800);
-    }
-  } catch (err) {
-    console.error('Failed to copy Orca bridge setup:', err);
   }
 }
 

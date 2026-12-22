@@ -487,3 +487,60 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+#orca-bridge-control .orca-bridge-install,
+#orca-bridge-control .orca-bridge-confirm-action,
+#orca-bridge-control #btn-copy-orca {
+  width: 100%;
+  margin-top: 8px;
+}
+
+#orca-bridge-control .orca-bridge-install {
+  color: #172002;
+  background: var(--accent, #c8f538);
+}
+
+#orca-bridge-control .orca-bridge-install[hidden] {
+  display: none;
+}
+
+#orca-bridge-control .orca-bridge-confirm[hidden] {
+  display: none;
+}
+
+#orca-bridge-control .orca-bridge-confirm {
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid rgba(243, 191, 98, 0.3);
+  border-radius: 8px;
+  background: rgba(243, 191, 98, 0.06);
+}
+
+#orca-bridge-control .orca-bridge-confirm-title {
+  color: #f4d49e;
+  font-weight: 650;
+}
+
+#orca-bridge-control .orca-bridge-confirm-body {
+  margin: 5px 0 8px;
+  color: #c9bda9;
+}
+
+#orca-bridge-control .orca-bridge-permissions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+#orca-bridge-control .orca-bridge-permission {
+  padding: 2px 6px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.09));
+  border-radius: 5px;
+  color: #bfc7d2;
+}
+
+#orca-bridge-control .orca-bridge-confirm-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

@@ -277,6 +277,14 @@ export const AGENT_RULES = [
     note: 'Rust 复用插件标识→路径回退和共享超时；真实 setScope 输出为 result.result，非法 mode 在 spawn 前拒绝。',
   },
   {
+    id: 'orca-bridge-install-only-unloaded',
+    requirement: '只有双目标均 plugin_not_found 才显示安装；两步确认且第二次前复核，唯一指纹至多批准一次，未知状态只复制检查命令',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-orca-bridge-menu.mjs'],
+    evidence: "assert.equal(calls.length, 0, '第一次点击不应调用安装命令')",
+    note: 'Rust 安装链使用可替换假运行器覆盖 0/1/2/3 退出码、路径回退、二次复核和指纹去重，不执行真实 dev load。',
+  },
+  {
     id: 'merge-only-no-rebase',
     requirement: '同步上游只 merge 不 rebase；主线镜像先 git merge --ff-only upstream/main',
     enforcedBy: 'manual',

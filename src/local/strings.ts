@@ -501,6 +501,18 @@ export interface OrcaBridgeMenuCopy {
   switchBusy: string;
   switchFailedTitle: string;
   switchFailedBody: string;
+  notLoadedTitle: string;
+  notLoadedBody: string;
+  copyButton: string;
+  copiedCheck: string;
+  installButton: string;
+  installConfirmTitle: string;
+  installConfirmBody: string;
+  installConfirmAction: string;
+  installWorking: string;
+  installFailedTitle: string;
+  installFailedBody: string;
+  permissions: { agent: string; workspace: string; settings: string };
 }
 
 const ORCA_BRIDGE_MENU_COPY: Record<string, OrcaBridgeMenuCopy> = {
@@ -509,33 +521,54 @@ const ORCA_BRIDGE_MENU_COPY: Record<string, OrcaBridgeMenuCopy> = {
     unavailable: '不可用', noFocus: '尚未报告', scopes: { focused: '聚焦的工作区', all: '全部工作区' },
     restartTitle: '需要重启猫', restartBody: '装机副本过旧；猫会在下次启动时刷新它。',
     reloadTitle: '需要重新加载桥', reloadBody: '装机副本已更新，但 Orca 中仍在运行旧版桥。',
-    unloadedTitle: '插件未加载', unloadedBody: 'Orca 中没有运行这座桥；请加载并批准插件后重试。',
+    unloadedTitle: '插件未运行', unloadedBody: '插件已登记但未运行；请先在 Orca 中批准或启用，这不等于完全未加载。',
     cliMissingTitle: '找不到 orca 命令', cliMissingBody: '请确认 Orca 已安装且 CLI 可用。',
     errorTitle: '读取桥状态失败', errorBody: '未能读取桥状态，请稍后重试。',
     switchLabel: '气泡范围', switchBusy: '正在切换…',
     switchFailedTitle: '切换失败', switchFailedBody: '范围保持原值，请重试。',
+    notLoadedTitle: '完全未加载', notLoadedBody: '两个只读查询都未找到桥；只有这种情况可以安装。',
+    copyButton: '复制手动命令', copiedCheck: '已复制检查命令',
+    installButton: '安装桥插件', installConfirmTitle: '再次点击，确认安装 Orca 桥',
+    installConfirmBody: '将授予下列权限；第一次点击没有执行任何命令，第二次点击前还会重新检查是否已加载。',
+    installConfirmAction: '确认并安装', installWorking: '正在复核并安装…',
+    installFailedTitle: '安装失败', installFailedBody: '未执行重复批准；范围与桥状态保持原样，请重试。',
+    permissions: { agent: '读取 agent 状态', workspace: '读取工作区信息', settings: '读写插件自己的设置' },
   },
   'zh-TW': {
     versionLabel: '橋版本', scopeLabel: '目前範圍', focusLabel: '聚焦的工作區', connected: '已連接',
     unavailable: '不可用', noFocus: '尚未回報', scopes: { focused: '聚焦的工作區', all: '全部工作區' },
     restartTitle: '需要重新啟動貓', restartBody: '裝機副本過舊；貓會在下次啟動時刷新它。',
     reloadTitle: '需要重新載入橋', reloadBody: '裝機副本已更新，但 Orca 中仍在執行舊版橋。',
-    unloadedTitle: '插件未載入', unloadedBody: 'Orca 中沒有執行這座橋；請載入並批准插件後重試。',
+    unloadedTitle: '插件未執行', unloadedBody: '插件已登記但未執行；請先在 Orca 中批准或啟用，這不等於完全未載入。',
     cliMissingTitle: '找不到 orca 命令', cliMissingBody: '請確認 Orca 已安裝且 CLI 可用。',
     errorTitle: '讀取橋狀態失敗', errorBody: '未能讀取橋狀態，請稍後重試。',
     switchLabel: '氣泡範圍', switchBusy: '正在切換…',
     switchFailedTitle: '切換失敗', switchFailedBody: '範圍保持原值，請重試。',
+    notLoadedTitle: '完全未載入', notLoadedBody: '兩個唯讀查詢都未找到橋；只有這種情況可以安裝。',
+    copyButton: '複製手動命令', copiedCheck: '已複製檢查命令',
+    installButton: '安裝橋插件', installConfirmTitle: '再次點擊，確認安裝 Orca 橋',
+    installConfirmBody: '將授予下列權限；第一次點擊沒有執行任何命令，第二次點擊前還會重新檢查是否已載入。',
+    installConfirmAction: '確認並安裝', installWorking: '正在複核並安裝…',
+    installFailedTitle: '安裝失敗', installFailedBody: '未執行重複批准；範圍與橋狀態保持原樣，請重試。',
+    permissions: { agent: '讀取 agent 狀態', workspace: '讀取工作區資訊', settings: '讀寫插件自己的設定' },
   },
   'en-US': {
     versionLabel: 'Bridge version', scopeLabel: 'Current scope', focusLabel: 'Focused workspace', connected: 'Connected',
     unavailable: 'Unavailable', noFocus: 'Not reported yet', scopes: { focused: 'Focused workspace', all: 'All workspaces' },
     restartTitle: 'Restart KuroCat', restartBody: 'The installed copy is old; KuroCat refreshes it on its next start.',
     reloadTitle: 'Reload the bridge', reloadBody: 'The installed copy is current, but Orca is still running an older bridge.',
-    unloadedTitle: 'Plugin not loaded', unloadedBody: 'The bridge is not running in Orca; load and approve the plugin, then retry.',
+    unloadedTitle: 'Plugin is not running', unloadedBody: 'The plugin is registered but not running; approve or enable it in Orca first. This is not proven unloaded.',
     cliMissingTitle: 'The orca command was not found', cliMissingBody: 'Check that Orca is installed and its CLI is available.',
     errorTitle: 'Could not read bridge status', errorBody: 'The bridge status could not be read; try again shortly.',
     switchLabel: 'Bubble scope', switchBusy: 'Switching…',
     switchFailedTitle: 'Could not switch scope', switchFailedBody: 'The scope is unchanged; try again.',
+    notLoadedTitle: 'Completely unloaded', notLoadedBody: 'Both read-only queries found no bridge; only this state may be installed.',
+    copyButton: 'Copy manual commands', copiedCheck: 'Check commands copied',
+    installButton: 'Install bridge', installConfirmTitle: 'Click again to install the Orca bridge',
+    installConfirmBody: 'These permissions are granted. The first click ran no command; the second checks again that the bridge is still unloaded.',
+    installConfirmAction: 'Confirm and install', installWorking: 'Rechecking and installing…',
+    installFailedTitle: 'Installation failed', installFailedBody: 'No repeated approval was attempted; the previous bridge state is unchanged. Try again.',
+    permissions: { agent: 'Read agent status', workspace: 'Read workspace information', settings: 'Read and write the plugin’s own settings' },
   },
 };
 
