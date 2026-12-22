@@ -575,3 +575,13 @@ const ORCA_BRIDGE_MENU_COPY: Record<string, OrcaBridgeMenuCopy> = {
 export function orcaBridgeMenuCopy(locale: string = getActiveLocale()): OrcaBridgeMenuCopy {
   return pickValue(ORCA_BRIDGE_MENU_COPY, locale);
 }
+
+const DECISION_TEXT: Record<string, string> = {
+  'zh-CN': '需要你做决定',
+  'zh-TW': '需要你做決定',
+  'en-US': 'You need to make a decision',
+};
+
+export function decisionText(locale: string = getActiveLocale()): string {
+  return pickValue(DECISION_TEXT, locale);
+}

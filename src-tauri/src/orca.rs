@@ -101,6 +101,18 @@ fn orca_main_agent_state(payload: &Value) -> Option<String> {
         .map(|s| s.to_ascii_lowercase())
 }
 
+fn orca_decision_reason(payload: &Value, status: &str) -> Option<String> {
+    if status != "waiting" {
+        return None;
+    }
+    payload
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|reason| reason.eq_ignore_ascii_case("decision"))
+        .map(|_| "decision".to_string())
+}
+
 /// Bubble lifetime for one Orca state.
 ///
 /// Orca only dispatches `agent.status.changed` on a transition, and it dispatches nothing at all
@@ -290,6 +302,7 @@ pub(crate) fn parse_orca_agent_event(raw: &Value) -> Option<AgentCompanionEvent>
         // Orca reports the main agent's own state next to the pane's: when the two disagree, a
         // sub-agent is doing the work, and the frontend says so in the pill's copy.
         main_agent_state: orca_main_agent_state(payload),
+        reason: orca_decision_reason(payload, status),
     })
 }
 
@@ -675,5 +688,35 @@ mod tests {
         }))
         .expect("payload should dispatch");
         assert_eq!(ev.source.as_deref(), Some("sockeye"));
+    }
+
+    #[test]
+    fn reason_marks_only_a_waiting_decision() {
+        for reason in ["decision", "  DeCiSiOn  "] {
+            let ev = parse_orca_agent_event(&json!({
+                "adapter": "orca", "state": "waiting", "reason": reason, "paneKey": "p"
+            }))
+            .expect("waiting decision should dispatch");
+            assert_eq!(ev.reason.as_deref(), Some("decision"));
+            assert_eq!(ev.status.as_deref(), Some("waiting"));
+            assert_eq!(ev.text.as_deref(), Some("等你确认操作"), "the adapter keeps the ordinary copy");
+        }
+        for (state, reason) in [
+            ("waiting", "permission"),
+            ("working", "decision"),
+            ("done", "decision"),
+        ] {
+            let ev = parse_orca_agent_event(&json!({
+                "adapter": "orca", "state": state, "reason": reason, "paneKey": "p"
+            }))
+            .expect("ordinary event should dispatch");
+            assert_eq!(ev.reason, None, "{state} + {reason} must stay ordinary");
+        }
+        let missing = parse_orca_agent_event(&json!({
+            "adapter": "orca", "state": "waiting", "paneKey": "p"
+        }))
+        .expect("ordinary waiting should dispatch");
+        assert_eq!(missing.reason, None);
+        assert_eq!(missing.text.as_deref(), Some("等你确认操作"));
     }
 }

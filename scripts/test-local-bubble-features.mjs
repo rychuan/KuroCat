@@ -358,7 +358,7 @@ test('the age refresh lives in the policy module, not in the render loop', () =>
   // One hook at the render-loop side, the clock itself in our own module.
   assert.match(
     companion,
-    /localAfterBubbleShown\(this, entry, ttlMs\)/,
+    /localAfterBubbleShown\(this, entry, ttlMs, !this\.privacyPaused && this\.allowSound\(\)\)/,
     lost('showBubble 里不再记录状态开始时间'),
   );
   assert.match(

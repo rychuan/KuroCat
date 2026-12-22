@@ -14,6 +14,9 @@
  */
 
 import { advanceGuardTs, bubbleTtlMs, shouldDropOutOfOrder, type PhaseClock } from './bubblePolicy'
+import { decisionFeedback, isDecisionEvent, type DecisionEventLike } from './decisionFeedback.ts'
+import { playDecisionSound } from './decisionSound.ts'
+import { decisionText } from './strings'
 
 /** What the companion's per-session event guard looks like from here. */
 export interface LocalGuardState {
@@ -22,8 +25,9 @@ export interface LocalGuardState {
 }
 
 /** What we read off one incoming event. */
-export interface LocalGuardEventLike {
+export interface LocalGuardEventLike extends DecisionEventLike {
   ts?: number
+  text?: string
 }
 
 export interface LocalGuardVerdict {
@@ -46,8 +50,16 @@ export interface LocalGuardVerdict {
  */
 export function localGuardEvent(ev: LocalGuardEventLike, guard: LocalGuardState): LocalGuardVerdict {
   const evTs = typeof ev.ts === 'number' && Number.isFinite(ev.ts) ? ev.ts : 0
+  const drop = shouldDropOutOfOrder(evTs, guard.lastTs)
+  if (!drop && isDecisionEvent(ev)) {
+    decisionFeedback.record(ev, Date.now())
+    ev.text = decisionText()
+    ev.sound = false
+  } else if (!drop) {
+    decisionFeedback.record(ev, Date.now())
+  }
   return {
-    drop: shouldDropOutOfOrder(evTs, guard.lastTs),
+    drop,
     lastTs: advanceGuardTs(guard.lastTs, evTs),
   }
 }
@@ -87,8 +99,10 @@ export function localAfterBubbleShown(
   host: LocalBubbleShownHost,
   entry: LocalBubbleEntry,
   requestedMs: number,
+  soundAllowed = true,
 ): void {
   host.phaseClock.enter(entry.key, entry.status, Date.now())
   host.armTtl(entry, bubbleTtlMs(entry.status, requestedMs))
   host.scheduleRender(false)
+  playDecisionSound(entry.key, soundAllowed)
 }

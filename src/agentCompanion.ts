@@ -37,6 +37,7 @@ export interface AgentCompanionEvent {
   session?: string;
   /** `working` | `thinking` | `waiting` | `blocked` | `done` as Orca reports it for the main agent. */
   mainAgentState?: string;
+  reason?: string;
   text?: string;
   tool?: string;
   autoType?: boolean;
@@ -914,7 +915,7 @@ export class AgentCompanionController {
 
     // LOCAL-FORK: the `2m` clock, the pin-aware lifetime and the coalesced render are one hook —
     // `localAfterBubbleShown` in src/local/companionWiring.ts.
-    localAfterBubbleShown(this, entry, ttlMs);
+    localAfterBubbleShown(this, entry, ttlMs, !this.privacyPaused && this.allowSound());
   }
 
   private removeBubble(key: string, animate: boolean): void {

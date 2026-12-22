@@ -90,6 +90,7 @@ import { ANGER_PLATE_BADGE_GAP, badgeScaleLadder, badgeShiftIntoBox, badgeTopFor
 import { angerEffectiveLevel, angerLevelShakeRamp, angerLevelShakeTier } from './angerLevel.ts';
 import { ANGER_LEVEL, angerLevelChargeSec, setAngerLevelChargeSec } from './angerLevel.ts';
 import type { AngerPlateRunFacts } from './angerLevel.ts';
+import { stepQuestionPlate } from './questionPlate.ts';
 
 type ThreeNamespace = typeof import('three');
 
@@ -3976,6 +3977,7 @@ export function stepAngerPlate(
    */
   deskHopY = 0,
 ): number {
+  stepQuestionPlate(THREE_, camera, boardGroup);
   if (run) {
     run.available = false;
     run.active = false;

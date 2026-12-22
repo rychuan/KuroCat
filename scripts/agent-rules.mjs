@@ -285,6 +285,14 @@ export const AGENT_RULES = [
     note: 'Rust 安装链使用可替换假运行器覆盖 0/1/2/3 退出码、路径回退、二次复核和指纹去重，不执行真实 dev load。',
   },
   {
+    id: 'decision-feedback-dedicated-plate-sound',
+    requirement: '仅 waiting+decision 换文案、抑制原等待音并显示冰蓝问号；专用双音每会话一次且全局节流，普通等待不变',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-decision-feedback.mjs'],
+    evidence: "assert.equal(audioContexts.length, 1, 'a renewal does not replay the sound')",
+    note: 'Rust 只读 waiting 的 reason；3D/OBS 用真实 Three 投影，隐私/睡眠/拎起由 400ms stale 隐藏，2D 不创建 canvas。',
+  },
+  {
     id: 'merge-only-no-rebase',
     requirement: '同步上游只 merge 不 rebase；主线镜像先 git merge --ff-only upstream/main',
     enforcedBy: 'manual',

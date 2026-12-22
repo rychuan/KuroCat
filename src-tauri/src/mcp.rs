@@ -566,6 +566,8 @@ pub struct AgentCompanionEvent {
     // actually busy (see phaseHint in localBubblePolicy.ts). Absent for every other client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_agent_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 const MAX_AGENT_USAGE_COST: f64 = 1_000_000.0;
