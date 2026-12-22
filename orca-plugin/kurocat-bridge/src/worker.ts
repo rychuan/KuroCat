@@ -30,6 +30,8 @@ import {
 
 /** Orca's workspace list changes rarely; a minute keeps labels fresh without polling hard. */
 const WORKSPACE_CACHE_MS = 60_000
+/** Unknown workspace ids retry quickly enough to name a new workspace without hammering the host. */
+const UNKNOWN_WORKSPACE_REFRESH_MS = 3_000
 
 /**
  * How often one skip message may be written, per (state, workspace).
@@ -90,6 +92,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const workspaceNames = new Map<string, string>()
   let workspaceFetchedAt = 0
   let workspaceRequest: Promise<void> | null = null
+  let unknownWorkspaceRefreshAt = 0
 
   /** Causes already explained once, so a degraded filter costs one log line, not one per event. */
   const loggedCauses = new Set<string>()
@@ -152,7 +155,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   /** `workspaceListId` -> display name, so a bubble reads "Orca › 小马哥" instead of a UUID. */
-  const refreshWorkspaces = (): Promise<void> => {
+  const refreshWorkspaces = (force = false): Promise<void> => {
     if (!capabilities.workspaceList) {
       // Not offered at all: calling it would only produce a refusal per attempt. Labels and the
       // name half of the scope filter are gone, the id half still works.
@@ -163,7 +166,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       return Promise.resolve()
     }
     if (workspaceRequest) return workspaceRequest
-    if (Date.now() - workspaceFetchedAt < WORKSPACE_CACHE_MS) return Promise.resolve()
+    if (!force && Date.now() - workspaceFetchedAt < WORKSPACE_CACHE_MS) return Promise.resolve()
     workspaceRequest = (async () => {
       try {
         const result = await orca.host.call('workspace.list', {})
@@ -201,13 +204,20 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   void refreshWorkspaces()
 
+  const refreshUnknownWorkspace = async (): Promise<void> => {
+    const now = Date.now()
+    if (now - unknownWorkspaceRefreshAt < UNKNOWN_WORKSPACE_REFRESH_MS) return
+    unknownWorkspaceRefreshAt = now
+    await refreshWorkspaces(true)
+  }
+
   const workspaceNameFor = async (payload: { workspaceListId?: string }): Promise<string | undefined> => {
     const id = payload.workspaceListId?.trim()
     if (!id) return undefined
     const known = workspaceNames.get(id)
     if (known) return known
-    // Resolve once for the first event of a workspace instead of waiting for a later tick.
-    await refreshWorkspaces()
+    // An unknown id must not sit behind the ordinary cache: a new workspace needs its name now.
+    await refreshUnknownWorkspace()
     return workspaceNames.get(id)
   }
 
@@ -236,12 +246,13 @@ export default function activate(orca: OrcaWorkerApi): void {
    * terminal id, workspace label — and after a reload the event is the only place those are left.
    */
   const clearedFromEvent = (
-    payload: { paneKey: string; terminalId?: string },
+    payload: { paneKey: string; terminalId?: string; workspaceId?: string },
     workspace: string | undefined
   ): Tracked => ({
     paneKey: payload.paneKey,
     terminalId: payload.terminalId?.trim() || undefined,
     surface: payload.terminalId?.trim() ? 'terminal' : 'chat',
+    workspaceId: payload.workspaceId?.trim() || undefined,
     workspace
   })
 
@@ -279,6 +290,21 @@ export default function activate(orca: OrcaWorkerApi): void {
    */
   let focusedWorkspaceId: string | undefined
   let scope: 'focused' | 'all' = 'focused'
+  const applyScope = (value: unknown): void => {
+    scope = value === 'all' ? 'all' : 'focused'
+    orca.log(`KuroCat Bridge scope is now ${scope}`)
+  }
+  const readScopeSetting = async (): Promise<void> => {
+    try {
+      applyScope(await orca.settings.get('scope'))
+    } catch (error) {
+      orca.log(`KuroCat Bridge scope setting unavailable: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  void readScopeSetting()
+  orca.settings.onDidChange((change) => {
+    if (change.key === 'scope') void readScopeSetting()
+  })
 
   /** Whether one status event deserves a bubble under the current scope. */
   const shouldForward = (
@@ -397,6 +423,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       paneKey: info.paneKey,
       terminalId: info.terminalId,
       workspace: info.workspace,
+      workspaceId: info.workspaceId,
       title: bridge.detailOf(key).title
     })
     if (!event) return
@@ -535,6 +562,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   })
 
+  orca.events.on('workspace.created', async () => {
+    await refreshUnknownWorkspace()
+  })
+
   orca.events.on('workspace.removed', async (payload) => {
     const removedIds = workspaceIdsOf(payload ?? {})
     if (removedIds.length === 0) return
@@ -567,7 +598,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     const event = buildToolEvent(payload, kind, {
       state,
       title: detail.title,
-      workspace: detail.workspace
+      workspace: detail.workspace,
+      workspaceId: detail.workspaceId
     })
     if (!event) return
     void bridge.send(event)
@@ -589,10 +621,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (mode !== 'focused' && mode !== 'all') {
       return { ok: false, error: 'expected {"mode": "focused" | "all"}', scope }
     }
-    scope = mode
-    orca.log(
-      `KuroCat Bridge scope is now ${scope} (focused workspace: ${focusedWorkspace ?? 'not reported yet'}${focusedWorkspaceId ? ` ${focusedWorkspaceId}` : ''})`
-    )
+    applyScope(mode)
     // The id and the version are here so a person can check, from outside the app, that Orca
     // loaded the copy this repository builds: `orca plugin dev request . setScope --data ...`.
     return {
@@ -635,6 +664,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         paneKey: info.paneKey,
         terminalId: info.terminalId,
         workspace: info.workspace,
+        workspaceId: info.workspaceId,
         title: bridge.detailOf(key).title
       })
       if (event) sends.push(bridge.send(event))

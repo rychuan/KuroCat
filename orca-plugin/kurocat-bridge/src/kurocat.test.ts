@@ -19,6 +19,7 @@ import {
   describeHostCapabilities,
   detectHostCapabilities,
   expiryTtlMs,
+  normalizePaneTitle,
   resolveEndpoint,
   sessionKeyOf,
   surfaceOf,
@@ -79,6 +80,45 @@ test('a chat tab is keyed by its pane key, a terminal agent by its terminal id',
   assert.equal(chat.workspace, '小马哥')
   assert.equal(chat.ts, 1796575658974)
   assert.equal(chat.terminalId, undefined)
+})
+
+test('workspaceId goes on the wire only when no display name resolved', () => {
+  const unnamed = buildStatusEvent(chatPayload)
+  assert.ok(unnamed)
+  assert.equal(unnamed.workspace, undefined)
+  assert.equal(unnamed.workspaceId, chatPayload.workspaceId)
+  assert.equal(wirePayloadOf(unnamed).workspaceId, chatPayload.workspaceId)
+
+  const named = buildStatusEvent(chatPayload, { workspace: 'KuroCat › sockeye' })
+  assert.ok(named)
+  assert.equal(named.workspace, 'KuroCat › sockeye')
+  assert.equal(named.workspaceId, undefined, 'a resolved label does not duplicate the raw id')
+
+  const clear = buildClearEvent({ paneKey: chatPayload.paneKey, workspaceId: chatPayload.workspaceId })
+  assert.ok(clear)
+  assert.equal(wirePayloadOf(clear).workspaceId, chatPayload.workspaceId)
+  const namedClear = buildClearEvent({
+    paneKey: chatPayload.paneKey,
+    workspace: 'KuroCat › sockeye',
+    workspaceId: chatPayload.workspaceId
+  })
+  assert.ok(namedClear)
+  assert.equal(namedClear.workspaceId, undefined)
+
+  const tool = buildToolEvent(
+    { agent: 'claude', terminalId: terminalPayload.terminalId, tool: 'Edit', callId: 'workspace-fallback' },
+    'before',
+    { state: 'working', workspaceId: chatPayload.workspaceId }
+  )
+  assert.ok(tool)
+  assert.equal(wirePayloadOf(tool).workspaceId, chatPayload.workspaceId)
+  const namedTool = buildToolEvent(
+    { agent: 'claude', terminalId: terminalPayload.terminalId, tool: 'Edit', callId: 'workspace-named' },
+    'before',
+    { state: 'working', workspace: 'KuroCat › sockeye', workspaceId: chatPayload.workspaceId }
+  )
+  assert.ok(namedTool)
+  assert.equal(namedTool.workspaceId, undefined)
 })
 
 test("Orca's own vocabulary is forwarded, not pre-chewed", () => {
@@ -238,6 +278,33 @@ test('a renamed pane is forwarded even though the state did not change', async (
   assert.equal(await bridge.send(first), 'sent')
   assert.equal(await bridge.send(renamed), 'sent', 'a rename is forwarded even though the wire payload repeats itself')
   assert.equal(calls.length, 2)
+})
+
+test('braille spinner frames do not repost, while a real rename still does', async () => {
+  const { calls, fetchImpl } = okFetch()
+  const logs: string[] = []
+  const bridge = new KurocatBridge({
+    endpoint: ENDPOINT,
+    fetch: fetchImpl,
+    log: (message) => logs.push(message)
+  })
+  assert.equal(normalizePaneTitle('  ⠦ 分析项目 | dorado'), '分析项目 | dorado')
+  assert.equal(normalizePaneTitle('⠸⠴  分析项目 | dorado'), '分析项目 | dorado')
+  assert.equal(normalizePaneTitle('分析项目 | dorado'), '分析项目 | dorado')
+
+  const frames = ['⠦ 分析项目 | dorado', '⠸ 分析项目 | dorado', '⠴ 分析项目 | dorado']
+  assert.equal(await bridge.send(buildStatusEvent({ ...terminalPayload, title: frames[0] })!), 'sent')
+  assert.equal(await bridge.send(buildStatusEvent({ ...terminalPayload, title: frames[1] })!), 'duplicate')
+  assert.equal(await bridge.send(buildStatusEvent({ ...terminalPayload, title: frames[2] })!), 'duplicate')
+  assert.equal(calls.length, 1, 'spinner animation alone produces no more POSTs')
+  assert.equal(bridge.detailOf(terminalPayload.terminalId).title, frames[0], 'the original title is retained')
+
+  const renamed = buildStatusEvent({ ...terminalPayload, title: '⠦ 修复测试 | dorado' })
+  assert.ok(renamed)
+  assert.equal(await bridge.send(renamed), 'sent', 'different title text is a real rename')
+  assert.equal(calls.length, 2)
+  assert.equal(bridge.detailOf(terminalPayload.terminalId).title, '⠦ 修复测试 | dorado')
+  assert.ok(logs.some((line) => line.includes('⠦ 修复测试 | dorado')), 'the log keeps the raw title')
 })
 
 test('tracking is bounded so a long-running Orca does not leak sessions', async () => {

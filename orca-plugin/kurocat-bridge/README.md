@@ -15,6 +15,10 @@ Orca-launched agent (`ORCA_PANE_KEY`, or `ORCA_STRUCTURED_SESSION` / `ORCA_AGENT
 for a chat tab), so one agent never produces two bubbles: whatever Orca owns reaches the pet
 through this plugin, and everything else keeps using hooks.
 
+Host API 1.10 has no method to focus a specific chat tab: `terminal.focus` only targets terminals,
+and `commands.run` exposes no chat-focus action. Clicking a chat bubble therefore falls back to
+copying its tab label; this is a host limitation, not a bridge choice.
+
 ## Load it
 
 ```sh
@@ -22,9 +26,9 @@ orca plugin dev load ./orca-plugin/kurocat-bridge          # prints a fingerprin
 orca plugin dev load ./orca-plugin/kurocat-bridge --approve ap1-…
 ```
 
-It asks for two capabilities: `agent:read` (status events) and `workspace:read` (so the bubble
-can say `Orca · <workspace>` instead of a UUID). Without `workspace:read` the label falls back
-to the worktree's folder name.
+It asks for three capabilities: `agent:read` (status events), `workspace:read` (so the bubble
+can say `Orca · <workspace>` instead of a UUID), and `settings:own` (the `scope` switch). Without
+`workspace:read` the raw `workspaceId` lets the label fall back to the worktree's folder name.
 
 Tests run on the machine, without Orca:
 
@@ -43,8 +47,8 @@ should not have to be answered by eye. Next to the sources the app therefore wri
 .install-stamp
 # sha256 covers, in this order and joined by one NUL byte: orca-plugin.json, src/kurocat.ts, src/worker.ts.
 # Do not edit by hand: the next app start rewrites it, and a hand edit is the drift the verifier reports.
-version=0.2.6
-sha256=ae10dc1324492f1d57086e39aa984f1928e0523cefc67ef4c724311f6e8fdbac
+version=0.2.7
+sha256=b5e22b6df54205f6c5b6905eff5af788b2897f4cabb769a401d058ffc54d3b6c
 ```
 
 `version` is read out of the manifest that was just written, so a stamp cannot claim a version the
@@ -87,8 +91,8 @@ app:
 
 ```
 VERSION.lock
-version=0.2.6
-sha256=ae10dc1324492f1d57086e39aa984f1928e0523cefc67ef4c724311f6e8fdbac
+version=0.2.7
+sha256=b5e22b6df54205f6c5b6905eff5af788b2897f4cabb769a401d058ffc54d3b6c
 ```
 
 Both fields are the install stamp's, in the stamp's own order and with the stamp's own hash — read
@@ -192,8 +196,9 @@ gated on the bridge tracking the session — a reload wipes what this process kn
 out for a session this worker never saw, at most once per session per 30 s (background agents
 re-report about once a second). A clear for a pill the pet is not showing is a no-op.
 
-Widen it to every workspace — the way a wall display would want — with a runtime request, no
-restart:
+Widen it to every workspace — the way a wall display would want — with the plugin's `scope` setting
+in Orca Settings, or with a runtime request, no restart. Both `focused` and `all` take effect through
+the same worker path:
 
 ```sh
 orca plugin dev request ./orca-plugin/kurocat-bridge setScope --data '{"mode":"all"}'
@@ -207,7 +212,7 @@ why a given agent stayed quiet:
 {
   "ok": true,
   "scope": "focused",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "focusedWorkspace": "KuroCat 改造人",
   "focusedWorkspaceId": "folder:efaafdbc-..."
 }
@@ -402,10 +407,15 @@ no business leaving the process: `title` (the pane title), `agent` (which CLI ru
 `surface` (`chat`/`terminal`) are used **inside** the plugin — the log lines and the dedupe
 signature, and `phaseOf` respectively — and are never sent. `scripts/test-orca-bridge-contract.mjs`
 fails if one of them comes back, and the Rust cross-end test asserts the same on the real bytes.
+When no display name resolves, `workspaceId` is included instead of `workspace`, so KuroCat can
+derive the repository name from its path; a resolved display name suppresses that raw id.
 
 One bubble per agent: a terminal agent is keyed by its `terminalId`, a chat tab by its
 `paneKey`. Orca re-reports an unchanged state roughly once a second, so the bridge only posts
 a state the pet has not already seen, and tool chatter is limited to one update per 400 ms.
+Leading braille spinner frames (U+2800–U+28FF) are ignored by that title comparison, so an
+animated title does not repost identical content; the raw title remains available to logs and
+the clipboard, and changing its actual text still counts as a rename.
 
 ## The `phase` field: thinking vs. working
 

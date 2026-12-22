@@ -150,6 +150,22 @@ test('the plugin manifest and the plugin source agree on one version', () => {
   );
 });
 
+test('the manifest exposes scope and refreshes newly created workspaces', () => {
+  const manifest = JSON.parse(read(MANIFEST));
+  assert.ok(
+    manifest.capabilities.some((capability) => capability.kind === 'settings:own'),
+    lost('settings:own 缺失，Orca Settings 不会开放 scope'),
+  );
+  const scope = manifest.contributes.settings.find((setting) => setting.key === 'scope');
+  assert.ok(scope, lost('contributes.settings 里没有 scope'));
+  assert.deepEqual(scope.enum, ['focused', 'all']);
+  assert.equal(scope.default, 'focused');
+  assert.ok(
+    manifest.contributes.events.some((event) => event.on === 'workspace.created'),
+    lost('没有订阅 workspace.created，新工作区名字只能等下一次事件碰运气'),
+  );
+});
+
 /** The body of one TS `export function name(...) { ... }`, brace-counted like the Rust helper. */
 function tsFnBody(source, name) {
   const start = source.indexOf(`export function ${name}(`);
@@ -178,7 +194,7 @@ test('only the fields the pet reads go on the wire', () => {
       lost(`${SENDER} 的 wirePayloadOf 又把 ${leaked} 发出去了（orca.rs 不读它）`),
     );
   }
-  for (const sent of ['adapter', 'state', 'paneKey', 'terminalId', 'workspace', 'outcome', 'mainAgentState', 'tool', 'phase', 'text', 'ts']) {
+  for (const sent of ['adapter', 'state', 'paneKey', 'terminalId', 'workspace', 'workspaceId', 'outcome', 'mainAgentState', 'tool', 'phase', 'text', 'ts']) {
     assert.ok(body.includes(sent), lost(`${SENDER} 的 wirePayloadOf 漏了 ${sent}`));
   }
 

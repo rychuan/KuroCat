@@ -1,5 +1,6 @@
 // Mounts the worker the way Orca does: real event and hook plumbing, a mock host, fake fetch.
 import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
+import type { OrcaWorkerApi } from 'orca/worker'
 import * as main from './worker'
 import type { KurocatEvent } from './kurocat'
 
@@ -27,6 +28,8 @@ function fakeKurocat(behaviour: 'up' | 'down' = 'up'): Call[] {
 function restore(calls: Call[]): void {
   ;(calls as Call[] & { restore?: () => void }).restore?.()
 }
+
+const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
 /**
  * Only the calls that put something on the pet.
@@ -180,6 +183,107 @@ test('an agent in a workspace Orca cannot name still reaches the pet', async () 
   restore(calls)
 })
 
+test('an unknown workspace id bypasses the warm name cache', async () => {
+  const calls = fakeKurocat()
+  let listed = workspaces
+  const worker = await mountWorker(main, {
+    host: mockHost({ results: { 'workspace.list': () => listed } })
+  })
+  await settle()
+  assert.equal(worker.host.callsOf('workspace.list').length, 1)
+
+  const createdId = 'identity:wt2:local:new-workspace'
+  listed = {
+    workspaces: [
+      ...workspaces.workspaces,
+      {
+        id: createdId,
+        kind: 'worktree' as const,
+        name: 'KuroCat › new-workspace',
+        path: '/Users/me/orca/workspaces/KuroCat/new-workspace',
+        branch: 'main',
+        project: 'KuroCat',
+        projectId: null,
+        hostId: 'local'
+      }
+    ],
+    truncated: false
+  }
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    workspaceListId: createdId,
+    paneKey: 'structured-agent-session-new:workspace'
+  }) as never)
+
+  assert.equal(calls[0].body.workspace, 'KuroCat › new-workspace')
+  assert.equal(calls[0].body.workspaceId, undefined, 'a resolved display name needs no raw id')
+  assert.equal(worker.host.callsOf('workspace.list').length, 2, 'the unknown id forced a refresh')
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('repeated unknown workspace ids share the short refresh cooldown', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+  await settle()
+  const missing = statusPayload('working', {
+    workspaceListId: 'identity:wt2:local:still-unknown',
+    paneKey: 'structured-agent-session-unknown:workspace'
+  })
+  await worker.emit('agent.status.changed', missing as never)
+  assert.equal(worker.host.callsOf('workspace.list').length, 2, 'the first miss refreshes now')
+  assert.equal(calls[0].body.workspace, undefined)
+  assert.equal(calls[0].body.workspaceId, WORKSPACE_ID, 'the raw id replaces the missing label')
+
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    workspaceListId: 'identity:wt2:local:still-unknown',
+    paneKey: 'structured-agent-session-unknown:workspace',
+    receivedAt: 1_796_575_659_974
+  }) as never)
+  assert.equal(worker.host.callsOf('workspace.list').length, 2, 'the cooldown prevents a second list call')
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('workspace.created refreshes names before the next agent event', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+  await settle()
+  const createdId = 'identity:wt2:local:created-event'
+  worker.host.respond('workspace.list', {
+    workspaces: [
+      ...workspaces.workspaces,
+      {
+        id: createdId,
+        kind: 'worktree' as const,
+        name: 'KuroCat › created-event',
+        path: '/Users/me/orca/workspaces/KuroCat/created-event',
+        branch: 'main',
+        project: 'KuroCat',
+        projectId: null,
+        hostId: 'local'
+      }
+    ],
+    truncated: false
+  })
+  await worker.emit('workspace.created', {
+    workspaceId: '24ba5619::/Users/me/orca/workspaces/KuroCat/created-event',
+    workspaceListId: createdId,
+    kind: 'worktree',
+    path: '/Users/me/orca/workspaces/KuroCat/created-event',
+    branch: 'main'
+  } as never)
+  assert.equal(worker.host.callsOf('workspace.list').length, 2, 'creation itself refreshes the list')
+
+  await worker.emit('agent.status.changed', statusPayload('working', {
+    workspaceListId: createdId,
+    paneKey: 'structured-agent-session-created:event'
+  }) as never)
+  assert.equal(calls[0].body.workspace, 'KuroCat › created-event')
+  assert.equal(worker.host.callsOf('workspace.list').length, 2, 'the resolved name is already cached')
+  await worker.deactivate()
+  restore(calls)
+})
+
 test('KuroCat not running: no throw, no request storm, one log line', async () => {
   const calls = fakeKurocat('down')
   const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
@@ -203,6 +307,7 @@ test('a refused workspace.list only costs the label, not the event', async () =>
   await worker.emit('agent.status.changed', statusPayload('working') as never)
   assert.equal(calls.length, 1)
   assert.equal(calls[0].body.workspace, undefined, 'KuroCat names the repo from the path instead')
+  assert.equal(calls[0].body.workspaceId, WORKSPACE_ID, 'the raw id gives the pet a repo-name fallback')
   assert.ok(
     worker.logs.some((line) => line.includes('workspace.list unavailable')),
     `the refusal is explained once: ${JSON.stringify(worker.logs)}`
@@ -367,6 +472,71 @@ test('a terminal agent stays in its working phase for the whole of a long tool c
 
   await worker.deactivate()
   restore(calls)
+})
+
+test('the scope setting opens all workspaces at startup and follows changes', async () => {
+  const calls = fakeKurocat()
+  let settings: OrcaWorkerApi['settings'] | undefined
+  const worker = await mountWorker({
+    default: (orca: OrcaWorkerApi) => {
+      settings = orca.settings
+      main.default(orca)
+    }
+  }, {
+    host: mockHost({ results: { 'workspace.list': workspaces }, settings: { scope: 'all' } })
+  })
+  await settle()
+  const currentScope = async () => {
+    const reply = (await worker.request('setScope' as never, null as never)) as { scope: string }
+    return reply.scope
+  }
+  assert.equal(await currentScope(), 'all', 'the persisted setting is read on activate')
+  assert.ok(worker.logs.some((line) => line.includes('KuroCat Bridge scope is now all')))
+  await worker.emit('workspace.changed', {
+    context: {
+      workspaceId: 'identity:wt2:local:66917128',
+      branch: 'main',
+      displayName: 'KuroCat › sockeye',
+      terminals: []
+    }
+  } as never)
+  const background = (receivedAt: number) => statusPayload('working', {
+    terminalId: 'term_settings_scope',
+    workspaceListId: 'identity:wt2:local:elsewhere',
+    receivedAt
+  })
+  await worker.emit('agent.status.changed', background(1_796_575_700_000) as never)
+  assert.equal(bubbles(calls).length, 1, 'startup scope all really forwards background work')
+
+  await settings!.set('scope', 'focused')
+  await settle()
+  assert.equal(await currentScope(), 'focused', 'the Settings change reaches the worker')
+  await worker.emit('agent.status.changed', background(1_796_575_701_000) as never)
+  assert.equal(bubbles(calls).length, 1, 'switching to focused suppresses background work')
+  await settings!.set('scope', 'all')
+  await settle()
+  assert.equal(await currentScope(), 'all')
+  await worker.emit('agent.status.changed', background(1_796_575_702_000) as never)
+  assert.equal(bubbles(calls).length, 2, 'switching back to all reopens background work')
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('missing and invalid scope settings both fall back to focused', async () => {
+  for (const configured of [undefined, 'sometimes']) {
+    const calls = fakeKurocat()
+    const worker = await mountWorker(main, {
+      host: mockHost({
+        results: { 'workspace.list': workspaces },
+        ...(configured === undefined ? {} : { settings: { scope: configured } })
+      })
+    })
+    await settle()
+    const reply = (await worker.request('setScope' as never, null as never)) as { scope: string }
+    assert.equal(reply.scope, 'focused', `scope ${String(configured)} is not all`)
+    await worker.deactivate()
+    restore(calls)
+  }
 })
 
 test('only the focused workspace earns an ordinary bubble', async () => {

@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "kurocat-bridge",
   "name": "KuroCat Bridge",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "Feeds Orca agent activity — chats and terminal agents alike — to the KuroCat desktop pet. Splits Orca's single `working` state into thinking (chin rest) and working (typing) via a `phase` field.",
   "engines": {
     "orca": ">=1.4.248"
@@ -16,9 +16,25 @@
     },
     {
       "kind": "workspace:read"
+    },
+    {
+      "kind": "settings:own"
     }
   ],
   "contributes": {
+    "settings": [
+      {
+        "key": "scope",
+        "type": "string",
+        "title": "Bubble scope",
+        "description": "Which workspaces may put agent activity on KuroCat",
+        "enum": [
+          "focused",
+          "all"
+        ],
+        "default": "focused"
+      }
+    ],
     "events": [
       {
         "on": "agent.status.changed"
@@ -28,6 +44,9 @@
       },
       {
         "on": "workspace.removed"
+      },
+      {
+        "on": "workspace.created"
       }
     ],
     "hooks": [

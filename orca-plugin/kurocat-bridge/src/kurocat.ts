@@ -15,7 +15,7 @@
  * logged at activate and returned by `setScope`, which is how a person confirms which copy Orca is
  * actually running: `orca plugin logs local.kurocat-bridge` / `orca plugin dev request . setScope`.
  */
-export const BRIDGE_VERSION = '0.2.6'
+export const BRIDGE_VERSION = '0.2.7'
 
 /** Where KuroCat listens unless something overrides it. */
 export const DEFAULT_PORT = 27420
@@ -282,6 +282,8 @@ export interface KurocatEvent {
    */
   title?: string
   workspace?: string
+  /** Raw `<repoId>::<path>` used only when no display name resolved. */
+  workspaceId?: string
   /** `chat` for an Orca chat tab (pi / hermes), `terminal` for an agent in a terminal pane. Local only. */
   surface: 'chat' | 'terminal'
   /**
@@ -315,8 +317,9 @@ export type KurocatWireEvent = Omit<KurocatEvent, 'title' | 'surface'>
  *
  * An allow-list, not `{...event, title: undefined}`: a new internal field must be added here on
  * purpose before it can leave the process. `src-tauri/src/orca.rs` reads exactly these: `state`,
- * `mainAgentState`, `outcome`, `tool`, `text`, `phase`, `paneKey`/`terminalId`, `workspace`, `ts`
- * (plus `adapter` as the marker). `title`, `agent` and `surface` used to be sent and read by nobody.
+ * `mainAgentState`, `outcome`, `tool`, `text`, `phase`, `paneKey`/`terminalId`, `workspace`,
+ * `workspaceId`, `ts` (plus `adapter` as the marker). `title`, `agent` and `surface` used to be
+ * sent and read by nobody.
  */
 export function wirePayloadOf(event: KurocatEvent): KurocatWireEvent {
   // Field order is fixed here so the bytes are stable: a test on either side can pin them.
@@ -326,6 +329,7 @@ export function wirePayloadOf(event: KurocatEvent): KurocatWireEvent {
     ...(event.paneKey ? { paneKey: event.paneKey } : {}),
     ...(event.terminalId ? { terminalId: event.terminalId } : {}),
     ...(event.workspace ? { workspace: event.workspace } : {}),
+    ...(event.workspaceId ? { workspaceId: event.workspaceId } : {}),
     ...(event.outcome ? { outcome: event.outcome } : {}),
     ...(event.mainAgentState ? { mainAgentState: event.mainAgentState } : {}),
     ...(event.tool ? { tool: event.tool } : {}),
@@ -403,6 +407,7 @@ export function buildClearEvent(target: {
   paneKey?: string
   terminalId?: string
   workspace?: string
+  workspaceId?: string
   title?: string
 }): KurocatEvent | null {
   const key = sessionKeyOf(target)
@@ -416,6 +421,7 @@ export function buildClearEvent(target: {
     ts: Date.now(),
   }
   if (target.workspace?.trim()) event.workspace = target.workspace.trim()
+  else if (target.workspaceId?.trim()) event.workspaceId = target.workspaceId.trim()
   if (target.title?.trim()) event.title = target.title.trim()
   return event
 }
@@ -467,6 +473,7 @@ export function buildStatusEvent(
   }
   if (payload.title?.trim()) event.title = payload.title.trim()
   if (extra.workspace?.trim()) event.workspace = extra.workspace.trim()
+  else if (payload.workspaceId?.trim()) event.workspaceId = payload.workspaceId.trim()
   const outcome = payload.mainAgent?.outcome?.trim()
   if (outcome) event.outcome = outcome
   // A main agent waiting on its sub-agents must be distinguishable from a busy pane, and it is
@@ -490,7 +497,7 @@ export function buildStatusEvent(
 export function buildToolEvent(
   payload: OrcaToolPayload,
   kind: 'before' | 'after',
-  extra: { state?: OrcaAgentState; title?: string; workspace?: string } = {},
+  extra: { state?: OrcaAgentState; title?: string; workspace?: string; workspaceId?: string } = {},
 ): KurocatEvent | null {
   const key = sessionKeyOf(payload)
   if (!key) return null
@@ -505,8 +512,14 @@ export function buildToolEvent(
   }
   if (extra.title?.trim()) event.title = extra.title.trim()
   if (extra.workspace?.trim()) event.workspace = extra.workspace.trim()
+  else if (extra.workspaceId?.trim()) event.workspaceId = extra.workspaceId.trim()
   if (kind === 'before') event.text = payload.tool?.trim() ? `${payload.tool.trim()} 中…` : undefined
   return event
+}
+
+/** Spinner frames are not title edits; the raw title stays on the event for logs and the clipboard. */
+export function normalizePaneTitle(title: string | undefined): string {
+  return (title ?? '').trim().replace(/^[\u2800-\u28ff]+/u, '').trimStart()
 }
 
 /**
@@ -528,7 +541,7 @@ export class KurocatBridge {
   /** sessionKey -> last accepted Orca state, so tool hooks know whether work is in flight. */
   private readonly lastState = new Map<string, OrcaAgentState | 'idle'>()
   /** sessionKey -> title / workspace, so tool events and log lines can reuse the status event's. */
-  private readonly remembered = new Map<string, { title?: string; workspace?: string }>()
+  private readonly remembered = new Map<string, { title?: string; workspace?: string; workspaceId?: string }>()
   private readonly lastToolAt = new Map<string, number>()
   /** sessionKey -> callId -> start time of a tool call that is still running (no `after` yet). */
   private readonly inflightTools = new Map<string, Map<string, number>>()
@@ -580,7 +593,7 @@ export class KurocatBridge {
     return state === 'idle' ? undefined : state
   }
 
-  public detailOf(key: string): { title?: string; workspace?: string } {
+  public detailOf(key: string): { title?: string; workspace?: string; workspaceId?: string } {
     return this.remembered.get(key) ?? {}
   }
 
@@ -832,7 +845,8 @@ export class KurocatBridge {
     // `title` counts, although the wire payload does not carry it (KuroCat labels a bubble by its
     // workspace, never by its pane title): Orca renames a terminal pane to the prompt it is on, and
     // a rename is forwarded even when the state stays `working` — as a post that repeats what the
-    // pet already has. The title itself is read by `detailOf`, for the logs and the clipboard.
+    // pet already has. Leading braille spinner frames are normalized away so animation is not a
+    // rename; the raw title itself is read by `detailOf`, for the logs and the clipboard.
     // `phase` counts: it is the one thing that changes while the state does not, and it is what
     // turns a chat turn from chin-resting into typing (see `phaseOf`).
     return [
@@ -842,7 +856,7 @@ export class KurocatBridge {
       event.tool ?? '',
       event.phase ?? '',
       event.text ?? '',
-      event.title ?? ''
+      normalizePaneTitle(event.title)
     ].join('|')
   }
 
@@ -860,6 +874,7 @@ export class KurocatBridge {
     this.remembered.set(key, {
       title: event.title ?? previous.title,
       workspace: event.workspace ?? previous.workspace,
+      workspaceId: event.workspaceId ?? previous.workspaceId,
     })
     while (this.remembered.size > MAX_TRACKED_SESSIONS) {
       const oldest = this.remembered.keys().next().value as string | undefined
