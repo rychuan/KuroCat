@@ -480,8 +480,6 @@ export function angerPlateEditorConfirmRestoreHint(locale: string = getActiveLoc
 }
 
 export interface OrcaBridgeMenuCopy {
-  versionLabel: string;
-  scopeLabel: string;
   focusLabel: string;
   connected: string;
   unavailable: string;
@@ -517,7 +515,7 @@ export interface OrcaBridgeMenuCopy {
 
 const ORCA_BRIDGE_MENU_COPY: Record<string, Omit<OrcaBridgeMenuCopy, 'copyButton'>> = {
   'zh-CN': {
-    versionLabel: '连接版本', scopeLabel: '当前范围', focusLabel: '聚焦的工作区', connected: '已连接',
+    focusLabel: '聚焦的工作区', connected: '已连接',
     unavailable: '不可用', noFocus: '尚未报告', scopes: { focused: '聚焦的工作区', all: '全部工作区' },
     restartTitle: '需要重启猫', restartBody: '装机副本过旧；猫会在下次启动时刷新它。',
     reloadTitle: '需要重新连接', reloadBody: '装机副本已更新，但 Orca 中仍在运行旧版连接。',
@@ -535,7 +533,7 @@ const ORCA_BRIDGE_MENU_COPY: Record<string, Omit<OrcaBridgeMenuCopy, 'copyButton
     permissions: { agent: '读取 agent 状态', workspace: '读取工作区信息', settings: '读写插件自己的设置' },
   },
   'zh-TW': {
-    versionLabel: '連接版本', scopeLabel: '目前範圍', focusLabel: '聚焦的工作區', connected: '已連接',
+    focusLabel: '聚焦的工作區', connected: '已連接',
     unavailable: '不可用', noFocus: '尚未回報', scopes: { focused: '聚焦的工作區', all: '全部工作區' },
     restartTitle: '需要重新啟動貓', restartBody: '裝機副本過舊；貓會在下次啟動時刷新它。',
     reloadTitle: '需要重新連接', reloadBody: '裝機副本已更新，但 Orca 中仍在執行舊版連接。',
@@ -553,7 +551,7 @@ const ORCA_BRIDGE_MENU_COPY: Record<string, Omit<OrcaBridgeMenuCopy, 'copyButton
     permissions: { agent: '讀取 agent 狀態', workspace: '讀取工作區資訊', settings: '讀寫插件自己的設定' },
   },
   'en-US': {
-    versionLabel: 'Connection version', scopeLabel: 'Current scope', focusLabel: 'Focused workspace', connected: 'Connected',
+    focusLabel: 'Focused workspace', connected: 'Connected',
     unavailable: 'Unavailable', noFocus: 'Not reported yet', scopes: { focused: 'Focused workspace', all: 'All workspaces' },
     restartTitle: 'Restart KuroCat', restartBody: 'The installed copy is old; KuroCat refreshes it on its next start.',
     reloadTitle: 'Reload the Orca connection', reloadBody: 'The installed copy is current, but Orca is still running an older connection.',

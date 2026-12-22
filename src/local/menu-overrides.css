@@ -385,17 +385,22 @@
 
 #orca-bridge-control .orca-bridge-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
   margin-bottom: 8px;
 }
 
 #orca-bridge-control .orca-bridge-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-weight: 600;
 }
 
 #orca-bridge-control .orca-bridge-state {
+  flex: 0 0 auto;
+  margin-left: auto;
   padding: 2px 7px;
   border-radius: 999px;
   color: var(--accent, #c8f538);

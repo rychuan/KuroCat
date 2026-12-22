@@ -155,6 +155,7 @@ async function show(status) {
   return {
     control: document.getElementById('orca-bridge-control'),
     state: document.getElementById('orca-bridge-state'),
+    title: document.getElementById('orca-bridge-title'),
     version: document.getElementById('orca-bridge-version'),
     scope: document.getElementById('orca-bridge-scope'),
     focus: document.getElementById('orca-bridge-focus'),
@@ -186,12 +187,13 @@ test('ready shows version, scope and focus, with no visible error', async () => 
   assert.equal(body.children[0], row);
   assert.equal(body.children[1], dom.control, 'the control mounts immediately after the copy row');
   assert.equal(dom.state.textContent, '已连接');
-  assert.equal(dom.version.textContent, '0.2.8');
-  assert.equal(dom.scope.textContent, '聚焦的工作区');
+  assert.equal(dom.title.textContent, 'Orca 连接（0.2.8）', '版本号进入标题而不是独立行');
+  assert.equal(document.getElementById('orca-bridge-scope-focused').classList.contains('is-active'), true, '开关高亮当前范围');
   assert.equal(dom.focus.textContent, 'sockeye');
   assert.equal(globalThis.getComputedStyle(dom.message).display, 'none');
   assert.equal(hint.textContent, '复制给agent');
-  assert.equal(dom.control.children[0].children[0].textContent, 'Orca 连接', '卡片标题与复制按钮使用不同文案');
+  assert.equal(document.getElementById('orca-bridge-version'), null, '独立版本项已删除');
+  assert.equal(document.getElementById('orca-bridge-scope'), null, '独立范围项已删除');
 });
 
 test('an installed bridge older than the app asks for a cat restart', async () => {
@@ -199,14 +201,22 @@ test('an installed bridge older than the app asks for a cat restart', async () =
     installedVersion: '0.2.7', runningVersion: '0.2.7', message: 'restart_cat',
   }));
   assert.equal(dom.state.textContent, '需要重启猫');
-  assert.equal(dom.version.textContent, '0.2.7 → 0.2.8');
+  assert.equal(dom.title.textContent, 'Orca 连接（0.2.7 → 0.2.8）');
   assert.match(dom.message.textContent, /装机副本过旧/);
   assert.equal(globalThis.getComputedStyle(dom.message).display, 'block');
+});
+
+test('without a running version the installed copy supplies the title version', async () => {
+  const dom = await show(readyStatus({
+    runningVersion: null, installedVersion: '0.2.7', message: 'restart_cat',
+  }));
+  assert.equal(dom.title.textContent, 'Orca 连接（0.2.7 → 0.2.8）');
 });
 
 test('a current install running an old bridge asks for an Orca reload', async () => {
   const dom = await show(readyStatus({ runningVersion: '0.2.7', message: 'reload_bridge' }));
   assert.equal(dom.state.textContent, '需要重新连接');
+  assert.equal(dom.title.textContent, 'Orca 连接（0.2.7 → 0.2.8）');
   assert.match(dom.message.textContent, /Orca 中仍在运行旧版连接/);
   assert.equal(globalThis.getComputedStyle(dom.message).display, 'block');
 });
@@ -217,7 +227,7 @@ test('an old bridge without status is not shown as connected', async () => {
     scope: null, focusedWorkspace: null, focusedWorkspaceId: null,
   }));
   assert.equal(dom.state.textContent, '需要重新连接');
-  assert.equal(dom.scope.textContent, '不可用');
+  assert.equal(dom.title.textContent, 'Orca 连接', '旧桥不支持状态时标题不带版本括号');
   assert.equal(dom.focus.textContent, '不可用');
 });
 
@@ -228,7 +238,7 @@ test('plugin_unavailable and cli_missing keep their distinct visible reasons', a
   }));
   assert.equal(unloaded.state.textContent, '插件未运行');
   assert.match(unloaded.message.textContent, /批准或启用/);
-  assert.equal(unloaded.scope.textContent, '不可用');
+  assert.equal(unloaded.title.textContent, 'Orca 连接', '需要批准时标题不显示版本');
   assert.equal(globalThis.getComputedStyle(unloaded.message).display, 'block');
 
   const missing = await show(readyStatus({
@@ -237,6 +247,7 @@ test('plugin_unavailable and cli_missing keep their distinct visible reasons', a
   }));
   assert.equal(missing.state.textContent, '找不到 orca 命令');
   assert.match(missing.message.textContent, /CLI 可用/);
+  assert.equal(missing.title.textContent, 'Orca 连接', 'CLI 不可用时标题不显示版本');
   assert.equal(missing.focus.textContent, '不可用');
   assert.equal(globalThis.getComputedStyle(missing.message).display, 'block');
 });
@@ -249,6 +260,7 @@ test('a rejected read shows an error instead of a normal state', async () => {
   });
   await menu.sync(hint);
   assert.equal(document.getElementById('orca-bridge-state').textContent, '读取连接状态失败');
+  assert.equal(document.getElementById('orca-bridge-title').textContent, 'Orca 连接', '读取失败不能显示版本括号');
   const message = document.getElementById('orca-bridge-message');
   assert.equal(globalThis.getComputedStyle(message).display, 'block');
   assert.match(message.textContent, /稍后重试/);
@@ -302,9 +314,10 @@ test('clicking all sends one setScope request and renders its returned all scope
   await flush();
   const setCalls = calls.filter((call) => call.command === 'local_orca_bridge_set_scope');
   assert.deepEqual(setCalls, [{ command: 'local_orca_bridge_set_scope', args: { mode: 'all' } }]);
-  assert.equal(document.getElementById('orca-bridge-scope').textContent, '全部工作区');
+  assert.equal(document.getElementById('orca-bridge-scope-all').classList.contains('is-active'), true, '回包 all 应高亮全部');
+  assert.equal(document.getElementById('orca-bridge-scope-focused').classList.contains('is-active'), false);
   assert.equal(document.getElementById('orca-bridge-focus').textContent, 'other');
-  assert.equal(document.getElementById('orca-bridge-version').textContent, '0.2.8');
+  assert.equal(document.getElementById('orca-bridge-title').textContent, 'Orca 连接（0.2.8）');
 });
 
 test('the scope display follows the reply, not the requested value', async () => {
@@ -318,7 +331,7 @@ test('the scope display follows the reply, not the requested value', async () =>
   await menu.sync(hint);
   document.getElementById('orca-bridge-scope-all').click();
   await flush();
-  assert.equal(document.getElementById('orca-bridge-scope').textContent, '聚焦的工作区');
+  assert.equal(document.getElementById('orca-bridge-title').textContent, 'Orca 连接（0.2.8）');
   assert.equal(document.getElementById('orca-bridge-scope-focused').classList.contains('is-active'), true);
   assert.equal(document.getElementById('orca-bridge-scope-all').classList.contains('is-active'), false);
 });
@@ -335,7 +348,7 @@ test('a failed switch keeps the old scope, shows a visible error and re-enables 
   await menu.sync(hint);
   document.getElementById('orca-bridge-scope-all').click();
   await flush();
-  assert.equal(document.getElementById('orca-bridge-scope').textContent, '聚焦的工作区');
+  assert.equal(document.getElementById('orca-bridge-scope-focused').classList.contains('is-active'), true, '失败后仍高亮原范围');
   assert.equal(document.getElementById('orca-bridge-state').textContent, '切换失败');
   const message = document.getElementById('orca-bridge-message');
   assert.equal(globalThis.getComputedStyle(message).display, 'block');
@@ -388,12 +401,12 @@ test('two clicks during a switch share one request and stay non-optimistic until
   all.click();
   assert.equal(calls.filter((call) => call.command === 'local_orca_bridge_set_scope').length, 1, '重复点击又发了一次切换');
   assert.equal(document.getElementById('orca-bridge-state').textContent, '正在切换…');
-  assert.equal(document.getElementById('orca-bridge-scope').textContent, '聚焦的工作区', 'no optimistic scope change');
+  assert.equal(document.getElementById('orca-bridge-scope-focused').classList.contains('is-active'), true, 'no optimistic scope change');
   assert.equal(all.disabled, true);
   assert.equal(document.getElementById('orca-bridge-scope-focused').disabled, true);
   release();
   await flush();
-  assert.equal(document.getElementById('orca-bridge-scope').textContent, '全部工作区');
+  assert.equal(all.classList.contains('is-active'), true, '完成后高亮回包的全部范围');
   assert.equal(all.disabled, false);
 });
 
@@ -410,7 +423,7 @@ test('a read completing after menu DOM replacement renders into the new DOM', as
   resetDom();
   release();
   await reading;
-  assert.equal(document.getElementById('orca-bridge-scope').textContent, '全部工作区');
+  assert.equal(document.getElementById('orca-bridge-scope-all').classList.contains('is-active'), true);
   assert.equal(document.getElementById('orca-bridge-focus').textContent, 'new-window');
   assert.equal(body.children[1].id, 'orca-bridge-control');
 });
@@ -433,6 +446,7 @@ test('only not_loaded shows the install button; loaded, unknown and unapproved s
     focusedWorkspace: null, focusedWorkspaceId: null, message: 'not_loaded',
   }));
   assert.equal(unloaded.state.textContent, '完全未加载');
+  assert.equal(unloaded.title.textContent, 'Orca 连接', '未加载时标题不带版本括号');
   assert.equal(unloaded.install.hidden, false);
   assert.equal(globalThis.getComputedStyle(unloaded.install).display, 'block');
   assert.equal(unloaded.install.disabled, false);
@@ -551,6 +565,9 @@ test('menu wiring, scoped styles and Rust registration stay in their local homes
   assert.ok(read('src-tauri/src/local/mod.rs').includes('pub mod orca_bridge;'));
   assert.ok(read('src-tauri/src/lib.rs').includes('local::orca_bridge::local_orca_bridge_status'));
   assert.ok(!read('menu.html').includes('orca-bridge-control'), 'menu.html must not gain static markup');
+  const controller = read('src/local/orcaBridgeMenu.ts');
+  assert.ok(!controller.includes("makeField('orca-bridge-version'"), '独立版本行不得回流');
+  assert.ok(!controller.includes("makeField('orca-bridge-scope'"), '独立范围行不得回流');
   const styles = read('src/local/menu-overrides.css');
   const scoped = styles.slice(styles.indexOf('#orca-bridge-control'));
   assert.ok(!scoped.includes('.agent-bubble'));

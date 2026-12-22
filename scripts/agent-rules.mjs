@@ -293,6 +293,14 @@ export const AGENT_RULES = [
     note: 'Rust 只读 waiting 的 reason；3D/OBS 用真实 Three 投影，隐私/睡眠/拎起由 400ms stale 隐藏，2D 不创建 canvas。',
   },
   {
+    id: 'orca-bridge-compact-card',
+    requirement: 'Orca 连接标题携带 ready 版本，独立版本/范围行删除；焦点整行，开关高亮只随回包，不可用标题不带括号',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-orca-bridge-menu.mjs'],
+    evidence: "assert.ok(!controller.includes(\"makeField('orca-bridge-version'\"), '独立版本行不得回流')",
+    note: '版本选择复用 versionText；长标题的 wrap/overflow-wrap/状态 flex 由 gaps 脚本从真实 CSS 计算。',
+  },
+  {
     id: 'merge-only-no-rebase',
     requirement: '同步上游只 merge 不 rebase；主线镜像先 git merge --ff-only upstream/main',
     enforcedBy: 'manual',

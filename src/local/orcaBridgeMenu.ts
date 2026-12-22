@@ -17,8 +17,7 @@ export interface OrcaBridgeStatus {
 interface MenuElements {
   control: HTMLElement;
   state: HTMLElement;
-  version: HTMLElement;
-  scope: HTMLElement;
+  title: HTMLElement;
   focus: HTMLElement;
   message: HTMLElement;
   scopeButtons: HTMLButtonElement[];
@@ -85,10 +84,12 @@ function render(elements: MenuElements, status: OrcaBridgeStatus, busy = false):
   elements.state.textContent = busy ? copy.switchBusy : issue?.title ?? copy.connected;
   elements.state.classList.toggle('is-warn', busy || issue?.tone === 'warn');
   elements.state.classList.toggle('is-error', !busy && issue?.tone === 'error');
-  elements.version.textContent = versionText(status);
-  elements.scope.textContent = !unavailable && status.scope
-    ? copy.scopes[status.scope]
-    : copy.unavailable;
+  const titleVersion = !unavailable && (status.runningVersion || status.installedVersion)
+    ? versionText(status)
+    : null;
+  elements.title.textContent = titleVersion
+    ? `${orcaBridgeLabel()}（${titleVersion}）`
+    : orcaBridgeLabel();
   elements.focus.textContent = !unavailable
     ? status.focusedWorkspace ?? status.focusedWorkspaceId ?? copy.noFocus
     : copy.unavailable;
@@ -168,8 +169,7 @@ function mount(onScope: (scope: 'focused' | 'all') => void, onInstall: () => voi
     return {
       control: existing,
       state: document.getElementById('orca-bridge-state')!,
-      version: document.getElementById('orca-bridge-version')!,
-      scope: document.getElementById('orca-bridge-scope')!,
+      title: document.getElementById('orca-bridge-title')!,
       focus: document.getElementById('orca-bridge-focus')!,
       message: document.getElementById('orca-bridge-message')!,
       scopeButtons: (['focused', 'all'] as const).map(
@@ -190,16 +190,15 @@ function mount(onScope: (scope: 'focused' | 'all') => void, onInstall: () => voi
   const control = makeElement('section', 'orca-bridge-control', 'orca-bridge-card');
   control.setAttribute('aria-live', 'polite');
   const head = makeElement('div', '', 'orca-bridge-head');
-  head.appendChild(makeElement('span', '', 'orca-bridge-name', orcaBridgeLabel()));
+  const title = makeElement('span', 'orca-bridge-title', 'orca-bridge-name', orcaBridgeLabel());
+  head.appendChild(title);
   const state = makeElement('span', 'orca-bridge-state', 'orca-bridge-state');
   head.appendChild(state);
   control.appendChild(head);
   const grid = makeElement('div', '', 'orca-bridge-grid');
-  const version = makeField('orca-bridge-version', copy.versionLabel);
-  const scope = makeField('orca-bridge-scope', copy.scopeLabel);
   const focus = makeField('orca-bridge-focus', copy.focusLabel);
   focus.item.classList.add('is-wide');
-  grid.append(version.item, scope.item, focus.item);
+  grid.append(focus.item);
   control.appendChild(grid);
   const scopeRow = makeElement('div', '', 'orca-bridge-scope-row');
   scopeRow.appendChild(makeElement('span', '', 'orca-bridge-scope-label', copy.switchLabel));
@@ -253,7 +252,7 @@ function mount(onScope: (scope: 'focused' | 'all') => void, onInstall: () => voi
   const copyHint = document.getElementById('orca-copy-hint');
   if (copyHint && !copyHint.classList.contains('copied')) copyHint.textContent = copy.copyButton;
   return {
-    control, state, version: version.value, scope: scope.value, focus: focus.value, message,
+    control, state, title, focus: focus.value, message,
     scopeButtons, installButton, confirmBox, confirmTitle, confirmBody, confirmPermissions, confirmButton,
   };
 }

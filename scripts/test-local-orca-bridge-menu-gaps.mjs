@@ -153,6 +153,9 @@ function computed(el, prop, fallback) {
 globalThis.getComputedStyle = (el) => ({
   display: computed(el, 'display', 'block'),
   color: computed(el, 'color', ''),
+  flexWrap: computed(el, 'flex-wrap', ''),
+  overflowWrap: computed(el, 'overflow-wrap', ''),
+  flex: computed(el, 'flex', ''),
 });
 
 // ---------------------------------------------------------------- 加载真实控制器
@@ -240,6 +243,11 @@ test('the message hides and shows by real CSS, and warn/error tones are visibly 
   assert.equal(globalThis.getComputedStyle(message).display, 'none', lost('正常态的错误条应被 CSS 藏起来'));
   const install = document.getElementById('orca-bridge-install');
   assert.equal(globalThis.getComputedStyle(install).display, 'none', lost('已加载时安装按钮必须被真实 CSS 隐藏'));
+  const head = document.querySelector?.('.orca-bridge-head') ?? document.getElementById('orca-bridge-control').children[0];
+  const title = document.getElementById('orca-bridge-title');
+  assert.equal(globalThis.getComputedStyle(head).flexWrap, 'wrap', lost('长标题的头部没有允许换行'));
+  assert.equal(globalThis.getComputedStyle(title).overflowWrap, 'anywhere', lost('长标题没有断行兜底'));
+  assert.equal(globalThis.getComputedStyle(state).flex, '0 0 auto', lost('状态标记仍会被标题压缩'));
   const normalColor = globalThis.getComputedStyle(state).color;
   assert.ok(normalColor.length > 0, lost('状态徽标没有从 CSS 算出颜色'));
 
