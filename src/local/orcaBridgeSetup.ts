@@ -4,7 +4,7 @@ import { currentOrcaBridgeMenuStatus, type OrcaBridgeStatus } from './orcaBridge
 import { orcaBridgeMenuCopy } from './strings';
 
 const ORCA_BRIDGE_CHECK_COMMANDS = [
-  '# Orca 桥状态检查',
+  '# Orca 连接状态检查',
   'orca plugin list --json',
   'orca plugin dev request local.kurocat-bridge status --json',
 ].join('\n');

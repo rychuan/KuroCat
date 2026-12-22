@@ -130,6 +130,7 @@ const i18n = await vite.ssrLoadModule('/src/i18n.ts');
 i18n.setActiveLocale('zh-CN');
 const { createOrcaBridgeMenu } = await vite.ssrLoadModule('/src/local/orcaBridgeMenu.ts');
 const { orcaBridgeCopyText } = await vite.ssrLoadModule('/src/local/orcaBridgeSetup.ts');
+const { orcaBridgeLabel } = await vite.ssrLoadModule('/src/local/strings.ts');
 
 function readyStatus(extra = {}) {
   return {
@@ -164,6 +165,14 @@ async function show(status) {
   };
 }
 
+test('the card title says Orca connection in every localized label', () => {
+  const locales = ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'de-DE', 'es-ES', 'pt-BR', 'ru-RU'];
+  assert.deepEqual(locales.map((locale) => orcaBridgeLabel(locale)), [
+    'Orca 连接', 'Orca 連接', 'Orca connection', 'Orca 接続', 'Orca 연결',
+    'Orca-Verbindung', 'Conexión Orca', 'Conexão Orca', 'Подключение Orca',
+  ]);
+});
+
 test('ready shows version, scope and focus, with no visible error', async () => {
   const dom = await show(readyStatus());
   assert.equal(body.children[0], row);
@@ -174,7 +183,7 @@ test('ready shows version, scope and focus, with no visible error', async () => 
   assert.equal(dom.focus.textContent, 'sockeye');
   assert.equal(globalThis.getComputedStyle(dom.message).display, 'none');
   assert.equal(hint.textContent, '复制手动命令');
-  assert.equal(dom.control.children[0].children[0].textContent, 'Orca 桥', '卡片标题与复制按钮使用不同文案');
+  assert.equal(dom.control.children[0].children[0].textContent, 'Orca 连接', '卡片标题与复制按钮使用不同文案');
 });
 
 test('an installed bridge older than the app asks for a cat restart', async () => {
@@ -189,8 +198,8 @@ test('an installed bridge older than the app asks for a cat restart', async () =
 
 test('a current install running an old bridge asks for an Orca reload', async () => {
   const dom = await show(readyStatus({ runningVersion: '0.2.7', message: 'reload_bridge' }));
-  assert.equal(dom.state.textContent, '需要重新加载桥');
-  assert.match(dom.message.textContent, /Orca 中仍在运行旧版桥/);
+  assert.equal(dom.state.textContent, '需要重新连接');
+  assert.match(dom.message.textContent, /Orca 中仍在运行旧版连接/);
   assert.equal(globalThis.getComputedStyle(dom.message).display, 'block');
 });
 
@@ -199,7 +208,7 @@ test('an old bridge without status is not shown as connected', async () => {
     availability: 'status_unsupported', runningVersion: null, message: 'reload_bridge',
     scope: null, focusedWorkspace: null, focusedWorkspaceId: null,
   }));
-  assert.equal(dom.state.textContent, '需要重新加载桥');
+  assert.equal(dom.state.textContent, '需要重新连接');
   assert.equal(dom.scope.textContent, '不可用');
   assert.equal(dom.focus.textContent, '不可用');
 });
@@ -231,7 +240,7 @@ test('a rejected read shows an error instead of a normal state', async () => {
     now: () => 100_000,
   });
   await menu.sync(hint);
-  assert.equal(document.getElementById('orca-bridge-state').textContent, '读取桥状态失败');
+  assert.equal(document.getElementById('orca-bridge-state').textContent, '读取连接状态失败');
   const message = document.getElementById('orca-bridge-message');
   assert.equal(globalThis.getComputedStyle(message).display, 'block');
   assert.match(message.textContent, /稍后重试/);
