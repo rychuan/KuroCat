@@ -3585,7 +3585,7 @@ function badgeBakeFor(mount: PlateMount, level: number, line: AngerPlateLine, ba
 
 /**
  * Round 95: where the badge goes in the plate's local space and whether the whole component has to
- * shift so it stays in the window. Never hides: the ladder only scales the badge (1 / 0.70 / 0.60).
+ * shift so it stays in the window. Never hides: the ladder only scales the badge (0.80 / 0.70 / 0.60).
  */
 interface BadgeFrameDraw {
   bake: PlateBadgeBake;
@@ -3610,18 +3610,20 @@ function layoutBadge(
 ): BadgeFrameDraw | null {
   if (level < 1 || !(k > 0)) return null;
   for (const scale of badgeScaleLadder()) {
-    // The ladder value is the badge font as a fraction of the plate's own base size (same size first,
+    // The ladder value is the badge font as a fraction of the plate's own base size (0.80 first,
     // then 0.70 / 0.60 when space is short). The host scale `k` is still the plate's, so the badge
     // shares the whole component's transform.
     const bake = badgeBakeFor(mount, level, line, baseSize * scale);
     if (!bake) return null;
-    // Round 99: horizontal stays the plate's ink right; vertical uses the **painted alpha** edges so
-    // the visible glyphs touch (half a pixel of anti-aliasing air), not the canvas boxes.
+    // Horizontal stays at the plate's ink right; vertical uses the painted alpha edges and rim overlap.
     const width = bake.canvasW * k;
     const height = bake.canvasH * k;
     const place = plateBadgePlacement(plateInk, width, height, ANGER_PLATE_BADGE_GAP);
     const left = place.left;
-    const top = badgeTopForInkContact(platePaintTop, bake.paintBottom * k);
+    // Move down by the sum of both visible outer rims: (plateSize + badgeSize) × glowBandFactor × k.
+    // Their inner edges then meet and the dark outlines touch; 0 would only touch the outer alpha edges.
+    const rimOverlap = (baseSize + bake.layout.baseSize) * ANGER_PLATE_BAKE.glowBandFactor * k;
+    const top = badgeTopForInkContact(platePaintTop, bake.paintBottom * k, rimOverlap);
     const rect = { left, top, right: left + width, bottom: top + height };
     const screen = { left: rect.left + draw.x, top: rect.top + draw.y, right: rect.right + draw.x, bottom: rect.bottom + draw.y };
     if (screen.left >= 0 && screen.right <= boxW && screen.top >= 0 && screen.bottom <= boxH) {
@@ -3712,8 +3714,8 @@ function drawOverlay(
         bottom: -h / 2 + layoutNow.ink.bottom * sy,
       }
     : { left: -w / 2, right: w / 2, top: -h / 2, bottom: h / 2 };
-  // Round 99: the plate's painted (alpha > 8) top in local CSS px; the badge's painted bottom is put
-  // half a pixel above it. `layout.ink` still owns fit/arcs.
+  // The plate's painted (alpha > 8) top in local CSS px; layoutBadge overlaps the two outer rims.
+  // `layout.ink` still owns fit/arcs.
   const platePaintTopLocal = mount.paintTop > 0 ? -h / 2 + mount.paintTop * sy : plateInk.top;
   // Round 95: lay the badge out before the FX frame so the arcs can wrap the whole component.
   const badgeDraw =

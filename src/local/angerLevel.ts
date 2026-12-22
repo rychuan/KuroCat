@@ -21,7 +21,8 @@
  * tops the run's hold back up, so the plate stays on screen as long as the person keeps typing.
  * Round 87 (owner's new rule): **two seconds without a real key clears the level** and tells the
  * plate to cut its remaining hold and fade out early; the fade-end clear survives as the fallback
- * for a run that ends for another reason. The same rise into LV1 (1 s of typing) is what starts the
+ * for a run that ends for another reason. Round 105 gives tail clicks a separate 6 s activity window;
+ * any real key immediately restores the 2 s keyboard rule. The same rise into LV1 (1 s of typing) is
  * outburst — see `angerLevelWantsOutburst`. Key frequency above the threshold does not matter:
  * 5 keys/s and 15 keys/s reach the same levels after the same seconds.
  *
@@ -50,6 +51,8 @@ export const ANGER_LEVEL = {
   counts: [0, 12, 16, 20] as const,
 } as const;
 
+export const ANGER_LEVEL_TAIL_RESET_SEC = 6;
+
 /**
  * Round 94: 「蓄力时长」 in seconds (2 / 3 / 5). It is the LV1 threshold, the stop-residual length and
  * the rate divisor; set from the plate settings (`setAngerPlateSettings`) through
@@ -72,12 +75,14 @@ export interface AngerLevelState {
   level: number;
   /** Accumulated anger points, 0…100. */
   points: number;
-  /** Engine time of the last real (non-repeat, non-synthetic) key, or -Infinity at startup. */
+  /** Engine time of the last real key or tail click, or -Infinity at startup. */
   lastRealKeyAt: number;
+  /** Equal to `lastRealKeyAt` when the latest activity was a tail click; otherwise -Infinity. */
+  lastTailPokeAt: number;
 }
 
 export function createAngerLevel(lastRealKeyAt = Number.NEGATIVE_INFINITY): AngerLevelState {
-  return { level: 0, points: 0, lastRealKeyAt };
+  return { level: 0, points: 0, lastRealKeyAt, lastTailPokeAt: Number.NEGATIVE_INFINITY };
 }
 
 /**
@@ -97,6 +102,7 @@ export function angerLevelOnRealKey(
     state.points = 0;
   }
   state.lastRealKeyAt = now;
+  state.lastTailPokeAt = Number.NEGATIVE_INFINITY;
 }
 
 /**
@@ -138,13 +144,15 @@ export function angerLevelTyping(state: AngerLevelState, now: number): boolean {
 }
 
 /**
- * Owner, 2026-12-22: every tail click raises one level. The empty tail object remains only so the
- * 2D/3D call sites keep their existing shape; no click counter is needed any more.
+ * Round 88/105: every third tail click raises one level. Tail progress has its own 6 s activity
+ * window, while `angerLevelOnRealKey` immediately returns the shared clock to the keyboard's rules.
  */
-export type AngerLevelTail = Record<string, never>;
+export interface AngerLevelTail {
+  pokes: number;
+}
 
 export function createAngerLevelTail(): AngerLevelTail {
-  return {};
+  return { pokes: 0 };
 }
 
 /** Raise one whole level (LV3 caps). Returns whether a level was actually added. */
@@ -155,27 +163,40 @@ export function angerLevelRaiseLevel(state: AngerLevelState): boolean {
   return true;
 }
 
-/**
- * One tail click. It counts as activity and raises one level immediately; the ordinary 2 s reset is
- * still owned by `angerLevelOnRealKey` / `angerLevelTick`. LV3 caps. Returns whether a level was added.
- */
+/** One tail click; the third click raises one level and returns true. */
 export function angerLevelTailPoke(
   state: AngerLevelState,
-  _tail: AngerLevelTail,
+  tail: AngerLevelTail,
   now: number,
   residualSec = ANGER_LEVEL.resetSec,
 ): boolean {
-  angerLevelOnRealKey(state, now, residualSec);
+  const wasTail = state.lastTailPokeAt === state.lastRealKeyAt;
+  const resetSec = wasTail ? ANGER_LEVEL_TAIL_RESET_SEC : residualSec;
+  if (!wasTail || now - state.lastRealKeyAt >= resetSec) tail.pokes = 0;
+  if (now - state.lastRealKeyAt >= resetSec) {
+    state.level = 0;
+    state.points = 0;
+  }
+  state.lastRealKeyAt = now;
+  state.lastTailPokeAt = now;
+  tail.pokes += 1;
+  if (tail.pokes < 3) return false;
+  tail.pokes = 0;
   return angerLevelRaiseLevel(state);
 }
 
-/** Kept for the engines' existing per-frame call; there is no tail counter left to synchronize. */
+/** Clear tail progress on its 6 s boundary, or immediately when typing takes over the clock. */
 export function angerLevelTailSync(
-  _state: AngerLevelState,
-  _tail: AngerLevelTail,
-  _now: number,
-  _residualSec = ANGER_LEVEL.resetSec,
-): void {}
+  state: AngerLevelState,
+  tail: AngerLevelTail,
+  now: number,
+  residualSec = ANGER_LEVEL.resetSec,
+): void {
+  const wasTail = state.lastTailPokeAt === state.lastRealKeyAt;
+  if (!wasTail || now - state.lastRealKeyAt >= (wasTail ? ANGER_LEVEL_TAIL_RESET_SEC : residualSec)) {
+    tail.pokes = 0;
+  }
+}
 
 /**
  * Round 87: should this frame start an outburst? Only a **rise** into LV1 does — one second of
@@ -197,9 +218,11 @@ export function angerLevelWantsOutburst(
  * One frame: charge while typing, freeze on a slow key (> `runGapSec`), and clear the level.
  *
  * Round 87 (owner): **two seconds without a real key clears the level unconditionally**, even with a
- * plate run on screen, and the plate cuts its hold on the same frame. The round-83 fade-end clear
- * remains as the fallback for a run that ends on its own. The 2 s silence is also the throttle for
- * the level-driven outburst (`angerLevelWantsOutburst`), which is why no cooldown is needed there.
+ * plate run on screen, and the plate cuts its hold on the same frame. Round 105 substitutes a 6 s
+ * window only while the latest activity is a tail click; a real key returns to this rule immediately.
+ * The round-83 fade-end clear remains as the fallback for a keyboard run that ends on its own. The
+ * 2 s silence is also the throttle for the level-driven outburst (`angerLevelWantsOutburst`), which
+ * is why no cooldown is needed there.
  *
  * Crossing a threshold snaps `points` to that threshold so the next stage starts from exactly
  * 20 / 50 / 100 (the owner's arithmetic does not carry a fraction).
@@ -210,16 +233,16 @@ export function angerLevelTick(
   dt: number,
   plate: AngerPlateRunFacts | null = null,
 ): void {
-  // Round 87/94: with a plate on screen the residual is the charge time (T); without one the 2 s
-  // fallback applies. Either way the level clears and the plate cuts its hold on the same frame.
-  const residual = plate && plate.active ? chargeSec : ANGER_LEVEL.resetSec;
+  // A real key keeps the old T/2 s residual; a tail click owns the longer 6 s activity window.
+  const tailActive = state.lastTailPokeAt === state.lastRealKeyAt;
+  const residual = tailActive ? ANGER_LEVEL_TAIL_RESET_SEC : plate && plate.active ? chargeSec : ANGER_LEVEL.resetSec;
   if (now - state.lastRealKeyAt >= residual) {
     state.level = 0;
     state.points = 0;
     return;
   }
   if (plate && plate.available) {
-    if (plate.ended) {
+    if (plate.ended && !tailActive) {
       state.level = 0;
       state.points = 0;
       return;
