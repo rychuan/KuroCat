@@ -515,7 +515,7 @@ export interface OrcaBridgeMenuCopy {
   permissions: { agent: string; workspace: string; settings: string };
 }
 
-const ORCA_BRIDGE_MENU_COPY: Record<string, OrcaBridgeMenuCopy> = {
+const ORCA_BRIDGE_MENU_COPY: Record<string, Omit<OrcaBridgeMenuCopy, 'copyButton'>> = {
   'zh-CN': {
     versionLabel: '连接版本', scopeLabel: '当前范围', focusLabel: '聚焦的工作区', connected: '已连接',
     unavailable: '不可用', noFocus: '尚未报告', scopes: { focused: '聚焦的工作区', all: '全部工作区' },
@@ -527,7 +527,7 @@ const ORCA_BRIDGE_MENU_COPY: Record<string, OrcaBridgeMenuCopy> = {
     switchLabel: '气泡范围', switchBusy: '正在切换…',
     switchFailedTitle: '切换失败', switchFailedBody: '范围保持原值，请重试。',
     notLoadedTitle: '完全未加载', notLoadedBody: '两个只读查询都未找到连接；只有这种情况可以安装。',
-    copyButton: '复制手动命令', copiedCheck: '已复制检查命令',
+    copiedCheck: '已复制检查命令',
     installButton: '安装 Orca 连接', installConfirmTitle: '再次点击，确认安装 Orca 连接',
     installConfirmBody: '将授予下列权限；第一次点击没有执行任何命令，第二次点击前还会重新检查是否已加载。',
     installConfirmAction: '确认并安装', installWorking: '正在复核并安装…',
@@ -545,7 +545,7 @@ const ORCA_BRIDGE_MENU_COPY: Record<string, OrcaBridgeMenuCopy> = {
     switchLabel: '氣泡範圍', switchBusy: '正在切換…',
     switchFailedTitle: '切換失敗', switchFailedBody: '範圍保持原值，請重試。',
     notLoadedTitle: '完全未載入', notLoadedBody: '兩個唯讀查詢都未找到連接；只有這種情況可以安裝。',
-    copyButton: '複製手動命令', copiedCheck: '已複製檢查命令',
+    copiedCheck: '已複製檢查命令',
     installButton: '安裝 Orca 連接', installConfirmTitle: '再次點擊，確認安裝 Orca 連接',
     installConfirmBody: '將授予下列權限；第一次點擊沒有執行任何命令，第二次點擊前還會重新檢查是否已載入。',
     installConfirmAction: '確認並安裝', installWorking: '正在複核並安裝…',
@@ -563,7 +563,7 @@ const ORCA_BRIDGE_MENU_COPY: Record<string, OrcaBridgeMenuCopy> = {
     switchLabel: 'Bubble scope', switchBusy: 'Switching…',
     switchFailedTitle: 'Could not switch scope', switchFailedBody: 'The scope is unchanged; try again.',
     notLoadedTitle: 'Completely unloaded', notLoadedBody: 'Both read-only queries found no connection; only this state may be installed.',
-    copyButton: 'Copy manual commands', copiedCheck: 'Check commands copied',
+    copiedCheck: 'Check commands copied',
     installButton: 'Install Orca connection', installConfirmTitle: 'Click again to install the Orca connection',
     installConfirmBody: 'These permissions are granted. The first click ran no command; the second checks again that the connection is still unloaded.',
     installConfirmAction: 'Confirm and install', installWorking: 'Rechecking and installing…',
@@ -572,8 +572,24 @@ const ORCA_BRIDGE_MENU_COPY: Record<string, OrcaBridgeMenuCopy> = {
   },
 };
 
+const ORCA_BRIDGE_COPY_BUTTON: Record<string, string> = {
+  'zh-CN': '复制给agent',
+  'zh-TW': '複製給agent',
+  'en-US': 'Copy for agent',
+  'ja-JP': 'agentにコピー',
+  'ko-KR': 'agent에 복사',
+  'de-DE': 'Für Agent kopieren',
+  'es-ES': 'Copiar para el agente',
+  'pt-BR': 'Copiar para o agente',
+  'ru-RU': 'Копировать агенту',
+  'ar-EG': 'نسخ إلى الوكيل',
+};
+
 export function orcaBridgeMenuCopy(locale: string = getActiveLocale()): OrcaBridgeMenuCopy {
-  return pickValue(ORCA_BRIDGE_MENU_COPY, locale);
+  return {
+    ...pickValue(ORCA_BRIDGE_MENU_COPY, locale),
+    copyButton: pickValue(ORCA_BRIDGE_COPY_BUTTON, locale),
+  };
 }
 
 const DECISION_TEXT: Record<string, string> = {

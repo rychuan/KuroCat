@@ -130,7 +130,7 @@ const i18n = await vite.ssrLoadModule('/src/i18n.ts');
 i18n.setActiveLocale('zh-CN');
 const { createOrcaBridgeMenu } = await vite.ssrLoadModule('/src/local/orcaBridgeMenu.ts');
 const { orcaBridgeCopyText } = await vite.ssrLoadModule('/src/local/orcaBridgeSetup.ts');
-const { orcaBridgeLabel } = await vite.ssrLoadModule('/src/local/strings.ts');
+const { orcaBridgeLabel, orcaBridgeMenuCopy } = await vite.ssrLoadModule('/src/local/strings.ts');
 
 function readyStatus(extra = {}) {
   return {
@@ -173,6 +173,14 @@ test('the card title says Orca connection in every localized label', () => {
   ]);
 });
 
+test('the copy button says copy for agent in every localized menu', () => {
+  const locales = ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'de-DE', 'es-ES', 'pt-BR', 'ru-RU', 'ar-EG'];
+  assert.deepEqual(locales.map((locale) => orcaBridgeMenuCopy(locale).copyButton), [
+    '复制给agent', '複製給agent', 'Copy for agent', 'agentにコピー', 'agent에 복사',
+    'Für Agent kopieren', 'Copiar para el agente', 'Copiar para o agente', 'Копировать агенту', 'نسخ إلى الوكيل',
+  ]);
+});
+
 test('ready shows version, scope and focus, with no visible error', async () => {
   const dom = await show(readyStatus());
   assert.equal(body.children[0], row);
@@ -182,7 +190,7 @@ test('ready shows version, scope and focus, with no visible error', async () => 
   assert.equal(dom.scope.textContent, '聚焦的工作区');
   assert.equal(dom.focus.textContent, 'sockeye');
   assert.equal(globalThis.getComputedStyle(dom.message).display, 'none');
-  assert.equal(hint.textContent, '复制手动命令');
+  assert.equal(hint.textContent, '复制给agent');
   assert.equal(dom.control.children[0].children[0].textContent, 'Orca 连接', '卡片标题与复制按钮使用不同文案');
 });
 
