@@ -86,7 +86,7 @@ export type { AngerPlateTint };
 
 // Round 66: the effects are their own modules; the plate owns only the mount and the pass loop.
 import { createPlateFx, type FxFrameContext, type FxUnit } from './angerPlateFx.ts';
-import { ANGER_PLATE_BADGE_GAP, badgeScaleLadder, badgeShiftIntoBox, badgeTopForInkContact, plateBadgePlacement, plateComponentUnion } from './angerPlateBadge.ts';
+import { ANGER_PLATE_BADGE_GAP, badgeInsideBox, badgeScaleLadder, badgeShiftIntoBox, badgeTopForInkContact, plateBadgePlacement, plateComponentUnion } from './angerPlateBadge.ts';
 import { angerEffectiveLevel, angerLevelShakeRamp, angerLevelShakeTier } from './angerLevel.ts';
 import { ANGER_LEVEL, angerLevelChargeSec, setAngerLevelChargeSec } from './angerLevel.ts';
 import type { AngerPlateRunFacts } from './angerLevel.ts';
@@ -3585,7 +3585,7 @@ function badgeBakeFor(mount: PlateMount, level: number, line: AngerPlateLine, ba
 
 /**
  * Round 95: where the badge goes in the plate's local space and whether the whole component has to
- * shift so it stays in the window. Never hides: the ladder only scales the badge (1 / 0.85 / 0.75).
+ * shift so it stays in the window. Never hides: the ladder only scales the badge (1 / 0.70 / 0.60).
  */
 interface BadgeFrameDraw {
   bake: PlateBadgeBake;
@@ -3609,9 +3609,9 @@ function layoutBadge(
   level: number,
 ): BadgeFrameDraw | null {
   if (level < 1 || !(k > 0)) return null;
-  for (const scale of badgeScaleLadder().slice(0, 1)) {
-    // The ladder value is the badge font as a fraction of the plate's own base size (0.85 baseline,
-    // then 0.75 / 0.65 when space is short). The host scale `k` is still the plate's, so the badge
+  for (const scale of badgeScaleLadder()) {
+    // The ladder value is the badge font as a fraction of the plate's own base size (same size first,
+    // then 0.70 / 0.60 when space is short). The host scale `k` is still the plate's, so the badge
     // shares the whole component's transform.
     const bake = badgeBakeFor(mount, level, line, baseSize * scale);
     if (!bake) return null;
@@ -3629,7 +3629,13 @@ function layoutBadge(
     }
     // Move the whole component before considering an extreme no-fit case; never shrink by level.
     const shift = badgeShiftIntoBox(screen, boxW, boxH);
-    if (Math.abs(shift.dx) < boxW && Math.abs(shift.dy) < boxH) {
+    const shiftedScreen = {
+      left: screen.left + shift.dx,
+      top: screen.top + shift.dy,
+      right: screen.right + shift.dx,
+      bottom: screen.bottom + shift.dy,
+    };
+    if (badgeInsideBox(shiftedScreen, boxW, boxH)) {
       draw.x += shift.dx;
       draw.y += shift.dy;
       return { bake, left, top, width, height, rect };

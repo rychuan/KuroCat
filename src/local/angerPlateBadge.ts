@@ -14,8 +14,8 @@
  */
 export const ANGER_PLATE_BADGE_GAP = 0;
 
-/** Round 99: half a CSS pixel of anti-aliasing air between the two painted ink edges. */
-export const ANGER_PLATE_BADGE_INK_GAP = 0.5;
+/** Owner, 2026-12-22: the two painted ink edges touch exactly, with no CSS-pixel gap. */
+export const ANGER_PLATE_BADGE_INK_GAP = 0;
 
 /**
  * The badge's draw-top so its painted bottom sits `INK_GAP` above the plate's painted top.
@@ -26,12 +26,11 @@ export function badgeTopForInkContact(platePaintTop: number, badgePaintBottomOff
 }
 
 /**
- * Owner decision, 2026-12-13: the badge's font is **0.80 ×** the plate's. Same type size made
- * `Lv.3 MAX` wider than a short shouted line (the badge is sized by its own character count), so the
- * badge steps down once, permanently. This is the **baseline**, not the space-deficiency ladder
- * below: if space runs out it still shrinks further (0.75 → 0.65), never hides.
+ * Owner decision, 2026-12-22: the badge uses exactly the plate's font size (**1 ×**). The wider
+ * `Lv.3 MAX` text is intentional. This is only the baseline; a window that cannot fit it still uses
+ * the shrink ladder below, after trying to move the whole component, and never hides it.
  */
-export const ANGER_PLATE_BADGE_FONT_SCALE = 0.8;
+export const ANGER_PLATE_BADGE_FONT_SCALE = 1;
 
 export interface BadgeInk {
   left: number;
@@ -78,8 +77,8 @@ export function badgeShiftIntoBox(rect: BadgeInk, boxW: number, boxH: number): {
 }
 
 /**
- * The space-deficiency ladder, as **absolute** multiples of the plate's font: the first entry is the
- * baseline `ANGER_PLATE_BADGE_FONT_SCALE` (0.80), then 0.70 and 0.60. Translate first (the caller);
+ * The space-deficiency ladder, as multiples of the plate's font: the first entry is the same-size
+ * baseline `ANGER_PLATE_BADGE_FONT_SCALE` (1), then 0.70 and 0.60. Translate first (the caller);
  * the ladder only shrinks the badge and never hides it. The baseline and the ladder are different
  * things: the baseline is the normal look, the ladder only engages when the window cannot fit it.
  */

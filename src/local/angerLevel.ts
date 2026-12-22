@@ -138,17 +138,13 @@ export function angerLevelTyping(state: AngerLevelState, now: number): boolean {
 }
 
 /**
- * Round 88: the tail-click counter. It lives outside `AngerLevelState` (which stays exactly
- * `level`/`points`/`lastRealKeyAt`) and every third click raises the level by one whole step. The
- * counter follows the level's 2 s lifetime: a click after the pause starts it from 0, and
- * `angerLevelTailSync` zeroes it on the frame the level is cleared.
+ * Owner, 2026-12-22: every tail click raises one level. The empty tail object remains only so the
+ * 2D/3D call sites keep their existing shape; no click counter is needed any more.
  */
-export interface AngerLevelTail {
-  pokes: number;
-}
+export type AngerLevelTail = Record<string, never>;
 
 export function createAngerLevelTail(): AngerLevelTail {
-  return { pokes: 0 };
+  return {};
 }
 
 /** Raise one whole level (LV3 caps). Returns whether a level was actually added. */
@@ -160,33 +156,26 @@ export function angerLevelRaiseLevel(state: AngerLevelState): boolean {
 }
 
 /**
- * One tail click. It counts as activity (the same `lastRealKeyAt` the keyboard uses), starts a fresh
- * count after a 2 s pause, and every third click raises one level. Returns whether this click
- * raised the level.
+ * One tail click. It counts as activity and raises one level immediately; the ordinary 2 s reset is
+ * still owned by `angerLevelOnRealKey` / `angerLevelTick`. LV3 caps. Returns whether a level was added.
  */
 export function angerLevelTailPoke(
   state: AngerLevelState,
-  tail: AngerLevelTail,
+  _tail: AngerLevelTail,
   now: number,
   residualSec = ANGER_LEVEL.resetSec,
 ): boolean {
-  if (now - state.lastRealKeyAt >= residualSec) tail.pokes = 0;
   angerLevelOnRealKey(state, now, residualSec);
-  tail.pokes += 1;
-  if (tail.pokes < 3) return false;
-  tail.pokes = 0;
   return angerLevelRaiseLevel(state);
 }
 
-/** Per-frame bookkeeping: the 2 s level reset also zeroes the tail counter. */
+/** Kept for the engines' existing per-frame call; there is no tail counter left to synchronize. */
 export function angerLevelTailSync(
-  state: AngerLevelState,
-  tail: AngerLevelTail,
-  now: number,
-  residualSec = ANGER_LEVEL.resetSec,
-): void {
-  if (now - state.lastRealKeyAt >= residualSec) tail.pokes = 0;
-}
+  _state: AngerLevelState,
+  _tail: AngerLevelTail,
+  _now: number,
+  _residualSec = ANGER_LEVEL.resetSec,
+): void {}
 
 /**
  * Round 87: should this frame start an outburst? Only a **rise** into LV1 does — one second of

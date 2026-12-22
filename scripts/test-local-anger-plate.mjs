@@ -956,7 +956,7 @@ test('anger level: one second of continuous typing starts the outburst — mashi
   assert.equal(angerLevelWantsOutburst(1, 0, false, false), false);
 });
 
-test('anger level: every third tail click raises a level, and the first one bangs', () => {
+test('anger level: every tail click raises one level, the first one bangs, and LV3 caps', () => {
   const state = createAngerLevel(0);
   const tail = createAngerLevelTail();
   let prev = 0;
@@ -965,78 +965,57 @@ test('anger level: every third tail click raises a level, and the first one bang
   let bangs = 0;
   const log = [];
   const click = (t) => {
-    angerLevelTailPoke(state, tail, t);
+    const raised = angerLevelTailPoke(state, tail, t);
     if (angerLevelWantsOutburst(state.level, prev, isCross, true)) {
       isCross = true;
       crossAt = t;
       bangs += 1;
     }
     prev = state.level;
-    log.push({ n: log.length + 1, pokes: tail.pokes, level: state.level, points: state.points, isCross });
+    log.push({ n: log.length + 1, raised, level: state.level, points: state.points, isCross });
   };
   click(0);
+  assert.equal(state.level, 1, `第 1 下后 LV${state.level}，不是 LV1`);
+  assert.equal(isCross, true, '第 1 下没有自动出牌');
+  assert.equal(crossAt, 0, `crossSince 记在 ${crossAt}`);
   click(0.1);
+  assert.equal(state.level, 2, `第 2 下后 LV${state.level}，不是 LV2`);
   click(0.2);
-  assert.equal(state.level, 1, `第 3 下后 LV${state.level}，不是 LV1`);
-  assert.equal(isCross, true, '第 3 下没有自动出牌');
-  assert.equal(crossAt, 0.2, `crossSince 记在 ${crossAt}`);
+  assert.equal(state.level, 3, `第 3 下后 LV${state.level}，不是 LV3 MAX`);
+  assert.equal(log[2].raised, true);
   click(0.3);
-  click(0.4);
-  click(0.5);
-  assert.equal(state.level, 2, `第 6 下后 LV${state.level}，不是 LV2`);
-  click(0.6);
-  click(0.7);
-  click(0.8);
-  assert.equal(state.level, 3, `第 9 下后 LV${state.level}，不是 LV3`);
-  click(0.9);
-  click(1.0);
-  click(1.1);
-  assert.equal(state.level, 3, 'LV3 之后还在加');
+  assert.equal(state.level, 3, '第 4 下超过了 LV3 MAX');
+  assert.equal(log[3].raised, false, 'LV3 MAX 的第 4 下还报告升级');
   assert.equal(state.points, 100);
   assert.equal(bangs, 1, `出牌了 ${bangs} 次（只该在 LV1 那次出牌）`);
-  console.log('[round88 pokes]', JSON.stringify(log));
-  // Two clicks do nothing.
+  console.log('[tail clicks]', JSON.stringify(log));
+  // A second engine follows the same per-click rule, including the max-level return value.
   const s2 = createAngerLevel(0);
   const t2 = createAngerLevelTail();
   angerLevelTailPoke(s2, t2, 0);
   angerLevelTailPoke(s2, t2, 0.1);
-  assert.equal(s2.level, 0, '点 2 下就升级了');
-  assert.equal(angerLevelWantsOutburst(s2.level, 0, false, true), false, '点 2 下就出牌了');
-  assert.equal(t2.pokes, 2);
+  assert.equal(s2.level, 2, '共用函数没有在第 2 下到 LV2');
+  assert.equal(angerLevelWantsOutburst(s2.level, 0, true, true), false, '已经生气时不该重播出牌');
 });
 
-test('anger level: a tail click 1.9 s later continues the count; 2 s resets it', () => {
+test('anger level: tail clicks 1.9 s apart still rise; 2 s of silence resets the next click to LV1', () => {
   const state = createAngerLevel(0);
   const tail = createAngerLevelTail();
   angerLevelTailPoke(state, tail, 0);
-  angerLevelTailPoke(state, tail, 0.1);
-  assert.equal(tail.pokes, 2);
-  // 1.9 s after the second click (still inside the life): the third click completes the trio.
-  angerLevelTailPoke(state, tail, 2.0);
-  assert.equal(state.level, 1, `1.9s 后第 3 下没有升到 LV1（LV${state.level}）`);
-  assert.equal(tail.pokes, 0);
-
-  // Six clicks (LV2), then 2 s of nothing: the frame tick clears the level and the sync clears the
-  // counter; the next three clicks start at LV1 again, not LV3.
-  const s2 = createAngerLevel(0);
-  const t2 = createAngerLevelTail();
-  for (const t of [0, 0.1, 0.2, 0.3, 0.4, 0.5]) angerLevelTailPoke(s2, t2, t);
-  assert.equal(s2.level, 2);
-  // One more click leaves the counter mid-trio (1); the 2 s reset must clear it as well.
-  angerLevelTailPoke(s2, t2, 0.6);
-  assert.equal(t2.pokes, 1);
-  angerLevelTick(s2, 3.0, 1 / 60);
-  angerLevelTailSync(s2, t2, 3.0);
-  assert.equal(s2.level, 0, '停 2 秒没有清零等级');
-  assert.equal(t2.pokes, 0, '停 2 秒没有清零点尾巴计数');
-  angerLevelTailPoke(s2, t2, 3.1);
-  angerLevelTailPoke(s2, t2, 3.2);
-  assert.equal(s2.level, 0, '归零后只点 2 下就升级了（计数没清）');
-  angerLevelTailPoke(s2, t2, 3.3);
-  assert.equal(s2.level, 1, `归零后第 3 下不是 LV1（LV${s2.level}）`);
+  assert.equal(state.level, 1, '第 1 下不是 LV1');
+  angerLevelTailPoke(state, tail, 1.9);
+  assert.equal(state.level, 2, '1.9s 后的点击没有继续升到 LV2');
+  angerLevelTick(state, 3.9, 1 / 60);
+  angerLevelTailSync(state, tail, 3.9);
+  assert.equal(state.level, 0, '停 2 秒没有清零等级');
+  assert.equal(state.points, 0, '停 2 秒没有清零点数');
+  const raised = angerLevelTailPoke(state, tail, 4.0);
+  assert.equal(raised, true);
+  assert.equal(state.level, 1, `清零后再点不是 LV1（LV${state.level}）`);
+  assert.equal(state.lastRealKeyAt, 4.0, '重新点击没有刷新活动时间');
 });
 
-test('anger level: tail clicks stack on typing (LV1 by typing, then 3 clicks = LV2)', () => {
+test('anger level: one tail click stacks on typing (LV1 by typing, then 1 click = LV2)', () => {
   const state = createAngerLevel(0);
   const tail = createAngerLevelTail();
   let nextKey = 0;
@@ -1049,8 +1028,8 @@ test('anger level: tail clicks stack on typing (LV1 by typing, then 3 clicks = L
     angerLevelTick(state, t, 0.01);
   }
   assert.equal(state.level, 1, `打字 3.2 秒后 LV${state.level}`);
-  for (const t of [3.3, 3.4, 3.5]) angerLevelTailPoke(state, tail, t);
-  assert.equal(state.level, 2, `打字到 LV1 再点 3 下是 LV${state.level}，不是 LV2`);
+  angerLevelTailPoke(state, tail, 3.3);
+  assert.equal(state.level, 2, `打字到 LV1 再点 1 下是 LV${state.level}，不是 LV2`);
 });
 
 test('anger level: the engine trigger replaces annoy and ignores the cooldown', () => {
@@ -6489,7 +6468,7 @@ test('anger plate: three tail clicks start one run and later levels do not repla
   }
 });
 
-test('anger plate: 3/6/9 tail clicks show Lv.1/2/3 badges without overlapping the plate', async () => {
+test('anger plate: clicks 1/2/3 show Lv.1/2/3 badges without overlapping the plate', async () => {
   const THREE = await import('three');
   const dom = installCountingCanvasDom();
   const prevWindow = globalThis.window;
@@ -6525,7 +6504,15 @@ test('anger plate: 3/6/9 tail clicks show Lv.1/2/3 badges without overlapping th
         const badges = [...mount().badgePool.values()];
         const blit = calls.filter((call) => badges.some((bake) => bake.canvas === call[1])).at(-1);
         const bake = badges.find((candidate) => candidate.canvas === blit?.[1]);
-        upgrades.push({ level: state.level, badge: bake?.key.split('\0')[0] ?? null, bake, blit });
+        upgrades.push({
+          level: state.level,
+          badge: bake?.key.split('\0')[0] ?? null,
+          bake,
+          blit,
+          draw: { ...mount().draw },
+          paintTop: mount().paintTop,
+          layoutH: mount().layout.canvasH,
+        });
       }
       angerLevelTick(state, t, dt, run);
       angerLevelTailSync(state, tail, t);
@@ -6535,15 +6522,15 @@ test('anger plate: 3/6/9 tail clicks show Lv.1/2/3 badges without overlapping th
       }
       prev = state.level;
     }
-    assert.deepEqual(upgrades.map((entry) => entry.level), [1, 2, 3], '尾巴没有按 3/6/9 下升级');
+    assert.deepEqual(upgrades.map((entry) => entry.level), [1, 2, 3], '尾巴没有按第 1/2/3 下逐级升级');
     assert.deepEqual(upgrades.map((entry) => entry.badge), ['1', '2', '3'], '字牌 Lv 没有同步升级');
     const m = mount();
     const last = upgrades.at(-1);
-    const k = m.draw.width / Math.max(1, m.canvasW);
-    const plateTop = m.draw.y - m.draw.height / 2 + m.paintTop * (m.draw.height / m.layout.canvasH);
-    const badgeBottom = last.blit[3] + m.draw.y + last.bake.paintBottom * k;
+    const k = last.draw.width / Math.max(1, m.canvasW);
+    const plateTop = last.draw.y - last.draw.height / 2 + last.paintTop * (last.draw.height / last.layoutH);
+    const badgeBottom = last.blit[3] + last.draw.y + last.bake.paintBottom * k;
     assert.ok(badgeBottom <= plateTop, `Lv 牌压到主牌：badgeBottom=${badgeBottom} > plateTop=${plateTop}`);
-    assert.ok(plateTop - badgeBottom <= 1, '主牌与 Lv 牌被拆开了（间距超过 1px）');
+    assert.ok(Math.abs(plateTop - badgeBottom) <= 1e-6, '主牌与 Lv 牌的墨迹没有贴合（间距不是 0）');
     m.overlay.getContext('2d').calls.length = 0;
     stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, cross, dt, TEXT, 0, run);
     const badgeCanvases = new Set([...m.badgePool.values()].map((bake) => bake.canvas));
@@ -6564,12 +6551,12 @@ test('anger plate: R1/R3 share one run and one italic effect set without the ret
     assert.ok(!source.includes(banned), `退回旧固定框方案：${banned}`);
   }
   assert.match(source, /export function plateBadgeFont\(size: number\): string \{\s*return plateFont\(size\);/);
-  assert.match(source, /badgeScaleLadder\(\)\.slice\(0, 1\)/, 'badge 又按空间/等级降字号');
+  assert.match(source, /for \(const scale of badgeScaleLadder\(\)\)/, '空间不足时的 badge 缩小阶梯被裁掉了');
   assert.match(source, /mount\.badgeLevel = mount\.pendingBadgeLevel/, 'Lv 没有与主行同帧切换');
   assert.match(source, /mount\.outgoingBadgeLevel = mount\.badgeLevel/, 'crossfade 没有携带旧 Lv');
 });
 
-test('anger plate: R3 badge uses the plate italic and every effect at 0.80, never a level ladder', async () => {
+test('anger plate: R3 badge matches the plate italic and size, with shrink only when space runs out', async () => {
   assert.equal(plateBadgeFont(80), plateFont(80));
   const source = read('src/local/angerPlate.ts');
   for (const retired of ['padFactor: 0.2', 'skewDeg: 0', 'charRotDeg: 1', 'sizeJitter: 0.03', 'waveAmp: 0.02', 'baselineRiseFactor: 0,']) {
@@ -6591,7 +6578,7 @@ test('anger plate: R3 badge uses the plate italic and every effect at 0.80, neve
       const blit = m.overlay.getContext('2d').calls.find((call) => call[0] === 'drawImage' && call[1] === bake.canvas);
       const k = m.draw.width / m.canvasW;
       assert.ok(bake && blit, `Lv.${level} 没画 badge`);
-      assert.equal(bake.layout.baseSize, m.layout.baseSize * 0.8);
+      assert.equal(bake.layout.baseSize, m.layout.baseSize);
       assert.equal(bake.layout.skewDeg, BAKE.skewDeg, 'badge 没有主牌倾斜风格');
       assert.equal(bake.layout.extrudeSteps, plateExtrudeSteps(bake.layout.baseSize), 'badge 没有主牌挤出参数');
       assert.ok(Math.abs(blit[4] - bake.canvasW * k) <= 1e-6 && Math.abs(blit[5] - bake.canvasH * k) <= 1e-6, 'badge 绘制缩放与主牌不同');
@@ -6613,7 +6600,7 @@ test('anger plate: R3 badge uses the plate italic and every effect at 0.80, neve
         const bake = [...m.badgePool.values()][0];
         const blit = m.overlay.getContext('2d').calls.find((call) => call[0] === 'drawImage' && call[1] === bake.canvas);
         assert.ok(blit, `${offsetX}/Lv.${level}: 靠边时 badge 被缩没`);
-        assert.equal(bake.layout.baseSize, m.layout.baseSize * 0.8, `${offsetX}/Lv.${level}: 被降阶梯`);
+        assert.equal(bake.layout.baseSize, m.layout.baseSize, `${offsetX}/Lv.${level}: 被降阶梯`);
       }
     }
   } finally {
@@ -7115,6 +7102,7 @@ test('round 94: the plate step reserves the highest tier and uses T as the silen
 
 const {
   ANGER_PLATE_BADGE_GAP,
+  ANGER_PLATE_BADGE_INK_GAP,
   ANGER_PLATE_BADGE_FONT_SCALE,
   plateBadgePlacement: placeBadge,
   rectOverlapRatio: badgeOverlap,
@@ -7140,10 +7128,11 @@ test('round 95: the badge shares the plate transform — no independent pop, jit
   assert.match(code, /frame\.centerX = union\.centerX/, '电弧中心没有移到组件中心');
 });
 
-test('round 95: badge placement is one line above, right-aligned, with a 6 px gap', () => {
+test('round 95: badge placement is one line above, right-aligned, with zero ink gap', () => {
   const plateInk = { left: -19, right: 19, top: -6, bottom: 6 };
   const box = placeBadge(plateInk, 70, 14);
   assert.equal(ANGER_PLATE_BADGE_GAP, 0, '上下间隙不是 0（owner 要求连在一起）');
+  assert.equal(ANGER_PLATE_BADGE_INK_GAP, 0, '两行墨迹间距不是 0');
   assert.equal(box.right, plateInk.right, 'badge 没有右对齐主牌');
   assert.equal(box.bottom, plateInk.top, 'badge 下沿没有贴住主牌墨迹顶（零间隙）');
   assert.equal(box.left, plateInk.right - 70, 'badge 宽度没有决定左沿（可能还在按固定宽度裁）');
@@ -7166,13 +7155,13 @@ test('round 95: the arc envelope is the union of the plate and the badge, centre
   assert.equal(union.centerY, (badge.top + plateInk.bottom) / 2, '电弧中心不是并集中心');
 });
 
-test('round 95: the window shift and the 1 / 0.85 / 0.75 ladder never hide the badge', () => {
-  assert.deepEqual([...badgeLadder()], [0.8, 0.7, 0.6]);
+test('round 95: the window shift and the 1 / 0.70 / 0.60 ladder never hide the badge', () => {
+  assert.deepEqual([...badgeLadder()], [1, 0.7, 0.6]);
   assert.equal(badgeInside({ left: 10, top: 10, right: 80, bottom: 30 }, 280, 220), true);
   assert.equal(badgeInside({ left: -2, top: 10, right: 60, bottom: 30 }, 280, 220), false);
   assert.deepEqual(badgeShift({ left: -5, top: -3, right: 60, bottom: 30 }, 100, 50), { dx: 5, dy: 3 });
-  // The 280 × 220 layout must start from the 0.85 baseline, not the old 1.00 / a mixed ladder.
-  assert.equal(badgeLadder()[0], 0.8, '空间降级阶梯的第一档不是字号基准 0.80（两套基准混用了）');
+  // The first tier is the same-size baseline; only a genuine no-fit may shrink below it.
+  assert.equal(badgeLadder()[0], 1, '空间降级阶梯的第一档不是字号基准 1.00（两套基准混用了）');
   const plateInk = { left: -19, right: 19, top: -5.95, bottom: 5.95 };
   for (const badgeWidth of [45, 58]) {
     const screen = { left: 149 + plateInk.right - badgeWidth, right: 149 + plateInk.right, top: 119 + plateInk.top - 8, bottom: 119 + plateInk.top };
@@ -7185,6 +7174,8 @@ test('round 95: the window shift and the 1 / 0.85 / 0.75 ladder never hide the b
   const fitEnd = stripped.indexOf('\nexport function ', fitStart + 10);
   const fitBody = stripped.slice(fitStart, fitEnd > 0 ? fitEnd : undefined);
   assert.ok(!fitBody.toLowerCase().includes('badge'), 'plateScaleFit 被 badge 改写了（主牌会被额外缩小）');
+  assert.ok(stripped.includes('const shiftedScreen = {'), '平移后没有生成可复查的边界');
+  assert.ok(stripped.includes('if (badgeInsideBox(shiftedScreen, boxW, boxH))'), '平移后不复查就永远不会进入缩小阶梯');
 });
 
 test('round 95: runtime badge follows the row tint and the plate font size exactly', async () => {
@@ -7213,8 +7204,8 @@ test('round 95: runtime badge follows the row tint and the plate font size exact
     const bake = bakes[0];
     // Same type size: the badge bake uses the plate layout's own base size, so the on-screen ratio is 1.
     assert.ok(
-      Math.abs(bake.layout.baseSize / m.layout.baseSize - 0.8) <= 0.01,
-      `badge/主牌字号比 ${(bake.layout.baseSize / m.layout.baseSize).toFixed(3)} 不是 0.80`,
+      Math.abs(bake.layout.baseSize / m.layout.baseSize - 1) <= 0.01,
+      `badge/主牌字号比 ${(bake.layout.baseSize / m.layout.baseSize).toFixed(3)} 不是 1.00`,
     );
     // Colour: the bake carries the current row's line, not a hard-coded red.
     assert.equal(bake.line.fillSolid, m.line.fillSolid, 'badge 没有跟随当前行的 fillSolid');
@@ -7243,7 +7234,7 @@ test('round 95: runtime badge follows the row tint and the plate font size exact
     const badgePaintBottomScreen = screenTop + bake.paintBottom * plateK;
     console.log('[99 paint]', JSON.stringify({ mountTop: m.paintTop, mountBottom: m.paintBottom, badgeTop: bake.paintTop, badgeBottom: bake.paintBottom, k: plateK, canvasH: m.layout.canvasH, drawH: m.draw.height, screenTop, blitH: blit[5], platePaintTopScreen, badgePaintBottomScreen, paintGap: platePaintTopScreen - badgePaintBottomScreen }));
     const paintGap = platePaintTopScreen - badgePaintBottomScreen;
-    assert.ok(paintGap >= -1e-6 && paintGap <= 1, `字墨间隙 ${paintGap.toFixed(2)}px 不在 0–1px`);
+    assert.ok(Math.abs(paintGap) <= 1e-6, `字墨间隙 ${paintGap.toFixed(2)}px 不是 0`);
     assert.ok(badgePaintBottomScreen <= platePaintTopScreen + 1e-6, 'badge 字墨越过了主牌字墨顶（重叠）');
     assert.ok(screenLeft >= 0, 'badge 左沿出窗');
     // Union envelope really reaches the badge's right edge (arcs wrap the shifted component).
@@ -7316,7 +7307,7 @@ test('round 98: the badge right edge follows the plate ink at 420×440 and 260×
       assert.ok(Math.abs(right - inkRight) <= 1, `${W}×${H}: 右沿 ${right} 不是主牌墨迹右沿 ${inkRight}`);
       assert.ok(left >= 0 && top >= 0 && bottom <= H + 1, `${W}×${H}: badge 出窗 (${left},${top},${right},${bottom})`);
       assert.ok(
-        Math.abs(bake.layout.baseSize / m.layout.baseSize - 0.8) <= 0.01,
+        Math.abs(bake.layout.baseSize / m.layout.baseSize - 1) <= 0.01,
         `${W}×${H}: 字号比 ${(bake.layout.baseSize / m.layout.baseSize).toFixed(3)}`,
       );
       const catProxy = { left: 0.3 * W, top: 0.35 * H, right: 0.7 * W, bottom: 0.98 * H };
@@ -7369,7 +7360,7 @@ test('round 99: painted ink matrix — 2 windows × 3 sizes × 3 labels all touc
           const platePaintTop = m.draw.y - m.draw.height / 2 + m.paintTop * (m.draw.height / m.layout.canvasH);
           const badgePaintBottom = blit[3] + m.draw.y + bake.paintBottom * k;
           const gap = platePaintTop - badgePaintBottom;
-          assert.ok(gap >= -1e-6 && gap <= 1, `${W}×${H}/${scale}/Lv.${level}: 字墨间隙 ${gap.toFixed(2)}px`);
+          assert.ok(Math.abs(gap) <= 1e-6, `${W}×${H}/${scale}/Lv.${level}: 字墨间隙 ${gap.toFixed(2)}px 不是 0`);
           const right = blit[2] + m.draw.x + blit[4];
           const inkRight = m.draw.x + (m.layout.ink.right / m.layout.canvasW - 0.5) * m.draw.width;
           assert.ok(Math.abs(right - inkRight) <= 1, `${W}×${H}/${scale}/Lv.${level}: 右沿 ${right} ≠ ${inkRight}`);
@@ -7399,8 +7390,8 @@ test('round 99: painted ink matrix — 2 windows × 3 sizes × 3 labels all touc
 /** Drive one owner-window shout and return the mount + its badge blit (idle queue left untouched). */
 async function badgeShout(THREE, W, H, scale, level, extra = {}) {
   const stage = ownerStage(THREE, W, H, scale);
-  stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, TEXT, 0);
-  stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, TEXT, level);
+  stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, -100, 1 / 60, extra.text ?? TEXT, 0);
+  stepAngerPlate(THREE, stage.scene, stage.camera, stage.board, 3.5, 1 / 60, extra.text ?? TEXT, level);
   const m = stage.mount();
   const bake = [...m.badgePool.values()][0] ?? null;
   const blit = bake
@@ -7613,9 +7604,9 @@ test('round 100 lock 4: one shared transform — badge rides the plate translate
   }
 });
 
-test('round 100 lock 5: the badge font is 0.80 × the plate font at scale 0.8 / 1.0 / 1.4', async () => {
+test('round 100 lock 5: the badge font matches the plate font at scale 0.8 / 1.0 / 1.4', async () => {
   const THREE = await import('three');
-  assert.equal(ANGER_PLATE_BADGE_FONT_SCALE, 0.8, '字号基准不是 0.80');
+  assert.equal(ANGER_PLATE_BADGE_FONT_SCALE, 1, '字号基准不是主牌的 1.00 倍');
   assert.equal(badgeLadder()[0], ANGER_PLATE_BADGE_FONT_SCALE, '降级阶梯首档与基准不是同一个数');
   for (const { W, H } of [{ W: 280, H: 220 }, { W: 420, H: 440 }]) {
     for (const scale of [0.8, 1.0, 1.4]) {
@@ -7627,7 +7618,7 @@ test('round 100 lock 5: the badge font is 0.80 × the plate font at scale 0.8 / 
         const { m, bake } = await badgeShout(THREE, W, H, scale, 2);
         assert.ok(bake, `${W}×${H}/${scale}: badge 没烘`);
         const ratio = bake.layout.baseSize / m.layout.baseSize;
-        assert.ok(Math.abs(ratio - 0.8) <= 0.008, `${W}×${H}/${scale}: badge/主牌字号比 ${ratio.toFixed(4)} 不是 0.80±1%`);
+        assert.ok(Math.abs(ratio - 1) <= 0.008, `${W}×${H}/${scale}: badge/主牌字号比 ${ratio.toFixed(4)} 不是 1.00±1%`);
         // The on-screen ratio is the same number (both ride the same k).
         const k = m.draw.width / Math.max(1, m.canvasW);
         const blit = m.overlay.getContext('2d').calls.find((c) => c[0] === 'drawImage' && c[1] === bake.canvas);
@@ -7673,7 +7664,7 @@ test('round 100 lock 7: alpha-ink contact holds across 18 cells, and the box-bas
           const platePaintTop = m.draw.y - m.draw.height / 2 + m.paintTop * sy;
           const badgePaintBottom = blit[3] + m.draw.y + bake.paintBottom * k;
           const gap = platePaintTop - badgePaintBottom;
-          assert.ok(gap >= -1e-6 && gap <= 1, `${W}×${H}/${scale}/Lv.${level}: 字墨间隙 ${gap.toFixed(3)}px 不在 0–1px`);
+          assert.ok(Math.abs(gap) <= 1e-6, `${W}×${H}/${scale}/Lv.${level}: 字墨间隙 ${gap.toFixed(3)}px 不是 0`);
           assert.ok(badgePaintBottom <= platePaintTop + 1e-6, `${W}×${H}/${scale}/Lv.${level}: badge 字墨压过主牌字墨顶`);
           // The alpha scan must actually differ from the layout box, otherwise this lock would pass
           // even if someone deleted the scan and went back to `layout.ink` (round 99's whole point).
