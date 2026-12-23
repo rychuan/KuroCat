@@ -457,6 +457,8 @@ WebView2 和无头 Chrome 是同一族引擎，所以这是一个需要 owner �
 
 已经被挤出重叠名单的（这次抽离的成果）：`src/pet.css` 与 9 个 `locales/*.json`——它们现在与上游 **逐字节一致**。
 
+| 24 | **3D 右键环绕视角**：猫身上右拖 ≥6 CSS px 才调现有 `addOrbitDelta`（0.35°/px 水平、0.25°/px 垂直），短右击延迟到松开只开一次菜单，pointer capture 允许移出猫身；隐私、拎起/窗口拖动、菜单、Edge-Peek、Fishing/Café/Piano/Treat 等独占状态禁止，睡眠和字牌允许，2D/左键不变。菜单由本地代码在渲染模式行动态插入「恢复正面视角」，只调现有 `resetOrbit`，不改猫位置。桌面 delta 经现有 `broadcast_pet_interaction` 以 50ms 合并、`excludeMain: true` 发给 OBS，松手 flush；菜单 reset 用 `excludeMain: false` 同步主窗口与 OBS，浏览器 OBS 走既有 SSE | `src/local/orbitControls.ts`、`orbitSync.ts`、`sceneServices.ts`、`sceneMenu.ts`、`strings.ts`、`menu-overrides.css`；现有挂接点 `main.ts`、`obsMain.ts`、`menuMain.ts`（不新增标记、不改引擎/Rust/menu.html） | **ours**（热文件只保留现有块内 wrapper 与事件分流） | `scripts/test-local-orbit-controls.mjs` | 无对应——上游已有相机 API，没有右键输入、菜单 reset 或 OBS 同步 |
+
 ---
 
 ## 二、同步上游的标准流程

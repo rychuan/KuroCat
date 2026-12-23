@@ -561,7 +561,10 @@ test('the anger plate is configurable from the menu, and the settings survive an
   const menuMainMarkers = (menuMain.match(/LOCAL-FORK:/g) ?? []).length;
   assert.equal(menuMainMarkers, 1, lost(`src/menuMain.ts 的 LOCAL-FORK: 标记变成了 ${menuMainMarkers} 处（应为 1）`));
   const menuControls = read('src/local/angerPlateMenu.ts');
-  assert.ok(menuMain.includes('attachAngerPlateMenu('), lost('menuMain.ts 没有挂接本地字牌控件'));
+  assert.ok(
+    menuMain.includes('attachSceneMenu(') && read('src/local/sceneMenu.ts').includes('attachAngerPlateMenu(host)'),
+    lost('menuMain.ts 没有通过 scene wrapper 挂接本地字牌控件'),
+  );
   assert.ok(menuControls.includes("target.dataset.action === 'toggle-anger-plate'"), lost('本地字牌模块没有处理开关'));
   assert.ok(menuControls.includes('angerPlateScale:'), lost('本地字牌模块不再写回尺寸'));
   assert.ok(!menuControls.includes('angerPlateShake:'), lost('本地字牌模块还在写回隐藏的强度字段'));
@@ -586,8 +589,12 @@ test('the anger plate is configurable from the menu, and the settings survive an
   assert.ok(wiring.includes("'kuro-settings'"), lost('字牌设置不再监听 kuro-settings'));
   assert.ok(wiring.includes("'get_settings'"), lost('启动时不再主动拉一次设置'));
   assert.ok(wiring.includes('setAngerPlateSettings('), lost('取到的设置没有交给字牌模块'));
+  assert.ok(
+    read('src/local/sceneServices.ts').includes('attachAngerPlateSettings()'),
+    lost('scene wrapper 没有挂接字牌设置'),
+  );
   for (const rel of ['src/main.ts', 'src/obsMain.ts']) {
-    assert.ok(read(rel).includes('attachAngerPlateSettings('), lost(`${rel} 不再挂上字牌的设置（菜单改了也不生效）`));
+    assert.ok(read(rel).includes('attachSceneServices('), lost(`${rel} 不再通过 scene wrapper 挂上字牌的设置`));
   }
 
   // 5) The copy lives in `src/local/strings.ts`, never in a locale catalog.
@@ -1237,10 +1244,11 @@ test('every anger plate editor style is scoped to #anger-plate-block', () => {
     // Round 52: the preset popup is appended to document.body (outside the block), so its own
     // class-prefixed selectors are the allowed second scope.
     const orcaScoped = selector === '#orca-bridge-control' || selector.startsWith('#orca-bridge-control ');
-    const scoped = selector.includes('#anger-plate-block') || /^\.anger-plate-preset-(list|option|dot|text)\b/.test(selector) || orcaScoped;
+    const orbitScoped = selector === '#orbit-control' || selector.startsWith('#orbit-control ');
+    const scoped = selector.includes('#anger-plate-block') || /^\.anger-plate-preset-(list|option|dot|text)\b/.test(selector) || orcaScoped || orbitScoped;
     assert.ok(
       scoped,
-      lost(`menu-overrides.css 的选择器没有限定在 #anger-plate-block、.anger-plate-preset-* 或 #orca-bridge-control 下：${selector}`),
+      lost(`menu-overrides.css 的选择器没有限定在本地功能作用域下：${selector}`),
     );
   }
   // The new editor's rules really are there (otherwise the loop above would pass vacuously).
@@ -1264,7 +1272,10 @@ test('every anger plate editor style is scoped to #anger-plate-block', () => {
 test('the anger plate editor is bound from the local barrel, not from a deep local import', () => {
   const menuMain = read('src/menuMain.ts');
   const menuControls = read('src/local/angerPlateMenu.ts');
-  assert.ok(menuMain.includes('attachAngerPlateMenu('), lost('menuMain.ts 没有挂接本地字牌编辑器'));
+  assert.ok(
+    menuMain.includes('attachSceneMenu(') && read('src/local/sceneMenu.ts').includes('attachAngerPlateMenu(host)'),
+    lost('menuMain.ts 没有通过 scene wrapper 挂接本地字牌编辑器'),
+  );
   assert.ok(menuControls.includes('initAngerPlateEditor'), lost('本地字牌模块没有初始化内容编辑器'));
   assert.ok(menuControls.includes('saveContent'), lost('本地字牌模块没有把保存接回 update_settings'));
   assert.ok(

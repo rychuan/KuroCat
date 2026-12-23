@@ -549,3 +549,21 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+#orbit-control {
+  margin-top: 8px;
+}
+
+#orbit-control .orbit-reset-button {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
+  border-radius: 7px;
+  color: inherit;
+  background: rgba(255, 255, 255, 0.04);
+  cursor: pointer;
+}
+
+#orbit-control .orbit-reset-button:hover {
+  border-color: var(--accent, #c8f538);
+}

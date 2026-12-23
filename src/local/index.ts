@@ -215,3 +215,18 @@ export { attachMediaHeadphones } from './mediaWiring';
 export type { MediaHeadphonesHandle, MediaHeadphonesOptions } from './mediaWiring';
 export { ANGER_PLATE_FIT_EVENT, attachAngerPlateSettings, type AngerPlateFitPayload } from './angerPlateWiring';
 export type { AngerPlateSettingsHandle, AngerPlateSettingsPayload } from './angerPlateWiring';
+
+export { attachSceneServices } from './sceneServices';
+export type { SceneServicesOptions } from './sceneServices';
+export { attachSceneMenu, attachOrbitResetMenu } from './sceneMenu';
+export { applyOrbitInteraction } from './orbitSync';
+export {
+  ORBIT_INPUT,
+  ORBIT_LIMITS,
+  canStartOrbit,
+  clampOrbitAngles,
+  orbitDeltaForDrag,
+  orbitDragExceeded,
+  resetOrbitView,
+} from './orbitControls';
+export type { OrbitAvailability, OrbitEngine } from './orbitControls';

@@ -9,7 +9,7 @@ import './style.css';
 // window. One entry point per local stylesheet is what keeps that from coming back
 // (`scripts/test-local-customizations.mjs` fails if any src/local/*.css is imported twice).
 import './local/menu-overrides.css';
-import { attachAngerPlateMenu, copyOrcaBridgeSetup, headphoneAutoLabel, syncOrcaBridgeMenu, type AngerPlateContentSettings, type AngerPlateMenuHandle } from './local';
+import { attachSceneMenu, copyOrcaBridgeSetup, headphoneAutoLabel, syncOrcaBridgeMenu, type AngerPlateContentSettings, type AngerPlateMenuHandle } from './local';
 import douyinFollowQrUrl from './assets/douyin-follow-qr.png';
 import { copyTextToClipboard } from './clipboardText';
 import { syncDeskOptions } from './deskOptions';
@@ -5526,7 +5526,7 @@ async function bootstrap(): Promise<void> {
 
   if (!inTauri) return;
 
-  angerPlateMenu = attachAngerPlateMenu({
+  angerPlateMenu = attachSceneMenu({
     getSettings: () => settings,
     setSettings: (next) => {
       settings = next;

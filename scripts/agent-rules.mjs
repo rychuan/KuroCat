@@ -317,6 +317,13 @@ export const AGENT_RULES = [
     note: '需要阿望/River 人工对照 upstream，属 owner 的合并决策点。',
   },
   {
+    id: 'orbit-right-drag-controls',
+    requirement: '3D 猫身右键拖动至少 6px 才转镜头，短右击保留菜单；隐私/独占状态禁止，左键不变，reset 与 OBS 同步完整',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-orbit-controls.mjs'],
+    evidence: "assert.equal(h.menus.length, 1, '拖动 2 像素不应吞掉菜单')",
+  },
+  {
     id: 'real-browser-ui-check',
     requirement: 'UI 交互必须用真 Chrome + stub __TAURI_INTERNALS__ 复现；假 DOM 全绿不代表真机通过',
     enforcedBy: 'manual',

@@ -72,7 +72,7 @@ import {
 } from './obsEyeAnchor';
 // The OBS overlay renders its own 3D scene, so it needs the anger plate's three settings just like
 // the pet window does (`LOCAL_FORK.md` #23): one subscription + one startup pull, in our own file.
-import { attachAngerPlateSettings } from './local';
+import { applyOrbitInteraction, attachSceneServices } from './local';
 
 type ObsRenderMode = '2d' | '3d';
 type ObsHeadphoneMode = 'auto' | 'on' | 'off';
@@ -1547,7 +1547,7 @@ async function connectTauriLive(): Promise<void> {
         },
         { target: currentWin.label },
       ),
-      attachAngerPlateSettings(),
+      attachSceneServices(),
       listen<ObsAppSettings & Record<string, unknown>>('kuro-settings', (ev) => {
         if (!ev.payload || typeof ev.payload !== 'object') return;
         fullSettings = { ...ev.payload };
@@ -1615,8 +1615,10 @@ async function connectTauriLive(): Promise<void> {
       }),
       listen<PetInteractionEvent>('kuro-pet-interaction', (ev) => {
         if (!ev.payload || privacyActive) return;
+        const target = active3d && engine3d ? engine3d : engine;
+        if (applyOrbitInteraction(active3d ? engine3d : null, Boolean(active3d && engine3d), ev.payload)) return;
         applyPetInteraction(
-          active3d && engine3d ? engine3d : engine,
+          target,
           Boolean(active3d && engine3d),
           ev.payload,
         );
@@ -1771,8 +1773,10 @@ function connectStream(): void {
     try {
       if (privacyActive) return;
       const payload = JSON.parse((ev as MessageEvent).data) as PetInteractionEvent;
+      const target = active3d && engine3d ? engine3d : engine;
+      if (applyOrbitInteraction(active3d ? engine3d : null, Boolean(active3d && engine3d), payload)) return;
       applyPetInteraction(
-        active3d && engine3d ? engine3d : engine,
+        target,
         Boolean(active3d && engine3d),
         payload,
       );

@@ -6,7 +6,7 @@ import './pet.css';
 // `.agent-bubble` rules back to upstream's pet.css. The menu window's rules live in
 // src/local/menu-overrides.css, imported by src/menuMain.ts.
 import './local/overrides.css';
-import { attachAngerPlateSettings, attachBellyPeekRequest, attachBubbleStack, attachMediaHeadphones, attachScaleGrip, baseSizeForLayout, bellyDblclickSuppressed, copyOrcaBridgeSetup, headphoneAutoLabel, isScaleGripDragging, reportBubbleHitRect } from './local';
+import { applyOrbitInteraction, attachBellyPeekRequest, attachBubbleStack, attachMediaHeadphones, attachScaleGrip, attachSceneServices, baseSizeForLayout, bellyDblclickSuppressed, copyOrcaBridgeSetup, headphoneAutoLabel, isScaleGripDragging, reportBubbleHitRect } from './local';
 import { copyTextToClipboard as copyPlainTextToClipboard } from './clipboardText';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
@@ -11687,8 +11687,10 @@ async function bootstrap(): Promise<void> {
   });
 
   await listen<PetInteractionEvent>('kuro-pet-interaction', (ev) => {
-    if (!ev.payload || privacyActive) return;
+    if (!ev.payload) return;
     const target = active3d && engine3d ? engine3d : engine;
+    if (applyOrbitInteraction(active3d ? engine3d : null, Boolean(active3d && engine3d), ev.payload)) return;
+    if (privacyActive) return;
     if (target) {
       applyPetInteraction(target, Boolean(active3d && engine3d), ev.payload);
     }
@@ -12050,7 +12052,34 @@ async function bootstrap(): Promise<void> {
         mediaActive = active;
       },
     }),
-    attachAngerPlateSettings(),
+    attachSceneServices({
+      desktop: {
+        getCanvas: () => canvas3d,
+        getEngine: () => (active3d ? engine3d : null),
+        getState: () => ({
+          is3d: Boolean(active3d && engine3d),
+          privacy: privacyActive,
+          scruffing: dragInFlight,
+          windowDragging: nativeDragActive,
+          menuOpen: Boolean(menuEl && !menuEl.classList.contains('hidden')),
+          edgePeek:
+            currentPeekEdge !== 'none' ||
+            currentPeekPreviewEdge !== 'none' ||
+            (engine3d?.getPeekEdge() ?? 'none') !== 'none',
+          exclusiveMode:
+            fishingSnapshot.active ||
+            cafeModeActive ||
+            isPianoActiveOrLoading() ||
+            treatModeActive ||
+            tailPickerOpen ||
+            activeVisitCoopGame !== null ||
+            Boolean(visitCoopLoadingGame) ||
+            teaserWandSnapshot.active ||
+            Boolean(teaserWandController?.isActive()),
+        }),
+        openMenu: (x, y) => openContextMenu(x, y),
+      },
+    }),
   ]);
 
   // Transparent scale grip over the keyboard's front bezel (src/local/scaleGrip.ts).

@@ -74,6 +74,38 @@ export function orcaBridgeLabel(locale: string = getActiveLocale()): string {
   return pick(ORCA_BRIDGE_LABEL, locale);
 }
 
+const ORBIT_RESET_VIEW_LABELS: Record<string, string> = {
+  'zh-CN': '恢复正面视角',
+  'zh-TW': '恢復正面視角',
+  'en-US': 'Reset front view',
+  'ja-JP': '正面視点に戻す',
+  'ko-KR': '정면 시점 복원',
+  'de-DE': 'Vorderansicht wiederherstellen',
+  'es-ES': 'Restablecer vista frontal',
+  'pt-BR': 'Restaurar vista frontal',
+  'ru-RU': 'Вернуть вид спереди',
+};
+
+const ORBIT_CONTROLS_HINTS: Record<string, string> = {
+  'zh-CN': '在猫身上按住右键拖动可转动视角',
+  'zh-TW': '在貓身上按住右鍵拖動可轉動視角',
+  'en-US': 'Right-drag the cat to orbit the camera',
+  'ja-JP': '猫を右ドラッグして視点を回転します',
+  'ko-KR': '고양이를 마우스 오른쪽 버튼으로 드래그해 시점을 회전합니다',
+  'de-DE': 'Katze mit der rechten Maustaste ziehen, um die Kamera zu drehen',
+  'es-ES': 'Arrastra el gato con el botón derecho para girar la cámara',
+  'pt-BR': 'Arraste o gato com o botão direito para girar a câmera',
+  'ru-RU': 'Перетаскивайте кота правой кнопкой мыши, чтобы вращать камеру',
+};
+
+export function orbitResetViewLabel(locale: string = getActiveLocale()): string {
+  return pick(ORBIT_RESET_VIEW_LABELS, locale);
+}
+
+export function orbitControlsHint(locale: string = getActiveLocale()): string {
+  return pick(ORBIT_CONTROLS_HINTS, locale);
+}
+
 /**
  * The plate's lettering for the next shout, keyed by the resolved locale: the line of the pool that
  * is next in the rotation. Which one that is belongs to the plate (`angerPlateLine`, which moves on
