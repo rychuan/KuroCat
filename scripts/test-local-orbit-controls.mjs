@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   ORBIT_INPUT,
   ORBIT_LIMITS,
+  ORBIT_DIRECTION,
   attachOrbitControls,
   canStartOrbit,
   clampOrbitAngles,
@@ -113,7 +114,9 @@ test('orbit constants and pure math lock the owner-approved threshold, sensitivi
   assert.equal(orbitDragExceeded(10, 10, 12, 10), false);
   assert.equal(orbitDragExceeded(10, 10, 16, 10), true);
   assert.equal(orbitDragExceeded(0, 0, 3, 4), false);
-  assert.deepEqual(orbitDeltaForDrag(20, 8), { dAzDeg: 7, dElDeg: -2 });
+  assert.deepEqual(orbitDeltaForDrag(20, 8), { dAzDeg: -7, dElDeg: 2 });
+  assert.deepEqual(orbitDeltaForDrag(20, -8), { dAzDeg: -7, dElDeg: -2 });
+  assert.deepEqual(ORBIT_DIRECTION, { horizontal: -1, vertical: -1 });
   assert.deepEqual(clampOrbitAngles(200, 80), { azimuthDeg: 165, elevationDeg: 58 });
   assert.deepEqual(clampOrbitAngles(-200, -5), { azimuthDeg: -165, elevationDeg: 6 });
   assert.deepEqual(ORBIT_LIMITS, { minAzimuthDeg: -165, maxAzimuthDeg: 165, minElevationDeg: 6, maxElevationDeg: 58 });
@@ -156,7 +159,7 @@ test('right drag at least 6 px only orbits, pointer capture continues outside th
   h.down();
   h.move({ clientX: 110, clientY: 104 });
   h.move({ target: new FakeEventTarget(), clientX: 120, clientY: 104 });
-  assert.deepEqual(h.deltas, [[3.5, -1], [3.5, -0]]);
+  assert.deepEqual(h.deltas, [[-3.5, 1], [-3.5, 0]]);
   h.up({ target: new FakeEventTarget(), clientX: 120, clientY: 104 });
   assert.equal(h.menus.length, 0, '右拖打开了菜单');
   assert.equal(h.sent.at(-1)[0], 'flush', '松手没有补发末次转动');

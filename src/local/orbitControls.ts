@@ -14,6 +14,12 @@ export const ORBIT_LIMITS = {
   maxElevationDeg: 58,
 } as const;
 
+// Owner, 2026-12-23: the camera turns in the same direction as the mouse on both axes.
+export const ORBIT_DIRECTION = {
+  horizontal: -1,
+  vertical: -1,
+} as const;
+
 export interface OrbitAvailability {
   is3d: boolean;
   privacy: boolean;
@@ -54,8 +60,8 @@ export function orbitDragExceeded(
 
 export function orbitDeltaForDrag(dx: number, dy: number): { dAzDeg: number; dElDeg: number } {
   return {
-    dAzDeg: dx * ORBIT_INPUT.degreesPerPxX,
-    dElDeg: -dy * ORBIT_INPUT.degreesPerPxY,
+    dAzDeg: ORBIT_DIRECTION.horizontal * dx * ORBIT_INPUT.degreesPerPxX,
+    dElDeg: ORBIT_DIRECTION.vertical * -dy * ORBIT_INPUT.degreesPerPxY,
   };
 }
 
