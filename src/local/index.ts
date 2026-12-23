@@ -230,3 +230,14 @@ export {
   resetOrbitView,
 } from './orbitControls';
 export type { OrbitAvailability, OrbitEngine } from './orbitControls';
+
+export {
+  CARNIVAL_COLORS,
+  applyKeyboardStyle,
+  carnivalColorForKey,
+  carnivalColorForKeyName,
+  keyboardStyleColors,
+  normalizeKeyboardStyle,
+} from './keyboardStyle';
+export type { KeyboardStyle } from './keyboardStyle';
+export { attachKeyboardStyleMenu } from './keyboardStyleMenu';

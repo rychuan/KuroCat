@@ -29,7 +29,7 @@ import {
   type CatNameTagMap,
   type NameTagMaterial,
 } from './catNameTag';
-import { isKeyboardLayoutId, normalizeKeyboardLayout, type KeyboardLayoutId } from './keyboardLayout';
+import { getKeyboardLayout, isKeyboardLayoutId, normalizeKeyboardLayout, type KeyboardLayoutId } from './keyboardLayout';
 import { applyDomTranslations, onLocaleLoaded, setActiveLocale } from './i18n';
 import type { CollarColorId, KuroCatEngine3D } from './catEngine3d';
 import type { GamepadInputState } from './keyboard3d';
@@ -72,7 +72,7 @@ import {
 } from './obsEyeAnchor';
 // The OBS overlay renders its own 3D scene, so it needs the anger plate's three settings just like
 // the pet window does (`LOCAL_FORK.md` #23): one subscription + one startup pull, in our own file.
-import { applyOrbitInteraction, attachSceneServices } from './local';
+import { applyKeyboardStyle, applyOrbitInteraction, attachSceneServices } from './local';
 
 type ObsRenderMode = '2d' | '3d';
 type ObsHeadphoneMode = 'auto' | 'on' | 'off';
@@ -98,6 +98,7 @@ interface ObsAppSettings {
   catBreed?: string;
   laoWuHandover?: boolean;
   keyboardLayout?: KeyboardLayoutId;
+  keyboardStyle?: 'default' | 'carnival';
   trackpadEnabled?: boolean;
   whiteKeyboard?: boolean;
   keyboardOrientation?: KeyboardOrientation;
@@ -1217,6 +1218,7 @@ function syncObs3D(
     engine3d.setTrackpad(currentSettings.trackpadEnabled === true);
     engine3d.onTrackpad(lastPadPoints);
     engine3d.setKeyboardConfig(layout, orient, currentSettings.whiteKeyboard === true);
+    applyKeyboardStyle(engine3d, getKeyboardLayout(layout), currentSettings.keyboardStyle);
     engine3d.setTailKeyConfig(tailMode, tailIds);
     engine3d.setRenderScale(overrideScale ?? 1.0);
     engine3d.setPrivacyMode(privacyActive);

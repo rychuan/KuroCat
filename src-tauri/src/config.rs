@@ -616,6 +616,17 @@ pub fn normalize_keyboard_layout(raw: &str) -> String {
     }
 }
 
+pub fn default_keyboard_style() -> String {
+    "default".to_string()
+}
+
+pub fn normalize_keyboard_style(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "carnival" => "carnival".to_string(),
+        _ => default_keyboard_style(),
+    }
+}
+
 pub fn default_keyboard_orientation() -> String {
     "cat".to_string()
 }
@@ -731,6 +742,8 @@ pub struct AppSettings {
     pub ask_bubble_enabled: bool,
     #[serde(default = "default_keyboard_layout")]
     pub keyboard_layout: String,
+    #[serde(default = "default_keyboard_style")]
+    pub keyboard_style: String,
     #[serde(default)]
     pub trackpad_enabled: bool,
     #[serde(default)]
@@ -868,6 +881,7 @@ impl Default for AppSettings {
             mcp_port: default_mcp_port(),
             ask_bubble_enabled: default_ask_bubble_enabled(),
             keyboard_layout: default_keyboard_layout(),
+            keyboard_style: default_keyboard_style(),
             trackpad_enabled: false,
             white_keyboard: false,
             anger_plate_enabled: default_anger_plate_enabled(),
@@ -985,6 +999,7 @@ pub fn load_settings() -> AppSettings {
             parsed.opacity = normalize_opacity(parsed.opacity);
             parsed.sound_volume = normalize_sound_volume(parsed.sound_volume);
             parsed.keyboard_layout = normalize_keyboard_layout(&parsed.keyboard_layout);
+            parsed.keyboard_style = normalize_keyboard_style(&parsed.keyboard_style);
             parsed.tail_key_mode = normalize_tail_key_mode(&parsed.tail_key_mode);
             parsed.tail_key_ids = normalize_tail_key_ids(&parsed.tail_key_ids);
             parsed.render_mode = normalize_render_mode(&parsed.render_mode);
@@ -1426,6 +1441,7 @@ mod tests {
         let parsed: AppSettings = serde_json::from_str(legacy).expect("legacy json should parse");
         assert_eq!(parsed.tail_key_mode, "smart");
         assert_eq!(parsed.tail_key_ids, default_tail_key_ids());
+        assert_eq!(parsed.keyboard_style, "default");
         assert!(!parsed.typing_sound_enabled);
     }
 
@@ -1612,6 +1628,28 @@ mod tests {
             serde_json::from_value(serialized).expect("round-trip should parse");
         assert_eq!(round_tripped.keyboard_layout, "98");
         assert!(round_tripped.yield_on_fullscreen);
+    }
+
+    #[test]
+    fn keyboard_style_defaults_normalizes_and_round_trips() {
+        assert_eq!(default_keyboard_style(), "default");
+        assert_eq!(AppSettings::default().keyboard_style, "default");
+        assert_eq!(normalize_keyboard_style("carnival"), "carnival");
+        assert_eq!(normalize_keyboard_style("  CaRnIvAl  "), "carnival");
+        assert_eq!(normalize_keyboard_style("default"), "default");
+        assert_eq!(normalize_keyboard_style("unknown"), "default");
+        assert_eq!(normalize_keyboard_style(""), "default");
+
+        let mut settings = AppSettings::default();
+        settings.keyboard_style = normalize_keyboard_style("carnival");
+        let serialized = serde_json::to_value(&settings).expect("settings should serialize");
+        assert_eq!(
+            serialized.get("keyboardStyle").and_then(|v| v.as_str()),
+            Some("carnival")
+        );
+        let round_tripped: AppSettings =
+            serde_json::from_value(serialized).expect("round-trip should parse");
+        assert_eq!(round_tripped.keyboard_style, "carnival");
     }
 
     #[test]

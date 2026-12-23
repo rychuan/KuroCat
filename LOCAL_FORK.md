@@ -459,6 +459,8 @@ WebView2 和无头 Chrome 是同一族引擎，所以这是一个需要 owner �
 
 | 24 | **3D 右键环绕视角**：猫身上右拖 ≥6 CSS px 才调现有 `addOrbitDelta`（0.35°/px 水平、0.25°/px 垂直），短右击延迟到松开只开一次菜单，pointer capture 允许移出猫身；隐私、拎起/窗口拖动、菜单、Edge-Peek、Fishing/Café/Piano/Treat 等独占状态禁止，睡眠和字牌允许，2D/左键不变。菜单由本地代码在渲染模式行动态插入「恢复正面视角」，只调现有 `resetOrbit`，不改猫位置。桌面 delta 经现有 `broadcast_pet_interaction` 以 50ms 合并、`excludeMain: true` 发给 OBS，松手 flush；菜单 reset 用 `excludeMain: false` 同步主窗口与 OBS，浏览器 OBS 走既有 SSE | `src/local/orbitControls.ts`、`orbitSync.ts`、`sceneServices.ts`、`sceneMenu.ts`、`strings.ts`、`menu-overrides.css`；现有挂接点 `main.ts`、`obsMain.ts`、`menuMain.ts`（不新增标记、不改引擎/Rust/menu.html） | **ours**（热文件只保留现有块内 wrapper 与事件分流） | `scripts/test-local-orbit-controls.mjs` | 无对应——上游已有相机 API，没有右键输入、菜单 reset 或 OBS 同步 |
 
+| 25 | **可选键盘配色「嘉年华」**：`keyboard_style` / `keyboardStyle` 持久化 `default` / `carnival`，缺省与未知值均 `default`；嘉年华用 GMK Taro 四色 `#B6ACDF` / `#242030` / `#12B8BB` / `#F0CB16` 逐键着色，机械外壳 `#BFC3C9`，MacBook 机身不变，65/98/108/macbook 全支持。本地模块在每帧设置同步后为每键生成独立重着色 atlas，侧面写 `instanceColor`，保留原 `aTint` 按压发光、几何与点击行为；default 恢复原贴图/UV/颜色或完全不改。菜单在布局控件后动态插入两个选项 | `src/local/keyboardStyle.ts`、`keyboardStyleMenu.ts`、`sceneMenu.ts`、`strings.ts`、`menu-overrides.css`；`config.rs` 仅字段/默认/归一化；现有 `main.ts`、`obsMain.ts`、`menuMain.ts` 挂接；`keyboard3d.ts` 与 `menu.html` 零改动 | **ours / config.rs 手合** | `scripts/test-local-keyboard-style.mjs`、`cargo test --lib` | 无对应——只使用 keycraft 数据中的色值，不下载或嵌入素材 |
+
 ---
 
 ## 二、同步上游的标准流程

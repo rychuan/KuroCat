@@ -567,3 +567,11 @@
 #orbit-control .orbit-reset-button:hover {
   border-color: var(--accent, #c8f538);
 }
+
+#keyboard-style-control {
+  margin-top: 8px;
+}
+
+#keyboard-style-control .setting-label {
+  flex: 0 0 auto;
+}

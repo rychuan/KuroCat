@@ -6,7 +6,7 @@ import './pet.css';
 // `.agent-bubble` rules back to upstream's pet.css. The menu window's rules live in
 // src/local/menu-overrides.css, imported by src/menuMain.ts.
 import './local/overrides.css';
-import { applyOrbitInteraction, attachBellyPeekRequest, attachBubbleStack, attachMediaHeadphones, attachScaleGrip, attachSceneServices, baseSizeForLayout, bellyDblclickSuppressed, copyOrcaBridgeSetup, headphoneAutoLabel, isScaleGripDragging, reportBubbleHitRect } from './local';
+import { applyKeyboardStyle, applyOrbitInteraction, attachBellyPeekRequest, attachBubbleStack, attachMediaHeadphones, attachScaleGrip, attachSceneServices, baseSizeForLayout, bellyDblclickSuppressed, copyOrcaBridgeSetup, headphoneAutoLabel, isScaleGripDragging, reportBubbleHitRect } from './local';
 import { copyTextToClipboard as copyPlainTextToClipboard } from './clipboardText';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
@@ -221,6 +221,7 @@ interface AppSettings {
   mcpPort: number;
   askBubbleEnabled: boolean;
   keyboardLayout: KeyboardLayoutId;
+  keyboardStyle?: 'default' | 'carnival';
   trackpadEnabled?: boolean;
   whiteKeyboard?: boolean;
   /** The anger plate's settings (`LOCAL_FORK.md` #23); absent = on / 1.0x / medium / 3 s hold. */
@@ -396,6 +397,7 @@ let settings: AppSettings = {
   mcpPort: 27420,
   askBubbleEnabled: true,
   keyboardLayout: isMacPlatform() ? 'macbook' : '65',
+  keyboardStyle: 'default',
   trackpadEnabled: false,
   whiteKeyboard: false,
   keyboardOrientation: 'cat',
@@ -8005,6 +8007,7 @@ function syncEngine3DState(): void {
   engine3d.setTrackpad(settings.trackpadEnabled === true);
   engine3d.onTrackpad(lastPadPoints);
   engine3d.setKeyboardConfig(kbLayout, kbOrient, settings.whiteKeyboard === true);
+  applyKeyboardStyle(engine3d, getKeyboardLayout(kbLayout), settings.keyboardStyle);
   engine3d.setTailKeyConfig(tailMode, tailIds);
   engine3d.setPrivacyMode(privacyActive);
   engine3d.setCrownVisible(isGoldenCrownActive(), getActiveCrownVariant());

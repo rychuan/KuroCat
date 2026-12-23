@@ -106,6 +106,24 @@ export function orbitControlsHint(locale: string = getActiveLocale()): string {
   return pick(ORBIT_CONTROLS_HINTS, locale);
 }
 
+export type KeyboardStyleLabelKey = 'title' | 'default' | 'carnival';
+
+const KEYBOARD_STYLE_LABELS: Record<string, Record<KeyboardStyleLabelKey, string>> = {
+  'zh-CN': { title: '键盘配色', default: '默认', carnival: '嘉年华' },
+  'zh-TW': { title: '鍵盤配色', default: '預設', carnival: '嘉年華' },
+  'en-US': { title: 'Keyboard colors', default: 'Default', carnival: 'Carnival' },
+  'ja-JP': { title: 'キーボード配色', default: 'デフォルト', carnival: 'カーニバル' },
+  'ko-KR': { title: '키보드 색상', default: '기본값', carnival: '카니발' },
+  'de-DE': { title: 'Tastaturfarben', default: 'Standard', carnival: 'Karneval' },
+  'es-ES': { title: 'Colores del teclado', default: 'Predeterminado', carnival: 'Carnaval' },
+  'pt-BR': { title: 'Cores do teclado', default: 'Padrão', carnival: 'Carnaval' },
+  'ru-RU': { title: 'Цвета клавиатуры', default: 'По умолчанию', carnival: 'Карнавал' },
+};
+
+export function keyboardStyleLabel(key: KeyboardStyleLabelKey, locale: string = getActiveLocale()): string {
+  return pickValue(KEYBOARD_STYLE_LABELS, locale)[key];
+}
+
 /**
  * The plate's lettering for the next shout, keyed by the resolved locale: the line of the pool that
  * is next in the rotation. Which one that is belongs to the plate (`angerPlateLine`, which moves on

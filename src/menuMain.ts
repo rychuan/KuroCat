@@ -171,6 +171,7 @@ interface AppSettings {
   mcpPort: number;
   askBubbleEnabled: boolean;
   keyboardLayout: KeyboardLayoutId;
+  keyboardStyle?: 'default' | 'carnival';
   trackpadEnabled?: boolean;
   whiteKeyboard?: boolean;
   /** The anger plate's settings (`LOCAL_FORK.md` #23); absent = on / 1.0× / 中档 / 持续 3 秒. */
@@ -384,6 +385,7 @@ let settings: AppSettings = {
   mcpPort: 27420,
   askBubbleEnabled: true,
   keyboardLayout: isMacPlatform() ? 'macbook' : '65',
+  keyboardStyle: 'default',
   trackpadEnabled: false,
   whiteKeyboard: false,
   keyboardOrientation: 'cat',

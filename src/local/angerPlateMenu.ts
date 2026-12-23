@@ -180,6 +180,7 @@ export const ANGER_PLATE_MENU_MARKUP = `
 `;
 
 export interface AngerPlateMenuSettings {
+  keyboardStyle?: 'default' | 'carnival';
   angerPlateEnabled?: boolean;
   angerPlateArcsEnabled?: boolean;
   angerPlateLevelBadge?: boolean;

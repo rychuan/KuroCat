@@ -324,6 +324,13 @@ export const AGENT_RULES = [
     evidence: "assert.equal(h.menus.length, 1, '拖动 2 像素不应吞掉菜单')",
   },
   {
+    id: 'keyboard-carnival-style',
+    requirement: '键盘配色默认不变；嘉年华四色逐键映射、银灰机械外壳、四布局与持久化，未知值回退 default，菜单动态插入',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-keyboard-style.mjs'],
+    evidence: "assert.equal(carnivalColorForKeyName('esc'), '#12B8BB', 'Esc 必须是青绿色')",
+  },
+  {
     id: 'real-browser-ui-check',
     requirement: 'UI 交互必须用真 Chrome + stub __TAURI_INTERNALS__ 复现；假 DOM 全绿不代表真机通过',
     enforcedBy: 'manual',
