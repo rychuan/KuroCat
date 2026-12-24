@@ -55,22 +55,41 @@ export function createAliceLocalLighting(orientation: 'cat' | 'viewer'): AliceLo
   };
 }
 
-export function prepareAliceMaterial(material: THREE.Material, lighting: AliceLocalLighting): void {
+export function prepareAliceMaterial(material: THREE.Material, lighting: AliceLocalLighting, legend?: THREE.Texture): void {
   const standard = material as THREE.MeshStandardMaterial;
   if (!standard.isMeshStandardMaterial) return;
   standard.emissive.copy(standard.color);
   standard.emissiveMap = standard.map;
   standard.emissiveIntensity = ALICE_EMISSIVE_IDLE;
   standard.userData.aliceLocalShading = true;
+  standard.userData.aliceLegendInMaterial = Boolean(legend);
+  standard.userData.aliceLegendTexture = legend ?? null;
   standard.onBeforeCompile = (shader) => {
     const lights = lighting.group.userData;
     Object.assign(shader.uniforms, lights.uniforms);
+    if (legend) {
+      shader.uniforms.aliceLegendMap = { value: legend };
+      shader.uniforms.aliceLegendRepeat = { value: legend.repeat };
+      shader.uniforms.aliceLegendOffset = { value: legend.offset };
+      shader.vertexShader = 'varying vec2 aliceLegendUv;\n' + shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <uv_vertex>',
+        '#include <uv_vertex>\naliceLegendUv = uv;',
+      );
+    }
     shader.fragmentShader = `
       uniform vec3 aliceKeyDirection;
       uniform vec3 aliceKeyColor;
       uniform vec3 aliceFillSky;
       uniform vec3 aliceFillGround;
+      ${legend ? 'uniform sampler2D aliceLegendMap; uniform vec2 aliceLegendRepeat; uniform vec2 aliceLegendOffset; varying vec2 aliceLegendUv;' : ''}
     ` + shader.fragmentShader;
+    const legendComposite = legend ? `
+      vec2 aliceSampleUv = aliceLegendRepeat * aliceLegendUv + aliceLegendOffset;
+      vec4 aliceLegendSample = texture2D(aliceLegendMap, aliceSampleUv);
+      float aliceLegendAlpha = aliceLegendSample.a * step(0.02, aliceLegendSample.a);
+      outgoingLight = mix(outgoingLight, aliceLegendSample.rgb, aliceLegendAlpha);
+    ` : '';
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <opaque_fragment>',
       `
@@ -81,10 +100,11 @@ export function prepareAliceMaterial(material: THREE.Material, lighting: AliceLo
         vec3 aliceFill = mix(aliceFillGround, aliceFillSky, aliceFillMix);
         vec3 aliceLocalIrradiance = aliceKeyColor * aliceKeyDiffuse + aliceFill;
         outgoingLight += diffuseColor.rgb * aliceLocalIrradiance * 0.318309886;
+        ${legendComposite}
         #include <opaque_fragment>
       `,
     );
   };
-  standard.customProgramCacheKey = () => 'alice-local-shading-v1';
+  standard.customProgramCacheKey = () => legend ? 'alice-local-shading-legend-v2' : 'alice-local-shading-v2';
   standard.needsUpdate = true;
 }

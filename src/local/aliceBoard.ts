@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { KeySpec } from '../keyboardLayout';
 import type { AliceAssetLease } from './aliceAssets';
 import { ALICE_KEY_DEFS, ALICE_REGIONS } from './aliceLayoutData';
@@ -46,17 +47,88 @@ function meshParts(root: THREE.Object3D): THREE.Mesh[] {
   return parts;
 }
 
-function cloneStaticMaterials(root: THREE.Object3D, owned: THREE.Material[], lighting: AliceLocalLighting): void {
-  for (const part of meshParts(root)) {
-    const source = Array.isArray(part.material) ? part.material : [part.material];
-    const clones = source.map((material) => {
-      const clone = material.clone();
-      prepareAliceMaterial(clone, lighting);
-      owned.push(clone);
-      return clone;
-    });
-    part.material = Array.isArray(part.material) ? clones : clones[0];
+function mergeStaticShell(
+  shell: THREE.Object3D,
+  ownedMaterials: THREE.Material[],
+  ownedGeometries: THREE.BufferGeometry[],
+  lighting: AliceLocalLighting,
+): void {
+  shell.updateMatrixWorld(true);
+  const shellInverse = shell.matrixWorld.clone().invert();
+  const buckets = new Map<string, { material: THREE.Material; geometries: THREE.BufferGeometry[]; renderOrder: number }>();
+  const singles: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material | THREE.Material[]; renderOrder: number }> = [];
+  const sourceMaterials = new Set<string>();
+  let sourceMeshCount = 0;
+  shell.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    sourceMeshCount += 1;
+    const geometry = mesh.geometry.clone();
+    const relative = new THREE.Matrix4().multiplyMatrices(shellInverse, mesh.matrixWorld);
+    geometry.applyMatrix4(relative);
+    if (Array.isArray(mesh.material)) {
+      for (const material of mesh.material) sourceMaterials.add(material.uuid);
+      singles.push({ geometry, material: mesh.material, renderOrder: mesh.renderOrder });
+      return;
+    }
+    const material = mesh.material;
+    sourceMaterials.add(material.uuid);
+    const transmission = (material as THREE.MeshPhysicalMaterial).transmission ?? 0;
+    if (transmission > 0) {
+      singles.push({ geometry, material, renderOrder: mesh.renderOrder });
+      return;
+    }
+    const attributes = Object.entries(geometry.attributes)
+      .map(([name, attribute]) => `${name}:${attribute.itemSize}:${attribute.normalized}`)
+      .sort()
+      .join(',');
+    const key = `${material.uuid}|${geometry.index ? 1 : 0}|${attributes}`;
+    const bucket = buckets.get(key) ?? { material, geometries: [], renderOrder: mesh.renderOrder };
+    bucket.geometries.push(geometry);
+    buckets.set(key, bucket);
+  });
+  shell.clear();
+
+  const clones = new Map<string, THREE.Material>();
+  const cloneMaterial = (material: THREE.Material): THREE.Material => {
+    const cached = clones.get(material.uuid);
+    if (cached) return cached;
+    const clone = material.clone();
+    prepareAliceMaterial(clone, lighting);
+    clones.set(material.uuid, clone);
+    ownedMaterials.push(clone);
+    return clone;
+  };
+  const addMesh = (geometry: THREE.BufferGeometry, material: THREE.Material | THREE.Material[], renderOrder: number): void => {
+    ownedGeometries.push(geometry);
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = `alice-case-merged-${shell.children.length}`;
+    mesh.renderOrder = renderOrder;
+    shell.add(mesh);
+  };
+  for (const bucket of buckets.values()) {
+    const material = cloneMaterial(bucket.material);
+    if (bucket.geometries.length === 1) {
+      addMesh(bucket.geometries[0], material, bucket.renderOrder);
+      continue;
+    }
+    const merged = mergeGeometries(bucket.geometries, false);
+    if (merged) {
+      for (const geometry of bucket.geometries) geometry.dispose();
+      addMesh(merged, material, bucket.renderOrder);
+    } else {
+      for (const geometry of bucket.geometries) addMesh(geometry, material, bucket.renderOrder);
+    }
   }
+  for (const single of singles) {
+    const material = Array.isArray(single.material)
+      ? single.material.map(cloneMaterial)
+      : cloneMaterial(single.material);
+    addMesh(single.geometry, material, single.renderOrder);
+  }
+  shell.userData.sourceMeshCount = sourceMeshCount;
+  shell.userData.sourceMaterialCount = sourceMaterials.size;
+  shell.userData.mergedMeshCount = meshParts(shell).length;
 }
 
 export function createAliceBoard(
@@ -64,6 +136,7 @@ export function createAliceBoard(
   orientation: 'cat' | 'viewer',
 ): AliceBoard {
   const ownedMaterials: THREE.Material[] = [];
+  const ownedGeometries: THREE.BufferGeometry[] = [];
   const root = new THREE.Group();
   root.name = 'alice-board';
   const lighting = createAliceLocalLighting(orientation);
@@ -79,7 +152,7 @@ export function createAliceBoard(
     const badges = lease.assets.badgesModel.clone(true);
     badges.name = 'alice-badges';
     shell.add(badges);
-    cloneStaticMaterials(shell, ownedMaterials, lighting);
+    mergeStaticShell(shell, ownedMaterials, ownedGeometries, lighting);
     assembly.add(shell);
 
     const keyRoot = new THREE.Group();
@@ -97,6 +170,7 @@ export function createAliceBoard(
 
     const records = new Map<string, AliceKeyRecord>();
     const hitMeshes: THREE.Object3D[] = [];
+    const hitResults: THREE.Intersection[] = [];
     for (const keyDef of ALICE_KEY_DEFS) {
       const model = lease.assets.keycapModels.get(keyDef.modelId);
       const texture = lease.assets.textures.get(keyDef.rawId);
@@ -113,7 +187,7 @@ export function createAliceBoard(
           const clone = material.clone();
           const colored = clone as THREE.MeshBasicMaterial;
           if (colored.color) colored.color.set(keyDef.placement.color);
-          prepareAliceMaterial(clone, lighting);
+          prepareAliceMaterial(clone, lighting, texture);
           clone.needsUpdate = true;
           ownedMaterials.push(clone);
           materials.push(clone);
@@ -122,25 +196,6 @@ export function createAliceBoard(
         part.material = Array.isArray(part.material) ? clones : clones[0];
         part.userData.aliceKeyId = keyDef.spec.id;
         hitMeshes.push(part);
-
-        const legendMaterial = new THREE.MeshBasicMaterial({
-          map: texture,
-          transparent: true,
-          alphaTest: 0.02,
-          side: THREE.DoubleSide,
-          toneMapped: false,
-          depthWrite: false,
-          polygonOffset: true,
-          polygonOffsetFactor: -1,
-          polygonOffsetUnits: -1,
-        });
-        ownedMaterials.push(legendMaterial);
-        const legend = new THREE.Mesh(part.geometry, legendMaterial);
-        legend.name = `alice-legend-${keyDef.spec.id}`;
-        legend.userData.aliceKeyId = keyDef.spec.id;
-        legend.userData.nativeKeycapUv = true;
-        part.add(legend);
-        hitMeshes.push(legend);
       }
       key.position.set(
         keyDef.placement.local_mm[0] / 1000,
@@ -217,7 +272,8 @@ export function createAliceBoard(
       keys: records,
       frame: { width: caseSize.x, depth: caseSize.z, height: caseSize.y, keyHeight, hitPlaneY },
       hitTest(raycaster) {
-        const hits = raycaster.intersectObjects(hitMeshes, false);
+        hitResults.length = 0;
+        const hits = raycaster.intersectObjects(hitMeshes, false, hitResults);
         for (const hit of hits) {
           const id = hit.object.userData.aliceKeyId;
           const record = records.get(id);
@@ -247,6 +303,7 @@ export function createAliceBoard(
         root.removeFromParent();
         lighting.dispose();
         for (const material of ownedMaterials) material.dispose();
+        for (const geometry of ownedGeometries) geometry.dispose();
         records.clear();
         lease.release();
       },
@@ -255,6 +312,7 @@ export function createAliceBoard(
     root.removeFromParent();
     lighting.dispose();
     for (const material of ownedMaterials) material.dispose();
+    for (const geometry of ownedGeometries) geometry.dispose();
     lease.release();
     throw error;
   }

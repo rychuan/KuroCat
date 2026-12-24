@@ -16,6 +16,7 @@ const textureUrls = import.meta.glob<string>('../assets/alice/textures/*.png', {
 });
 
 export const ALICE_ASSET_TIMEOUT_MS = 5000;
+export const ALICE_LEGEND_TEXTURE_SCALE = 0.25;
 
 export interface AliceAssets {
   caseModel: THREE.Object3D;
@@ -48,15 +49,29 @@ async function defaultGlb(url: string): Promise<THREE.Object3D> {
 function configureLegendTexture(texture: THREE.Texture, rawId: string): THREE.Texture {
   const item = ALICE_TEXTURE_BY_ID.get(rawId);
   if (!item) throw new Error(`Missing Alice UV data for ${rawId}`);
+  const source = texture.image as { width?: number; height?: number; close?: () => void } | undefined;
+  if (source?.width && source.height && typeof document !== 'undefined') {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(source.width * ALICE_LEGEND_TEXTURE_SCALE));
+    canvas.height = Math.max(1, Math.round(source.height * ALICE_LEGEND_TEXTURE_SCALE));
+    const context = canvas.getContext('2d');
+    if (context) {
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
+      context.drawImage(source as CanvasImageSource, 0, 0, canvas.width, canvas.height);
+      texture.image = canvas;
+      source.close?.();
+    }
+  }
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.repeat.fromArray(item.uv.repeat);
   texture.offset.fromArray(item.uv.offset);
   texture.center.set(0, 0);
   texture.rotation = item.uv.rotation;
   texture.flipY = true;
-  texture.minFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
-  texture.generateMipmaps = false;
+  texture.generateMipmaps = true;
   texture.anisotropy = 8;
   texture.needsUpdate = true;
   return texture;
