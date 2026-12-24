@@ -3,6 +3,7 @@ import * as THREE from 'three';
 export const ALICE_LIGHT_LAYER = 31;
 export const ALICE_EMISSIVE_IDLE = 0.25;
 export const ALICE_EMISSIVE_PRESSED = 0.82;
+export const ALICE_HIT_COLOR = new THREE.Color('#d4f044');
 
 export interface AliceLocalLighting {
   group: THREE.Group;
@@ -106,5 +107,82 @@ export function prepareAliceMaterial(material: THREE.Material, lighting: AliceLo
     );
   };
   standard.customProgramCacheKey = () => legend ? 'alice-local-shading-legend-v2' : 'alice-local-shading-v2';
+  standard.needsUpdate = true;
+}
+
+export function prepareAliceInstancedMaterial(
+  material: THREE.Material,
+  lighting: AliceLocalLighting,
+  atlas: THREE.Texture,
+): void {
+  const standard = material as THREE.MeshStandardMaterial;
+  if (!standard.isMeshStandardMaterial) throw new Error('Alice keycaps require standard materials');
+  standard.color.set('#ffffff');
+  standard.emissive.set('#ffffff');
+  standard.emissiveMap = null;
+  standard.emissiveIntensity = 1;
+  standard.userData.aliceLocalShading = true;
+  standard.userData.aliceLegendInMaterial = true;
+  standard.userData.aliceLegendTexture = atlas;
+  standard.userData.aliceInstanced = true;
+  standard.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, lighting.group.userData.uniforms);
+    shader.uniforms.aliceLegendMap = { value: atlas };
+    shader.uniforms.aliceHitColor = { value: ALICE_HIT_COLOR };
+    shader.vertexShader = `
+      attribute vec4 aliceLegendTransform;
+      attribute vec3 aliceBaseColor;
+      attribute float aliceGlow;
+      varying vec2 vAliceLegendUv;
+      varying vec3 vAliceBaseColor;
+      varying float vAliceGlow;
+    ` + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <uv_vertex>',
+      `#include <uv_vertex>
+       vAliceLegendUv = aliceLegendTransform.xy * uv + aliceLegendTransform.zw;
+       vAliceBaseColor = aliceBaseColor;
+       vAliceGlow = aliceGlow;`,
+    );
+    shader.fragmentShader = `
+      uniform sampler2D aliceLegendMap;
+      uniform vec3 aliceHitColor;
+      uniform vec3 aliceKeyDirection;
+      uniform vec3 aliceKeyColor;
+      uniform vec3 aliceFillSky;
+      uniform vec3 aliceFillGround;
+      varying vec2 vAliceLegendUv;
+      varying vec3 vAliceBaseColor;
+      varying float vAliceGlow;
+    ` + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+       diffuseColor.rgb *= mix(vAliceBaseColor, aliceHitColor, vAliceGlow * 0.65);`,
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      `#include <emissivemap_fragment>
+       totalEmissiveRadiance = mix(vAliceBaseColor, aliceHitColor, vAliceGlow * 0.9)
+         * mix(${ALICE_EMISSIVE_IDLE.toFixed(2)}, ${ALICE_EMISSIVE_PRESSED.toFixed(2)}, vAliceGlow);`,
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      `
+        vec3 aliceWorldNormal = inverseTransformDirection(normal, viewMatrix);
+        vec3 aliceKeyViewDirection = normalize((viewMatrix * vec4(aliceKeyDirection, 0.0)).xyz);
+        float aliceKeyDiffuse = max(dot(normalize(normal), aliceKeyViewDirection), 0.0);
+        float aliceFillMix = aliceWorldNormal.y * 0.5 + 0.5;
+        vec3 aliceFill = mix(aliceFillGround, aliceFillSky, aliceFillMix);
+        vec3 aliceLocalIrradiance = aliceKeyColor * aliceKeyDiffuse + aliceFill;
+        outgoingLight += diffuseColor.rgb * aliceLocalIrradiance * 0.318309886;
+        vec4 aliceLegendSample = texture2D(aliceLegendMap, vAliceLegendUv);
+        float aliceLegendAlpha = aliceLegendSample.a * step(0.02, aliceLegendSample.a);
+        outgoingLight = mix(outgoingLight, aliceLegendSample.rgb, aliceLegendAlpha);
+        #include <opaque_fragment>
+      `,
+    );
+  };
+  standard.customProgramCacheKey = () => 'alice-local-shading-instanced-atlas-v1';
   standard.needsUpdate = true;
 }

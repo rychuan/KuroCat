@@ -15,14 +15,25 @@ const textureUrls = import.meta.glob<string>('../assets/alice/textures/*.png', {
   query: '?url',
 });
 
-export const ALICE_ASSET_TIMEOUT_MS = 5000;
+export const ALICE_ASSET_TIMEOUT_MS = 8000;
 export const ALICE_LEGEND_TEXTURE_SCALE = 0.25;
+export const ALICE_LEGEND_ATLAS_WIDTH = 2048;
+export const ALICE_LEGEND_ATLAS_HEIGHT = 1024;
+const ALICE_LEGEND_ATLAS_GUTTER = 4;
+
+export interface AliceLegendAtlas {
+  texture: THREE.CanvasTexture;
+  rects: Map<string, { x: number; y: number; width: number; height: number }>;
+  transforms: Map<string, [number, number, number, number]>;
+  bytesWithMipmaps: number;
+}
 
 export interface AliceAssets {
   caseModel: THREE.Object3D;
   badgesModel: THREE.Object3D;
   keycapModels: Map<string, THREE.Object3D>;
   textures: Map<string, THREE.Texture>;
+  legendAtlas: AliceLegendAtlas;
 }
 
 export interface AliceAssetLease {
@@ -77,6 +88,69 @@ function configureLegendTexture(texture: THREE.Texture, rawId: string): THREE.Te
   return texture;
 }
 
+export function createAliceLegendAtlas(textures: Map<string, THREE.Texture>): AliceLegendAtlas {
+  const canvas = document.createElement('canvas');
+  canvas.width = ALICE_LEGEND_ATLAS_WIDTH;
+  canvas.height = ALICE_LEGEND_ATLAS_HEIGHT;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Cannot create the Alice legend atlas');
+  const transforms = new Map<string, [number, number, number, number]>();
+  const rects = new Map<string, { x: number; y: number; width: number; height: number }>();
+  let cursorX = 0;
+  let cursorY = 0;
+  let rowHeight = 0;
+  for (const key of ALICE_KEY_DEFS) {
+    const texture = textures.get(key.rawId);
+    const item = ALICE_TEXTURE_BY_ID.get(key.rawId);
+    const source = texture?.image as (CanvasImageSource & { width: number; height: number }) | undefined;
+    if (!texture || !item || !source?.width || !source.height) throw new Error(`Missing Alice atlas image for ${key.rawId}`);
+    if (item.uv.rotation !== 0) throw new Error(`Rotated Alice legend requires an atlas transform: ${key.rawId}`);
+    const width = source.width;
+    const height = source.height;
+    const outerWidth = width + ALICE_LEGEND_ATLAS_GUTTER * 2;
+    const outerHeight = height + ALICE_LEGEND_ATLAS_GUTTER * 2;
+    if (cursorX + outerWidth > canvas.width) {
+      cursorX = 0;
+      cursorY += rowHeight;
+      rowHeight = 0;
+    }
+    if (cursorY + outerHeight > canvas.height) throw new Error('Alice legend atlas overflow');
+    const x = cursorX + ALICE_LEGEND_ATLAS_GUTTER;
+    const y = cursorY + ALICE_LEGEND_ATLAS_GUTTER;
+    const gutter = ALICE_LEGEND_ATLAS_GUTTER;
+    context.drawImage(source, 0, 0, width, height, x, y, width, height);
+    context.drawImage(source, 0, 0, 1, height, x - gutter, y, gutter, height);
+    context.drawImage(source, width - 1, 0, 1, height, x + width, y, gutter, height);
+    context.drawImage(source, 0, 0, width, 1, x, y - gutter, width, gutter);
+    context.drawImage(source, 0, height - 1, width, 1, x, y + height, width, gutter);
+    context.drawImage(source, 0, 0, 1, 1, x - gutter, y - gutter, gutter, gutter);
+    context.drawImage(source, width - 1, 0, 1, 1, x + width, y - gutter, gutter, gutter);
+    context.drawImage(source, 0, height - 1, 1, 1, x - gutter, y + height, gutter, gutter);
+    context.drawImage(source, width - 1, height - 1, 1, 1, x + width, y + height, gutter, gutter);
+    const scaleX = width / canvas.width;
+    const scaleY = height / canvas.height;
+    rects.set(key.rawId, { x, y, width, height });
+    transforms.set(key.rawId, [
+      scaleX * item.uv.repeat[0],
+      scaleY * item.uv.repeat[1],
+      x / canvas.width + scaleX * item.uv.offset[0],
+      1 - (y + height) / canvas.height + scaleY * item.uv.offset[1],
+    ]);
+    cursorX += outerWidth;
+    rowHeight = Math.max(rowHeight, outerHeight);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.name = 'alice-legend-atlas';
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.flipY = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = 8;
+  texture.needsUpdate = true;
+  return { texture, rects, transforms, bytesWithMipmaps: canvas.width * canvas.height * 4 * 4 / 3 };
+}
+
 function disposeObject(root: THREE.Object3D, disposed: Set<unknown>): void {
   root.traverse((object) => {
     const mesh = object as THREE.Mesh;
@@ -110,6 +184,7 @@ export function disposeAliceAssets(assets: AliceAssets): void {
       texture.dispose();
     }
   }
+  if (!disposed.has(assets.legendAtlas.texture)) assets.legendAtlas.texture.dispose();
 }
 
 function disposeLoadedValue(value: THREE.Object3D | THREE.Texture): void {
@@ -213,11 +288,13 @@ export class AliceAssetStore implements AliceAssetProvider {
     const values = settled.map((result) => (result as PromiseFulfilledResult<THREE.Object3D | THREE.Texture>).value);
     const modelOffset = 2;
     const textureOffset = modelOffset + ALICE_MODEL_IDS.length;
+    const textures = new Map(ALICE_KEY_DEFS.map((key, index) => [key.rawId, values[textureOffset + index] as THREE.Texture]));
     return {
       caseModel: values[0] as THREE.Object3D,
       badgesModel: values[1] as THREE.Object3D,
       keycapModels: new Map(ALICE_MODEL_IDS.map((id, index) => [id, values[modelOffset + index] as THREE.Object3D])),
-      textures: new Map(ALICE_KEY_DEFS.map((key, index) => [key.rawId, values[textureOffset + index] as THREE.Texture])),
+      textures,
+      legendAtlas: createAliceLegendAtlas(textures),
     };
   }
 }

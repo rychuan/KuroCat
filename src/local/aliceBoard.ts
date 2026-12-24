@@ -2,19 +2,17 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { KeySpec } from '../keyboardLayout';
 import type { AliceAssetLease } from './aliceAssets';
-import { ALICE_KEY_DEFS, ALICE_REGIONS } from './aliceLayoutData';
+import { ALICE_KEY_DEFS, ALICE_MODEL_IDS, ALICE_REGIONS } from './aliceLayoutData';
 import {
-  ALICE_EMISSIVE_IDLE,
-  ALICE_EMISSIVE_PRESSED,
   ALICE_LIGHT_LAYER,
   createAliceLocalLighting,
+  prepareAliceInstancedMaterial,
   prepareAliceMaterial,
   type AliceLocalLighting,
 } from './aliceLighting';
 
 const ALICE_BOARD_WIDTH = 2.39;
 const CASE_POSITION = new THREE.Vector3(0, -0.017966, 0.068073);
-const HIT_COLOR = new THREE.Color('#d4f044');
 
 interface AliceKeyRecord {
   spec: KeySpec;
@@ -27,6 +25,18 @@ interface AliceKeyRecord {
   scaleZ: number;
   materials: THREE.Material[];
   restY: number;
+  batch: THREE.InstancedMesh;
+  instanceId: number;
+  region: THREE.Group;
+  glows: THREE.InstancedBufferAttribute;
+}
+
+interface AliceKeyBatch {
+  mesh: THREE.InstancedMesh;
+  material: THREE.Material;
+  bounds: THREE.Box3;
+  slots: Map<string, number>;
+  glows: THREE.InstancedBufferAttribute;
 }
 
 export interface AliceBoard {
@@ -73,11 +83,6 @@ function mergeStaticShell(
     }
     const material = mesh.material;
     sourceMaterials.add(material.uuid);
-    const transmission = (material as THREE.MeshPhysicalMaterial).transmission ?? 0;
-    if (transmission > 0) {
-      singles.push({ geometry, material, renderOrder: mesh.renderOrder });
-      return;
-    }
     const attributes = Object.entries(geometry.attributes)
       .map(([name, attribute]) => `${name}:${attribute.itemSize}:${attribute.normalized}`)
       .sort()
@@ -94,6 +99,13 @@ function mergeStaticShell(
     const cached = clones.get(material.uuid);
     if (cached) return cached;
     const clone = material.clone();
+    const physical = clone as THREE.MeshPhysicalMaterial;
+    if (physical.isMeshPhysicalMaterial && physical.transmission > 0) {
+      physical.transmission = 0;
+      physical.transparent = true;
+      physical.opacity = 0.28;
+      physical.depthWrite = false;
+    }
     prepareAliceMaterial(clone, lighting);
     clones.set(material.uuid, clone);
     ownedMaterials.push(clone);
@@ -137,6 +149,7 @@ export function createAliceBoard(
 ): AliceBoard {
   const ownedMaterials: THREE.Material[] = [];
   const ownedGeometries: THREE.BufferGeometry[] = [];
+  const ownedInstances: THREE.InstancedMesh[] = [];
   const root = new THREE.Group();
   root.name = 'alice-board';
   const lighting = createAliceLocalLighting(orientation);
@@ -168,35 +181,58 @@ export function createAliceBoard(
       keyRoot.add(region);
     }
 
-    const records = new Map<string, AliceKeyRecord>();
+    const batches = new Map<string, AliceKeyBatch>();
     const hitMeshes: THREE.Object3D[] = [];
-    const hitResults: THREE.Intersection[] = [];
-    for (const keyDef of ALICE_KEY_DEFS) {
-      const model = lease.assets.keycapModels.get(keyDef.modelId);
-      const texture = lease.assets.textures.get(keyDef.rawId);
-      if (!model || !texture) throw new Error(`Incomplete Alice assets for ${keyDef.rawId}`);
-      const key = model.clone(true);
-      key.name = `alice-key-${keyDef.spec.id}`;
-      const parts = meshParts(key);
-      const bounds = new THREE.Box3().setFromObject(key);
-      if (bounds.isEmpty()) throw new Error(`Empty Alice keycap ${keyDef.rawId}`);
-      const materials: THREE.Material[] = [];
-      for (const part of parts) {
-        const source = Array.isArray(part.material) ? part.material : [part.material];
-        const clones = source.map((material) => {
-          const clone = material.clone();
-          const colored = clone as THREE.MeshBasicMaterial;
-          if (colored.color) colored.color.set(keyDef.placement.color);
-          prepareAliceMaterial(clone, lighting, texture);
-          clone.needsUpdate = true;
-          ownedMaterials.push(clone);
-          materials.push(clone);
-          return clone;
-        });
-        part.material = Array.isArray(part.material) ? clones : clones[0];
-        part.userData.aliceKeyId = keyDef.spec.id;
-        hitMeshes.push(part);
+    const baseColor = new THREE.Color();
+    for (const modelId of ALICE_MODEL_IDS) {
+      const defs = ALICE_KEY_DEFS.filter((key) => key.modelId === modelId);
+      const model = lease.assets.keycapModels.get(modelId);
+      if (!model) throw new Error(`Incomplete Alice keycap model ${modelId}`);
+      const parts = meshParts(model);
+      if (parts.length !== 1 || Array.isArray(parts[0].material)) throw new Error(`Unsupported Alice keycap shape ${modelId}`);
+      model.updateMatrixWorld(true);
+      const relative = new THREE.Matrix4().multiplyMatrices(model.matrixWorld.clone().invert(), parts[0].matrixWorld);
+      const geometry = parts[0].geometry.clone().applyMatrix4(relative);
+      geometry.computeBoundingBox();
+      if (!geometry.boundingBox || geometry.boundingBox.isEmpty()) throw new Error(`Empty Alice keycap ${modelId}`);
+      ownedGeometries.push(geometry);
+      const material = parts[0].material.clone();
+      prepareAliceInstancedMaterial(material, lighting, lease.assets.legendAtlas.texture);
+      ownedMaterials.push(material);
+      const mesh = new THREE.InstancedMesh(geometry, material, defs.length);
+      mesh.name = `alice-key-group-${modelId}`;
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      mesh.userData.aliceModelId = modelId;
+      mesh.userData.aliceInstanceIds = defs.map((key) => key.spec.id);
+      const colors = new THREE.InstancedBufferAttribute(new Float32Array(defs.length * 3), 3);
+      const glows = new THREE.InstancedBufferAttribute(new Float32Array(defs.length), 1);
+      const transforms = new THREE.InstancedBufferAttribute(new Float32Array(defs.length * 4), 4);
+      glows.setUsage(THREE.DynamicDrawUsage);
+      geometry.setAttribute('aliceBaseColor', colors);
+      geometry.setAttribute('aliceGlow', glows);
+      geometry.setAttribute('aliceLegendTransform', transforms);
+      const slots = new Map<string, number>();
+      for (let index = 0; index < defs.length; index += 1) {
+        const def = defs[index];
+        const transform = lease.assets.legendAtlas.transforms.get(def.rawId);
+        if (!transform || !lease.assets.textures.has(def.rawId)) throw new Error(`Incomplete Alice assets for ${def.rawId}`);
+        baseColor.set(def.placement.color);
+        colors.setXYZ(index, baseColor.r, baseColor.g, baseColor.b);
+        transforms.setXYZW(index, transform[0], transform[1], transform[2], transform[3]);
+        slots.set(def.spec.id, index);
       }
+      keyRoot.add(mesh);
+      ownedInstances.push(mesh);
+      hitMeshes.push(mesh);
+      batches.set(modelId, { mesh, material, bounds: geometry.boundingBox.clone(), slots, glows });
+    }
+
+    const records = new Map<string, AliceKeyRecord>();
+    for (const keyDef of ALICE_KEY_DEFS) {
+      const batch = batches.get(keyDef.modelId)!;
+      const key = new THREE.Object3D();
+      key.name = `alice-key-${keyDef.spec.id}`;
+      const bounds = batch.bounds;
       key.position.set(
         keyDef.placement.local_mm[0] / 1000,
         keyDef.placement.local_mm[1] / 1000 - bounds.min.y,
@@ -205,7 +241,8 @@ export function createAliceBoard(
       key.rotation.y = keyDef.placement.rotY_deg * Math.PI / 180;
       key.userData.aliceRawId = keyDef.rawId;
       key.userData.aliceModelId = keyDef.modelId;
-      regions.get(keyDef.placement.side)!.add(key);
+      const region = regions.get(keyDef.placement.side)!;
+      region.add(key);
       records.set(keyDef.spec.id, {
         spec: keyDef.spec,
         object: key,
@@ -215,9 +252,26 @@ export function createAliceBoard(
         z: 0,
         scaleX: 0,
         scaleZ: 0,
-        materials,
+        materials: [batch.material],
         restY: key.position.y,
+        batch: batch.mesh,
+        instanceId: batch.slots.get(keyDef.spec.id)!,
+        region,
+        glows: batch.glows,
       });
+    }
+
+    const instanceMatrix = new THREE.Matrix4();
+    const writeInstance = (record: AliceKeyRecord): void => {
+      record.region.updateMatrix();
+      record.object.updateMatrix();
+      instanceMatrix.multiplyMatrices(record.region.matrix, record.object.matrix);
+      record.batch.setMatrixAt(record.instanceId, instanceMatrix);
+    };
+    for (const record of records.values()) writeInstance(record);
+    for (const batch of batches.values()) {
+      batch.mesh.instanceMatrix.needsUpdate = true;
+      batch.mesh.computeBoundingSphere();
     }
 
     root.updateMatrixWorld(true);
@@ -237,7 +291,8 @@ export function createAliceBoard(
     let keyHeight = 0;
     let hitPlaneY = 0;
     for (const record of records.values()) {
-      const bounds = new THREE.Box3().setFromObject(record.object);
+      const batch = batches.get(record.object.userData.aliceModelId)!;
+      const bounds = batch.bounds.clone().applyMatrix4(record.object.matrixWorld);
       record.object.getWorldPosition(position);
       record.x = position.x;
       record.baseY = position.y;
@@ -250,21 +305,12 @@ export function createAliceBoard(
     }
     hitPlaneY /= records.size;
 
-    const baseColors = new Map<THREE.Material, THREE.Color | null>();
-    const baseEmissives = new Map<THREE.Material, THREE.Color | null>();
-    for (const record of records.values()) {
-      for (const material of record.materials) {
-        const colored = material as THREE.MeshBasicMaterial;
-        baseColors.set(material, colored.color?.clone() ?? null);
-        const standard = material as THREE.MeshStandardMaterial;
-        baseEmissives.set(material, standard.emissive?.clone() ?? null);
-      }
-    }
-
+    const hitResults: THREE.Intersection[] = [];
     let disposed = false;
     root.userData.alice = true;
     root.userData.keyCount = records.size;
     root.userData.badgeCount = meshParts(badges).length;
+    root.userData.instancedKeyGroups = batches.size;
     root.traverse((object) => object.layers.enable(ALICE_LIGHT_LAYER));
     return {
       root,
@@ -275,8 +321,9 @@ export function createAliceBoard(
         hitResults.length = 0;
         const hits = raycaster.intersectObjects(hitMeshes, false, hitResults);
         for (const hit of hits) {
-          const id = hit.object.userData.aliceKeyId;
-          const record = records.get(id);
+          const ids = hit.object.userData.aliceInstanceIds as string[] | undefined;
+          const id = hit.instanceId === undefined ? undefined : ids?.[hit.instanceId];
+          const record = id ? records.get(id) : undefined;
           if (record?.spec.vkCodes.length) return record.spec;
         }
         return null;
@@ -285,23 +332,17 @@ export function createAliceBoard(
         const record = records.get(id);
         if (!record || disposed) return;
         record.object.position.y = record.restY - depth / scale;
-        for (const material of record.materials) {
-          const baseColor = baseColors.get(material);
-          const colored = material as THREE.MeshBasicMaterial;
-          if (baseColor && colored.color) colored.color.copy(baseColor).lerp(HIT_COLOR, glow * 0.65);
-          const baseEmissive = baseEmissives.get(material);
-          const standard = material as THREE.MeshStandardMaterial;
-          if (baseEmissive && standard.emissive) {
-            standard.emissive.copy(baseEmissive).lerp(HIT_COLOR, glow * 0.9);
-            standard.emissiveIntensity = ALICE_EMISSIVE_IDLE + (ALICE_EMISSIVE_PRESSED - ALICE_EMISSIVE_IDLE) * glow;
-          }
-        }
+        writeInstance(record);
+        record.batch.instanceMatrix.needsUpdate = true;
+        record.glows.setX(record.instanceId, glow);
+        record.glows.needsUpdate = true;
       },
       dispose() {
         if (disposed) return;
         disposed = true;
         root.removeFromParent();
         lighting.dispose();
+        for (const mesh of ownedInstances) mesh.dispose();
         for (const material of ownedMaterials) material.dispose();
         for (const geometry of ownedGeometries) geometry.dispose();
         records.clear();
@@ -311,6 +352,7 @@ export function createAliceBoard(
   } catch (error) {
     root.removeFromParent();
     lighting.dispose();
+    for (const mesh of ownedInstances) mesh.dispose();
     for (const material of ownedMaterials) material.dispose();
     for (const geometry of ownedGeometries) geometry.dispose();
     lease.release();

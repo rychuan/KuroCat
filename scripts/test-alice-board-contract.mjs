@@ -46,8 +46,12 @@ after(async () => {
 const { KeyboardAndMouse3D } = await vite.ssrLoadModule('/src/keyboard3d.ts');
 const { createAliceBoard } = await vite.ssrLoadModule('/src/local/aliceBoard.ts');
 const {
+  ALICE_ASSET_TIMEOUT_MS,
+  ALICE_LEGEND_ATLAS_HEIGHT,
+  ALICE_LEGEND_ATLAS_WIDTH,
   ALICE_LEGEND_TEXTURE_SCALE,
   AliceAssetStore,
+  createAliceLegendAtlas,
   setAliceAssetProviderForTests,
 } = await vite.ssrLoadModule('/src/local/aliceAssets.ts');
 const { ALICE_KEY_DEFS, ALICE_MODEL_IDS, ALICE_TEXTURE_BY_ID } = await vite.ssrLoadModule('/src/local/aliceLayoutData.ts');
@@ -71,6 +75,7 @@ function makeAssets() {
   const textures = new Map(ALICE_KEY_DEFS.map((key) => {
     const texture = new THREE.Texture();
     texture.name = key.rawId;
+    texture.image = { width: 100, height: 50 };
     const uv = ALICE_TEXTURE_BY_ID.get(key.rawId).uv;
     texture.repeat.fromArray(uv.repeat);
     texture.offset.fromArray(uv.offset);
@@ -85,7 +90,7 @@ function makeAssets() {
   const badgeB = model([0.01, 0.002, 0.01]);
   badgeB.children[0].material = badgeA.children[0].material;
   badges.add(badgeA, badgeB);
-  return { caseModel: model([0.4, 0.04, 0.2]), badgesModel: badges, keycapModels, textures };
+  return { caseModel: model([0.4, 0.04, 0.2]), badgesModel: badges, keycapModels, textures, legendAtlas: createAliceLegendAtlas(textures) };
 }
 
 function leaseFor(assets, onRelease = () => {}) {
@@ -137,35 +142,44 @@ test('Alice board: 68 real keys, badges, exact placement, native UV and real fra
     assert.equal(board.root.parent, desk.boardGroup);
     assert.ok(Math.abs(desk.getBoardFrameLocal().width - 2.39) < 1e-6);
     assert.notEqual(desk.getBoardFrameLocal().height, 0.112);
-    const esc = desk.getKeyById('esc');
+    const esc = board.keys.get('esc');
     const escDef = ALICE_KEY_DEFS.find((key) => key.spec.id === 'esc');
     assert.equal(esc.object.position.x, escDef.placement.local_mm[0] / 1000);
     assert.equal(esc.object.position.z, escDef.placement.local_mm[2] / 1000);
     assert.equal(esc.object.parent.rotation.x, 0.127409);
-    const w = desk.getKeyById('w');
+    const w = board.keys.get('w');
     assert.ok(Math.abs(w.object.rotation.y - -12 * Math.PI / 180) < 1e-12);
-    const base = esc.object.getObjectByName('keycap-mesh');
-    assert.ok(base);
-    assert.ok(!esc.object.getObjectByName('alice-legend-esc'), 'standalone legend overlay returned');
+    const base = esc.batch;
+    assert.ok(base?.isInstancedMesh, 'Alice keycap is not instanced');
+    assert.equal(board.root.userData.instancedKeyGroups, 14);
+    assert.ok(!board.root.getObjectByName('alice-legend-esc'), 'standalone legend overlay returned');
     assert.equal(esc.materials[0].userData.aliceLegendInMaterial, true);
-    const legendShader = { uniforms: {}, vertexShader: '#include <uv_vertex>', fragmentShader: '#include <opaque_fragment>' };
+    assert.equal(esc.materials[0].userData.aliceInstanced, true);
+    const legendShader = { uniforms: {}, vertexShader: '#include <uv_vertex>', fragmentShader: '#include <color_fragment>\n#include <emissivemap_fragment>\n#include <opaque_fragment>' };
     esc.materials[0].onBeforeCompile(legendShader);
-    assert.ok(legendShader.vertexShader.includes('aliceLegendUv = uv'));
+    assert.ok(legendShader.vertexShader.includes('aliceLegendTransform.xy * uv'));
     assert.ok(legendShader.fragmentShader.includes('aliceLegendSample'));
+    assert.ok(legendShader.fragmentShader.includes('vAliceGlow * 0.65'));
+    assert.ok(legendShader.fragmentShader.includes('vAliceGlow * 0.9'));
     const legendMap = legendShader.uniforms.aliceLegendMap.value;
-    const uv = ALICE_TEXTURE_BY_ID.get('0,0').uv;
-    assert.deepEqual(legendMap.repeat.toArray(), uv.repeat);
-    assert.deepEqual(legendMap.offset.toArray(), uv.offset);
+    assert.equal(legendMap, desk.aliceBoard.keys.get('esc').batch.material.userData.aliceLegendTexture);
     assert.equal(legendMap.flipY, true);
-    assert.deepEqual(legendMap.center.toArray(), [0, 0]);
-    assert.equal(legendShader.uniforms.aliceLegendRepeat.value, legendMap.repeat);
-    assert.equal(legendShader.uniforms.aliceLegendOffset.value, legendMap.offset);
+    assert.equal(legendShader.uniforms.aliceLegendRepeat, undefined);
+    assert.equal(legendShader.uniforms.aliceLegendOffset, undefined);
+    const transform = base.geometry.getAttribute('aliceLegendTransform');
+    const expected = makeAssets().legendAtlas.transforms.get('0,0');
+    const actualTransform = [transform.getX(esc.instanceId), transform.getY(esc.instanceId), transform.getZ(esc.instanceId), transform.getW(esc.instanceId)];
+    for (let i = 0; i < expected.length; i += 1) assert.ok(Math.abs(actualTransform[i] - expected[i]) < 1e-7);
+    const color = base.geometry.getAttribute('aliceBaseColor');
+    const expectedColor = new THREE.Color(ALICE_KEY_DEFS.find((key) => key.spec.id === 'esc').placement.color);
+    const actualColor = [color.getX(esc.instanceId), color.getY(esc.instanceId), color.getZ(esc.instanceId)];
+    const expectedRgb = expectedColor.toArray();
+    for (let i = 0; i < 3; i += 1) assert.ok(Math.abs(actualColor[i] - expectedRgb[i]) < 1e-7);
     const caseMaterial = board.root.getObjectByName('alice-carnival-case').children[0].material;
     assert.equal(caseMaterial.emissiveIntensity, 0.25);
     assert.deepEqual(caseMaterial.emissive.toArray(), caseMaterial.color.toArray());
     assert.equal(caseMaterial.emissiveMap, caseMaterial.map);
-    assert.deepEqual(esc.materials[0].emissive.toArray(), esc.materials[0].color.toArray());
-    assert.equal(esc.materials[0].emissiveIntensity, 0.25);
+    assert.equal(base.geometry.getAttribute('aliceGlow').getX(esc.instanceId), 0);
   } finally {
     desk.dispose();
   }
@@ -181,6 +195,42 @@ test('Alice performance: fixed shell geometry merges by source material', () => 
     assert.equal(meshCount, shell.userData.mergedMeshCount);
     assert.ok(meshCount < shell.userData.sourceMeshCount, 'shell merge was removed');
     assert.ok(meshCount <= shell.userData.sourceMaterialCount, 'merged shell exceeds its material count');
+  } finally {
+    desk.dispose();
+  }
+});
+
+test('Alice performance: every installed material disables transmission without mutating shared assets', () => {
+  const assets = makeAssets();
+  const glass = model([0.2, 0.01, 0.1]);
+  const source = new THREE.MeshPhysicalMaterial({
+    name: 'Tempered glass | polished faces',
+    color: new THREE.Color(0.95, 0.988, 0.99),
+    roughness: 0.045,
+    metalness: 0,
+    transmission: 1,
+    opacity: 1,
+  });
+  glass.children[0].material = source;
+  assets.caseModel.add(glass);
+  const { desk } = deskWith(readyProvider(assets));
+  try {
+    desk.aliceBoard.root.traverse((object) => {
+      if (!object.isMesh) return;
+      for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
+        assert.ok((material.transmission ?? 0) <= 0, `${material.name || object.name} still uses transmission`);
+      }
+    });
+    const installed = [];
+    desk.aliceBoard.root.getObjectByName('alice-carnival-case').traverse((object) => {
+      if (object.isMesh && object.material.name === source.name) installed.push(object.material);
+    });
+    assert.ok(installed.length > 0);
+    assert.equal(installed[0].transparent, true);
+    assert.equal(installed[0].opacity, 0.28);
+    assert.equal(installed[0].roughness, 0.045);
+    assert.deepEqual(installed[0].color.toArray(), source.color.toArray());
+    assert.equal(source.transmission, 1, 'shared source material was mutated');
   } finally {
     desk.dispose();
   }
@@ -272,9 +322,15 @@ test('Alice performance: hit testing reuses results, updates allocate nothing, a
     board.hitTest(raycaster);
     assert.ok(targets[0] instanceof Array);
     assert.equal(targets[0], targets[1], 'hit-test result array was reallocated');
-    const q = desk.getKeyById('q').object.getObjectByName('keycap-mesh');
-    const w = desk.getKeyById('w').object.getObjectByName('keycap-mesh');
-    assert.equal(q.geometry, w.geometry, 'same keycap shape no longer shares geometry');
+    const q = board.keys.get('q');
+    const w = board.keys.get('w');
+    assert.equal(q.batch, w.batch, 'same keycap shape no longer shares an InstancedMesh');
+    assert.notEqual(q.instanceId, w.instanceId);
+    assert.equal(q.batch.geometry, w.batch.geometry);
+    const groups = new Set([...board.keys.values()].map((key) => key.batch));
+    assert.equal(groups.size, 14, 'keycaps are not grouped into the fourteen shapes');
+    assert.ok([...groups].every((mesh) => mesh.isInstancedMesh));
+    assert.equal([...groups].reduce((sum, mesh) => sum + mesh.count, 0), 68);
     const source = readFileSync(new URL('../src/local/aliceBoard.ts', import.meta.url), 'utf8');
     const hitStart = source.indexOf('      hitTest(raycaster) {');
     const updateStart = source.indexOf('      updateKey(id, depth, glow) {');
@@ -287,29 +343,39 @@ test('Alice performance: hit testing reuses results, updates allocate nothing, a
   }
 });
 
-test('Alice board: activeKeys depress and light only the target key', () => {
+test('Alice board: activeKeys depress and light only the target instance', () => {
   const { desk } = deskWith(readyProvider());
   try {
-    const a = desk.getKeyById('a');
-    const w = desk.getKeyById('w');
+    const a = desk.aliceBoard.keys.get('a');
+    const s = desk.aliceBoard.keys.get('s');
+    const aState = desk.getKeyById('a');
+    assert.equal(a.batch, s.batch, 'test neighbor must share the same shape batch');
     const aY = a.object.position.y;
-    const wY = w.object.position.y;
-    const wColor = w.materials[0].color.clone();
-    assert.equal(a.materials[0].emissiveIntensity, 0.25);
+    const sY = s.object.position.y;
+    const beforeMatrices = a.batch.instanceMatrix.array.slice();
+    const beforeGlows = a.batch.geometry.getAttribute('aliceGlow').array.slice();
     desk.setKeyDown('a', true);
     desk.update(0.05, false, false, 0, 0, false);
     for (let i = 0; i < 12; i += 1) desk.update(0.05, false, false, 0, 0, false);
+    const glows = a.batch.geometry.getAttribute('aliceGlow');
     assert.ok(a.object.position.y < aY);
-    assert.ok(a.glow > 0);
-    assert.ok(a.materials[0].emissiveIntensity > 0.80, 'pressed key lost its original bright flash');
-    assert.ok(a.materials[0].emissiveIntensity <= 0.82);
-    assert.equal(w.object.position.y, wY);
-    assert.deepEqual(w.materials[0].color.toArray(), wColor.toArray());
+    assert.ok(aState.glow > 0);
+    assert.ok(glows.getX(a.instanceId) > 0.99, 'pressed instance lost its bright flash');
+    assert.ok(glows.getX(a.instanceId) <= 1);
+    assert.equal(s.object.position.y, sY);
+    for (let i = 0; i < beforeGlows.length; i += 1) {
+      if (i !== a.instanceId) assert.equal(glows.array[i], beforeGlows[i], `neighbor glow changed at ${i}`);
+    }
+    const matrices = a.batch.instanceMatrix.array;
+    for (let i = 0; i < matrices.length; i += 1) {
+      if (Math.floor(i / 16) !== a.instanceId) assert.equal(matrices[i], beforeMatrices[i], `neighbor matrix changed at ${i}`);
+    }
     desk.releaseAllKeys();
     for (let i = 0; i < 90; i += 1) desk.update(1 / 30, false, false, 0, 0, false);
     assert.equal(desk.activeKeys.size, 0);
     assert.equal(a.object.position.y, aY);
-    assert.equal(a.materials[0].emissiveIntensity, 0.25);
+    assert.deepEqual(a.batch.instanceMatrix.array, beforeMatrices);
+    assert.deepEqual(glows.array, beforeGlows);
   } finally {
     desk.dispose();
   }
@@ -368,7 +434,7 @@ test('Alice rebuild: timeout/failure keeps input and an explicit selection can r
     retain: () => null,
     load: () => {
       attempts += 1;
-      return attempts === 1 ? Promise.reject(new Error('Alice assets timed out after 5000 ms')) : ready.load();
+      return attempts === 1 ? Promise.reject(new Error('Alice assets timed out after 8000 ms')) : ready.load();
     },
   };
   const { desk } = deskWith(provider, null);
@@ -389,7 +455,7 @@ test('Alice rebuild: timeout/failure keeps input and an explicit selection can r
   desk.dispose();
 });
 
-test('Alice performance: runtime legends downscale and generate trilinear mipmaps', async () => {
+test('Alice performance: one bounded legend atlas preserves every original UV transform', async () => {
   const store = new AliceAssetStore({
     loadGlb: async (url) => url.includes('case.glb') ? model([0.4, 0.04, 0.2]) : url.includes('badges.glb') ? makeAssets().badgesModel : model(),
     loadTexture: async () => {
@@ -406,29 +472,62 @@ test('Alice performance: runtime legends downscale and generate trilinear mipmap
   assert.equal(texture.generateMipmaps, true);
   assert.equal(texture.minFilter, THREE.LinearMipmapLinearFilter);
   assert.equal(texture.magFilter, THREE.LinearFilter);
+  const atlas = lease.assets.legendAtlas;
+  assert.equal(atlas.texture.image.width, ALICE_LEGEND_ATLAS_WIDTH);
+  assert.equal(atlas.texture.image.height, ALICE_LEGEND_ATLAS_HEIGHT);
+  assert.ok(atlas.bytesWithMipmaps <= 16 * 1024 * 1024, 'atlas exceeds the 16 MB budget');
+  assert.equal(atlas.rects.size, 68);
+  assert.equal(atlas.transforms.size, 68);
+  assert.equal(atlas.texture.generateMipmaps, true);
+  assert.equal(atlas.texture.minFilter, THREE.LinearMipmapLinearFilter);
+  assert.equal(atlas.texture.anisotropy, 8);
+  for (const key of ALICE_KEY_DEFS) {
+    const rect = atlas.rects.get(key.rawId);
+    const transform = atlas.transforms.get(key.rawId);
+    const uv = ALICE_TEXTURE_BY_ID.get(key.rawId).uv;
+    for (const point of [[0, 0], [0.25, 0.75], [1, 1]]) {
+      const sourceX = uv.repeat[0] * point[0] + uv.offset[0];
+      const sourceY = uv.repeat[1] * point[1] + uv.offset[1];
+      const expectedX = (rect.x + sourceX * rect.width) / ALICE_LEGEND_ATLAS_WIDTH;
+      const expectedY = 1 - (rect.y + rect.height) / ALICE_LEGEND_ATLAS_HEIGHT + sourceY * rect.height / ALICE_LEGEND_ATLAS_HEIGHT;
+      const actualX = transform[0] * point[0] + transform[2];
+      const actualY = transform[1] * point[1] + transform[3];
+      assert.ok(Math.abs(actualX - expectedX) < 1e-12, `${key.rawId} atlas X mismatch at ${point}`);
+      assert.ok(Math.abs(actualY - expectedY) < 1e-12, `${key.rawId} atlas Y mismatch at ${point}`);
+    }
+  }
   lease.release();
 });
 
 test('Alice store: two cats share assets until the final lease releases every texture', async () => {
   const store = new AliceAssetStore({
     loadGlb: async (url) => url.includes('case.glb') ? model([0.4, 0.04, 0.2]) : url.includes('badges.glb') ? makeAssets().badgesModel : model(),
-    loadTexture: async () => new THREE.Texture(),
+    loadTexture: async () => {
+      const texture = new THREE.Texture();
+      texture.image = { width: 100, height: 50 };
+      return texture;
+    },
   });
   const first = await store.load();
   const second = await store.load();
   const board1 = createAliceBoard(first, 'cat');
   const board2 = createAliceBoard(second, 'viewer');
   let textureDisposals = 0;
+  let atlasDisposals = 0;
   for (const texture of first.assets.textures.values()) texture.addEventListener('dispose', () => { textureDisposals += 1; });
+  first.assets.legendAtlas.texture.addEventListener('dispose', () => { atlasDisposals += 1; });
   board1.dispose();
   assert.equal(textureDisposals, 0);
+  assert.equal(atlasDisposals, 0);
   board2.updateKey('a', 0.01, 0.5);
   assert.equal(board2.keys.has('a'), true);
   board2.dispose();
   assert.equal(textureDisposals, 68);
+  assert.equal(atlasDisposals, 1);
 });
 
-test('Alice store: the five-second policy is injectable and rejects a stalled load', async () => {
+test('Alice store: the eight-second policy is injectable and rejects a stalled load', async () => {
+  assert.equal(ALICE_ASSET_TIMEOUT_MS, 8000);
   const store = new AliceAssetStore({
     timeoutMs: 5,
     loadGlb: () => new Promise(() => {}),
