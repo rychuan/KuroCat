@@ -317,3 +317,15 @@ test('agent playbook: LOCAL_GOTCHAS.md has the A–F sections and the scar keywo
     assert.ok(gotchas.includes(keyword), lost(`LOCAL_GOTCHAS.md 缺少关键词「${keyword}」（真实踩过的坑被删了？）`));
   }
 });
+
+test('agent playbook: LOCAL_FORK stays compact and round history is archived', () => {
+  const raw = read('LOCAL_FORK.md');
+  const lines = raw.replace(/\n$/, '').split('\n').length;
+  const bytes = Buffer.byteLength(raw, 'utf8');
+  assert.ok(lines <= 200, lost(`LOCAL_FORK.md 有 ${lines} 行（上限 200）；过程记录应移入归档`));
+  assert.ok(bytes <= 16000, lost(`LOCAL_FORK.md 有 ${bytes} 字节（上限 16000）；过程记录应移入归档`));
+  assert.ok(exists('LOCAL_FORK_HISTORY.md'), lost('LOCAL_FORK_HISTORY.md 不存在'));
+  const firstLine = read('LOCAL_FORK_HISTORY.md').split('\n', 1)[0];
+  assert.ok(firstLine.includes('归档'), lost('历史文件首行没有说明它是归档'));
+  assert.ok(firstLine.includes('默认不需要阅读'), lost('历史文件首行没有说明默认不需要阅读'));
+});
