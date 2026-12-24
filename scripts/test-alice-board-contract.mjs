@@ -154,11 +154,56 @@ test('Alice board: 68 real keys, badges, exact placement, native UV and real fra
     assert.equal(legend.material.map.minFilter, THREE.LinearFilter);
     assert.equal(legend.material.map.magFilter, THREE.LinearFilter);
     const caseMaterial = board.root.getObjectByName('alice-carnival-case').children[0].material;
-    assert.equal(caseMaterial.emissiveIntensity, 0.82);
+    assert.equal(caseMaterial.emissiveIntensity, 0.25);
     assert.deepEqual(caseMaterial.emissive.toArray(), caseMaterial.color.toArray());
     assert.equal(caseMaterial.emissiveMap, caseMaterial.map);
     assert.deepEqual(esc.materials[0].emissive.toArray(), esc.materials[0].color.toArray());
-    assert.equal(esc.materials[0].emissiveIntensity, 0.82);
+    assert.equal(esc.materials[0].emissiveIntensity, 0.25);
+  } finally {
+    desk.dispose();
+  }
+});
+
+test('Alice lighting: local shaders isolate the dedicated light layer from other scene objects', () => {
+  const { desk } = deskWith(readyProvider());
+  try {
+    const board = desk.aliceBoard;
+    const { key, fill, group } = board.lighting;
+    assert.equal(key.intensity, 2.0);
+    assert.equal(fill.intensity, 0.35);
+    assert.equal(key.layers.mask, 1 << 31, 'Alice key light left its dedicated layer');
+    assert.equal(fill.layers.mask, 1 << 31, 'Alice fill light left its dedicated layer');
+    assert.equal(key.visible, false, 'real light nodes must not enter the global scene light list');
+    assert.equal(fill.visible, false, 'real fill node must not enter the global scene light list');
+    const aliceLayer = new THREE.Layers();
+    aliceLayer.set(31);
+    board.root.traverse((object) => {
+      assert.ok(object.layers.test(aliceLayer), `${object.name || object.type} is not on the Alice layer`);
+    });
+    const other = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    assert.equal(other.layers.test(aliceLayer), false);
+    assert.equal(other.material.userData.aliceLocalShading, undefined);
+    const otherShader = { uniforms: {}, fragmentShader: '#include <opaque_fragment>' };
+    other.material.onBeforeCompile(otherShader);
+    assert.equal(otherShader.fragmentShader, '#include <opaque_fragment>');
+    const aliceMaterial = desk.getKeyById('a').materials[0];
+    assert.equal(aliceMaterial.userData.aliceLocalShading, true);
+    const aliceShader = { uniforms: {}, fragmentShader: '#include <opaque_fragment>' };
+    aliceMaterial.onBeforeCompile(aliceShader);
+    assert.ok(aliceShader.fragmentShader.includes('aliceLocalIrradiance'));
+    assert.ok(aliceShader.uniforms.aliceKeyDirection);
+  } finally {
+    desk.dispose();
+  }
+});
+
+test('Alice lighting: removing the board disposes and detaches its light rig', () => {
+  const { desk } = deskWith(readyProvider());
+  const rig = desk.aliceBoard.lighting.group;
+  try {
+    desk.rebuildBoard('65', 'viewer');
+    assert.equal(rig.userData.disposed, true, 'Alice light rig was not disposed');
+    assert.equal(rig.parent, null, 'Alice light rig remains attached after board removal');
   } finally {
     desk.dispose();
   }
@@ -195,16 +240,21 @@ test('Alice board: activeKeys depress and light only the target key', () => {
     const aY = a.object.position.y;
     const wY = w.object.position.y;
     const wColor = w.materials[0].color.clone();
+    assert.equal(a.materials[0].emissiveIntensity, 0.25);
     desk.setKeyDown('a', true);
     desk.update(0.05, false, false, 0, 0, false);
+    for (let i = 0; i < 12; i += 1) desk.update(0.05, false, false, 0, 0, false);
     assert.ok(a.object.position.y < aY);
     assert.ok(a.glow > 0);
+    assert.ok(a.materials[0].emissiveIntensity > 0.80, 'pressed key lost its original bright flash');
+    assert.ok(a.materials[0].emissiveIntensity <= 0.82);
     assert.equal(w.object.position.y, wY);
     assert.deepEqual(w.materials[0].color.toArray(), wColor.toArray());
     desk.releaseAllKeys();
     for (let i = 0; i < 90; i += 1) desk.update(1 / 30, false, false, 0, 0, false);
     assert.equal(desk.activeKeys.size, 0);
     assert.equal(a.object.position.y, aY);
+    assert.equal(a.materials[0].emissiveIntensity, 0.25);
   } finally {
     desk.dispose();
   }

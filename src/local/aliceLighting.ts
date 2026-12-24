@@ -1,0 +1,90 @@
+import * as THREE from 'three';
+
+export const ALICE_LIGHT_LAYER = 31;
+export const ALICE_EMISSIVE_IDLE = 0.25;
+export const ALICE_EMISSIVE_PRESSED = 0.82;
+
+export interface AliceLocalLighting {
+  group: THREE.Group;
+  key: THREE.DirectionalLight;
+  fill: THREE.HemisphereLight;
+  dispose(): void;
+}
+
+export function createAliceLocalLighting(orientation: 'cat' | 'viewer'): AliceLocalLighting {
+  const azimuth = 225 * Math.PI / 180;
+  const elevation = 49 * Math.PI / 180;
+  const direction = new THREE.Vector3(
+    Math.sin(azimuth) * Math.cos(elevation),
+    Math.sin(elevation),
+    Math.cos(azimuth) * Math.cos(elevation),
+  ).normalize();
+  const worldDirection = direction.clone();
+  if (orientation === 'cat') worldDirection.applyAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+
+  const key = new THREE.DirectionalLight('#ffffff', 2.0);
+  key.name = 'alice-key-light';
+  key.position.copy(direction).multiplyScalar(3);
+  key.layers.set(ALICE_LIGHT_LAYER);
+  key.visible = false;
+  const fill = new THREE.HemisphereLight('#ffffff', '#8f96a8', 0.35);
+  fill.name = 'alice-fill-light';
+  fill.layers.set(ALICE_LIGHT_LAYER);
+  fill.visible = false;
+
+  const uniforms = {
+    aliceKeyDirection: { value: worldDirection },
+    aliceKeyColor: { value: key.color.clone().multiplyScalar(key.intensity) },
+    aliceFillSky: { value: fill.color.clone().multiplyScalar(fill.intensity) },
+    aliceFillGround: { value: fill.groundColor.clone().multiplyScalar(fill.intensity) },
+  };
+  const group = new THREE.Group();
+  group.name = 'alice-local-light-rig';
+  group.userData.aliceLightRig = true;
+  group.userData.uniforms = uniforms;
+  group.add(key, key.target, fill);
+  return {
+    group,
+    key,
+    fill,
+    dispose() {
+      group.userData.disposed = true;
+      group.removeFromParent();
+      key.dispose();
+    },
+  };
+}
+
+export function prepareAliceMaterial(material: THREE.Material, lighting: AliceLocalLighting): void {
+  const standard = material as THREE.MeshStandardMaterial;
+  if (!standard.isMeshStandardMaterial) return;
+  standard.emissive.copy(standard.color);
+  standard.emissiveMap = standard.map;
+  standard.emissiveIntensity = ALICE_EMISSIVE_IDLE;
+  standard.userData.aliceLocalShading = true;
+  standard.onBeforeCompile = (shader) => {
+    const lights = lighting.group.userData;
+    Object.assign(shader.uniforms, lights.uniforms);
+    shader.fragmentShader = `
+      uniform vec3 aliceKeyDirection;
+      uniform vec3 aliceKeyColor;
+      uniform vec3 aliceFillSky;
+      uniform vec3 aliceFillGround;
+    ` + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      `
+        vec3 aliceWorldNormal = inverseTransformDirection(normal, viewMatrix);
+        vec3 aliceKeyViewDirection = normalize((viewMatrix * vec4(aliceKeyDirection, 0.0)).xyz);
+        float aliceKeyDiffuse = max(dot(normalize(normal), aliceKeyViewDirection), 0.0);
+        float aliceFillMix = aliceWorldNormal.y * 0.5 + 0.5;
+        vec3 aliceFill = mix(aliceFillGround, aliceFillSky, aliceFillMix);
+        vec3 aliceLocalIrradiance = aliceKeyColor * aliceKeyDiffuse + aliceFill;
+        outgoingLight += diffuseColor.rgb * aliceLocalIrradiance * 0.318309886;
+        #include <opaque_fragment>
+      `,
+    );
+  };
+  standard.customProgramCacheKey = () => 'alice-local-shading-v1';
+  standard.needsUpdate = true;
+}

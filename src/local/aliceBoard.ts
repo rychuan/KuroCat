@@ -2,6 +2,14 @@ import * as THREE from 'three';
 import type { KeySpec } from '../keyboardLayout';
 import type { AliceAssetLease } from './aliceAssets';
 import { ALICE_KEY_DEFS, ALICE_REGIONS } from './aliceLayoutData';
+import {
+  ALICE_EMISSIVE_IDLE,
+  ALICE_EMISSIVE_PRESSED,
+  ALICE_LIGHT_LAYER,
+  createAliceLocalLighting,
+  prepareAliceMaterial,
+  type AliceLocalLighting,
+} from './aliceLighting';
 
 const ALICE_BOARD_WIDTH = 2.39;
 const CASE_POSITION = new THREE.Vector3(0, -0.017966, 0.068073);
@@ -22,6 +30,7 @@ interface AliceKeyRecord {
 
 export interface AliceBoard {
   root: THREE.Group;
+  lighting: AliceLocalLighting;
   keys: Map<string, AliceKeyRecord>;
   frame: { width: number; depth: number; height: number; keyHeight: number; hitPlaneY: number };
   hitTest(raycaster: THREE.Raycaster): KeySpec | null;
@@ -37,22 +46,12 @@ function meshParts(root: THREE.Object3D): THREE.Mesh[] {
   return parts;
 }
 
-function prepareMaterial(material: THREE.Material): void {
-  const standard = material as THREE.MeshStandardMaterial;
-  if (!standard.isMeshStandardMaterial) return;
-  // KuroCat's desk has no PMREM; keep the site's PBR colour/maps visible without replacing them.
-  standard.emissive.copy(standard.color);
-  standard.emissiveMap = standard.map;
-  standard.emissiveIntensity = 0.82;
-  standard.needsUpdate = true;
-}
-
-function cloneStaticMaterials(root: THREE.Object3D, owned: THREE.Material[]): void {
+function cloneStaticMaterials(root: THREE.Object3D, owned: THREE.Material[], lighting: AliceLocalLighting): void {
   for (const part of meshParts(root)) {
     const source = Array.isArray(part.material) ? part.material : [part.material];
     const clones = source.map((material) => {
       const clone = material.clone();
-      prepareMaterial(clone);
+      prepareAliceMaterial(clone, lighting);
       owned.push(clone);
       return clone;
     });
@@ -67,6 +66,8 @@ export function createAliceBoard(
   const ownedMaterials: THREE.Material[] = [];
   const root = new THREE.Group();
   root.name = 'alice-board';
+  const lighting = createAliceLocalLighting(orientation);
+  root.add(lighting.group);
   try {
     const assembly = new THREE.Group();
     assembly.name = 'alice-assembly';
@@ -78,7 +79,7 @@ export function createAliceBoard(
     const badges = lease.assets.badgesModel.clone(true);
     badges.name = 'alice-badges';
     shell.add(badges);
-    cloneStaticMaterials(shell, ownedMaterials);
+    cloneStaticMaterials(shell, ownedMaterials, lighting);
     assembly.add(shell);
 
     const keyRoot = new THREE.Group();
@@ -112,7 +113,7 @@ export function createAliceBoard(
           const clone = material.clone();
           const colored = clone as THREE.MeshBasicMaterial;
           if (colored.color) colored.color.set(keyDef.placement.color);
-          prepareMaterial(clone);
+          prepareAliceMaterial(clone, lighting);
           clone.needsUpdate = true;
           ownedMaterials.push(clone);
           materials.push(clone);
@@ -209,8 +210,10 @@ export function createAliceBoard(
     root.userData.alice = true;
     root.userData.keyCount = records.size;
     root.userData.badgeCount = meshParts(badges).length;
+    root.traverse((object) => object.layers.enable(ALICE_LIGHT_LAYER));
     return {
       root,
+      lighting,
       keys: records,
       frame: { width: caseSize.x, depth: caseSize.z, height: caseSize.y, keyHeight, hitPlaneY },
       hitTest(raycaster) {
@@ -232,13 +235,17 @@ export function createAliceBoard(
           if (baseColor && colored.color) colored.color.copy(baseColor).lerp(HIT_COLOR, glow * 0.65);
           const baseEmissive = baseEmissives.get(material);
           const standard = material as THREE.MeshStandardMaterial;
-          if (baseEmissive && standard.emissive) standard.emissive.copy(baseEmissive).lerp(HIT_COLOR, glow * 0.9);
+          if (baseEmissive && standard.emissive) {
+            standard.emissive.copy(baseEmissive).lerp(HIT_COLOR, glow * 0.9);
+            standard.emissiveIntensity = ALICE_EMISSIVE_IDLE + (ALICE_EMISSIVE_PRESSED - ALICE_EMISSIVE_IDLE) * glow;
+          }
         }
       },
       dispose() {
         if (disposed) return;
         disposed = true;
         root.removeFromParent();
+        lighting.dispose();
         for (const material of ownedMaterials) material.dispose();
         records.clear();
         lease.release();
@@ -246,6 +253,7 @@ export function createAliceBoard(
     };
   } catch (error) {
     root.removeFromParent();
+    lighting.dispose();
     for (const material of ownedMaterials) material.dispose();
     lease.release();
     throw error;
