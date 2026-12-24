@@ -1,4 +1,5 @@
 import { attachAngerPlateMenu, type AngerPlateMenuHandle, type AngerPlateMenuHost, type AngerPlateMenuSettings } from './angerPlateMenu.ts';
+import { attachAliceLayoutMenu } from './aliceLayoutMenu.ts';
 import { broadcastOrbitReset } from './orbitSync.ts';
 import { orbitControlsHint, orbitResetViewLabel } from './strings.ts';
 
@@ -33,15 +34,17 @@ export function attachOrbitResetMenu(
   return { sync };
 }
 
-export function attachSceneMenu<S extends AngerPlateMenuSettings>(
+export function attachSceneMenu<S extends AngerPlateMenuSettings & { keyboardLayout?: string }>(
   host: AngerPlateMenuHost<S>,
 ): AngerPlateMenuHandle {
   const angerPlate = attachAngerPlateMenu(host);
   const orbit = attachOrbitResetMenu();
+  const alice = attachAliceLayoutMenu();
   return {
     sync(): void {
       angerPlate.sync();
       orbit.sync();
+      alice.sync(host.getSettings().keyboardLayout);
     },
   };
 }

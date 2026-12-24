@@ -612,6 +612,7 @@ pub fn normalize_keyboard_layout(raw: &str) -> String {
         "108" => "108".to_string(),
         "98" => "98".to_string(),
         "macbook" => "macbook".to_string(),
+        "alice" => "alice".to_string(),
         _ => "65".to_string(),
     }
 }
@@ -1612,6 +1613,23 @@ mod tests {
             serde_json::from_value(serialized).expect("round-trip should parse");
         assert_eq!(round_tripped.keyboard_layout, "98");
         assert!(round_tripped.yield_on_fullscreen);
+    }
+
+    #[test]
+    fn alice_keyboard_layout_normalizes_and_round_trips() {
+        assert_eq!(normalize_keyboard_layout("alice"), "alice");
+        assert_eq!(normalize_keyboard_layout(" alice "), "alice");
+        assert_eq!(normalize_keyboard_layout("Alice"), "65");
+
+        let mut settings = AppSettings::default();
+        settings.keyboard_layout = normalize_keyboard_layout("alice");
+        let saved = serde_json::to_value(&settings).expect("Alice settings should serialize");
+        assert_eq!(
+            saved.get("keyboardLayout").and_then(|v| v.as_str()),
+            Some("alice")
+        );
+        let restored: AppSettings = serde_json::from_value(saved).expect("Alice settings should parse");
+        assert_eq!(restored.keyboard_layout, "alice");
     }
 
     #[test]

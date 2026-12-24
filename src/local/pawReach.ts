@@ -10,6 +10,7 @@ export interface ReachKey {
   x: number;
   z: number;
   depth: number;
+  topY?: number;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -73,5 +74,5 @@ export function reachKeyTopLocal(
   const z = clamp(key.z, reach.minZ, reach.maxZ);
   const wasClamped = Math.abs(x - key.x) > 1e-4 || Math.abs(z - key.z) > 1e-4;
   const pressDrop = key.depth * (wasClamped ? 0.65 : 1.0);
-  return { x, y: boardH + 0.008 + capH - pressDrop, z };
+  return { x, y: (key.topY ?? boardH + 0.008 + capH) - pressDrop, z };
 }

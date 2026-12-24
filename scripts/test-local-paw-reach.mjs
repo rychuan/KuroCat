@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
+const { reachKeyTopLocal } = await import('../src/local/pawReach.ts');
 
 const gradient = { addColorStop() {} };
 function makeFakeContext(canvas) {
@@ -270,4 +271,14 @@ test('round 121: catEngine3d picks paws through the desk split, no private 0.05'
   assert.ok(local.includes('export function computePawReach('));
   assert.ok(local.includes('export function reachKeyTopLocal('));
   assert.ok(!desk.includes('const wasClamped ='), 'keyboard3d.ts 还残留目标钳制算术');
+});
+
+test('Alice: a real key top overrides the legacy boardH/capH formula, including press depth', () => {
+  const reach = { minX: -1, maxX: 1, minZ: -0.5, maxZ: 0.5 };
+  const oldKey = { x: 0.2, z: 0.1, depth: 0.02 };
+  const realKey = { ...oldKey, topY: 0.237 };
+  assert.ok(Math.abs(reachKeyTopLocal(oldKey, 0, reach, 0.115, 0.056).y - 0.159) < 1e-9);
+  assert.ok(Math.abs(reachKeyTopLocal(realKey, 0, reach, 0.115, 0.056).y - 0.217) < 1e-9);
+  const clamped = reachKeyTopLocal({ ...realKey, x: 4 }, 0, reach, 0.115, 0.056);
+  assert.ok(Math.abs(clamped.y - 0.224) < 1e-9, 'clamped paws retain 65% of the real-key press drop');
 });

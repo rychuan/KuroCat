@@ -106,6 +106,10 @@ export function orbitControlsHint(locale: string = getActiveLocale()): string {
   return pick(ORBIT_CONTROLS_HINTS, locale);
 }
 
+export function aliceLayoutLabel(): string {
+  return 'Alice';
+}
+
 /**
  * The plate's lettering for the next shout, keyed by the resolved locale: the line of the pool that
  * is next in the rotation. Which one that is belongs to the plate (`angerPlateLine`, which moves on

@@ -1,0 +1,1324 @@
+{
+ "units": "millimetres",
+ "source": "live three.js scene of https://www.keycraft.art/s/ADJ9C5 (read 2026-12-23)",
+ "keyboard_frame": {
+  "note": "frame of the keyboard assembly group; X right, Y up, -Z toward the back of the keyboard",
+  "case_model_to_keyboard_frame": "(x,y,z) in metres -> (1000*x, 1000*y - 17.966, 1000*z + 68.073)",
+  "pcb_top_y_mm": 5.464
+ },
+ "regions": {
+  "left": {
+   "origin_mm": [
+    -186.409439,
+    13.270403,
+    -55.366795
+   ],
+   "rotation_x_rad": 0.127409,
+   "rotation_x_deg": 7.3
+  },
+  "right": {
+   "origin_mm": [
+    -7.1352,
+    13.258776,
+    -55.276031
+   ],
+   "rotation_x_rad": 0.127409,
+   "rotation_x_deg": 7.3
+  }
+ },
+ "keycap_rule": "each keycap group sits at region_origin + R_x(7.3deg) * local_mm ; the keycap group is rotated about Y by rotY_deg ; the keycap model base (min Y of the model) is at the group origin",
+ "keys": [
+  {
+   "id": "0,0",
+   "side": "left",
+   "local_mm": [
+    13.68975,
+    0,
+    11.6476
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    -172.72,
+    11.79,
+    -43.814
+   ],
+   "cap_height_mm": 0.01,
+   "cap_width_mm": 0.02,
+   "key": "ESC",
+   "color": "#12B8BB"
+  },
+  {
+   "id": "0,1",
+   "side": "left",
+   "local_mm": [
+    40.56155,
+    0,
+    11.6476
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    -145.848,
+    11.79,
+    -43.814
+   ],
+   "cap_height_mm": 0.01,
+   "cap_width_mm": 0.02,
+   "key": "1",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "0,2",
+   "side": "left",
+   "local_mm": [
+    59.61125,
+    0,
+    9.525
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    -126.798,
+    12.06,
+    -45.919
+   ],
+   "cap_height_mm": 0.01,
+   "cap_width_mm": 0.02,
+   "key": "2",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "0,3",
+   "side": "left",
+   "local_mm": [
+    80.11125,
+    0,
+    13.485
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -106.298,
+    11.557,
+    -41.991
+   ],
+   "cap_height_mm": 0.01,
+   "cap_width_mm": 0.02,
+   "key": "3",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "0,4",
+   "side": "left",
+   "local_mm": [
+    98.74495,
+    0,
+    17.4458
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -87.664,
+    11.054,
+    -38.062
+   ],
+   "cap_height_mm": 0.01,
+   "cap_width_mm": 0.02,
+   "key": "4",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "0,5",
+   "side": "left",
+   "local_mm": [
+    117.37865,
+    0,
+    21.4065
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -69.031,
+    10.55,
+    -34.134
+   ],
+   "cap_height_mm": 0.01,
+   "cap_width_mm": 0.02,
+   "key": "5",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "0,6",
+   "side": "left",
+   "local_mm": [
+    136.01235,
+    0,
+    25.3672
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -50.397,
+    10.047,
+    -30.205
+   ],
+   "cap_height_mm": 0.01,
+   "cap_width_mm": 0.02,
+   "key": "6",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "1,0",
+   "side": "left",
+   "local_mm": [
+    18.45225,
+    0,
+    30.715
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    -167.957,
+    9.368,
+    -24.901
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.03,
+   "key": "TAB",
+   "color": "#242030"
+  },
+  {
+   "id": "1,1",
+   "side": "left",
+   "local_mm": [
+    46.33125,
+    0,
+    30.715
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    -140.078,
+    9.368,
+    -24.901
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.02,
+   "key": "Q",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "1,2",
+   "side": "left",
+   "local_mm": [
+    66.83125,
+    0,
+    30.135
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -119.578,
+    9.441,
+    -25.476
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.02,
+   "key": "W",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "1,3",
+   "side": "left",
+   "local_mm": [
+    85.46495,
+    0,
+    34.0958
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -100.944,
+    8.938,
+    -21.547
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.02,
+   "key": "E",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "1,4",
+   "side": "left",
+   "local_mm": [
+    104.09865,
+    0,
+    38.0565
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -82.311,
+    8.435,
+    -17.619
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.02,
+   "key": "R",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "1,5",
+   "side": "left",
+   "local_mm": [
+    122.73235,
+    0,
+    42.0172
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -63.677,
+    7.932,
+    -13.69
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.02,
+   "key": "T",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "1,6",
+   "side": "left",
+   "local_mm": [
+    141.36605,
+    0,
+    45.9779
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -45.043,
+    7.428,
+    -9.762
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.02,
+   "key": "Y",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "2,0",
+   "side": "left",
+   "local_mm": [
+    20.99945,
+    0,
+    49.9147
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    -165.41,
+    6.928,
+    -5.857
+   ],
+   "cap_height_mm": 0.007,
+   "cap_width_mm": 0.03,
+   "key": "CAPSLOCK",
+   "color": "#242030"
+  },
+  {
+   "id": "2,1",
+   "side": "left",
+   "local_mm": [
+    47.03125,
+    0,
+    49.765
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    -139.378,
+    6.947,
+    -6.005
+   ],
+   "cap_height_mm": 0.007,
+   "cap_width_mm": 0.02,
+   "key": "A",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "2,2",
+   "side": "left",
+   "local_mm": [
+    67.53125,
+    0,
+    49.765
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -118.878,
+    6.947,
+    -6.005
+   ],
+   "cap_height_mm": 0.007,
+   "cap_width_mm": 0.02,
+   "key": "S",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "2,3",
+   "side": "left",
+   "local_mm": [
+    86.16495,
+    0,
+    53.7258
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -100.244,
+    6.444,
+    -2.076
+   ],
+   "cap_height_mm": 0.007,
+   "cap_width_mm": 0.02,
+   "key": "D",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "2,4",
+   "side": "left",
+   "local_mm": [
+    104.79865,
+    0,
+    57.6865
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -81.611,
+    5.94,
+    1.852
+   ],
+   "cap_height_mm": 0.007,
+   "cap_width_mm": 0.02,
+   "key": "F",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "2,5",
+   "side": "left",
+   "local_mm": [
+    123.43235,
+    0,
+    61.6472
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -62.977,
+    5.437,
+    5.781
+   ],
+   "cap_height_mm": 0.007,
+   "cap_width_mm": 0.02,
+   "key": "G",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "3,0",
+   "side": "left",
+   "local_mm": [
+    21.43125,
+    0,
+    68.815
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    -164.978,
+    4.526,
+    12.89
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.04,
+   "key": "LSHIFT",
+   "color": "#242030"
+  },
+  {
+   "id": "3,1",
+   "side": "left",
+   "local_mm": [
+    52.38125,
+    0,
+    68.815
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    -134.028,
+    4.526,
+    12.89
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "Z",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "3,2",
+   "side": "left",
+   "local_mm": [
+    72.88125,
+    0,
+    70.375
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -113.528,
+    4.328,
+    14.438
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "X",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "3,3",
+   "side": "left",
+   "local_mm": [
+    91.51495,
+    0,
+    74.3358
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -94.894,
+    3.825,
+    18.366
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "C",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "3,4",
+   "side": "left",
+   "local_mm": [
+    110.14865,
+    0,
+    78.2965
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -76.261,
+    3.322,
+    22.295
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "V",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "3,5",
+   "side": "left",
+   "local_mm": [
+    128.78235,
+    0,
+    82.2572
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -57.627,
+    2.818,
+    26.224
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "B",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "4,0",
+   "side": "left",
+   "local_mm": [
+    24.90495,
+    0,
+    91.82
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    -161.504,
+    1.603,
+    35.709
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.03,
+   "key": "LCTRL",
+   "color": "#242030"
+  },
+  {
+   "id": "4,1",
+   "side": "left",
+   "local_mm": [
+    48.71745,
+    0,
+    91.82
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    -137.692,
+    1.603,
+    35.709
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "LWIN",
+   "color": "#242030"
+  },
+  {
+   "id": "4,2",
+   "side": "left",
+   "local_mm": [
+    77.97165,
+    0,
+    90.5952
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -108.438,
+    1.759,
+    34.494
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.03,
+   "key": "LALT",
+   "color": "#242030"
+  },
+  {
+   "id": "4,4",
+   "side": "left",
+   "local_mm": [
+    113.03145,
+    0,
+    98.2773
+   ],
+   "rotY_deg": -12.0,
+   "keyboard_frame_mm": [
+    -73.378,
+    0.783,
+    42.114
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.04,
+   "key": "SPACE",
+   "color": "#12B8BB"
+  },
+  {
+   "id": "0,7",
+   "side": "right",
+   "local_mm": [
+    14.885,
+    0,
+    23.3871
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    7.75,
+    10.287,
+    -32.078
+   ],
+   "cap_height_mm": 0.01,
+   "cap_width_mm": 0.02,
+   "key": "7",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "0,8",
+   "side": "right",
+   "local_mm": [
+    33.5187,
+    0,
+    19.4264
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    26.384,
+    10.79,
+    -36.007
+   ],
+   "cap_height_mm": 0.01,
+   "cap_width_mm": 0.02,
+   "key": "8",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "0,9",
+   "side": "right",
+   "local_mm": [
+    52.1524,
+    0,
+    15.4657
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    45.017,
+    11.294,
+    -39.936
+   ],
+   "cap_height_mm": 0.01,
+   "cap_width_mm": 0.02,
+   "key": "9",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "0,10",
+   "side": "right",
+   "local_mm": [
+    70.7861,
+    0,
+    11.505
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    63.651,
+    11.797,
+    -43.864
+   ],
+   "cap_height_mm": 0.01,
+   "cap_width_mm": 0.02,
+   "key": "0",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "0,11",
+   "side": "right",
+   "local_mm": [
+    91.2861,
+    0,
+    9.525
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    84.151,
+    12.048,
+    -45.828
+   ],
+   "cap_height_mm": 0.01,
+   "cap_width_mm": 0.02,
+   "key": "MINUS",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "0,12",
+   "side": "right",
+   "local_mm": [
+    110.3361,
+    0,
+    11.665
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    103.201,
+    11.777,
+    -43.706
+   ],
+   "cap_height_mm": 0.01,
+   "cap_width_mm": 0.02,
+   "key": "EQUAL",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "0,13",
+   "side": "right",
+   "local_mm": [
+    146.9555,
+    0,
+    11.665
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    139.82,
+    11.777,
+    -43.706
+   ],
+   "cap_height_mm": 0.01,
+   "cap_width_mm": 0.04,
+   "key": "BACKSPACE",
+   "color": "#242030"
+  },
+  {
+   "id": "0,15",
+   "side": "right",
+   "local_mm": [
+    179.8599,
+    0,
+    11.665
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    172.725,
+    11.777,
+    -43.706
+   ],
+   "cap_height_mm": 0.01,
+   "cap_width_mm": 0.02,
+   "key": "PGUP",
+   "color": "#242030"
+  },
+  {
+   "id": "1,7",
+   "side": "right",
+   "local_mm": [
+    9.525,
+    0,
+    43.9971
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    2.39,
+    7.668,
+    -11.636
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.02,
+   "key": "Y",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "1,8",
+   "side": "right",
+   "local_mm": [
+    28.1587,
+    0,
+    40.0364
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    21.023,
+    8.172,
+    -15.564
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.02,
+   "key": "U",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "1,9",
+   "side": "right",
+   "local_mm": [
+    46.7924,
+    0,
+    36.0757
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    39.657,
+    8.675,
+    -19.493
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.02,
+   "key": "I",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "1,10",
+   "side": "right",
+   "local_mm": [
+    65.4261,
+    0,
+    32.115
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    58.291,
+    9.178,
+    -23.421
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.02,
+   "key": "O",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "1,11",
+   "side": "right",
+   "local_mm": [
+    85.9261,
+    0,
+    29.655
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    78.791,
+    9.491,
+    -25.861
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.02,
+   "key": "P",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "1,12",
+   "side": "right",
+   "local_mm": [
+    108.8324,
+    0,
+    30.71
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    101.697,
+    9.357,
+    -24.815
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.02,
+   "key": "LBRACKET",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "1,13",
+   "side": "right",
+   "local_mm": [
+    127.8824,
+    0,
+    30.7107
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    120.747,
+    9.357,
+    -24.814
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.02,
+   "key": "RBRACKET",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "1,14",
+   "side": "right",
+   "local_mm": [
+    151.6949,
+    0,
+    30.715
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    144.56,
+    9.356,
+    -24.81
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.03,
+   "key": "BACKSLASH",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "1,15",
+   "side": "right",
+   "local_mm": [
+    179.8599,
+    0,
+    30.715
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    172.725,
+    9.356,
+    -24.81
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.02,
+   "key": "PGDN",
+   "color": "#242030"
+  },
+  {
+   "id": "2,7",
+   "side": "right",
+   "local_mm": [
+    18.145,
+    0,
+    61.6471
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    11.01,
+    5.426,
+    5.871
+   ],
+   "cap_height_mm": 0.007,
+   "cap_width_mm": 0.02,
+   "key": "H",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "2,8",
+   "side": "right",
+   "local_mm": [
+    36.7787,
+    0,
+    57.6864
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    29.643,
+    5.929,
+    1.943
+   ],
+   "cap_height_mm": 0.007,
+   "cap_width_mm": 0.02,
+   "key": "J",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "2,9",
+   "side": "right",
+   "local_mm": [
+    55.4124,
+    0,
+    53.7257
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    48.277,
+    6.432,
+    -1.986
+   ],
+   "cap_height_mm": 0.007,
+   "cap_width_mm": 0.02,
+   "key": "K",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "2,10",
+   "side": "right",
+   "local_mm": [
+    74.0461,
+    0,
+    49.765
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    66.911,
+    6.935,
+    -5.914
+   ],
+   "cap_height_mm": 0.007,
+   "cap_width_mm": 0.02,
+   "key": "L",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "2,11",
+   "side": "right",
+   "local_mm": [
+    94.5461,
+    0,
+    49.765
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    87.411,
+    6.935,
+    -5.914
+   ],
+   "cap_height_mm": 0.007,
+   "cap_width_mm": 0.02,
+   "key": "SEMICOLON",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "2,12",
+   "side": "right",
+   "local_mm": [
+    113.5961,
+    0,
+    49.765
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    106.461,
+    6.935,
+    -5.914
+   ],
+   "cap_height_mm": 0.007,
+   "cap_width_mm": 0.02,
+   "key": "QUOTE",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "2,14",
+   "side": "right",
+   "local_mm": [
+    144.5461,
+    0,
+    49.765
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    137.411,
+    6.935,
+    -5.914
+   ],
+   "cap_height_mm": 0.007,
+   "cap_width_mm": 0.04,
+   "key": "ENTER",
+   "color": "#F0CB16"
+  },
+  {
+   "id": "2,15",
+   "side": "right",
+   "local_mm": [
+    179.8599,
+    0,
+    49.765
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    172.725,
+    6.935,
+    -5.914
+   ],
+   "cap_height_mm": 0.008,
+   "cap_width_mm": 0.02,
+   "key": "DEL",
+   "color": "#242030"
+  },
+  {
+   "id": "3,7",
+   "side": "right",
+   "local_mm": [
+    12.785,
+    0,
+    82.2571
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    5.65,
+    2.807,
+    26.314
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "B",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "3,8",
+   "side": "right",
+   "local_mm": [
+    31.4187,
+    0,
+    78.2964
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    24.284,
+    3.31,
+    22.386
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "N",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "3,9",
+   "side": "right",
+   "local_mm": [
+    50.0524,
+    0,
+    74.3357
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    42.917,
+    3.813,
+    18.457
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "M",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "3,10",
+   "side": "right",
+   "local_mm": [
+    68.6861,
+    0,
+    70.375
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    61.551,
+    4.317,
+    14.529
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "COMMA",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "3,11",
+   "side": "right",
+   "local_mm": [
+    89.1861,
+    0,
+    68.815
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    82.051,
+    4.515,
+    12.981
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "PERIOD",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "3,12",
+   "side": "right",
+   "local_mm": [
+    108.2361,
+    0,
+    68.815
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    101.101,
+    4.515,
+    12.981
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "SLASH",
+   "color": "#B6ACDF"
+  },
+  {
+   "id": "3,13",
+   "side": "right",
+   "local_mm": [
+    134.4299,
+    0,
+    68.815
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    127.295,
+    4.515,
+    12.981
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.03,
+   "key": "RSHIFT",
+   "color": "#242030"
+  },
+  {
+   "id": "3,14",
+   "side": "right",
+   "local_mm": [
+    164.5786,
+    0,
+    72.77
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    157.443,
+    4.012,
+    16.904
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "UP",
+   "color": "#242030"
+  },
+  {
+   "id": "4,7",
+   "side": "right",
+   "local_mm": [
+    33.3987,
+    0,
+    97.2782
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    26.263,
+    0.898,
+    41.214
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.05,
+   "key": "SPACE",
+   "color": "#12B8BB"
+  },
+  {
+   "id": "4,10",
+   "side": "right",
+   "local_mm": [
+    68.1521,
+    0,
+    89.7639
+   ],
+   "rotY_deg": 12.0,
+   "keyboard_frame_mm": [
+    61.017,
+    1.853,
+    33.76
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "RCTRL",
+   "color": "#242030"
+  },
+  {
+   "id": "4,13",
+   "side": "right",
+   "local_mm": [
+    145.5286,
+    0,
+    91.82
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    138.393,
+    1.592,
+    35.8
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "LEFT",
+   "color": "#242030"
+  },
+  {
+   "id": "4,14",
+   "side": "right",
+   "local_mm": [
+    164.5786,
+    0,
+    91.82
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    157.443,
+    1.592,
+    35.8
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "DOWN",
+   "color": "#242030"
+  },
+  {
+   "id": "4,15",
+   "side": "right",
+   "local_mm": [
+    183.6286,
+    0,
+    91.82
+   ],
+   "rotY_deg": 0.0,
+   "keyboard_frame_mm": [
+    176.493,
+    1.592,
+    35.8
+   ],
+   "cap_height_mm": 0.009,
+   "cap_width_mm": 0.02,
+   "key": "RIGHT",
+   "color": "#242030"
+  }
+ ]
+}

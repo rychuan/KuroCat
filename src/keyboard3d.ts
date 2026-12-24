@@ -21,7 +21,14 @@ export { GAMEPAD_BTN, type GamepadInputState } from './gamepadTypes';
 export type MouseStyle = 'classic' | 'critter';
 import { GAMEPAD_BTN, type GamepadInputState } from './gamepadTypes';
 import { t } from './i18n';
-import { computePawReach, reachKeyTopLocal } from './local';
+import {
+  computePawReach,
+  createAliceBoard,
+  loadAliceAssets,
+  reachKeyTopLocal,
+  retainAliceAssets,
+  type AliceBoard,
+} from './local';
 
 export class Spring1D {
   public x: number;
@@ -284,6 +291,10 @@ interface KeyEntry3D {
   down: boolean;
   depth: number;
   glow: number;
+  object?: THREE.Object3D;
+  baseY?: number;
+  topY?: number;
+  materials?: THREE.Material[];
 }
 
 interface KeyAtlasData {
@@ -796,6 +807,10 @@ export class KeyboardAndMouse3D {
   private topTintAttr: THREE.InstancedBufferAttribute | null = null;
   private topTintArray: Float32Array | null = null;
   private boardDisposables: Array<{ dispose(): void }> = [];
+  private aliceBoard: AliceBoard | null = null;
+  private aliceLoad: { seq: number; orientation: KeyboardOrientation } | null = null;
+  private aliceRequestSeq = 0;
+  private disposed = false;
 
   private layoutId: KeyboardLayoutId = '65';
   private orientation: KeyboardOrientation = 'cat';
@@ -819,6 +834,7 @@ export class KeyboardAndMouse3D {
   private capH = 0.056;
   private boardWidth = 2.4;
   private boardD = 0.89;
+  private hitPlaneY = this.boardH + 0.008 + this.capH * 0.65;
   // Paw/tail reach, derived from the real key centres in rebuildBoard() (round 121).
   private pawReachMinX = -1.2;
   private pawReachMaxX = 1.2;
@@ -2240,11 +2256,151 @@ export class KeyboardAndMouse3D {
     this.padDots.instanceMatrix.needsUpdate = true;
   }
 
+  private clearBoard(): void {
+    this.keys.clear();
+    this.keysByIndex.length = 0;
+    this.activeKeys.clear();
+    const alice = this.aliceBoard;
+    this.aliceBoard = null;
+    alice?.dispose();
+    while (this.boardGroup.children.length > 0) {
+      this.boardGroup.remove(this.boardGroup.children[0]);
+    }
+    for (const d of this.boardDisposables) d.dispose();
+    this.boardDisposables.length = 0;
+    this.sideInstanced = null;
+    this.topInstanced = null;
+    this.topTintAttr = null;
+    this.topTintArray = null;
+    this.privacyPlate = null;
+  }
+
+  private installAliceBoard(board: AliceBoard, orientation: KeyboardOrientation): void {
+    const orientationChanged = Boolean(this.sideInstanced || this.aliceBoard) && this.orientation !== orientation;
+    this.clearBoard();
+    this.aliceBoard = board;
+    this.layoutId = 'alice';
+    this.orientation = orientation;
+    this.whiteKeyboard = false;
+    if (orientationChanged) {
+      this.mouseTarget.x = -this.mouseTarget.x;
+      this.mouseTarget.z = -this.mouseTarget.z;
+      this.tabletPenTarget.x = 2 * this.tabletPadCenterX - this.tabletPenTarget.x;
+      this.tabletPenTarget.z = -this.tabletPenTarget.z;
+    }
+
+    const W = board.frame.width;
+    const D = board.frame.depth;
+    this.boardWidth = W;
+    this.boardD = D;
+    this.boardH = board.frame.height;
+    this.capH = board.frame.keyHeight;
+    this.hitPlaneY = board.frame.hitPlaneY;
+    this.boardGroup.position.set(0.24, 0.015, 1.08);
+    this.padGroup.quaternion.copy(this.boardGroup.quaternion);
+    if (orientation === 'cat') this.padGroup.rotateY(Math.PI);
+    this.mouseShape.rotation.y = -0.10;
+    this.padHome
+      .set(-(W + this.padWidth) / 2 - 0.052, 0, padCenterDepth(D, this.padDepth))
+      .applyQuaternion(this.boardGroup.quaternion)
+      .add(this.boardGroup.position);
+    this.mouseHome.set(-1.16, 0.015, 0.62);
+    this.tabletHome.set(-1.26, 0.015, 1.03);
+    this.tabletGroup.position.copy(this.tabletHome);
+
+    const shadowGeo = new THREE.PlaneGeometry(W * 1.18, D * 1.38);
+    const shadow = new THREE.Mesh(shadowGeo, this.kbShadowMat);
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.set(0, 0.002, 0.025);
+    this.boardDisposables.push(shadowGeo);
+    this.boardGroup.add(shadow, board.root);
+
+    let index = 0;
+    for (const key of board.keys.values()) {
+      const entry: KeyEntry3D = {
+        spec: key.spec,
+        index,
+        x: key.x,
+        z: key.z,
+        scaleX: key.scaleX,
+        scaleY: key.topY - key.baseY,
+        scaleZ: key.scaleZ,
+        down: false,
+        depth: 0,
+        glow: 0,
+        object: key.object,
+        baseY: key.baseY,
+        topY: key.topY,
+        materials: key.materials,
+      };
+      this.keys.set(entry.spec.id, entry);
+      this.keysByIndex.push(entry);
+      index += 1;
+    }
+    this.updatePawReach();
+
+    const privGeo = new THREE.PlaneGeometry(W - 0.08, D - 0.08);
+    this.boardDisposables.push(privGeo);
+    this.privacyPlate = new THREE.Mesh(privGeo, this.privacyMat);
+    this.privacyPlate.rotation.x = -Math.PI / 2;
+    this.privacyPlate.position.set(0, this.boardH + this.capH + 0.025, 0);
+    this.privacyPlate.renderOrder = 30;
+    this.privacyPlate.visible = false;
+    this.boardGroup.add(this.privacyPlate);
+    this.deskGroup.updateMatrixWorld(false);
+    this.boardGroup.updateMatrixWorld(true);
+  }
+
+  private requestAliceBoard(orientation: KeyboardOrientation): void {
+    const cached = retainAliceAssets();
+    if (cached) {
+      this.aliceRequestSeq += 1;
+      this.aliceLoad = null;
+      try {
+        this.installAliceBoard(createAliceBoard(cached, orientation), orientation);
+      } catch {
+        // The previous board and its input map stay installed when real assets are incomplete.
+      }
+      return;
+    }
+    if (this.aliceLoad) {
+      this.aliceLoad.orientation = orientation;
+      return;
+    }
+    const request = { seq: ++this.aliceRequestSeq, orientation };
+    this.aliceLoad = request;
+    void loadAliceAssets().then((lease) => {
+      if (this.disposed || request.seq !== this.aliceRequestSeq) {
+        lease.release();
+        return;
+      }
+      let board: AliceBoard;
+      try {
+        board = createAliceBoard(lease, request.orientation);
+      } catch {
+        if (request.seq === this.aliceRequestSeq) this.aliceLoad = null;
+        return;
+      }
+      this.aliceLoad = null;
+      this.installAliceBoard(board, request.orientation);
+    }).catch(() => {
+      if (request.seq === this.aliceRequestSeq) this.aliceLoad = null;
+    });
+  }
+
   public rebuildBoard(layoutId: KeyboardLayoutId, orientation: KeyboardOrientation, white = false): void {
+    if (this.disposed) return;
+    if (layoutId === 'alice') {
+      if (this.aliceBoard && this.layoutId === 'alice' && this.orientation === orientation) return;
+      this.requestAliceBoard(orientation);
+      return;
+    }
+    this.aliceRequestSeq += 1;
+    this.aliceLoad = null;
     white = white && layoutId === 'macbook';
     // Skip redundant rebuild if nothing changed and meshes already exist
     if (
-      this.sideInstanced &&
+      (this.sideInstanced || this.aliceBoard) &&
       this.layoutId === layoutId &&
       this.orientation === orientation &&
       this.whiteKeyboard === white
@@ -2252,7 +2408,7 @@ export class KeyboardAndMouse3D {
       return;
     }
 
-    const orientationChanged = Boolean(this.sideInstanced) && this.orientation !== orientation;
+    const orientationChanged = Boolean(this.sideInstanced || this.aliceBoard) && this.orientation !== orientation;
     this.whiteKeyboard = white;
     const finish = macbookFinishes[white ? 'white' : 'black'];
     this.macSideColor.set(white ? finish.side : '#18191c');
@@ -2264,17 +2420,7 @@ export class KeyboardAndMouse3D {
       this.tabletPenTarget.x = 2 * this.tabletPadCenterX - this.tabletPenTarget.x;
       this.tabletPenTarget.z = -this.tabletPenTarget.z;
     }
-    this.keys.clear();
-    this.keysByIndex.length = 0;
-    this.activeKeys.clear();
-
-    while (this.boardGroup.children.length > 0) {
-      this.boardGroup.remove(this.boardGroup.children[0]);
-    }
-    for (const d of this.boardDisposables) {
-      d.dispose();
-    }
-    this.boardDisposables.length = 0;
+    this.clearBoard();
 
     const layout = getKeyboardLayout(layoutId);
     const mac = layoutId === 'macbook';
@@ -2298,6 +2444,7 @@ export class KeyboardAndMouse3D {
     this.boardD = D;
     this.boardH = mac ? 0.042 : 0.112;
     this.capH = mac ? 0.016 : layoutId === '108' ? 0.048 : layoutId === '98' ? 0.052 : 0.056;
+    this.hitPlaneY = this.boardH + 0.008 + this.capH * 0.65;
 
     this.boardGroup.position.set(0.24, 0.015, 1.08);
     this.padHome
@@ -2481,11 +2628,13 @@ export class KeyboardAndMouse3D {
   }
 
   public hitTestKey(raycaster: THREE.Raycaster): KeySpec | null {
+    const alice = this.aliceBoard;
+    const top = this.topInstanced;
+    const side = this.sideInstanced;
     if (
       this.gamepadActive ||
       !this.boardGroup.visible ||
-      !this.topInstanced ||
-      !this.sideInstanced ||
+      (!alice && (!top || !side)) ||
       this.keysByIndex.length === 0
     ) {
       return null;
@@ -2496,19 +2645,24 @@ export class KeyboardAndMouse3D {
     this.deskGroup.updateMatrixWorld(false);
     this.boardGroup.updateMatrixWorld(true);
 
-    const hits = raycaster.intersectObjects([this.topInstanced, this.sideInstanced], false);
-    for (let i = 0; i < hits.length; i++) {
-      const idx = hits[i].instanceId;
-      if (typeof idx === 'number') {
-        const entry = this.keysByIndex[idx];
-        if (entry && entry.spec.vkCodes.length > 0) return entry.spec;
+    if (alice) {
+      const hit = alice.hitTest(raycaster);
+      if (hit) return hit;
+    } else if (top && side) {
+      const hits = raycaster.intersectObjects([top, side], false);
+      for (let i = 0; i < hits.length; i++) {
+        const idx = hits[i].instanceId;
+        if (typeof idx === 'number') {
+          const entry = this.keysByIndex[idx];
+          if (entry && entry.spec.vkCodes.length > 0) return entry.spec;
+        }
       }
     }
 
     // Narrow bevel-gap forgiveness on the board plane so clicking between adjacent keycaps stays responsive
     this.hitInvMat.copy(this.boardGroup.matrixWorld).invert();
     this.hitLocalRay.copy(raycaster.ray).applyMatrix4(this.hitInvMat);
-    this.hitPlane.constant = -(this.boardH + 0.008 + this.capH * 0.65);
+    this.hitPlane.constant = -this.hitPlaneY;
     if (!this.hitLocalRay.intersectPlane(this.hitPlane, this.hitPt)) {
       return null;
     }
@@ -2559,7 +2713,7 @@ export class KeyboardAndMouse3D {
     this.boardGroup.updateMatrixWorld(false);
     if (!k) return out.set(0.24, this.boardH + this.capH, 1.08);
     return out
-      .set(k.x, this.boardH + 0.008 + this.capH - k.depth, k.z)
+      .set(k.x, (k.topY ?? this.boardH + 0.008 + this.capH) - k.depth, k.z)
       .applyMatrix4(this.boardGroup.matrixWorld);
   }
 
@@ -2702,7 +2856,25 @@ export class KeyboardAndMouse3D {
     }
 
     // Only animate keys that are actually pressed or rebounding/fading (0-3 keys instead of 67-108!)
-    if (this.activeKeys.size > 0 && this.sideInstanced && this.topInstanced && this.topTintAttr && this.topTintArray) {
+    if (this.activeKeys.size > 0 && this.aliceBoard) {
+      const board = this.aliceBoard;
+      const kDownDepth = approach(62, dt);
+      const kUpDepth = approach(24, dt);
+      const kDownGlow = approach(44, dt);
+      const kUpGlow = approach(6.5, dt);
+      for (const k of this.activeKeys) {
+        const targetDepth = k.down ? Math.min(0.032, this.capH * 0.7) : 0;
+        k.depth += (targetDepth - k.depth) * (k.down ? kDownDepth : kUpDepth);
+        k.glow += ((k.down ? 1 : 0) - k.glow) * (k.down ? kDownGlow : kUpGlow);
+        const settled = !k.down && k.depth < 0.00025 && k.glow < 0.002;
+        if (settled) {
+          k.depth = 0;
+          k.glow = 0;
+          this.activeKeys.delete(k);
+        }
+        board.updateKey(k.spec.id, k.depth, k.glow);
+      }
+    } else if (this.activeKeys.size > 0 && this.sideInstanced && this.topInstanced && this.topTintAttr && this.topTintArray) {
       let matrixDirty = false;
       let tintDirty = false;
       const baseY = this.boardH + 0.008;
@@ -3006,6 +3178,10 @@ export class KeyboardAndMouse3D {
   }
 
   public dispose(): void {
+    this.disposed = true;
+    this.aliceRequestSeq += 1;
+    this.aliceLoad = null;
+    this.clearBoard();
     this.clickMarker.material.map?.dispose();
     this.deskGroup.traverse((obj: THREE.Object3D) => {
       const mesh = obj as THREE.Mesh;

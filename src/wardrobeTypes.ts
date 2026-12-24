@@ -290,7 +290,7 @@ export interface PlazaAdoptPackage {
   pinnedFirst?: boolean;
   /** Optional one-shot hints applied when auto-imported from a local drop-in pack. */
   activateOnImport?: boolean;
-  preferredKeyboardLayout?: '65' | '98' | '108' | 'macbook';
+  preferredKeyboardLayout?: '65' | '98' | '108' | 'macbook' | 'alice';
   preferredKeyboardOrientation?: 'cat' | 'viewer';
   updatedAt?: string;
 }

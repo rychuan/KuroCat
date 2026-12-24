@@ -2292,7 +2292,7 @@ export class KuroCatEngine {
 
   public setKeyboardConfig(layout: KeyboardLayoutId, orientation: KeyboardOrientation, white = false): void {
     this.whiteKeyboard = white && layout === 'macbook';
-    const nextLayout: KeyboardLayoutId = normalizeKeyboardLayout(layout);
+    const nextLayout: KeyboardLayoutId = layout === 'alice' ? '65' : normalizeKeyboardLayout(layout);
     const nextOrientation: KeyboardOrientation = orientation === 'viewer' ? 'viewer' : 'cat';
     const layoutChanged = this.keyboardLayout !== nextLayout;
     const orientationChanged = this.keyboardOrientation !== nextOrientation;

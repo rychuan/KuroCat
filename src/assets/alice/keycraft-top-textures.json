@@ -1,0 +1,1775 @@
+{
+ "source": "read back per keycap from the GPU renderer of https://www.keycraft.art/s/ADJ9C5 on 2026-12-24",
+ "note": "each texture is the exact top-face image the website uses on that key: transparent background with the legend in its final size, position, font and colour",
+ "apply_rule": "in three.js: use the texture as the map of a transparent overlay that shares the keycap top UV, set map.repeat / map.offset to the given values (centre 0.5,0.5, rotation 0), map.flipY = false, colorSpace = sRGB; three.js applies uv' = offset + (uv - 0.5) * repeat automatically",
+ "items": [
+  {
+   "id": "0,0",
+   "key": "ESC",
+   "keycap_color": "#12B8BB",
+   "texture": "keycraft-top-textures-perkey/key-0_0-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7863831970450244,
+     -0.7437560852113503
+    ],
+    "offset": [
+     0.10680841319551082,
+     0.8659039210434242
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "0,1",
+   "key": "1",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-0_1-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7863831970450244,
+     -0.7437560852113503
+    ],
+    "offset": [
+     0.10680841319551082,
+     0.8659039210434242
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "0,2",
+   "key": "2",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-0_2-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7863831970450244,
+     -0.7437560852113503
+    ],
+    "offset": [
+     0.10680841319551082,
+     0.8659039210434242
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "0,3",
+   "key": "3",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-0_3-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7863831970450244,
+     -0.7437560852113503
+    ],
+    "offset": [
+     0.10680841319551082,
+     0.8659039210434242
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "0,4",
+   "key": "4",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-0_4-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7863831970450244,
+     -0.7437560852113503
+    ],
+    "offset": [
+     0.10680841319551082,
+     0.8659039210434242
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "0,5",
+   "key": "5",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-0_5-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7863831970450244,
+     -0.7437560852113503
+    ],
+    "offset": [
+     0.10680841319551082,
+     0.8659039210434242
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "0,6",
+   "key": "6",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-0_6-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7863831970450244,
+     -0.7437560852113503
+    ],
+    "offset": [
+     0.10680841319551082,
+     0.8659039210434242
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,0",
+   "key": "TAB",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-1_0-718x623.png",
+   "texture_px": [
+    718,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7204889152943609,
+     -0.8406023828554868
+    ],
+    "offset": [
+     0.13975697562503525,
+     0.9040514622974355
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,1",
+   "key": "Q",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-1_1-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.668174077024725,
+     -0.6473397561705811
+    ],
+    "offset": [
+     0.1659130809664731,
+     0.8074219394576434
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,2",
+   "key": "W",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-1_2-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.668174077024725,
+     -0.6473397561705811
+    ],
+    "offset": [
+     0.1659130809664731,
+     0.8074219394576434
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,3",
+   "key": "E",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-1_3-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.668174077024725,
+     -0.6473397561705811
+    ],
+    "offset": [
+     0.1659130809664731,
+     0.8074219394576434
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,4",
+   "key": "R",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-1_4-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.668174077024725,
+     -0.6473397561705811
+    ],
+    "offset": [
+     0.1659130809664731,
+     0.8074219394576434
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,5",
+   "key": "T",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-1_5-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.668174077024725,
+     -0.6473397561705811
+    ],
+    "offset": [
+     0.1659130809664731,
+     0.8074219394576434
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,6",
+   "key": "Y",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-1_6-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.668174077024725,
+     -0.6473397561705811
+    ],
+    "offset": [
+     0.1659130809664731,
+     0.8074219394576434
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "2,0",
+   "key": "CAPSLOCK",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-2_0-782x623.png",
+   "texture_px": [
+    782,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7172818715025551,
+     -0.9130354498061543
+    ],
+    "offset": [
+     0.1413543079406313,
+     0.9318414459651629
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "2,1",
+   "key": "A",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-2_1-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.6235955708268066,
+     -0.6105079909452027
+    ],
+    "offset": [
+     0.18819610954673127,
+     0.7805685907974774
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "2,2",
+   "key": "S",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-2_2-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.6235955708268066,
+     -0.6105079909452027
+    ],
+    "offset": [
+     0.18819610954673127,
+     0.7805685907974774
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "2,3",
+   "key": "D",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-2_3-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.6235955708268066,
+     -0.6105079909452027
+    ],
+    "offset": [
+     0.18819610954673127,
+     0.7805685907974774
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "2,4",
+   "key": "F",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-2_4-589x626.png",
+   "texture_px": [
+    589,
+    626
+   ],
+   "uv": {
+    "repeat": [
+     0.626795335346214,
+     -0.5825988919055637
+    ],
+    "offset": [
+     0.1865982787762986,
+     0.7694099426179849
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "2,5",
+   "key": "G",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-2_5-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.6235955708268066,
+     -0.6105079909452027
+    ],
+    "offset": [
+     0.18819610954673127,
+     0.7805685907974774
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "3,0",
+   "key": "LSHIFT",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-3_0-910x620.png",
+   "texture_px": [
+    910,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.7836559908409934,
+     -1.1541806049103083
+    ],
+    "offset": [
+     0.10817212719203781,
+     1.0389940787571867
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "3,1",
+   "key": "Z",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-3_1-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "3,2",
+   "key": "X",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-3_2-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "3,3",
+   "key": "C",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-3_3-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "3,4",
+   "key": "V",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-3_4-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "3,5",
+   "key": "B",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-3_5-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "4,0",
+   "key": "LCTRL",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-4_0-718x620.png",
+   "texture_px": [
+    718,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.7161214495371605,
+     -0.8394719034973638
+    ],
+    "offset": [
+     0.141939173856529,
+     0.8816380429255164
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "4,1",
+   "key": "LWIN",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-4_1-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "4,2",
+   "key": "LALT",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-4_2-718x620.png",
+   "texture_px": [
+    718,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.7161214495371605,
+     -0.8394719034973638
+    ],
+    "offset": [
+     0.141939173856529,
+     0.8816380429255164
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "4,4",
+   "key": "SPACE",
+   "keycap_color": "#12B8BB",
+   "texture": "keycraft-top-textures-perkey/key-4_4-910x624.png",
+   "texture_px": [
+    910,
+    624
+   ],
+   "uv": {
+    "repeat": [
+     0.8069807690246529,
+     -1.1776320868087367
+    ],
+    "offset": [
+     0.09650895411539512,
+     1.0580222066264697
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "0,7",
+   "key": "7",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-0_7-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7863831970450244,
+     -0.7437560852113503
+    ],
+    "offset": [
+     0.10680841319551082,
+     0.8659039210434242
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "0,8",
+   "key": "8",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-0_8-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7863831970450244,
+     -0.7437560852113503
+    ],
+    "offset": [
+     0.10680841319551082,
+     0.8659039210434242
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "0,9",
+   "key": "9",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-0_9-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7863831970450244,
+     -0.7437560852113503
+    ],
+    "offset": [
+     0.10680841319551082,
+     0.8659039210434242
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "0,10",
+   "key": "0",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-0_10-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7863831970450244,
+     -0.7437560852113503
+    ],
+    "offset": [
+     0.10680841319551082,
+     0.8659039210434242
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "0,11",
+   "key": "MINUS",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-0_11-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7863831970450244,
+     -0.7437560852113503
+    ],
+    "offset": [
+     0.10680841319551082,
+     0.8659039210434242
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "0,12",
+   "key": "EQUAL",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-0_12-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7863831970450244,
+     -0.7437560852113503
+    ],
+    "offset": [
+     0.10680841319551082,
+     0.8659039210434242
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "0,13",
+   "key": "BACKSPACE",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-0_13-846x623.png",
+   "texture_px": [
+    846,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.8419217106905303,
+     -1.1438084441673895
+    ],
+    "offset": [
+     0.07903913838192891,
+     1.0659260983480658
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "0,15",
+   "key": "PGUP",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-0_15-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7863831970450244,
+     -0.7437560852113503
+    ],
+    "offset": [
+     0.10680841319551082,
+     0.8659039210434242
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,7",
+   "key": "Y",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-1_7-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.668174077024725,
+     -0.6473397561705811
+    ],
+    "offset": [
+     0.1659130809664731,
+     0.8074219394576434
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,8",
+   "key": "U",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-1_8-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.668174077024725,
+     -0.6473397561705811
+    ],
+    "offset": [
+     0.1659130809664731,
+     0.8074219394576434
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,9",
+   "key": "I",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-1_9-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.668174077024725,
+     -0.6473397561705811
+    ],
+    "offset": [
+     0.1659130809664731,
+     0.8074219394576434
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,10",
+   "key": "O",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-1_10-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.668174077024725,
+     -0.6473397561705811
+    ],
+    "offset": [
+     0.1659130809664731,
+     0.8074219394576434
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,11",
+   "key": "P",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-1_11-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.668174077024725,
+     -0.6473397561705811
+    ],
+    "offset": [
+     0.1659130809664731,
+     0.8074219394576434
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,12",
+   "key": "LBRACKET",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-1_12-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.668174077024725,
+     -0.6473397561705811
+    ],
+    "offset": [
+     0.1659130809664731,
+     0.8074219394576434
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,13",
+   "key": "RBRACKET",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-1_13-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.668174077024725,
+     -0.6473397561705811
+    ],
+    "offset": [
+     0.1659130809664731,
+     0.8074219394576434
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,14",
+   "key": "BACKSLASH",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-1_14-718x623.png",
+   "texture_px": [
+    718,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7204889152943609,
+     -0.8406023828554868
+    ],
+    "offset": [
+     0.13975697562503525,
+     0.9040514622974355
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "1,15",
+   "key": "PGDN",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-1_15-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.668174077024725,
+     -0.6473397561705811
+    ],
+    "offset": [
+     0.1659130809664731,
+     0.8074219394576434
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "2,7",
+   "key": "H",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-2_7-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.6235955708268066,
+     -0.6105079909452027
+    ],
+    "offset": [
+     0.18819610954673127,
+     0.7805685907974774
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "2,8",
+   "key": "J",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-2_8-589x626.png",
+   "texture_px": [
+    589,
+    626
+   ],
+   "uv": {
+    "repeat": [
+     0.626795335346214,
+     -0.5825988919055637
+    ],
+    "offset": [
+     0.1865982787762986,
+     0.7694099426179849
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "2,9",
+   "key": "K",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-2_9-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.6235955708268066,
+     -0.6105079909452027
+    ],
+    "offset": [
+     0.18819610954673127,
+     0.7805685907974774
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "2,10",
+   "key": "L",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-2_10-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.6235955708268066,
+     -0.6105079909452027
+    ],
+    "offset": [
+     0.18819610954673127,
+     0.7805685907974774
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "2,11",
+   "key": "SEMICOLON",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-2_11-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.6235955708268066,
+     -0.6105079909452027
+    ],
+    "offset": [
+     0.18819610954673127,
+     0.7805685907974774
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "2,12",
+   "key": "QUOTE",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-2_12-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.6235955708268066,
+     -0.6105079909452027
+    ],
+    "offset": [
+     0.18819610954673127,
+     0.7805685907974774
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "2,14",
+   "key": "ENTER",
+   "keycap_color": "#F0CB16",
+   "texture": "keycraft-top-textures-perkey/key-2_14-910x623.png",
+   "texture_px": [
+    910,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.7616587943162548,
+     -1.1237309240725908
+    ],
+    "offset": [
+     0.11916702771772494,
+     1.0371868850795254
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "2,15",
+   "key": "DEL",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-2_15-589x623.png",
+   "texture_px": [
+    589,
+    623
+   ],
+   "uv": {
+    "repeat": [
+     0.668174077024725,
+     -0.6473397561705811
+    ],
+    "offset": [
+     0.1659130809664731,
+     0.8074219394576434
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "3,7",
+   "key": "B",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-3_7-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "3,8",
+   "key": "N",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-3_8-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "3,9",
+   "key": "M",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-3_9-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "3,10",
+   "key": "COMMA",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-3_10-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "3,11",
+   "key": "PERIOD",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-3_11-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "3,12",
+   "key": "SLASH",
+   "keycap_color": "#B6ACDF",
+   "texture": "keycraft-top-textures-perkey/key-3_12-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "3,13",
+   "key": "RSHIFT",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-3_13-782x620.png",
+   "texture_px": [
+    782,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.7426392134044475,
+     -0.9447668661881501
+    ],
+    "offset": [
+     0.12868040436396277,
+     0.9342734041017933
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "3,14",
+   "key": "UP",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-3_14-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "4,7",
+   "key": "SPACE",
+   "keycap_color": "#12B8BB",
+   "texture": "keycraft-top-textures-perkey/key-4_7-1024x615.png",
+   "texture_px": [
+    1024,
+    615
+   ],
+   "uv": {
+    "repeat": [
+     0.8348106687582045,
+     -1.384658208472027
+    ],
+    "offset": [
+     0.08259409339707394,
+     1.1615352369581622
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "4,10",
+   "key": "RCTRL",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-4_10-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "4,13",
+   "key": "LEFT",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-4_13-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "4,14",
+   "key": "DOWN",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-4_14-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  },
+  {
+   "id": "4,15",
+   "key": "RIGHT",
+   "keycap_color": "#242030",
+   "texture": "keycraft-top-textures-perkey/key-4_15-589x620.png",
+   "texture_px": [
+    589,
+    620
+   ],
+   "uv": {
+    "repeat": [
+     0.6484832161443385,
+     -0.6357277445325896
+    ],
+    "offset": [
+     0.1757761914555375,
+     0.7797524003464527
+    ],
+    "centre": [
+     0.5,
+     0.5
+    ],
+    "rotation": 0,
+    "flipY": false
+   }
+  }
+ ]
+}

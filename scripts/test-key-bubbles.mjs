@@ -8,7 +8,7 @@ const vite = await createServer({
   server: { middlewareMode: true, ws: false },
 });
 after(() => vite.close());
-const { formatBubbleForVk, resolveKeyByVk } = await vite.ssrLoadModule('/src/keyboardLayout.ts');
+const { formatBubbleForVk, normalizeKeyboardLayout, resolveKeyByVk } = await vite.ssrLoadModule('/src/keyboardLayout.ts');
 
 function bubble(vk, layout) {
   return formatBubbleForVk(vk, resolveKeyByVk(vk, layout), layout);
@@ -54,6 +54,41 @@ test('numpad character equivalents and non-compact layouts retain their labels',
   }
   assert.equal(bubble(0x140, 'macbook'), 'F1');
   assert.equal(bubble(0x24, '98'), 'Num7');
+});
+
+test('Alice bubbles use physical key labels without inventing missing-key animation targets', () => {
+  assert.equal(resolveKeyByVk(0x59, 'alice').id, 'y');
+  assert.equal(resolveKeyByVk(0x42, 'alice').id, 'b');
+  assert.equal(resolveKeyByVk(0x20, 'alice').id, 'space');
+  assert.equal(resolveKeyByVk(0x10d, 'alice').id, 'enter');
+  assert.equal(bubble(0x10d, 'alice'), '↵');
+  for (let vk = 0x70; vk <= 0x7b; vk += 1) {
+    assert.equal(resolveKeyByVk(vk, 'alice'), null);
+    assert.equal(bubble(vk, 'alice'), `F${vk - 0x6f}`);
+  }
+  assert.equal(resolveKeyByVk(0x60, 'alice'), null);
+});
+
+test('2D explicitly falls back to 65 while the saved Alice layout remains valid for 3D', async () => {
+  const { KuroCatEngine } = await vite.ssrLoadModule('/src/catEngine.ts');
+  const noop = () => {};
+  const engine = Object.assign(Object.create(KuroCatEngine.prototype), {
+    keyboardLayout: '65',
+    keyboardOrientation: 'cat',
+    keyAnims: new Map(),
+    heldKeys: new Set(),
+    catTail: { heldVks: new Set() },
+    catTailHeldAt: new Set(),
+    leftPaw: {},
+    rightPaw: {},
+    catCenterX: 100,
+    catBaseY: 100,
+    syncLayoutPositions: noop,
+    wakeAction: noop,
+  });
+  engine.setKeyboardConfig('alice', 'cat', false);
+  assert.equal(engine.keyboardLayout, '65');
+  assert.equal(normalizeKeyboardLayout('alice'), 'alice');
 });
 
 test('2D input handler passes the event label to its bubble', async () => {

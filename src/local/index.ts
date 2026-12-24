@@ -65,6 +65,7 @@ export {
   angerPlateHint,
   angerPlateLabel,
   angerPlateText,
+  aliceLayoutLabel,
   headphoneAutoLabel,
   orcaBridgeLabel,
 } from './strings';
@@ -230,3 +231,19 @@ export {
   resetOrbitView,
 } from './orbitControls';
 export type { OrbitAvailability, OrbitEngine } from './orbitControls';
+
+export {
+  ALICE_KEY_BY_ID,
+  ALICE_KEY_BY_RAW_ID,
+  ALICE_KEY_DEFS,
+  ALICE_LAYOUT,
+  ALICE_MODEL_IDS,
+  ALICE_REGIONS,
+  ALICE_TEXTURE_BY_ID,
+} from './aliceLayoutData';
+export type { AliceKeyDef, AlicePlacementKey } from './aliceLayoutData';
+export { createAliceBoard, loadAliceAssets, prepareAliceRuntime, retainAliceAssets } from './aliceRuntime';
+export type { AliceAssetLease, AliceAssetProvider, AliceAssets, AliceAssetStoreOptions } from './aliceAssets';
+export type { AliceBoard } from './aliceBoard';
+export { attachAliceLayoutMenu, ensureAliceLayoutButtons } from './aliceLayoutMenu';
+export type { AliceLayoutMenuHandle } from './aliceLayoutMenu';

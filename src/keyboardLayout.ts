@@ -1,9 +1,10 @@
 import { MACBOOK_LAYOUT } from './macbookLayout';
+import { ALICE_LAYOUT } from './local';
 
-export type KeyboardLayoutId = '65' | '98' | '108' | 'macbook';
+export type KeyboardLayoutId = '65' | '98' | '108' | 'macbook' | 'alice';
 
 export function isKeyboardLayoutId(raw: unknown): raw is KeyboardLayoutId {
-  return raw === '65' || raw === '98' || raw === '108' || raw === 'macbook';
+  return raw === '65' || raw === '98' || raw === '108' || raw === 'macbook' || raw === 'alice';
 }
 
 export function normalizeKeyboardLayout(raw: unknown): KeyboardLayoutId {
@@ -423,6 +424,7 @@ export const KEYBOARD_LAYOUTS: Record<KeyboardLayoutId, KeyboardLayoutDef> = {
     keys: KEYBOARD_KEYS_108,
   },
   macbook: MACBOOK_LAYOUT,
+  alice: ALICE_LAYOUT,
 };
 
 const vkLookups: Record<KeyboardLayoutId, Map<number, KeySpec>> = {
@@ -430,11 +432,13 @@ const vkLookups: Record<KeyboardLayoutId, Map<number, KeySpec>> = {
   '98': new Map<number, KeySpec>(),
   '108': new Map<number, KeySpec>(),
   macbook: new Map<number, KeySpec>(),
+  alice: new Map<number, KeySpec>(),
 };
 
-for (const layoutId of ['65', '98', '108', 'macbook'] as const) {
+for (const layoutId of ['65', '98', '108', 'macbook', 'alice'] as const) {
   for (const key of KEYBOARD_LAYOUTS[layoutId].keys) {
     for (const vk of key.vkCodes) {
+      if (layoutId === 'alice' && vkLookups[layoutId].has(vk)) continue;
       vkLookups[layoutId].set(vk, key);
     }
   }

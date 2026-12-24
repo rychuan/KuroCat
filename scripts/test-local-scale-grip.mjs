@@ -65,6 +65,7 @@ test('scale grip v6: drag uses the window-diagonal projection, 1% steps, 0.20–
   assert.deepEqual(baseSizeForLayout('98'), { width: 480, height: 450 });
   assert.deepEqual(baseSizeForLayout('108'), { width: 540, height: 456 });
   assert.deepEqual(baseSizeForLayout('macbook'), { width: 420, height: 440 });
+  assert.deepEqual(baseSizeForLayout('alice'), { width: 420, height: 440 });
 
   const denom = bw * bw + bh * bh;
   const dx1pct = denom / 100 / bw;
