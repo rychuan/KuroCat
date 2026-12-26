@@ -161,16 +161,29 @@ test('the Orca adapter lives in orca.rs and mcp.rs keeps only the hookup', () =>
   assert.match(prod, /parse_orca_agent_event/, lost('mcp.rs 不再调用 parse_orca_agent_event'));
   assert.match(prod, /is_orca_agent_payload/, lost('mcp.rs 不再判断 Orca payload'));
 
-  // Hookup + yield logic + plugin materialization only. Anything near the old ~240
-  // lines means the adapter was written back into mcp.rs.
+  // Hookup only. The yield rule, the plugin copy and their tests live in
+  // src-tauri/src/local/orca_bridge_install.rs; anything near the old ~240 lines means the adapter
+  // was written back into mcp.rs, which upstream rewrites every release.
   const orcaLines = prod
     .split('\n')
     .filter((line) => /orca/i.test(line) && !line.trim().startsWith('//'));
   assert.ok(
-    orcaLines.length <= 30,
-    lost(`mcp.rs 的 Orca 代码又变多了（${orcaLines.length} 行，上限 30）：` +
+    orcaLines.length <= 10,
+    lost(`mcp.rs 的 Orca 代码又变多了（${orcaLines.length} 行，上限 10）：` +
       orcaLines.filter((line) => /=|match|json!|\.map\(/.test(line)).slice(0, 6).join(' | ')),
   );
+  for (const symbol of [
+    'fn ensure_orca_bridge_plugin',
+    'fn in_orca_agent_environment',
+    'fn emit_mcp_agent_event',
+    'ORCA_PANE_KEY',
+    'include_str!("../../orca-plugin',
+  ]) {
+    assert.ok(!mcp.includes(symbol), lost(`mcp.rs 里回流了 ${symbol} —— 它属于 local/orca_bridge_install.rs`));
+  }
+  const install = read('src-tauri/src/local/orca_bridge_install.rs');
+  assert.match(install, /pub fn ensure_orca_bridge_plugin\(/, lost('local/orca_bridge_install.rs 里没有 ensure_orca_bridge_plugin'));
+  assert.match(install, /fn in_orca_agent_environment\(/, lost('local/orca_bridge_install.rs 里没有 in_orca_agent_environment'));
 });
 
 test('no Orca string sneaks back into the locale files', () => {

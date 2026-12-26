@@ -9,7 +9,7 @@
  *   node scripts/verify-installed-bridge.mjs --self-test     # prove this script catches drift
  *
  * KuroCat writes the plugin folder in its own app data directory from strings compiled into the
- * binary (`ensure_orca_bridge_plugin` in `src-tauri/src/mcp.rs`), and Orca dev-loads that folder.
+ * binary (`ensure_orca_bridge_plugin` in `src-tauri/src/local/orca_bridge_install.rs`), and Orca dev-loads that folder.
  * Nothing in the build compares the two, so "installed 0.2.2, repo 0.2.3" is silent until someone
  * reads a log. KuroCat therefore also writes `.install-stamp` next to the plugin:
  *

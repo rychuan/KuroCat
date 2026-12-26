@@ -10,7 +10,7 @@
  * They used to spell the recipe out inline, one copy per script. A hash recipe that drifts between
  * its own readers does not fail loudly: it fails as "everything is red" or (worse) as "two different
  * trees hash the same", and the two copies then disagree about a tree neither of them changed. So
- * the recipe lives here once and is imported, exactly the way `src-tauri/src/mcp.rs` is the one
+ * the recipe lives here once and is imported, exactly the way `src-tauri/src/local/orca_bridge_install.rs` is the one
  * Rust-side definition (and `test-orca-bridge-install.mjs` locks the Rust copy against this one).
  *
  * The recipe, unchanged from the install stamp:

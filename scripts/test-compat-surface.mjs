@@ -123,12 +123,13 @@ test('the adapter still reads the Orca event keys the bridge actually sends', ()
 test('every upstream Rust interface our local code calls is still exported where we call it', () => {
   // [owning module, signature fragment, the file on our side that must keep resolving it]
   // Verified 2026-12-11: local/*.rs borrows only obs; the Orca bridge borrows app_data_dir and
-  // sha256_hex from mcp.rs; the menu's setup text borrows resolve_locale_tag from lib.rs.
+  // sha256_hex from mcp.rs (both via local/orca_bridge_install.rs); the menu's setup text borrows resolve_locale_tag from lib.rs.
   const surface = [
     ['src-tauri/src/obs.rs', 'pub fn has_clients', 'src-tauri/src/local/obs_gate.rs'],
     ['src-tauri/src/obs.rs', 'pub fn broadcast_raw', 'src-tauri/src/local/obs_gate.rs'],
-    ['src-tauri/src/config.rs', 'pub fn app_data_dir', 'src-tauri/src/mcp.rs'],
-    ['src-tauri/src/updater.rs', 'fn sha256_hex', 'src-tauri/src/mcp.rs'],
+    ['src-tauri/src/config.rs', 'pub fn app_data_dir', 'src-tauri/src/local/orca_bridge_install.rs'],
+    ['src-tauri/src/updater.rs', 'fn sha256_hex', 'src-tauri/src/local/orca_bridge_install.rs'],
+    ['src-tauri/src/mcp.rs', 'pub(crate) fn post_loopback_json', 'src-tauri/src/local/orca_bridge_install.rs'],
     ['src-tauri/src/i18n.rs', 'pub fn resolve_locale_tag', 'src-tauri/src/lib.rs'],
   ];
 

@@ -4,7 +4,7 @@
  *   node scripts/test-orca-bridge-install.mjs
  *
  * The plugin is a folder KuroCat materializes in its own app data directory from strings compiled
- * into the binary (`include_str!` in `src-tauri/src/mcp.rs::ensure_orca_bridge_plugin`), and Orca
+ * into the binary (`include_str!` in `src-tauri/src/local/orca_bridge_install.rs::ensure_orca_bridge_plugin`), and Orca
  * dev-loads that folder. Two things could go wrong silently, and both are invisible to every other
  * test here:
  *
@@ -36,7 +36,8 @@ import { LOCK_NAME, currentIdentity, lockPath, parseFields } from './orca-bridge
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PLUGIN = 'orca-plugin/kurocat-bridge';
 const MANIFEST = `${PLUGIN}/orca-plugin.json`;
-const RUST = 'src-tauri/src/mcp.rs';
+const RUST = 'src-tauri/src/local/orca_bridge_install.rs';
+const RUST_DIR = 'src-tauri/src/local';
 const LIB = 'src-tauri/src/lib.rs';
 const VERIFIER = 'scripts/verify-installed-bridge.mjs';
 
@@ -126,15 +127,15 @@ test('every runtime file is embedded, and every embed is a runtime file', () => 
 test('each embed points at the file it claims to publish', () => {
   for (const { name, include } of declared) {
     assert.ok(
-      include.startsWith('../../'),
-      lost(`${name} 的 include_str! 路径是 ${include} — 红了说明：mcp.rs 在 src-tauri/src/ 下，` +
+      include.startsWith('../../../'),
+      lost(`${name} 的 include_str! 路径是 ${include} — 红了说明：orca_bridge_install.rs 在 src-tauri/src/local/ 下，` +
         '路径不再从仓库根出发，解析结果指向别处'),
     );
     assert.equal(
-      abs(path.join('src-tauri/src', include)),
+      abs(path.join(RUST_DIR, include)),
       abs(`${PLUGIN}/${name}`),
       lost(
-        `${name} 的 include_str!("${include}") 解析到 ${abs(path.join('src-tauri/src', include))}，` +
+        `${name} 的 include_str!("${include}") 解析到 ${abs(path.join(RUST_DIR, include))}，` +
           `不是 ${abs(`${PLUGIN}/${name}`)} — 红了说明：写出去的文件名与嵌入的来源文件不是同一个，` +
           '安装目录里会出现「名字对、内容是别人的」文件',
       ),
@@ -267,11 +268,11 @@ test('the app refreshes the installed copy on every start, not only when a butto
   // upgrade that shipped a new bridge left the old folder in app data until someone happened to open
   // that panel, and the install stamp could only ever report the drift, never fix it.
   const lib = read(LIB);
-  const callers = [...lib.matchAll(/mcp::ensure_orca_bridge_plugin\(\)/g)];
+  const callers = [...lib.matchAll(/local::orca_bridge_install::ensure_orca_bridge_plugin\(\)/g)];
   assert.ok(
     callers.length >= 2,
     lost(
-      `${LIB} 里 mcp::ensure_orca_bridge_plugin() 只有 ${callers.length} 处 — ` +
+      `${LIB} 里 local::orca_bridge_install::ensure_orca_bridge_plugin() 只有 ${callers.length} 处 — ` +
         '红了说明：启动路径又不刷新安装副本了（只剩「复制设置」那个按钮），升级 app 后 Orca 加载的还是旧插件',
     ),
   );
@@ -286,14 +287,14 @@ test('the app refreshes the installed copy on every start, not only when a butto
   const block = lib.slice(marker, nextRoutine);
   assert.match(
     block,
-    /mcp::ensure_orca_bridge_plugin\(\)/,
+    /local::orca_bridge_install::ensure_orca_bridge_plugin\(\)/,
     lost(`启动路径（LOCAL-FORK 媒体块）里没有 ensure_orca_bridge_plugin() — 红了说明：真机重启不再自动刷新安装副本`),
   );
   // Best effort, always: the folder can be read-only, and a pet that cannot write its own app data
   // still has to start. The result is checked, never unwrapped, and the failure is one log line.
   assert.match(
     block,
-    /if mcp::ensure_orca_bridge_plugin\(\)\.is_none\(\)/,
+    /if local::orca_bridge_install::ensure_orca_bridge_plugin\(\)\.is_none\(\)/,
     lost(`启动路径里的 ensure_orca_bridge_plugin() 不是在 if …is_none() 里判空 — 红了说明：写盘失败可能让 setup 提前返回，或者 panic`),
   );
   assert.match(

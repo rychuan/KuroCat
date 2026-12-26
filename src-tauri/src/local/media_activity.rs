@@ -163,13 +163,14 @@ pub fn output_running_somewhere() -> bool {
     compose_device_half(dout, dsys)
 }
 
-/// Paths of the applications currently producing audio on the default output device.
+/// Whether any application currently producing audio on the default output device satisfies
+/// `matches`, which stops at the first one instead of walking the whole process list.
 ///
 /// CoreAudio answers this per process (`kAudioHardwarePropertyProcessObjectList` plus
 /// `kAudioProcessPropertyIsRunningOutput`), which is how the module knows *which* player to ask
 /// instead of interrogating every app it knows: with Music paused and NetEase playing, asking
 /// Music first reported the whole machine as silent.
-fn producing_app_paths() -> Vec<String> {
+fn any_producing_app(mut matches: impl FnMut(&str) -> bool) -> bool {
     use std::ffi::c_void;
 
     const OBJECT_LIST: u32 = fourcc(*b"prs#");
@@ -199,7 +200,7 @@ fn producing_app_paths() -> Vec<String> {
         )
     };
     if status != 0 || size == 0 {
-        return Vec::new();
+        return false;
     }
     let count = size as usize / std::mem::size_of::<u32>();
     let mut ids = vec![0u32; count];
@@ -214,10 +215,9 @@ fn producing_app_paths() -> Vec<String> {
         )
     };
     if status != 0 {
-        return Vec::new();
+        return false;
     }
 
-    let mut paths = Vec::new();
     for id in ids {
         let running = read_u32(id, PROP_RUNNING_OUTPUT).unwrap_or(0);
         if running == 0 {
@@ -236,9 +236,11 @@ fn producing_app_paths() -> Vec<String> {
         let path = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }
             .to_string_lossy()
             .to_string();
-        paths.push(path);
+        if matches(&path) {
+            return true;
+        }
     }
-    paths
+    false
 }
 
 /// Bundle paths whose process flag means "this app is playing something right now".
@@ -272,9 +274,7 @@ pub(crate) fn is_player_path(path: &str) -> bool {
 
 /// Whether any app from the list is producing audio right now.
 fn player_producing() -> bool {
-    producing_app_paths()
-        .iter()
-        .any(|path| is_player_path(path))
+    any_producing_app(is_player_path)
 }
 
 /// Combines the two signals; split out so the rule is unit-tested without any audio.
@@ -310,7 +310,7 @@ pub fn trace_detail(stage: &str, active: bool, detail: &str) {
 
 /// Whether the operator asked for the media trace, given an environment lookup.
 ///
-/// Split from the `std::env` call the way `has_orca_agent_marker` is (`mcp.rs`), so a test asserts
+/// Split from the `std::env` call the way `has_orca_agent_marker` is (`orca_bridge_install.rs`), so a test asserts
 /// the rule instead of the process environment. Only a real, positive value counts: an empty
 /// assignment (`KUROCAT_MEDIA_TRACE=` left in a shell profile) must not switch a log on.
 fn trace_enabled_with(lookup: impl Fn(&str) -> Option<String>) -> bool {

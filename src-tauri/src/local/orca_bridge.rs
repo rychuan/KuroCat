@@ -317,15 +317,22 @@ struct CliOutput {
     stderr: String,
 }
 
+/// `orca` from the login `PATH` first, then the copy inside the app bundle. Shared with
+/// `orca_jump.rs`, so the fallback is spelled once.
+pub(crate) fn orca_cli_candidates() -> Vec<String> {
+    let mut candidates = vec!["orca".to_string()];
+    if cfg!(target_os = "macos") {
+        candidates.push(BUNDLED_ORCA_CLI.to_string());
+    }
+    candidates
+}
+
 fn run_cli(
     args: &[String],
     base: OrcaBridgeStatus,
     timeout: Duration,
 ) -> Result<CliOutput, OrcaBridgeStatus> {
-    let mut candidates = vec!["orca".to_string()];
-    if cfg!(target_os = "macos") {
-        candidates.push(BUNDLED_ORCA_CLI.to_string());
-    }
+    let mut candidates = orca_cli_candidates();
     for program in candidates {
         let spawned = Command::new(program)
             .args(args)

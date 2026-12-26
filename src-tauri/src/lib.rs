@@ -2389,7 +2389,7 @@ fn get_orca_bridge_setup(state: State<'_, AppState>) -> String {
         let s = state.settings.lock().unwrap();
         (if s.mcp_port == 0 { 27420 } else { s.mcp_port }, s.language.clone())
     };
-    let plugin_dir = mcp::ensure_orca_bridge_plugin()
+    let plugin_dir = local::orca_bridge_install::ensure_orca_bridge_plugin()
         .unwrap_or_else(|| config::app_data_dir().join("orca-plugin").join("kurocat-bridge"));
     let dir = plugin_dir.to_string_lossy().to_string();
     let resolved = i18n::resolve_locale_tag(&lang);
@@ -14141,7 +14141,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             local::media_activity::spawn_poller(handle.clone());
             // Best effort: a read-only app-data directory must not keep the pet from starting.
-            if mcp::ensure_orca_bridge_plugin().is_none() {
+            if local::orca_bridge_install::ensure_orca_bridge_plugin().is_none() {
                 eprintln!("[kurocat] orca bridge plugin refresh failed; copy unchanged");
             }
             start_hit_test_loop(
@@ -14186,10 +14186,8 @@ pub fn run() {
                 },
                 move |ev| {
                     let _ = agent_handle.emit("kuro-agent-event", &ev);
-                    if let Ok(raw) = serde_json::to_string(&ev) {
-                        // LOCAL-FORK: one OBS frame per 100 ms instead of one per event.
-                        local::obs_gate::emit_agent_event(&raw);
-                    }
+                    // LOCAL-FORK: one OBS frame per 100 ms instead of one per event.
+                    local::obs_gate::emit_agent_event(&ev);
                 },
             );
 

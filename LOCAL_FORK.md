@@ -14,8 +14,8 @@
 | 2 | `pet.css` 不回流本地气泡样式 | `src/pet.css` | theirs | 同上 #2 |
 | 3 | Orca 事件解析、状态、TTL 与文案 | `src-tauri/src/orca.rs`；`lib.rs` 仅 `mod orca;` | ours | 同上 #3 |
 | 4 | Orca payload 判断及 `parse_orca_agent_event` 挂接 | `src-tauri/src/mcp.rs` 的一个 `use`、一个 `if`、一个调用 | 手合 | 同上 #3 |
-| 5 | Orca 环境下 CLI `--hook`/`--mcp` 让位桥插件 | `src-tauri/src/mcp.rs` | 手合 | 同上 #3 |
-| 6 | 桥插件嵌入、安装、设置查询与版本锁 | `mcp.rs`、`lib.rs`、`orca-plugin/kurocat-bridge/VERSION.lock` | 手合 | 同上 #6；`verify-installed-bridge.mjs --strict` |
+| 5 | Orca 环境下 CLI `--hook`/`--mcp` 让位桥插件 | `src-tauri/src/local/orca_bridge_install.rs`；`mcp.rs` 只留调用 | ours | 同上 #3 |
+| 6 | 桥插件嵌入、安装、设置查询与版本锁 | `src-tauri/src/local/orca_bridge_install.rs`、`orca_bridge.rs`；`lib.rs` 调用；`orca-plugin/kurocat-bridge/VERSION.lock` | ours | 同上 #6；`verify-installed-bridge.mjs --strict` |
 | 7 | 本地文案经 `resolvedLocale` 取词，不进语言包 | `src/local/strings.ts`；`main.ts`、`menuMain.ts`、`menu.html` 调用点 | ours | 同上 #4 |
 | 8 | 九个语言包不增加本地 key | `locales/*.json` | theirs | 同上 #4 |
 | 9 | 多气泡栈布局、优先级及 OBS clamp | `src/agentCompanion.ts`、`obsMain.ts`、`main.ts` | 手合 | `test-orca-bubble-priority.mjs`、`test-tall-accessory-bubble-stack.mjs` |

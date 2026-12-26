@@ -33,6 +33,23 @@ interface QuestionMount {
   fadingAt: number | null;
   lastStepAt: number;
   staleTimer: ReturnType<typeof setTimeout> | null;
+  scratch: ReturnType<typeof createPlateScratch> | null;
+}
+
+/** Built on first paint: `angerPlate.ts` imports this module, so its constants are not ready at load time. */
+type QuestionLayout = { policy: Parameters<typeof plateNdcRect>[2]; bake: Parameters<typeof plateNdcRect>[3] };
+let questionLayout: QuestionLayout | null = null;
+function layoutFor(): QuestionLayout {
+  return (questionLayout ??= {
+    policy: {
+      ...ANGER_PLATE_POLICY,
+      widthVsViewportHeight: QUESTION_PLATE.width / 440,
+      upFactor: 0.48,
+      rightMarginNdc: 0.005,
+      viewportInset: 0.99,
+    },
+    bake: { ...ANGER_PLATE_BAKE, canvasW: QUESTION_PLATE.width, canvasH: QUESTION_PLATE.height },
+  });
 }
 
 const MOUNTS = new WeakMap<THREE.PerspectiveCamera, QuestionMount>();
@@ -133,18 +150,8 @@ function paint(mount: QuestionMount, camera: THREE.PerspectiveCamera, boardGroup
     return false;
   }
   const board = boardNdcRect(camera, boardGroup, scratch);
-  const ndc = plateNdcRect(
-    board,
-    { width: box.width, height: box.height },
-    {
-      ...ANGER_PLATE_POLICY,
-      widthVsViewportHeight: QUESTION_PLATE.width / 440,
-      upFactor: 0.48,
-      rightMarginNdc: 0.005,
-      viewportInset: 0.99,
-    },
-    { ...ANGER_PLATE_BAKE, canvasW: QUESTION_PLATE.width, canvasH: QUESTION_PLATE.height },
-  );
+  const layout = layoutFor();
+  const ndc = plateNdcRect(board, { width: box.width, height: box.height }, layout.policy, layout.bake);
   const rect = ndcRectToPx(ndc, box.width, box.height);
   const dpr = Math.max(1, Math.min(4, globalThis.window?.devicePixelRatio || 1));
   const bake = bakeQuestion(mount);
@@ -205,6 +212,7 @@ export function stepQuestionPlate(
         fadingAt: null,
         lastStepAt: now,
         staleTimer: null,
+        scratch: null,
       };
       MOUNTS.set(camera, mount);
     } else if (mount.fadingAt !== null) {
@@ -212,6 +220,6 @@ export function stepQuestionPlate(
     }
     if (!mount.visible) mount.startedAt = now;
   }
-  const scratch = createPlateScratch(THREE_);
-  return paint(mount, camera, boardGroup, scratch, now);
+  mount.scratch ??= createPlateScratch(THREE_);
+  return paint(mount, camera, boardGroup, mount.scratch, now);
 }

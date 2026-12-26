@@ -697,7 +697,7 @@ test('the OBS source hears the last agent event of a burst, not all of them', ()
   );
   assert.match(
     lib,
-    /local::obs_gate::emit_agent_event\(&raw\)/,
+    /local::obs_gate::emit_agent_event\(&ev\)/,
     lost('lib.rs 不再走合帧的 agentEvent 出口'),
   );
   // Nothing else may broadcast agentEvent straight to OBS any more: that is the frame storm.
@@ -723,7 +723,7 @@ test('the pet window still gets every event, unfiltered', () => {
   const lib = read('src-tauri/src/lib.rs');
   assert.match(
     lib,
-    /agent_handle\.emit\("kuro-agent-event", &ev\);\s*\n\s*if let Ok\(raw\) = serde_json::to_string\(&ev\) \{\s*\n\s*\/\/ LOCAL-FORK/,
+    /agent_handle\.emit\("kuro-agent-event", &ev\);\s*\n\s*\/\/ LOCAL-FORK/,
     lost('kuro-agent-event 的直发被合帧吃掉了'),
   );
 });

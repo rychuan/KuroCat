@@ -58,12 +58,15 @@ fn gate() -> MutexGuard<'static, FrameGate> {
 }
 
 /// Hands one agent event to the coalescer. The only call our fork adds to `lib.rs`.
-pub fn emit_agent_event(raw: &str) {
-    // OBS closed (the default) or nobody watching: nothing to coalesce, nothing to allocate.
+pub fn emit_agent_event(event: &impl serde::Serialize) {
+    // OBS closed (the default) or nobody watching: nothing to coalesce, nothing to serialize.
     if !crate::obs::has_clients() {
         return;
     }
-    let arm = gate().push(raw);
+    let Ok(raw) = serde_json::to_string(event) else {
+        return;
+    };
+    let arm = gate().push(&raw);
     if arm {
         std::thread::spawn(flush_after_window);
     }

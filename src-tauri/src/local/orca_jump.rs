@@ -32,9 +32,6 @@ const SESSION_KEY_MAX_CHARS: usize = 200;
 /// Longest clipboard payload; a tooltip is a couple of lines at most.
 const CLIPBOARD_MAX_CHARS: usize = 600;
 
-/// Where the `orca` binary lives when it is not on the login `PATH` (the app bundle ships it).
-const BUNDLED_ORCA_CLI: &str = "/Applications/Orca.app/Contents/Resources/bin/orca";
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum JumpKind {
     /// `term_<uuid>` — an agent in a terminal pane, which the CLI can raise.
@@ -134,10 +131,7 @@ fn run_orca(args: &[&str]) -> bool {
     let owned: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
     std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_millis(JUMP_TIMEOUT_MS);
-        let mut candidates: Vec<String> = vec!["orca".to_string()];
-        if cfg!(target_os = "macos") {
-            candidates.push(BUNDLED_ORCA_CLI.to_string());
-        }
+        let mut candidates = crate::local::orca_bridge::orca_cli_candidates();
         for program in candidates {
             let spawned = Command::new(&program)
                 .args(&owned)

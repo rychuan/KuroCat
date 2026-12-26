@@ -38,7 +38,7 @@ orca plugin test ./orca-plugin/kurocat-bridge
 
 ## Verified install
 
-KuroCat compiles these files into the app (`include_str!` in `src-tauri/src/mcp.rs`) and
+KuroCat compiles these files into the app (`include_str!` in `src-tauri/src/local/orca_bridge_install.rs`) and
 materializes them in its own app data directory, because Orca dev-loads a *folder*, not a binary.
 That copy is the one that runs, so "is it the same code as the repo" and "which version is loaded"
 should not have to be answered by eye. Next to the sources the app therefore writes a stamp:
@@ -375,7 +375,7 @@ reload feel hung. It runs once: a second call finds nothing to do.
 ## The payload
 
 The bridge forwards Orca's own vocabulary and KuroCat owns the meaning, so the mapping lives
-in one place (`src-tauri/src/mcp.rs`, `orca_state_to_status`):
+in one place (`src-tauri/src/orca.rs`, `orca_state_to_status`):
 
 | Orca | KuroCat |
 | --- | --- |
