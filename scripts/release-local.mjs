@@ -258,7 +258,7 @@ function precheck({ skipGates }) {
   try {
     version = assertVersionsConsistent(versions);
   } catch (err) {
-    die(err.message, '把三处版本号改成一致（本轮不改版本号，5.2.4）');
+    die(err.message, '把三处版本号改成一致（版本规则见 LOCAL_FORK.md item 11）');
   }
   console.log(`✓ 三处版本号一致：${version}`);
 

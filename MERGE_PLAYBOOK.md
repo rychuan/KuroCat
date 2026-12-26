@@ -1,5 +1,7 @@
 # KuroCat Fork 上游合并优化方案（Merge Playbook）
 
+> **状态（2026-12-26）**：这是一份历史方案，正文保留写时的快照。它列出的缺口现已关闭：`i18n.rs` / `mcp.rs` 已进取舍表（`LOCAL_FORK.md` item 4–6、24），字符串契约由 `scripts/test-compat-surface.mjs` 锁定，`mcp.rs` 里的桥插件落盘与 Orca 让位逻辑已迁到 `src-tauri/src/local/orca_bridge_install.rs`。正文里「未进取舍表」「+358」等说法均已过时，现行事实以 `LOCAL_FORK.md` 为准。
+
 > 本文档是**只读操作手册**，不含代码改动。它与仓库内两份既有文档互补：
 > - [`LOCAL_FORK.md`](./LOCAL_FORK.md) —— 21 项取舍表 + 同步标准流程（**事实来源**）。
 > - [`AUDIT-local-fork.md`](./AUDIT-local-fork.md) —— 本地定制层审计报告（file:line 定位）。

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Merge an upstream release into this fork, following LOCAL_FORK.md §六 / MERGE_PLAYBOOK.md §4.1.
+# Merge an upstream release into this fork, following LOCAL_FORK.md §四 / MERGE_PLAYBOOK.md §4.1.
 #
 #   scripts/sync-upstream.sh --check     # read-only: drift, predicted conflicts, overlap report
 #   scripts/sync-upstream.sh            # do it: merge, re-derive the mechanical zone, regress
@@ -86,7 +86,7 @@ echo "  merge.ours.driver = true (see .gitattributes)"
 say "⑦ merge $UPSTREAM_REF"
 if ! git merge --no-edit "$UPSTREAM_REF"; then
   cat <<'EOF'
-  merge stopped. Resolve by zone (LOCAL_FORK.md §6.1):
+  merge stopped. Resolve by zone (LOCAL_FORK.md §4.1):
     B mechanical  : git checkout <upstream> -- <file>   (then re-stamp the version)
     C call sites  : keep our LOCAL-FORK line, take their surroundings
     D divergence  : follow the trade-off table, never by feel

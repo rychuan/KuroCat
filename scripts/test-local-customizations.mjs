@@ -463,7 +463,7 @@ test('the anger plate is driven from a marker block in the engine, not from a bl
 });
 
 /**
- * The anger plate's three menu settings (`LOCAL_FORK.md` #23, round 27). Three things can get lost in
+ * The anger plate's three menu settings (`LOCAL_FORK.md` #25, round 27). Three things can get lost in
  * an upstream merge, and each of them fails *silently*:
  *
  *   1. the controls in `menu.html` (an upstream rewrite of the emotions card),

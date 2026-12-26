@@ -1,6 +1,6 @@
 # LOCAL_FORK — 本仓库相对上游 `qianyiai/KuroCat` 的定制清单
 
-本文件只登记**当前状态与合并契约**。上游：`https://github.com/qianyiai/KuroCat`（remote `upstream`）；基线：`090dc0a`。
+本文件只登记**当前状态与合并契约**。上游：`https://github.com/qianyiai/KuroCat`（remote `upstream`）；合并基线以 `git merge-base HEAD upstream/main` 为准（2026-12-26 为 `a02c23d`）。
 逐轮演变、旧快照、字牌设置字段与外观参数完整保存在 `LOCAL_FORK_HISTORY.md`，默认不需要阅读。
 通用角色规则、踩坑与发布细节分别见 `LOCAL_AGENTS.md`、`LOCAL_GOTCHAS.md`，此处不重复。
 
@@ -13,7 +13,7 @@
 | 1 | 气泡 8.5px、紧凑单行，三个宽度断点；local CSS 只准一个入口 | `src/local/overrides.css`；`src/main.ts` 在 `pet.css` 后唯一导入 | ours | `test-local-customizations.mjs` #1/#17 |
 | 2 | `pet.css` 不回流本地气泡样式 | `src/pet.css` | theirs | 同上 #2 |
 | 3 | Orca 事件解析、状态、TTL 与文案 | `src-tauri/src/orca.rs`；`lib.rs` 仅 `mod orca;` | ours | 同上 #3 |
-| 4 | Orca payload 判断及 `parse_orca_agent_event` 挂接 | `src-tauri/src/mcp.rs` 的一个 `use`、一个 `if`、一个调用 | 手合 | 同上 #3 |
+| 4 | Orca payload 判断及 `parse_orca_agent_event` 挂接 | `src-tauri/src/mcp.rs` 的两个 `use`、一个 `if`、一个调用 | 手合 | 同上 #3 |
 | 5 | Orca 环境下 CLI `--hook`/`--mcp` 让位桥插件 | `src-tauri/src/local/orca_bridge_install.rs`；`mcp.rs` 只留调用 | ours | 同上 #3 |
 | 6 | 桥插件嵌入、安装、设置查询与版本锁 | `src-tauri/src/local/orca_bridge_install.rs`、`orca_bridge.rs`；`lib.rs` 调用；`orca-plugin/kurocat-bridge/VERSION.lock` | ours | 同上 #6；`verify-installed-bridge.mjs --strict` |
 | 7 | 本地文案经 `resolvedLocale` 取词，不进语言包 | `src/local/strings.ts`；`main.ts`、`menuMain.ts`、`menu.html` 调用点 | ours | 同上 #4 |
@@ -28,15 +28,15 @@
 | 16 | 耳机 auto 按播放器真实输出，2 秒去抖、6 秒静默 | `src-tauri/src/local/media_activity.rs`、`src/local/media*.ts`；既有挂接点 | ours | `test-local-media-policy.mjs`、定制 #10 |
 | 17 | 本地高补丁号不能误报上游新版 | `src-tauri/src/updater.rs` | 手合 | `cargo test --lib` |
 | 18 | Tauri 生成物取上游或重生成 | `src-tauri/gen/…` | theirs/重生成 | 构建检查 |
-| 17 | 气泡悬停全文、命中框、点击跳转/复制回执 | `src/local/bubbleUi.ts`、`src-tauri/src/local/bubble_hit.rs`、`orca_jump.rs`；既有挂接点 | 手合 | `test-local-bubble-features.mjs` #1 |
-| 18 | 长任务/主子 agent 文案、workspace 折叠与钉住 TTL | `src/local/bubblePolicy.ts`、`companionWiring.ts`；既有调用点 | 手合 | `test-local-bubble-features.mjs` #2–#4 |
-| 19 | OBS `agentEvent` 100ms 合帧，无客户端零开销 | `src-tauri/src/local/obs_gate.rs`、`obs.rs` 探针、`lib.rs` 调用 | 手合 | `test-local-bubble-features.mjs` #5 |
-| 20 | `LOCAL-FORK:` 总数 **22**；上限依次为 agentCompanion 4、main 6、lib 5、catEngine 2、catEngine3d 2、menuMain 1、mcp 1、obs 1、obsMain 2 | 九个上游热文件中的注释；本地区不得出现 | 手合，不新增标记 | 定制 #7 |
-| 21 | 悬停/点击样式只在本地 CSS；菜单不复制气泡规则 | `src/local/overrides.css`、`menu-overrides.css` | ours | 定制 #1/#17；气泡 #1 |
-| 22 | locale 显式 env 优先、后缀清理、AppleLocale 回落 | `src-tauri/src/i18n.rs` 的 `locale_base`、`is_locale_unset`、`LocaleProbe`、`resolve_locale_tag` | 手合 | `test-compat-surface.mjs` #6 |
-| 23 | 生气字牌：本地组件、菜单与共享等级模型；`stepAngerPlate(` 必须位于 `src/catEngine3d.ts` 既有 `LOCAL-FORK:` 标记后、原生气条件内，第 8 实参为 `this.plateLevel.level`；等级逻辑只在 `src/local/angerLevel.ts`；菜单沿用唯一标记块 | `src/local/angerPlate.ts`、`angerPlateContent.ts`、`angerPlateEditor.ts`、`angerPlateWiring.ts`、`angerPlateBadge.ts`、`angerPlateFx.ts`、`angerPlateFxArc.ts`；`config.rs`、`menu.html`；历史与字段见归档 | 本地 ours；引擎/配置/菜单手合 | `test-local-anger-plate.mjs`、定制 #10–#12 |
-| 24 | 3D 右拖环绕、短右击菜单、OBS 同步；隐私/独占状态禁用，2D/左键不变 | `src/local/orbitControls.ts`、`orbitSync.ts`、`sceneServices.ts`、`sceneMenu.ts`；既有挂接点 | ours | `test-local-orbit-controls.mjs` |
-| 25 | Alice 第五种 3D 键盘：68 键、14 形状实例组、2048×1024 字符图集、外壳玻璃无透射、8 秒超时；2D 回退 65，托盘/MCP 仍四布局 | `src/local/alice*.ts`、`pawReach.ts`、`scene*.ts`、`src/assets/alice/**`；`keyboardLayout.ts`、`keyboard3d.ts`、`config.rs`、`wardrobeTypes.ts`、`dafeiyuRenderer.ts`、`catEngine.ts` 最小分支 | 本地/素材 ours；上游文件手合 | `test-alice-*.mjs`、`test-local-paw-reach.mjs`、`test-local-scale-grip.mjs`、`test-key-bubbles.mjs`、Rust Alice 测试 |
+| 19 | 气泡悬停全文、命中框、点击跳转/复制回执 | `src/local/bubbleUi.ts`、`src-tauri/src/local/bubble_hit.rs`、`orca_jump.rs`；既有挂接点 | 手合 | `test-local-bubble-features.mjs` #1 |
+| 20 | 长任务/主子 agent 文案、workspace 折叠与钉住 TTL | `src/local/bubblePolicy.ts`、`companionWiring.ts`；既有调用点 | 手合 | `test-local-bubble-features.mjs` #2–#4 |
+| 21 | OBS `agentEvent` 100ms 合帧，无客户端零开销 | `src-tauri/src/local/obs_gate.rs`、`obs.rs` 探针、`lib.rs` 调用 | 手合 | `test-local-bubble-features.mjs` #5 |
+| 22 | `LOCAL-FORK:` 总数恒为 **22**；逐文件上限（是上限不是配额，合计 24）：agentCompanion 4、main 6、lib 5、catEngine 2、catEngine3d 2、menuMain 1、mcp 1、obs 1、obsMain 2；实际分布以 `grep -rc 'LOCAL-FORK:' src src-tauri/src` 为准 | 九个上游热文件中的注释；本地区不得出现 | 手合，不新增标记 | 定制 #7 |
+| 23 | 悬停/点击样式只在本地 CSS；菜单不复制气泡规则 | `src/local/overrides.css`、`menu-overrides.css` | ours | 定制 #1/#17；气泡 #1 |
+| 24 | locale 显式 env 优先、后缀清理、AppleLocale 回落 | `src-tauri/src/i18n.rs` 的 `locale_base`、`is_locale_unset`、`LocaleProbe`、`resolve_locale_tag` | 手合 | `test-compat-surface.mjs` #6 |
+| 25 | 生气字牌：本地组件、菜单与共享等级模型；`stepAngerPlate(` 必须位于 `src/catEngine3d.ts` 既有 `LOCAL-FORK:` 标记后、原生气条件内，第 8 实参为 `this.plateLevel.level`；等级逻辑只在 `src/local/angerLevel.ts`；菜单沿用唯一标记块 | `src/local/angerPlate.ts`、`angerPlateContent.ts`、`angerPlateEditor.ts`、`angerPlateWiring.ts`、`angerPlateBadge.ts`、`angerPlateFx.ts`、`angerPlateFxArc.ts`；`config.rs`、`menu.html`；历史与字段见归档 | 本地 ours；引擎/配置/菜单手合 | `test-local-anger-plate.mjs`、定制 #10–#12 |
+| 26 | 3D 右拖环绕、短右击菜单、OBS 同步；隐私/独占状态禁用，2D/左键不变 | `src/local/orbitControls.ts`、`orbitSync.ts`、`sceneServices.ts`、`sceneMenu.ts`；既有挂接点 | ours | `test-local-orbit-controls.mjs` |
+| 27 | Alice 第五种 3D 键盘：68 键、14 形状实例组、2048×1024 字符图集、外壳玻璃无透射、8 秒超时；2D 回退 65，托盘/MCP 仍四布局 | `src/local/alice*.ts`、`pawReach.ts`、`scene*.ts`、`src/assets/alice/**`；`keyboardLayout.ts`、`keyboard3d.ts`、`config.rs`、`wardrobeTypes.ts`、`dafeiyuRenderer.ts`、`catEngine.ts` 最小分支 | 本地/素材 ours；上游文件手合 | `test-alice-*.mjs`、`test-local-paw-reach.mjs`、`test-local-scale-grip.mjs`、`test-key-bubbles.mjs`、Rust Alice 测试 |
 
 ## 二、同步上游的标准流程
 
@@ -57,7 +57,7 @@ orca plugin validate ./orca-plugin/kurocat-bridge
 3. 回归全绿后按 `LOCAL_GOTCHAS.md` B 节构建、签名、安装和复核；启动硬规矩也见该节，不在此重复。
 4. 发布 tag 为 `local/<版本>-<n>`；是否发布由 owner 决定。
 
-## 三、一条命令锁定所有定制
+## 三、两条命令锁定所有定制
 
 ```sh
 node scripts/test-local-customizations.mjs
@@ -71,18 +71,18 @@ node scripts/test-local-bubble-features.mjs
 - #16：引用路径大小写真实；#18：上游 CRLF 文件保持原样。
 - 气泡行为测试另锁定悬停/点击、长任务文案、折叠、TTL 与 OBS 合帧。
 
-## 六（§六）、分区治理与依赖面
+## 四、分区治理与依赖面
 
-### 6.1（§6.1）四区铁律
+### 4.1 四区铁律
 
 | 区 | 文件 | 铁律 |
 | --- | --- | --- |
 | A 独占区 | `src/local/*`、`src-tauri/src/local/*`、`src-tauri/src/orca.rs`、`orca-plugin/*`、`scripts/test-*` | 新逻辑只落这里；上游永不碰；不 rebase/cherry-pick 上游 |
 | B 机械区 | 三个版本文件、两个锁文件、`src-tauri/gen/schemas/*.json` | 不手合；取上游后重打版本或重生成 |
-| C 调用点区 | 第一节 item 20 的上游热文件 | 只留既有标记与最小调用，逻辑在 A 区 |
-| D 分歧区 | `i18n.rs`、`mcp.rs`、`obs.rs`、`README.md` | 按 item 4/5/6、19、22、14 登记规则处理 |
+| C 调用点区 | 第一节 item 22 的九个上游热文件 | 只留既有标记与最小调用，逻辑在 A 区 |
+| D 分歧区 | `i18n.rs`、`mcp.rs`、`obs.rs`、`README.md` | 按 item 4/5/6、21、24、14 登记规则处理 |
 
-### 6.2 依赖面清单
+### 4.2 依赖面清单
 
 | 类别 | 当前依赖契约 | 断裂症状 | 锁定测试 |
 | --- | --- | --- | --- |
@@ -92,7 +92,7 @@ node scripts/test-local-bubble-features.mjs
 | Rust 接口 | `obs::{has_clients,broadcast_raw}`、配置目录、sha256、locale resolver | 编译错 | 同上 #5 |
 | locale 语义 | `locale_base`、`is_locale_unset`、`LocaleProbe`、`resolve_locale_tag` | 静默错语言 | 同上 #6 |
 
-### 6.3 语义护栏与同步脚本
+### 4.3 语义护栏与同步脚本
 
 ```sh
 node scripts/test-local-customizations.mjs

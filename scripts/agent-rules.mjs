@@ -70,7 +70,7 @@ export const AGENT_RULES = [
   },
   {
     id: 'version-invariant',
-    requirement: '本地版本 = 上游官方版本 + 1 个补丁号（5.2.4），不是任意自增',
+    requirement: '本地版本 = 上游官方版本 + 1 个补丁号（当前 5.2.8），不是任意自增',
     enforcedBy: 'test',
     where: ['scripts/test-local-release-script.mjs'],
     evidence: "assert.equal(assertVersionInvariant('5.2.4', '5.2.3'), '5.2.4')",
@@ -299,6 +299,22 @@ export const AGENT_RULES = [
     where: ['scripts/test-local-orca-bridge-menu.mjs'],
     evidence: "assert.ok(!controller.includes(\"makeField('orca-bridge-version'\"), '独立版本行不得回流')",
     note: '版本选择复用 versionText；长标题的 wrap/overflow-wrap/状态 flex 由 gaps 脚本从真实 CSS 计算。',
+  },
+  {
+    id: 'mcp-hookup-only',
+    requirement: 'mcp.rs 只留 Orca 挂接点：桥插件落盘、Orca 让位判断与 MCP 事件转发住在 local/orca_bridge_install.rs，不得回流',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-customizations.mjs'],
+    evidence: 'assert.ok(\n    orcaLines.length <= 10,',
+    note: '同时断言 mcp.rs 里没有 ensure_orca_bridge_plugin / in_orca_agent_environment / emit_mcp_agent_event / ORCA_PANE_KEY 的定义。',
+  },
+  {
+    id: 'obs-coalesce-100ms',
+    requirement: 'OBS 的 agentEvent 走 100ms 合帧，且没有 OBS 客户端时不序列化、不分配',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-bubble-features.mjs'],
+    evidence: 'assert.match(gate, /AGENT_EVENT_WINDOW_MS: u64 = 100/',
+    note: 'lib.rs 只许走 emit_agent_event(&ev)，不得再直接 broadcast_raw("agentEvent")；宠物窗口的直发必须紧挨在 LOCAL-FORK 行之前。',
   },
   {
     id: 'merge-only-no-rebase',

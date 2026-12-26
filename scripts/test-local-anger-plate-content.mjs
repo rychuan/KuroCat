@@ -7,7 +7,7 @@
  * `src/local/angerPlateContent.ts` did not change a single text or colour. If the module and this
  * snapshot disagree, the default look would drift for every user who never edited the plate.
  *
- * See `LOCAL_FORK.md` #23 and `/tmp/kurocat-plan/plan-01-anger-plate-config.md` §2.3.
+ * See `LOCAL_FORK.md` #25 and `/tmp/kurocat-plan/plan-01-anger-plate-config.md` §2.3.
  */
 
 import assert from 'node:assert/strict';
