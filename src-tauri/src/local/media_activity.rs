@@ -64,6 +64,12 @@ const PROP_DEFAULT_OUTPUT_DEVICE: u32 = fourcc(*b"dOut");
 /// returning a device, which would silently make the union collapse back to `dOut` alone).
 const PROP_DEFAULT_SYSTEM_OUTPUT_DEVICE: u32 = fourcc(*b"sOut");
 const PROP_DEVICE_IS_RUNNING_SOMEWHERE: u32 = fourcc(*b"gone");
+/// `kAudioDevicePropertyMute` and `kAudioDevicePropertyVolumeScalar` live on the output scope of
+/// the first channel, not on the device as a whole.
+const SCOPE_OUTPUT: u32 = fourcc(*b"outp");
+const ELEMENT_MAIN_CHANNEL: u32 = 1;
+const PROP_MUTE: u32 = fourcc(*b"mute");
+const PROP_VOLUME_SCALAR: u32 = fourcc(*b"volm");
 
 #[repr(C)]
 struct AudioObjectPropertyAddress {
@@ -91,14 +97,14 @@ extern "C" {
     ) -> i32;
 }
 
-fn read_u32(object_id: u32, selector: u32) -> Option<u32> {
+fn read_prop<T>(object_id: u32, selector: u32, scope: u32, element: u32) -> Option<T> {
     let address = AudioObjectPropertyAddress {
         selector,
-        scope: SCOPE_GLOBAL,
-        element: ELEMENT_MAIN,
+        scope,
+        element,
     };
-    let mut value: u32 = 0;
-    let mut size = std::mem::size_of::<u32>() as u32;
+    let mut value: T = unsafe { std::mem::zeroed() };
+    let mut size = std::mem::size_of::<T>() as u32;
     let status = unsafe {
         AudioObjectGetPropertyData(
             object_id,
@@ -106,14 +112,18 @@ fn read_u32(object_id: u32, selector: u32) -> Option<u32> {
             0,
             std::ptr::null(),
             &mut size,
-            &mut value as *mut u32 as *mut c_void,
+            &mut value as *mut T as *mut c_void,
         )
     };
-    if status == 0 && size as usize == std::mem::size_of::<u32>() {
+    if status == 0 && size as usize == std::mem::size_of::<T>() {
         Some(value)
     } else {
         None
     }
+}
+
+fn read_u32(object_id: u32, selector: u32) -> Option<u32> {
+    read_prop::<u32>(object_id, selector, SCOPE_GLOBAL, ELEMENT_MAIN)
 }
 
 /// The output device macOS would use right now (re-read every poll: AirPods connecting or a
@@ -139,29 +149,69 @@ fn device_running(device: Option<u32>) -> bool {
         != 0
 }
 
+/// Whether a device's main output channel is muted or turned all the way down.
+///
+/// `None` means the device exposes neither control (a virtual or aggregate device often does
+/// not), which is not the same as "not silenced": see `compose_device_half`.
+fn is_silenced(mute: Option<u32>, volume: Option<f32>) -> Option<bool> {
+    match (mute, volume) {
+        (None, None) => None,
+        (mute, volume) => Some(mute == Some(1) || volume.is_some_and(|v| v <= 0.0)),
+    }
+}
+
+fn output_silenced(device: Option<u32>) -> Option<bool> {
+    let id = device?;
+    let mute = read_prop::<u32>(id, PROP_MUTE, SCOPE_OUTPUT, ELEMENT_MAIN_CHANNEL);
+    let volume = read_prop::<f32>(id, PROP_VOLUME_SCALAR, SCOPE_OUTPUT, ELEMENT_MAIN_CHANNEL);
+    is_silenced(mute, volume)
+}
+
 /// The device half: "the machine could be heard right now".
 ///
 /// Split out as a pure function precisely because the two FFI reads are what made the old test
 /// depend on the machine's audio routing: this way the union itself is unit-tested without audio.
-/// `dout_running` is the default output device, `dsys_running` the default *system* output device
-/// (`sOut`); a player may reach the speakers through either one, so either flag set means something
-/// is being heard. On this machine they are different devices — `dOut` is BlackHole 2ch, `sOut` is
-/// a pair of Bluetooth buds — which is exactly the case a single device read gets wrong.
-fn compose_device_half(dout_running: bool, dsys_running: bool) -> bool {
-    dout_running || dsys_running
+/// `dout` is the default output device, `dsys` the default *system* output device (`sOut`), each as
+/// `(running IO, silenced)`: a player may reach the speakers through either one, so either running
+/// means something is being heard. On this machine they are different devices — `dOut` is BlackHole
+/// 2ch, `sOut` is a pair of Bluetooth buds — which is exactly the case a single device read gets
+/// wrong, and also why silence is decided by whichever running device has a volume or mute control:
+/// muting the buds must count even though the virtual `dOut` beside them has no controls at all.
+fn compose_device_half(dout: (bool, Option<bool>), dsys: (bool, Option<bool>)) -> bool {
+    let mut any_running = false;
+    let mut any_controlled = false;
+    let mut any_audible_controlled = false;
+    for (running, silenced) in [dout, dsys] {
+        if !running {
+            continue;
+        }
+        any_running = true;
+        if let Some(silenced) = silenced {
+            any_controlled = true;
+            any_audible_controlled |= !silenced;
+        }
+    }
+    if any_controlled {
+        any_audible_controlled
+    } else {
+        any_running
+    }
 }
 
 /// Both default output paths and whether each is running IO right now.
-fn output_running_pair() -> (bool, bool) {
-    (
-        device_running(default_output_device()),
-        device_running(default_system_output_device()),
-    )
+fn output_running_pair() -> [(bool, Option<bool>); 2] {
+    [
+        (device_running(default_output_device()), output_silenced(default_output_device())),
+        (
+            device_running(default_system_output_device()),
+            output_silenced(default_system_output_device()),
+        ),
+    ]
 }
 
 /// Whether either default output path is running IO for at least one process.
 pub fn output_running_somewhere() -> bool {
-    let (dout, dsys) = output_running_pair();
+    let [dout, dsys] = output_running_pair();
     compose_device_half(dout, dsys)
 }
 
@@ -373,8 +423,8 @@ pub fn local_media_active() -> bool {
 
 /// One poll's raw signals plus the composed answer, so the poller reads each property once.
 struct Signals {
-    dout: bool,
-    dsys: bool,
+    dout: (bool, Option<bool>),
+    dsys: (bool, Option<bool>),
     player: bool,
 }
 
@@ -389,7 +439,7 @@ impl Signals {
 
     fn detail(&self) -> String {
         format!(
-            "device={} player={} dout={} dsys={}",
+            "device={} player={} dout={:?} dsys={:?}",
             self.device(),
             self.player,
             self.dout,
@@ -404,7 +454,7 @@ impl Signals {
 /// there is nothing to enumerate, so the common quiet machine costs two property reads per poll and
 /// no process walk at all.
 fn read_signals() -> Signals {
-    let (dout, dsys) = output_running_pair();
+    let [dout, dsys] = output_running_pair();
     if !compose_device_half(dout, dsys) {
         return Signals {
             dout,
@@ -487,6 +537,7 @@ mod tests {
         assert!(!device_running(None));
         let _ = output_running_pair();
         let _ = output_running_somewhere();
+        assert_eq!(output_silenced(None), None, "no device: no opinion");
     }
 
     /// The union semantics of the device half, with no audio and no FFI: `dOut` quiet while the system output
@@ -494,13 +545,39 @@ mod tests {
     /// 2ch) next to real system-output buds (`sOut`), with the sound audible on `sOut` only.
     #[test]
     fn device_half_is_the_union_of_dout_and_dsys() {
-        assert!(compose_device_half(true, true), "both running is audible");
-        assert!(compose_device_half(true, false), "dOut alone is audible");
+        assert!(compose_device_half((true, None), (true, None)), "both running is audible");
+        assert!(compose_device_half((true, None), (false, None)), "dOut alone is audible");
         assert!(
-            compose_device_half(false, true),
+            compose_device_half((false, None), (true, None)),
             "the system output alone is audible: a virtual dOut must not hide real playback"
         );
-        assert!(!compose_device_half(false, false), "neither running is silence");
+        assert!(!compose_device_half((false, None), (false, None)), "neither running is silence");
+    }
+
+    /// Mute and volume live on the main output channel. A device that exposes neither control is
+    /// not "not silenced" — it simply has no say.
+    #[test]
+    fn silence_is_mute_or_zero_volume() {
+        assert_eq!(is_silenced(None, None), None, "no controls: no opinion");
+        assert_eq!(is_silenced(Some(1), None), Some(true), "muted");
+        assert_eq!(is_silenced(Some(0), None), Some(false));
+        assert_eq!(is_silenced(None, Some(0.0)), Some(true), "volume all the way down");
+        assert_eq!(is_silenced(None, Some(0.37)), Some(false));
+        assert_eq!(is_silenced(Some(0), Some(0.0)), Some(true));
+        assert_eq!(is_silenced(Some(1), Some(0.8)), Some(true), "mute wins over volume");
+    }
+
+    /// The machine this fork is built on: a virtual `dOut` with no controls next to real buds.
+    /// Muting the buds is silence even though `dOut` still runs IO; a running device without
+    /// controls alone still counts as audible, which is the union rule above.
+    #[test]
+    fn a_muted_controlled_device_overrides_an_uncontrolled_one() {
+        let virtual_dout = (true, None);
+        let buds = (true, Some(true));
+        assert!(!compose_device_half(virtual_dout, buds), "the buds are muted: nothing is heard");
+        assert!(compose_device_half(virtual_dout, (true, Some(false))), "buds audible");
+        assert!(compose_device_half(virtual_dout, (false, None)), "only dOut runs: audible");
+        assert!(!compose_device_half((false, None), buds), "nothing but muted buds runs");
     }
 
     /// The composed answer must still require a whitelisted player once the device half is on,
@@ -508,15 +585,15 @@ mod tests {
     #[test]
     fn dsys_only_still_needs_a_player() {
         let music = Signals {
-            dout: false,
-            dsys: true,
+            dout: (false, None),
+            dsys: (true, None),
             player: true,
         };
         assert!(music.device());
         assert!(music.active());
         let silent_call = Signals {
-            dout: false,
-            dsys: true,
+            dout: (false, None),
+            dsys: (true, None),
             player: false,
         };
         assert!(silent_call.device());
