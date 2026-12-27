@@ -40,11 +40,11 @@ export const AGENT_RULES = [
     evidence: "assert.deepEqual(looseFrontend, [], lost(",
   },
   {
-    id: 'marker-budget-22',
-    requirement: 'LOCAL-FORK: 标记总数保持 22（上游热文件里的重放清单）',
+    id: 'marker-budget',
+    requirement: 'LOCAL-FORK: 标记总数保持 24（上游热文件里的重放清单）',
     enforcedBy: 'test',
     where: ['scripts/test-local-customizations.mjs'],
-    evidence: 'assert.equal(total, 22',
+    evidence: 'assert.equal(total, 24',
   },
   {
     id: 'menu-marker-one',

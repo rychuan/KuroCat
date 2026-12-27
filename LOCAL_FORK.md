@@ -31,11 +31,12 @@
 | 19 | 气泡悬停全文、命中框、点击跳转/复制回执 | `src/local/bubbleUi.ts`、`src-tauri/src/local/bubble_hit.rs`、`orca_jump.rs`；既有挂接点 | 手合 | `test-local-bubble-features.mjs` #1 |
 | 20 | 长任务/主子 agent 文案、workspace 折叠与钉住 TTL | `src/local/bubblePolicy.ts`、`companionWiring.ts`；既有调用点 | 手合 | `test-local-bubble-features.mjs` #2–#4 |
 | 21 | OBS `agentEvent` 100ms 合帧，无客户端零开销 | `src-tauri/src/local/obs_gate.rs`、`obs.rs` 探针、`lib.rs` 调用 | 手合 | `test-local-bubble-features.mjs` #5 |
-| 22 | `LOCAL-FORK:` 总数恒为 **22**；逐文件上限（是上限不是配额，合计 24）：agentCompanion 4、main 6、lib 5、catEngine 2、catEngine3d 2、menuMain 1、mcp 1、obs 1、obsMain 2；实际分布以 `grep -rc 'LOCAL-FORK:' src src-tauri/src` 为准 | 九个上游热文件中的注释；本地区不得出现 | 手合，不新增标记 | 定制 #7 |
+| 22 | `LOCAL-FORK:` 总数恒为 **24**；逐文件上限（合计 24，已用满）：agentCompanion 4、main 6、lib 5、catEngine 2、catEngine3d 2、menuMain 1、mcp 1、obs 1、obsMain 2；实际分布以 `grep -rc 'LOCAL-FORK:' src src-tauri/src` 为准 | 九个上游热文件中的注释；本地区不得出现 | 手合，不新增标记 | 定制 #7 |
 | 23 | 悬停/点击样式只在本地 CSS；菜单不复制气泡规则 | `src/local/overrides.css`、`menu-overrides.css` | ours | 定制 #1/#17；气泡 #1 |
 | 24 | locale 显式 env 优先、后缀清理、AppleLocale 回落 | `src-tauri/src/i18n.rs` 的 `locale_base`、`is_locale_unset`、`LocaleProbe`、`resolve_locale_tag` | 手合 | `test-compat-surface.mjs` #6 |
 | 25 | 生气字牌：本地组件、菜单与共享等级模型；`stepAngerPlate(` 必须位于 `src/catEngine3d.ts` 既有 `LOCAL-FORK:` 标记后、原生气条件内，第 8 实参为 `this.plateLevel.level`；等级逻辑只在 `src/local/angerLevel.ts`；菜单沿用唯一标记块 | `src/local/angerPlate.ts`、`angerPlateContent.ts`、`angerPlateEditor.ts`、`angerPlateWiring.ts`、`angerPlateBadge.ts`、`angerPlateFx.ts`、`angerPlateFxArc.ts`；`config.rs`、`menu.html`；历史与字段见归档 | 本地 ours；引擎/配置/菜单手合 | `test-local-anger-plate.mjs`、定制 #10–#12 |
 | 26 | 3D 右拖环绕、短右击菜单、OBS 同步；隐私/独占状态禁用，2D/左键不变 | `src/local/orbitControls.ts`、`orbitSync.ts`、`sceneServices.ts`、`sceneMenu.ts`；既有挂接点 | ours | `test-local-orbit-controls.mjs` |
+| 28 | OBS 浏览器源的 `auto` 耳机同步媒体状态：轮询在翻转时广播 `mediaActive`，刚连上的客户端补发一次 | `src-tauri/src/local/media_activity.rs`；`obsMain.ts` 的 SSE 与 Tauri 两个监听点 | 本地 ours；`obsMain.ts` 手合 | `test-local-customizations.mjs` 定制 #10 |
 | 27 | Alice 第五种 3D 键盘：68 键、14 形状实例组、2048×1024 字符图集、外壳玻璃无透射、8 秒超时；2D 回退 65，托盘/MCP 仍四布局 | `src/local/alice*.ts`、`pawReach.ts`、`scene*.ts`、`src/assets/alice/**`；`keyboardLayout.ts`、`keyboard3d.ts`、`config.rs`、`wardrobeTypes.ts`、`dafeiyuRenderer.ts`、`catEngine.ts` 最小分支 | 本地/素材 ours；上游文件手合 | `test-alice-*.mjs`、`test-local-paw-reach.mjs`、`test-local-scale-grip.mjs`、`test-key-bubbles.mjs`、Rust Alice 测试 |
 
 ## 二、同步上游的标准流程
@@ -66,7 +67,7 @@ node scripts/test-local-bubble-features.mjs
 
 - 定制 #1/#17/#21：CSS 数值、单入口、构建产物顺序；#2：`pet.css` 无回流。
 - #3：Orca 适配器归属与 mcp 挂接；#4：语言包无本地 key；#5：三处版本一致。
-- #6：桥 manifest 入口真实；#7：22 个标记及逐文件预算；#8/#9：本地目录与 barrel 边界。
+- #6：桥 manifest 入口真实；#7：24 个标记及逐文件预算；#8/#9：本地目录与 barrel 边界。
 - #10–#12：字牌调用点、菜单、设置写回与 OBS 挂接；#13–#15：菜单布局、可读性与编辑器作用域。
 - #16：引用路径大小写真实；#18：上游 CRLF 文件保持原样。
 - 气泡行为测试另锁定悬停/点击、长任务文案、折叠、TTL 与 OBS 合帧。

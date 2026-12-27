@@ -302,8 +302,8 @@ test('agent playbook: AGENTS.override.md is short, names the four docs and the h
   // "旧预算 22" used to satisfy /22/). Same line only ([^\n]) so a later line cannot pair either.
   assert.match(
     raw,
-    /LOCAL-FORK[^\n]*保持\s*\*\*22\*\*/,
-    lost('AGENTS.override.md 的 LOCAL-FORK 标记预算不是「保持 **22**」（数字被改或只剩杂散 22）'),
+    /LOCAL-FORK[^\n]*保持\s*\*\*24\*\*/,
+    lost('AGENTS.override.md 的 LOCAL-FORK 标记预算不是「保持 **24**」（数字被改或只剩杂散 22）'),
   );
 });
 

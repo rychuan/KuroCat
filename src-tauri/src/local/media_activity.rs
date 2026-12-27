@@ -49,6 +49,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 /// Event the frontend listens to; the payload is `{ "active": bool }`.
 pub const MEDIA_EVENT: &str = "kuro-media-active";
+/// Event the OBS browser source listens to (`obs.rs` relays it over SSE); the payload is `true` or
+/// `false`, so the streamed cat wears the headphones on the same rule as the desktop one.
+const OBS_MEDIA_EVENT: &str = "mediaActive";
 
 const SYSTEM_OBJECT: u32 = 1;
 
@@ -499,27 +502,38 @@ fn headphone_mode(app: &AppHandle) -> Option<String> {
 /// Polls the raw device state and emits `kuro-media-active` whenever it changes.
 ///
 /// Only transitions are emitted, and nothing at all is read while the pet is paused or the
-/// headphones are not on `auto`.
+/// headphones are not on `auto`. A browser source that just connected missed the earlier
+/// transitions, so the first poll after it joins answers it from a fresh read.
 pub fn spawn_poller(app: AppHandle, paused: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let initial = read_signals();
         let mut last = initial.active();
         trace_detail("poll-initial", last, &initial.detail());
         let _ = app.emit(MEDIA_EVENT, serde_json::json!({ "active": last }));
+        let mut obs_was_watching = crate::obs::has_clients();
         loop {
             std::thread::sleep(Duration::from_millis(1500));
-            if !should_poll(
-                paused.load(Ordering::Relaxed),
-                headphone_mode(&app).as_deref().unwrap_or("off"),
-            ) {
+            let obs_watching = crate::obs::has_clients();
+            let obs_just_joined = obs_watching && !obs_was_watching;
+            obs_was_watching = obs_watching;
+            let poll = obs_just_joined
+                || should_poll(
+                    paused.load(Ordering::Relaxed),
+                    headphone_mode(&app).as_deref().unwrap_or("off"),
+                );
+            if !poll {
                 continue;
             }
             let signals = read_signals();
             let now = signals.active();
-            if now != last {
+            let changed = now != last;
+            if changed {
                 last = now;
                 trace_detail("emit", now, &signals.detail());
                 let _ = app.emit(MEDIA_EVENT, serde_json::json!({ "active": now }));
+            }
+            if obs_just_joined || changed {
+                crate::obs::broadcast_raw(OBS_MEDIA_EVENT, if now { "true" } else { "false" });
             }
         }
     });

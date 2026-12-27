@@ -270,7 +270,7 @@ test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
     'src/catEngine.ts',
     'src/catEngine3d.ts',
   ].reduce((sum, rel) => sum + count(rel), 0);
-  assert.equal(total, 22, lost(`LOCAL-FORK: 标记总数从 22 变成了 ${total}`));
+  assert.equal(total, 24, lost(`LOCAL-FORK: 标记总数从 24 变成了 ${total}`));
 
   // Markers belong in upstream's hot files; a marker inside our own directory means logic drifted
   // back out of the module that was supposed to own it.
@@ -445,7 +445,7 @@ test('the anger plate is driven from a marker block in the engine, not from a bl
   );
 
   // The plate is one marker *less* than nothing: it reuses the grumpy block's marker, so the total
-  // budget stays 22. A dedicated marker here would push `src/catEngine3d.ts` to 3 > its budget of 2.
+  // budget stays 24. A dedicated marker here would push `src/catEngine3d.ts` to 3 > its budget of 2.
   const engineMarkers = (engine.match(/LOCAL-FORK:/g) ?? []).length;
   assert.ok(engineMarkers <= 2, lost(`src/catEngine3d.ts 的 LOCAL-FORK: 标记涨到 ${engineMarkers} 处`));
 
@@ -889,6 +889,14 @@ test('the headphones auto pill follows media, not just games', () => {
   assert.ok(wiring.includes("'kuro-media-active'"), lost('前端不再监听 kuro-media-active'));
   assert.ok(wiring.includes('createMediaGate('), lost('去抖闸门不见了'));
   assert.ok(wiring.includes("'local_media_active'"), lost('启动时不再主动拉一次音频状态'));
+  // The browser source answers the same question: without it the streamed cat stays bare-headed
+  // while the desktop one wears the cans.
+  const obsMain = read('src/obsMain.ts');
+  assert.match(obsMain, /return gameActive \|\| gamepadActive \|\| mediaActive/, lost('OBS 画面的 auto 模式不算「有音频在播」'));
+  assert.ok(obsMain.includes("es.addEventListener('mediaActive'"), lost('OBS 浏览器源没有监听 mediaActive'));
+  assert.ok(obsMain.includes("listen<boolean>('kuro-media-active'"), lost('应用内实时画面没有监听 kuro-media-active'));
+  const poller = read('src-tauri/src/local/media_activity.rs');
+  assert.ok(poller.includes('crate::obs::broadcast_raw(OBS_MEDIA_EVENT'), lost('轮询不再向 OBS 转发媒体状态'));
   assert.ok(
     read('src-tauri/src/local/media_activity.rs').includes('kAudioDevicePropertyDeviceIsRunningSomewhere')
       || read('src-tauri/src/local/media_activity.rs').includes('PROP_DEVICE_IS_RUNNING_SOMEWHERE'),

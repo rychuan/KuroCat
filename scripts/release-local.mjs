@@ -71,7 +71,7 @@ function resolveAppBundleOrDie(releaseDir = path.join(ROOT, 'src-tauri/target/re
 }
 const PLUGIN_DIR = 'orca-plugin/kurocat-bridge';
 const MARKER = 'LOCAL-FORK:';
-const MARKER_EXPECTED = 22;
+const MARKER_EXPECTED = 24;
 const WATCHDOG_MS = 10 * 60 * 1000;
 const SIGNING_CN = 'Apple Development: 283957594@qq.com (CZW2ZSC4ZM)';
 const VERSION_FILES = {

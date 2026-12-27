@@ -167,6 +167,7 @@ let gameActive = false;
 let gpuEcoActive = false;
 let tabletActive = false;
 let gamepadActive = false;
+let mediaActive = false;
 let appliedObsCatId: string | null = null;
 let appliedObsCatSkin: CatSkinConfig | null = null;
 let lastObsAgentMouseInputAt = 0;
@@ -1106,7 +1107,8 @@ function computeObsHeadphonesOn(activeCat: CatSkinConfig | undefined): boolean {
       : 'off');
   if (hm === 'on') return true;
   if (hm === 'off') return false;
-  return gameActive || gamepadActive;
+  // `auto` also follows music and video in the stream; the flag arrives at the two LOCAL-FORK listeners below.
+  return gameActive || gamepadActive || mediaActive;
 }
 
 function computeObsTabletOn(activeCat: CatSkinConfig | undefined): boolean {
@@ -1613,6 +1615,12 @@ async function connectTauriLive(): Promise<void> {
       listen<AgentCompanionEvent>('kuro-agent-event', (ev) => {
         if (ev.payload) obsAgentCompanion.handleEvent(ev.payload);
       }),
+      // LOCAL-FORK: the media flag behind `auto` headphones, same one the pet window debounces.
+      listen<boolean>('kuro-media-active', (ev) => {
+        const prev = mediaActive;
+        mediaActive = Boolean(ev.payload);
+        if (mediaActive !== prev) applyState();
+      }),
       listen<PetInteractionEvent>('kuro-pet-interaction', (ev) => {
         if (!ev.payload || privacyActive) return;
         const target = active3d && engine3d ? engine3d : engine;
@@ -1814,6 +1822,13 @@ function connectStream(): void {
         else engine.onGamepadState(parsed);
       }
     } catch {}
+  });
+
+  // LOCAL-FORK: the media flag behind `auto` headphones, relayed by the native poller over SSE.
+  es.addEventListener('mediaActive', (ev) => {
+    const prev = mediaActive;
+    mediaActive = (ev as MessageEvent).data === 'true';
+    if (mediaActive !== prev) applyState();
   });
 
   es.addEventListener('input', (ev) => {
