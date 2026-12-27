@@ -25,7 +25,7 @@
 | 13 | 固定本地签名身份 `Apple Development: 283957594@qq.com (CZW2ZSC4ZM)` | `src-tauri/tauri.conf.json` | ours | `codesign -d -r-` 人工核对 |
 | 14 | Fork、Orca 与协作文档共存 | `README.md`、`LOCAL_*.md`、`orca-plugin/kurocat-bridge/README.md` | README 两边都留，其余 ours | 文档审阅 |
 | 15 | 猫怒气三档策略；2D/3D 共用取值 | `src/local/grumpy.ts`；`catEngine.ts`、`catEngine3d.ts` 既有标记块 | ours | `test-local-grumpy-policy.mjs`、定制 #8 |
-| 16 | 耳机 auto 按播放器真实输出，2 秒去抖、6 秒静默 | `src-tauri/src/local/media_activity.rs`、`src/local/media*.ts`；既有挂接点 | ours | `test-local-media-policy.mjs`、定制 #10 |
+| 16 | 耳机 auto 按播放器真实输出，2 秒去抖、6 秒静默；静音或零音量不算播放；启动时已在播放则立即戴上 | `src-tauri/src/local/media_activity.rs`、`src/local/media*.ts`；既有挂接点 | ours | `test-local-media-policy.mjs`、定制 #10 |
 | 17 | 本地高补丁号不能误报上游新版 | `src-tauri/src/updater.rs` | 手合 | `cargo test --lib` |
 | 18 | Tauri 生成物取上游或重生成 | `src-tauri/gen/…` | theirs/重生成 | 构建检查 |
 | 19 | 气泡悬停全文、命中框、点击跳转/复制回执 | `src/local/bubbleUi.ts`、`src-tauri/src/local/bubble_hit.rs`、`orca_jump.rs`；既有挂接点 | 手合 | `test-local-bubble-features.mjs` #1 |

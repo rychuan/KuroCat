@@ -64,11 +64,12 @@ export async function attachMediaHeadphones(
   }
 
   // The poller only emits transitions, so pull the current answer once: music already playing at
-  // launch would otherwise never reach the gate at all.
+  // launch would otherwise never reach the gate at all. It has been playing since before the app
+  // started, so it skips the on-delay.
   try {
     const { invoke } = await import('@tauri-apps/api/core')
     const now = await invoke<boolean>('local_media_active').catch(() => false)
-    gate.setRaw(Boolean(now))
+    gate.setRaw(Boolean(now), true)
   } catch {
     // older backend or non-Tauri
   }

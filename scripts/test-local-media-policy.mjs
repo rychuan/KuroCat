@@ -58,6 +58,14 @@ test('sustained playback wears them, silence takes them off again', () => {
   assert.deepEqual(flips, [true, false], 'the pause is honoured after its own delay');
 });
 
+test('the startup pull wears them at once when music was already playing', () => {
+  const { gate, flips, pending } = harness();
+  gate.setRaw(true, true);
+  assert.equal(gate.current(), true, 'no on-delay for sound that predates the app');
+  assert.deepEqual(flips, [true]);
+  assert.equal(pending.size, 0, 'nothing is left armed');
+});
+
 test('a pause inside the off-delay keeps them on', () => {
   const { gate, advance } = harness();
   gate.setRaw(true);

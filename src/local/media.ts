@@ -33,8 +33,12 @@ export const MEDIA_ON_DELAY_MS = 2_000
 export const MEDIA_OFF_DELAY_MS = 6_000
 
 export interface MediaGate {
-  /** Raw device activity just changed. Returns the debounced answer after this call. */
-  setRaw(active: boolean): boolean
+  /**
+   * Raw device activity just changed. Returns the debounced answer after this call.
+   * `immediate` skips the delay: it is for the startup pull, where "playing" means the sound was
+   * already going before the app launched and so has already outlasted the on-delay.
+   */
+  setRaw(active: boolean, immediate?: boolean): boolean
   /** The debounced answer right now. */
   current(): boolean
   dispose(): void
@@ -68,8 +72,13 @@ export function createMediaGate(options: MediaGateOptions = {}): MediaGate {
   }
 
   return {
-    setRaw(next: boolean): boolean {
+    setRaw(next: boolean, immediate = false): boolean {
       raw = next
+      if (immediate && raw !== active) {
+        cancel()
+        settle()
+        return active
+      }
       // The debounced answer already matches: nothing to wait for, and any pending deadline is
       // for a transition that no longer applies.
       if (raw === active) {

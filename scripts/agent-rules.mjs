@@ -317,6 +317,17 @@ export const AGENT_RULES = [
     note: 'lib.rs 只许走 emit_agent_event(&ev)，不得再直接 broadcast_raw("agentEvent")；宠物窗口的直发必须紧挨在 LOCAL-FORK 行之前。',
   },
   {
+    id: 'media-startup-immediate',
+    requirement: '启动时音乐已在播放，猫立即戴上耳机，不再等 2 秒开启延迟',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-media-policy.mjs', 'scripts/test-local-customizations.mjs'],
+    evidenceByFile: {
+      'scripts/test-local-media-policy.mjs': 'assert.equal(gate.current(), true, \'no on-delay for sound that predates the app\')',
+      'scripts/test-local-customizations.mjs': "assert.ok(wiring.includes('gate.setRaw(Boolean(now), true)'),",
+    },
+    note: '闸门的 setRaw(active, immediate) 由 mediaWiring 的启动拉取触发；运行中收到的事件仍走去抖。',
+  },
+  {
     id: 'merge-only-no-rebase',
     requirement: '同步上游只 merge 不 rebase；主线镜像先 git merge --ff-only upstream/main',
     enforcedBy: 'manual',

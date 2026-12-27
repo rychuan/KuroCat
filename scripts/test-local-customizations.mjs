@@ -889,6 +889,7 @@ test('the headphones auto pill follows media, not just games', () => {
   assert.ok(wiring.includes("'kuro-media-active'"), lost('前端不再监听 kuro-media-active'));
   assert.ok(wiring.includes('createMediaGate('), lost('去抖闸门不见了'));
   assert.ok(wiring.includes("'local_media_active'"), lost('启动时不再主动拉一次音频状态'));
+  assert.ok(wiring.includes('gate.setRaw(Boolean(now), true)'), lost('启动时已在播放的音频又要等 2 秒才戴上耳机'));
   // The browser source answers the same question: without it the streamed cat stays bare-headed
   // while the desktop one wears the cans.
   const obsMain = read('src/obsMain.ts');
