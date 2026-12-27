@@ -305,8 +305,9 @@ fn any_producing_app(mut matches: impl FnMut(&str) -> bool) -> bool {
 /// with NetEase paused (its entry disappears) and with Music paused (same) — so the question
 /// becomes "is any app from this list producing audio".
 ///
-/// Extend the list rather than adding per-app code: the check is just a path match.
-const PLAYER_PATHS: [&str; 12] = [
+/// Extend the list rather than adding per-app code: the check is just a path match. A bundle is
+/// matched by its `.app` folder; `mpv` is usually a bare binary, so it is matched by file name.
+const PLAYER_PATHS: [&str; 17] = [
     "/Music.app/",
     "/Spotify.app/",
     "/NeteaseMusic.app/",
@@ -319,11 +320,16 @@ const PLAYER_PATHS: [&str; 12] = [
     "/Arc.app/",
     "/Firefox.app/",
     "/Microsoft Edge.app/",
+    "/Podcasts.app/",
+    "/TV.app/",
+    "/QuickTime Player.app/",
+    "/Brave Browser.app/",
+    "/YesPlayMusic.app/",
 ];
 
 /// Whether this executable path belongs to an app we treat as a media player.
 pub(crate) fn is_player_path(path: &str) -> bool {
-    PLAYER_PATHS.iter().any(|marker| path.contains(marker))
+    PLAYER_PATHS.iter().any(|marker| path.contains(marker)) || path.rsplit('/').next() == Some("mpv")
 }
 
 /// Whether any app from the list is producing audio right now.
@@ -699,6 +705,27 @@ mod tests {
             "/Applications/Lark.app/Contents/Frameworks/Lark Framework.framework/Versions/1/Helpers/Lark Helper.app/Contents/MacOS/Lark Helper"
         ));
         assert!(!is_player_path("/usr/sbin/coreaudiod"));
+    }
+
+    /// The additions of 2026-12-27: Apple's own video and podcast apps, the other common browsers,
+    /// and `mpv`, which is usually installed as a bare binary rather than a bundle (matched by its
+    /// file name, so a helper whose name merely starts with "mpv" does not count).
+    #[test]
+    fn the_added_players_are_recognised() {
+        for path in [
+            "/System/Applications/Podcasts.app/Contents/MacOS/Podcasts",
+            "/System/Applications/TV.app/Contents/MacOS/TV",
+            "/Applications/QuickTime Player.app/Contents/MacOS/QuickTime Player",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            "/Applications/YesPlayMusic.app/Contents/MacOS/YesPlayMusic",
+            "/Applications/mpv.app/Contents/MacOS/mpv",
+            "/opt/homebrew/bin/mpv",
+        ] {
+            assert!(is_player_path(path), "{path} must count as a player");
+        }
+        // A binary path match must not turn into a match on any path containing the letters.
+        assert!(!is_player_path("/Applications/Lark.app/Contents/MacOS/Lark Helper"));
+        assert!(!is_player_path("/usr/bin/mpvbogus-helper"));
     }
 
     /// The end-to-end check: start `afplay`, watch the device half go true, stop it, watch it go
