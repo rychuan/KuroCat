@@ -27,14 +27,28 @@ function glbJson(file) {
   return JSON.parse(bytes.subarray(20, 20 + length).toString('utf8'));
 }
 
-test('Alice assets: exact source copies, 14 keycaps, 68 textures and no orphan files', () => {
-  const expected = [
-    ['case.glb', 'carnival-case.glb'],
-    ['badges.glb', 'keycraft-assets/media__files__45__45f05a9458f7de9845ad05bc557ab39a72bb7dafe1862aa833364351d347e52b.glb'],
-    ['keycraft-keycap-placement.json', 'keycraft-keycap-placement.json'],
-    ['keycraft-top-textures.json', 'keycraft-top-textures.json'],
-  ];
-  for (const [target, source] of expected) assert.equal(sha(path.join(ASSETS, target)), sha(path.join(SOURCE, source)), target);
+/** `[checked-in file, original it was copied from]`; the originals sit in a scratch folder outside the repo. */
+const SOURCE_COPIES = [
+  ['case.glb', 'carnival-case.glb'],
+  ['badges.glb', 'keycraft-assets/media__files__45__45f05a9458f7de9845ad05bc557ab39a72bb7dafe1862aa833364351d347e52b.glb'],
+  ['keycraft-keycap-placement.json', 'keycraft-keycap-placement.json'],
+  ['keycraft-top-textures.json', 'keycraft-top-textures.json'],
+];
+const missingSources = SOURCE_COPIES.filter(([, source]) => !existsSync(path.join(SOURCE, source))).map(([, source]) => source);
+
+// The originals are not part of the repo. Without them this comparison cannot run, so it says so
+// instead of failing on a missing file; the checks that need only the checked-in assets still run.
+test(
+  'Alice assets: the checked-in copies are byte-identical to the original sources',
+  { skip: missingSources.length > 0 && `original sources are absent from ${SOURCE}: ${missingSources.join(', ')}` },
+  () => {
+    for (const [target, source] of SOURCE_COPIES) {
+      assert.equal(sha(path.join(ASSETS, target)), sha(path.join(SOURCE, source)), target);
+    }
+  },
+);
+
+test('Alice assets: 14 keycaps, 68 textures and no orphan files', () => {
   assert.deepEqual(files(path.join(ASSETS, 'keycaps')), Object.keys(modelManifest.models).map((id) => `${id}.glb`).sort());
   for (const [id, model] of Object.entries(modelManifest.models)) {
     const target = path.join(ASSETS, 'keycaps', `${id}.glb`);
