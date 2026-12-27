@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BellyTapTracker, bellyTapEligible3d, triggerBellyPeek3d, projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds, type AngerPlateRunFacts } from './local'
+import { createPonderStepper, angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BellyTapTracker, bellyTapEligible3d, triggerBellyPeek3d, projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -1981,6 +1981,7 @@ export class KuroCatEngine3D {
   private nextZ = 0;
   private agentThinking = false;
   private thinkAmt = 0;
+  private ponderStep = createPonderStepper();
   private thinkPhase = 0;
   private nextThinkFx = 0;
   private privacyClose = 0;
@@ -10869,6 +10870,33 @@ export class KuroCatEngine3D {
       this.thinkPhase = (this.thinkPhase + dt * 1.45) % (Math.PI * 2);
     }
 
+    // LOCAL-FORK: "ponder", the quiet screen-watching pose (src/local/ponder.ts). The weight is decided
+    // here and applied at the four `ponder.` lines below: head tilt, gaze, lids, tail sway and tail tip.
+    const ponder = this.ponderStep({
+      t,
+      dt,
+      idleSec: t - Math.max(this.lastInput, this.lastGamepadInput),
+      agentThinking: this.agentThinking,
+      blocked:
+        isNaiwa ||
+        this.privacyMode ||
+        this.asleep ||
+        typingActive ||
+        mousing ||
+        gamepadHolding ||
+        this.isCross ||
+        scruffWanted ||
+        this.treatActive ||
+        this.knittingActive ||
+        this.teaserWandVisualActive ||
+        dizzyActive ||
+        boopActive ||
+        chinActive ||
+        petActive ||
+        peekWanted ||
+        Boolean(this.externalRenderHook || this.duoPose?.active),
+    });
+
     const duo = this.duoPose?.active ? this.duoPose : null;
     const duoAngry = duo?.angry ?? 0;
     const duoWide = duo?.wideEyes ?? 0;
@@ -11216,6 +11244,9 @@ export class KuroCatEngine3D {
       targetGazeX = mix(targetGazeX, -0.40 + Math.sin(this.thinkPhase * 0.5) * 0.20, ta * 0.82);
       targetGazeY = mix(targetGazeY, 0.38, ta * 0.82);
     }
+    // The chin-rest pose already tilts the head: ponder adds its own tilt only to the extent that one is absent.
+    targetRoll += ponder.roll * (1 - this.thinkAmt);
+    targetPitch += ponder.pitch;
 
     const wakeEl = t - this.wakeAt;
     const wakeShake = wakeEl >= 0 && wakeEl < 0.55 ? Math.sin(wakeEl * 36) * 0.20 * (1 - wakeEl / 0.55) : 0;
@@ -11412,6 +11443,8 @@ export class KuroCatEngine3D {
       this.headsetGroup.visible = false;
     }
 
+    targetGazeX = mix(targetGazeX, ponder.gazeX, ponder.weight);
+    targetGazeY = mix(targetGazeY, ponder.gazeY, ponder.weight);
     const gazeX = this.sGazeX.step(targetGazeX, dt);
     const gazeY = this.sGazeY.step(targetGazeY, dt);
 
@@ -11593,7 +11626,7 @@ export class KuroCatEngine3D {
         const lidClose =
           dizzy > 0.05
             ? 0
-            : Math.max(blinkClose * 0.8, dozeClose * 0.86, knitLid, Math.min(0.88, this.privacyClose * 1.85));
+            : Math.max(ponder.lidClose, blinkClose * 0.8, dozeClose * 0.86, knitLid, Math.min(0.88, this.privacyClose * 1.85));
         const eScale = this.currentContour.eyeScale;
         const eAspect = this.currentContour.eyeAspect;
         const irisRx = 0.156 * eScale * (1 + curious * 0.06 + scruff * 0.09 + dizzy * 0.05 + duoWide * 0.10);
@@ -11688,9 +11721,10 @@ export class KuroCatEngine3D {
     const treatTailBoost = this.treatActive ? (this.treatPhase === 'licking' ? 2.1 : 1.75) : 0;
     const swayRate = (mix(1.0, 2.5, this.excite) + treatTailBoost + (duo?.tailSpeedBoost ?? 0)) * (1 - 0.75 * this.sleepAmt);
     this.tailPhase = (this.tailPhase + dt * swayRate) % (Math.PI * 200);
-    const tailSway =
+    const tailSwayBase =
       (1 - 0.7 * this.sleepAmt) * (1 + 0.42 * curious + (this.treatActive ? 0.55 : 0) + (duo?.tailWagBoost ?? 0)) +
       (act && act.kind === 'tail' ? 1.35 * actEnv : 0);
+    const tailSway = tailSwayBase * ponder.swayDamp;
 
     const attached = this.tmpTailAttached;
     const loose = this.tmpTailLoose;
@@ -11752,6 +11786,7 @@ export class KuroCatEngine3D {
       } else {
         pt.x += Math.sin(this.tailPhase * 1.5 + i * 0.68) * 0.045 * w * tailSway;
         pt.y += Math.sin(this.tailPhase * 1.25 + i * 0.85) * 0.05 * w * w * tailSway;
+        pt.y += ponder.tipTap * 0.05 * w ** 3;
       }
       const tailMirrorAmt = twPose.tailMirror * twW;
       if (tailMirrorAmt > 0.004) {

@@ -41,10 +41,10 @@ export const AGENT_RULES = [
   },
   {
     id: 'marker-budget',
-    requirement: 'LOCAL-FORK: 标记总数保持 24（上游热文件里的重放清单）',
+    requirement: 'LOCAL-FORK: 标记总数保持 25（上游热文件里的重放清单）',
     enforcedBy: 'test',
     where: ['scripts/test-local-customizations.mjs'],
-    evidence: 'assert.equal(total, 24',
+    evidence: 'assert.equal(total, 25',
   },
   {
     id: 'menu-marker-one',
@@ -326,6 +326,14 @@ export const AGENT_RULES = [
       'scripts/test-local-customizations.mjs': "assert.ok(wiring.includes('gate.setRaw(Boolean(now), true)'),",
     },
     note: '闸门的 setRaw(active, immediate) 由 mediaWiring 的启动拉取触发；运行中收到的事件仍走去抖。',
+  },
+  {
+    id: 'ponder-pose-rules',
+    requirement: '「盯屏思考」：静默 10 秒或 Agent 思考时进入；任一高优先级状态让位；淡入 0.65 秒、淡出 0.25 秒；静默触发时驻留 20–35 秒后休息 15 秒',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-ponder.mjs'],
+    evidence: "assert.ok(Math.abs(at(0) - -1) < 1e-9, 'a line starts at the left')",
+    note: '状态机与曲线是 src/local/ponder.ts 的纯函数；同一脚本还锁定 catEngine3d.ts 里每帧一次的计算、门禁清单与四处应用行。',
   },
   {
     id: 'merge-only-no-rebase',

@@ -247,3 +247,5 @@ export type { AliceAssetLease, AliceAssetProvider, AliceAssets, AliceAssetStoreO
 export type { AliceBoard } from './aliceBoard';
 export { attachAliceLayoutMenu, ensureAliceLayoutButtons } from './aliceLayoutMenu';
 export type { AliceLayoutMenuHandle } from './aliceLayoutMenu';
+export { PONDER, createPonderStepper, ponderGazeX, ponderTailTap } from './ponder';
+export type { PonderInputs, PonderPose } from './ponder';

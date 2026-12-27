@@ -279,7 +279,7 @@ test('the app refreshes the installed copy on every start, not only when a butto
 
   // Which one must never disappear: the start-of-app path, and it lives inside the fork's own
   // marker block so it costs no extra marker (the `LOCAL-FORK:` budget in
-  // scripts/test-local-customizations.mjs stays 24).
+  // scripts/test-local-customizations.mjs stays 25).
   const marker = lib.indexOf('// LOCAL-FORK: asks CoreAudio');
   assert.ok(marker >= 0, lost(`${LIB} 里找不到媒体活动那个 LOCAL-FORK 标记块`));
   const nextRoutine = lib.indexOf('start_hit_test_loop', marker);
