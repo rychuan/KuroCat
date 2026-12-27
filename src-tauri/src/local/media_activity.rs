@@ -205,7 +205,10 @@ fn any_producing_app(mut matches: impl FnMut(&str) -> bool) -> bool {
         return false;
     }
     let count = size as usize / std::mem::size_of::<u32>();
-    let mut ids = vec![0u32; count];
+    // A stack array, not a Vec: this runs on every poll while audio plays, and no machine runs
+    // hundreds of CoreAudio processes. A list longer than the array is read up to its capacity.
+    let mut ids = [0u32; 512];
+    let count = count.min(ids.len());
     let status = unsafe {
         AudioObjectGetPropertyData(
             SYSTEM_OBJECT,
@@ -220,7 +223,8 @@ fn any_producing_app(mut matches: impl FnMut(&str) -> bool) -> bool {
         return false;
     }
 
-    for id in ids {
+    let mut buffer = [0i8; 4096];
+    for id in ids[..count].iter().copied() {
         let running = read_u32(id, PROP_RUNNING_OUTPUT).unwrap_or(0);
         if running == 0 {
             continue;
@@ -228,17 +232,15 @@ fn any_producing_app(mut matches: impl FnMut(&str) -> bool) -> bool {
         let Some(pid) = read_u32(id, PROP_PID).map(|pid| pid as i32) else {
             continue;
         };
-        let mut buffer = [0i8; 4096];
         let written = unsafe {
             proc_pidpath(pid, buffer.as_mut_ptr() as *mut c_void, buffer.len() as u32)
         };
         if written <= 0 {
             continue;
         }
-        let path = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }
-            .to_string_lossy()
-            .to_string();
-        if matches(&path) {
+        // Matched on the borrowed bytes: a process path needs no owned copy.
+        let path = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }.to_bytes();
+        if std::str::from_utf8(path).map(&mut matches).unwrap_or(false) {
             return true;
         }
     }
