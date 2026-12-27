@@ -41,9 +41,11 @@
 
 use std::ffi::c_void;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Event the frontend listens to; the payload is `{ "active": bool }`.
 pub const MEDIA_EVENT: &str = "kuro-media-active";
@@ -420,11 +422,27 @@ pub fn media_active_now() -> bool {
     read_signals().active()
 }
 
+/// Whether a poll should read CoreAudio, given the pet's pause flag and headphone mode.
+///
+/// Only `auto` listens to playback: with headphones `on` or `off` the answer is never consulted, and
+/// a paused pet has no headphones to wear. Reading nothing in those states is what keeps an idle
+/// pet off the audio hardware entirely.
+fn should_poll(paused: bool, headphone_mode: &str) -> bool {
+    !paused && headphone_mode == "auto"
+}
+
+/// The persisted headphone mode, or `None` when the app state is not managed (unit tests, CLI runs).
+fn headphone_mode(app: &AppHandle) -> Option<String> {
+    let state = app.try_state::<crate::AppState>()?;
+    let settings = state.settings.lock().ok()?;
+    Some(settings.headphone_mode.clone())
+}
+
 /// Polls the raw device state and emits `kuro-media-active` whenever it changes.
 ///
-/// Only transitions are emitted, so a quiet machine costs one property read every 1.5 s and no
-/// events at all once the frontend knows the current state.
-pub fn spawn_poller(app: AppHandle) {
+/// Only transitions are emitted, and nothing at all is read while the pet is paused or the
+/// headphones are not on `auto`.
+pub fn spawn_poller(app: AppHandle, paused: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let initial = read_signals();
         let mut last = initial.active();
@@ -432,6 +450,12 @@ pub fn spawn_poller(app: AppHandle) {
         let _ = app.emit(MEDIA_EVENT, serde_json::json!({ "active": last }));
         loop {
             std::thread::sleep(Duration::from_millis(1500));
+            if !should_poll(
+                paused.load(Ordering::Relaxed),
+                headphone_mode(&app).as_deref().unwrap_or("off"),
+            ) {
+                continue;
+            }
             let signals = read_signals();
             let now = signals.active();
             if now != last {
@@ -508,6 +532,17 @@ mod tests {
         assert_eq!(compose_media_active(true, false), false);
         assert_eq!(compose_media_active(false, true), false, "no device, no sound");
         assert_eq!(compose_media_active(false, false), false);
+    }
+
+    /// The poller only exists for `auto`. Any other headphone mode, or a paused pet, must keep the
+    /// thread asleep instead of walking CoreAudio every tick for an answer nobody reads.
+    #[test]
+    fn only_auto_on_an_unpaused_pet_reads_the_audio_hardware() {
+        assert!(should_poll(false, "auto"));
+        assert!(!should_poll(true, "auto"), "a paused pet has nothing to wear");
+        assert!(!should_poll(false, "off"), "off is also the default mode");
+        assert!(!should_poll(false, "on"));
+        assert!(!should_poll(true, "off"));
     }
 
     /// The media trace is a diagnostic, not a feature: absent, empty, `0` or `false` all mean off,

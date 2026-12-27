@@ -14139,7 +14139,7 @@ pub fn run() {
             // until someone pressed “copy setup” (P1-5). `write_if_changed` means an agreeing copy
             // is not rewritten, so Orca does not see an edit and reload the plugin on every start.
             #[cfg(target_os = "macos")]
-            local::media_activity::spawn_poller(handle.clone());
+            local::media_activity::spawn_poller(handle.clone(), paused_for_setup.clone());
             // Best effort: a read-only app-data directory must not keep the pet from starting.
             if local::orca_bridge_install::ensure_orca_bridge_plugin().is_none() {
                 eprintln!("[kurocat] orca bridge plugin refresh failed; copy unchanged");
