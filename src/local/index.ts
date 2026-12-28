@@ -249,3 +249,4 @@ export { attachAliceLayoutMenu, ensureAliceLayoutButtons } from './aliceLayoutMe
 export type { AliceLayoutMenuHandle } from './aliceLayoutMenu';
 export { PONDER, createPonderStepper, ponderGazeX, ponderTailTap } from './ponder';
 export type { PonderInputs, PonderPose } from './ponder';
+export { PONDER_DOTS, createPonderDots, ponderDotAlpha } from './ponderDots';

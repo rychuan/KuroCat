@@ -245,3 +245,48 @@ test('the 3D engine computes the pose once per frame and applies it in the four 
     assert.ok(hook.includes(gate), lost(`门禁里没有 ${gate}`));
   }
 });
+
+/* ─────────────────────────── the ellipsis above the head ─────────────────────────── */
+
+const { PONDER_DOTS, ponderDotAlpha } = await import('../src/local/ponderDots.ts');
+
+test('the dots light up one after another and go dark the same way', () => {
+  const at = (sec) => ponderDotAlpha(sec).map((a) => (a > 0.99 ? 1 : a < 0.01 ? 0 : a));
+  // Nothing is lit at the very start of a cycle.
+  assert.deepEqual(at(0), [0, 0, 0]);
+  // Dot i is lit from 0.15 * i to 0.15 * i + 0.6, with a short fade on each side.
+  assert.deepEqual(at(0.25), [1, 1, 0], 'the third has not started yet');
+  assert.deepEqual(at(0.45), [1, 1, 1], 'a moment later all three are on');
+  assert.deepEqual(at(0.66), [0, 1, 1], 'the first goes dark first');
+  assert.deepEqual(at(0.8), [0, 0, 1], 'then the second');
+  assert.deepEqual(at(0.95), [0, 0, 0], 'then a pause with nothing lit');
+  // The order is left to right: each dot starts this long after the one before it.
+  for (let i = 0; i < PONDER_DOTS.count; i += 1) {
+    let firstLitMs = -1;
+    for (let ms = 0; ms < 1_200 && firstLitMs < 0; ms += 10) {
+      if (ponderDotAlpha(ms / 1000)[i] > 0) firstLitMs = ms;
+    }
+    assert.ok(Math.abs(firstLitMs / 1000 - i * PONDER_DOTS.staggerSec) < 0.02, `dot ${i} first lights at ${firstLitMs} ms`);
+    for (let ms = 0; ms < 1_200; ms += 10) {
+      const alpha = ponderDotAlpha(ms / 1000)[i];
+      assert.ok(alpha >= 0 && alpha <= 1, 'alpha left 0..1');
+    }
+  }
+  // The cycle repeats.
+  assert.deepEqual(ponderDotAlpha(1.2), ponderDotAlpha(0));
+});
+
+test('each dot fades in and out instead of popping', () => {
+  const first = (sec) => ponderDotAlpha(sec)[0];
+  const early = first(PONDER_DOTS.edgeSec / 2);
+  assert.ok(early > 0.4 && early < 0.6, `halfway through its fade-in a dot is half visible, got ${early}`);
+  assert.equal(first(0.5), 1);
+});
+
+test('the engine feeds the dots from the ponder block', () => {
+  const engine = read('src/catEngine3d.ts');
+  const hookAt = engine.indexOf('this.ponderStep({');
+  const dotsAt = engine.indexOf('this.ponderDots.step({');
+  assert.ok(dotsAt > hookAt && dotsAt < hookAt + 1_400, lost('省略号不是从 ponder 标记块里驱动的'));
+  assert.match(engine, /weight: ponder\.weight, t \}\);/, lost('省略号没有跟随姿势的权重'));
+});
