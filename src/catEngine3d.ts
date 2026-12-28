@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createPonderStepper, highFive as highFiveState, STARTLE, startle as startleState, headBob as headBobState, angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BellyTapTracker, bellyTapEligible3d, triggerBellyPeek3d, projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds, type AngerPlateRunFacts } from './local'
+import { createPonderStepper, highFive as highFiveState, STARTLE, startle as startleState, headBob as headBobState, HIGH_FIVE, sigh as sighState, angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BellyTapTracker, bellyTapEligible3d, triggerBellyPeek3d, projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -8235,6 +8235,7 @@ export class KuroCatEngine3D {
       if (this.plateLevel) angerLevelOnRealKey(this.plateLevel, this.elapsed);
       // Backspace is 0x08 on every layout; a burst of them is one startle (src/local/startle.ts).
       if (vk === 0x08) startleState.noteBackspace();
+      sighState.noteKey(this.elapsed);
     }
 
     const impulseScale = (synthetic ? 0.42 : 1.0) * this.getSmallStageAtten();
@@ -10885,7 +10886,9 @@ export class KuroCatEngine3D {
     // lift feeds `targetWave` here (paw reach, eyes, blush, head, tail). "Startle" (src/local/startle.ts)
     // reacts to an agent error or a burst of backspaces (body spring, ears, eyes, chin, tail).
     // "Head bob" (src/local/headBob.ts) sways the head to the beat while music plays through the
-    // headphones (head, ears, eyes, tail). The state before this point does not yet know about
+    // headphones (head, ears, eyes, tail). "Sigh" (src/local/sigh.ts) lets the cat sink a little
+    // when a long brisk stretch of typing ends (body, head, lids, gaze, tail). The state before
+    // this point does not yet know about
     // mousing or a held gamepad, so both are asked directly.
     const outranked =
       isNaiwa ||
@@ -10914,6 +10917,14 @@ export class KuroCatEngine3D {
       typing: t - this.lastKey < 0.65,
       blocked: outranked || highFive.active || startle.active,
       thinking: this.agentThinking,
+    });
+    // Typing ends a sigh, and a stretch long enough to be celebrated is left to the celebration.
+    const sigh = sighState.step({
+      t,
+      dt,
+      typing: t - this.lastKey < 0.65,
+      blocked: outranked || t - this.lastKey < 0.65 || highFive.active || startle.active,
+      celebrationDue: highFiveState.streakSeconds() >= HIGH_FIVE.streakSec,
     });
     if (highFive.lift > 0) {
       this.wavePhase = (this.wavePhase + dt * 9.2) % (Math.PI * 2);
@@ -11243,7 +11254,7 @@ export class KuroCatEngine3D {
     // rotates into an asymmetric ±29px vertical head shift that strands one paw and buries the other!
     this.bend.x = this.sShift.step(targetShift * peekCalm, dt) * peekCalm * (1 - chinRest) + twPose.bendX * twW;
     this.bend.z = this.sHunch.step(targetHunch * peekCalm, dt) * peekCalm * (1 - chinRest) + 0.05 * chinRest + twPose.bendZ * twW;
-    this.bend.squash = this.sSquash.step(targetSquash, dt) + twPose.squash * twW;
+    this.bend.squash = this.sSquash.step(targetSquash + sigh.squash, dt) + twPose.squash * twW;
     this.bend.bellySwell =
       (this.sleepAmt * 0.095 - scruff * 0.16 - this.stretchAmt * 0.05) * peekCalm +
       twPose.bellySwell * twW;
@@ -11543,6 +11554,8 @@ export class KuroCatEngine3D {
     targetRoll += headBob.roll;
     targetPitch += headBob.pitch;
     targetYaw += headBob.yaw;
+    targetPitch += sigh.pitch;
+    targetRoll += sigh.roll;
 
     const wakeEl = t - this.wakeAt;
     const wakeShake = wakeEl >= 0 && wakeEl < 0.55 ? Math.sin(wakeEl * 36) * 0.20 * (1 - wakeEl / 0.55) : 0;
@@ -11741,6 +11754,7 @@ export class KuroCatEngine3D {
 
     targetGazeX = mix(targetGazeX, ponder.gazeX, ponder.weight);
     targetGazeY = mix(targetGazeY, ponder.gazeY, ponder.weight);
+    targetGazeY += sigh.gazeY;
     const gazeX = this.sGazeX.step(targetGazeX, dt);
     const gazeY = this.sGazeY.step(targetGazeY, dt);
 
@@ -11926,7 +11940,7 @@ export class KuroCatEngine3D {
         const lidClose =
           dizzy > 0.05 || startle.eyeShock > 0.5
             ? 0
-            : Math.max(ponder.lidClose, blinkClose * 0.8, dozeClose * 0.86, knitLid, Math.min(0.88, this.privacyClose * 1.85));
+            : Math.max(ponder.lidClose, sigh.lid, blinkClose * 0.8, dozeClose * 0.86, knitLid, Math.min(0.88, this.privacyClose * 1.85));
         const eScale = this.currentContour.eyeScale;
         const eAspect = this.currentContour.eyeAspect;
         const irisRx = 0.156 * eScale * (1 + curious * 0.06 + scruff * 0.09 + dizzy * 0.05 + duoWide * 0.10 + startle.eyeShock * 0.08);
@@ -12024,7 +12038,7 @@ export class KuroCatEngine3D {
     const tailSwayBase =
       (1 - 0.7 * this.sleepAmt) * (1 + 0.42 * curious + (this.treatActive ? 0.55 : 0) + (duo?.tailWagBoost ?? 0)) +
       (act && act.kind === 'tail' ? 1.35 * actEnv : 0);
-    const tailSway = tailSwayBase * ponder.swayDamp;
+    const tailSway = tailSwayBase * ponder.swayDamp * sigh.tailDamp;
 
     const attached = this.tmpTailAttached;
     const loose = this.tmpTailLoose;

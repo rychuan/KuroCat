@@ -254,4 +254,6 @@ export { STARTLE, startle, startleEarFold, startleEyeShock, startleHeadPitch, st
 export type { StartlePose, StartleReason, StartleStepper } from './startle';
 export { HEAD_BOB, createHeadBobStepper, headBob } from './headBob';
 export type { HeadBobInputs, HeadBobPose, HeadBobSignals, HeadBobStepper } from './headBob';
+export { SIGH, sigh, sighLid, sighSlump } from './sigh';
+export type { SighInputs, SighPose, SighStepper } from './sigh';
 export type { PonderInputs, PonderPose } from './ponder';

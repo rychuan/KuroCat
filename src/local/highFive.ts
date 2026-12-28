@@ -170,6 +170,8 @@ export interface HighFiveStepper {
   noteAgentEvent(ev: HighFiveAgentEvent, now: number): void;
   /** Called once per engine frame. */
   step(inputs: HighFiveInputs): HighFivePose;
+  /** How long the current stretch of typing has lasted, in seconds; 0 when there is none. */
+  streakSeconds(): number;
 }
 
 const IDLE_POSE: HighFivePose = { lift: 0, tap: 0, arc: 0, blush: 0, roll: 0, pitch: 0, tailSwing: 0, tailLift: 0, fade: 0, active: false, kick: false };
@@ -196,6 +198,10 @@ export function createHighFiveStepper(): HighFiveStepper {
   };
 
   return {
+    streakSeconds(): number {
+      return streakSec;
+    },
+
     noteAgentEvent(ev: HighFiveAgentEvent, now: number): void {
       const key = ev.session ?? '';
       const status = ev.status ?? '';

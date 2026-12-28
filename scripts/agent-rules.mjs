@@ -360,6 +360,14 @@ export const AGENT_RULES = [
     note: '状态机与节拍在 src/local/headBob.ts；同一脚本锁定引擎里每帧一次的计算、五处应用行、静默的盯屏思考为它让位，以及媒体监听透传两路信号。',
   },
   {
+    id: 'sigh-rules',
+    requirement: '「叹气瘫软」：连续打字满 30 秒且至少 60 次按键，停手 0.9 秒时触发一次；45 秒冷却；新按键或高优先级状态出现时在 0.25 秒内回正且不恢复；该击掌的那次停手交给击掌',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-sigh.mjs'],
+    evidence: "assert.equal(resumed, false, `${name}: the sigh resumed`)",
+    note: '状态机与曲线在 src/local/sigh.ts；同一脚本锁定引擎里每帧一次的计算、六处应用行与击掌优先。',
+  },
+  {
     id: 'merge-only-no-rebase',
     requirement: '同步上游只 merge 不 rebase；主线镜像先 git merge --ff-only upstream/main',
     enforcedBy: 'manual',
