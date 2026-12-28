@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createPonderStepper, highFive as highFiveState, STARTLE, startle as startleState, headBob as headBobState, HIGH_FIVE, sigh as sighState, angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BellyTapTracker, bellyTapEligible3d, triggerBellyPeek3d, projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds, type AngerPlateRunFacts } from './local'
+import { createPonderStepper, highFive as highFiveState, STARTLE, startle as startleState, headBob as headBobState, HIGH_FIVE, sigh as sighState, cursorPeek as cursorPeekState, angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BellyTapTracker, bellyTapEligible3d, triggerBellyPeek3d, projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -10887,8 +10887,10 @@ export class KuroCatEngine3D {
     // reacts to an agent error or a burst of backspaces (body spring, ears, eyes, chin, tail).
     // "Head bob" (src/local/headBob.ts) sways the head to the beat while music plays through the
     // headphones (head, ears, eyes, tail). "Sigh" (src/local/sigh.ts) lets the cat sink a little
-    // when a long brisk stretch of typing ends (body, head, lids, gaze, tail). The state before
-    // this point does not yet know about
+    // when a long brisk stretch of typing ends (body, head, lids, gaze, tail). "Cursor peek"
+    // (src/local/cursorPeek.ts) locks onto a pointer travelling near the window's edges after a
+    // while without typing (body, head, ears, gaze, eyes). The state before this point does not
+    // yet know about
     // mousing or a held gamepad, so both are asked directly.
     const outranked =
       isNaiwa ||
@@ -10925,6 +10927,14 @@ export class KuroCatEngine3D {
       typing: t - this.lastKey < 0.65,
       blocked: outranked || t - this.lastKey < 0.65 || highFive.active || startle.active,
       celebrationDue: highFiveState.streakSeconds() >= HIGH_FIVE.streakSec,
+    });
+    const cursorPeek = cursorPeekState({
+      t,
+      dt,
+      x: this.lastSampleX ?? 0.5,
+      y: this.lastSampleY ?? 0.5,
+      idleSec: t - this.lastKey,
+      blocked: outranked || t - this.lastKey < 0.65 || highFive.active || startle.active || sigh.active,
     });
     if (highFive.lift > 0) {
       this.wavePhase = (this.wavePhase + dt * 9.2) % (Math.PI * 2);
@@ -11195,6 +11205,7 @@ export class KuroCatEngine3D {
         // The idle ponder yields to a cat that is swaying to its music; a thinking agent's ponder does not,
         // because the sway gives way to it instead.
         headBob.weight > 0.3 ||
+        cursorPeek.weight > 0.3 ||
         Boolean(this.externalRenderHook || this.duoPose?.active),
     });
 
@@ -11253,7 +11264,7 @@ export class KuroCatEngine3D {
     // Suppress lateral spine-lean (e.g. mousing -0.30) during sideways ±1.28 rad Edge-Peek so it NEVER
     // rotates into an asymmetric ±29px vertical head shift that strands one paw and buries the other!
     this.bend.x = this.sShift.step(targetShift * peekCalm, dt) * peekCalm * (1 - chinRest) + twPose.bendX * twW;
-    this.bend.z = this.sHunch.step(targetHunch * peekCalm, dt) * peekCalm * (1 - chinRest) + 0.05 * chinRest + twPose.bendZ * twW;
+    this.bend.z = this.sHunch.step((targetHunch + cursorPeek.lean) * peekCalm, dt) * peekCalm * (1 - chinRest) + 0.05 * chinRest + twPose.bendZ * twW;
     this.bend.squash = this.sSquash.step(targetSquash + sigh.squash, dt) + twPose.squash * twW;
     this.bend.bellySwell =
       (this.sleepAmt * 0.095 - scruff * 0.16 - this.stretchAmt * 0.05) * peekCalm +
@@ -11556,6 +11567,9 @@ export class KuroCatEngine3D {
     targetYaw += headBob.yaw;
     targetPitch += sigh.pitch;
     targetRoll += sigh.roll;
+    targetPitch += cursorPeek.pitch;
+    targetYaw += cursorPeek.yaw;
+    targetRoll += cursorPeek.roll;
 
     const wakeEl = t - this.wakeAt;
     const wakeShake = wakeEl >= 0 && wakeEl < 0.55 ? Math.sin(wakeEl * 36) * 0.20 * (1 - wakeEl / 0.55) : 0;
@@ -11755,6 +11769,8 @@ export class KuroCatEngine3D {
     targetGazeX = mix(targetGazeX, ponder.gazeX, ponder.weight);
     targetGazeY = mix(targetGazeY, ponder.gazeY, ponder.weight);
     targetGazeY += sigh.gazeY;
+    targetGazeX = mix(targetGazeX, cursorPeek.gazeX, cursorPeek.weight);
+    targetGazeY = mix(targetGazeY, cursorPeek.gazeY, cursorPeek.weight);
     const gazeX = this.sGazeX.step(targetGazeX, dt);
     const gazeY = this.sGazeY.step(targetGazeY, dt);
 
@@ -11803,7 +11819,7 @@ export class KuroCatEngine3D {
       if (isFloppyEar) {
         // Hanging ears swing gently outward on excitement/wag/curiosity instead of clipping inward into cheeks!
         e.group.rotation.z = -e.s * (e.tilt - airplaneFold * 0.25 - earState * 0.24 + flick * 0.75 - thinkEarAsym * 0.55);
-        e.group.rotation.x = -0.02 + effEarCross * 0.08 + curious * 0.06 + 0.03 * this.thinkAmt;
+        e.group.rotation.x = -0.02 + cursorPeek.ear + effEarCross * 0.08 + curious * 0.06 + 0.03 * this.thinkAmt;
         e.group.position.set(
           e.s * (this.earMountX + effEarCross * 0.03),
           this.earMountY - effEarCross * 0.02 - groomPress * 0.02,
@@ -11812,7 +11828,7 @@ export class KuroCatEngine3D {
       } else if (isFoldedEar) {
         // Forward-folded Scottish Fold flap stays proud of the forehead while twitching softly
         e.group.rotation.z = -e.s * (e.tilt + airplaneFold * 0.26 - earState * 0.14 + flick * 0.55 - thinkEarAsym * 0.6);
-        e.group.rotation.x = effEarCross * 0.06 - this.yawnAmt * 0.04 + curious * 0.05 + 0.03 * this.thinkAmt;
+        e.group.rotation.x = cursorPeek.ear + effEarCross * 0.06 - this.yawnAmt * 0.04 + curious * 0.05 + 0.03 * this.thinkAmt;
         e.group.position.set(
           e.s * (this.earMountX + effEarCross * 0.02),
           this.earMountY - effEarCross * 0.015 - groomPress * 0.015,
@@ -11820,7 +11836,7 @@ export class KuroCatEngine3D {
         );
       } else {
         e.group.rotation.z = -e.s * (e.tilt + airplaneFold - earState * 0.28 + flick - thinkEarAsym);
-        e.group.rotation.x = -0.06 - effEarCross * 0.16 - this.yawnAmt * 0.16 + curious * 0.10 + 0.04 * this.thinkAmt;
+        e.group.rotation.x = -0.06 + cursorPeek.ear - effEarCross * 0.16 - this.yawnAmt * 0.16 + curious * 0.10 + 0.04 * this.thinkAmt;
         e.group.position.set(
           e.s * (this.earMountX + effEarCross * 0.07 + scruff * 0.02),
           this.earMountY - effEarCross * 0.052 - groomPress * 0.042,
@@ -11940,13 +11956,13 @@ export class KuroCatEngine3D {
         const lidClose =
           dizzy > 0.05 || startle.eyeShock > 0.5
             ? 0
-            : Math.max(ponder.lidClose, sigh.lid, blinkClose * 0.8, dozeClose * 0.86, knitLid, Math.min(0.88, this.privacyClose * 1.85));
+            : Math.max(ponder.lidClose, sigh.lid, blinkClose * 0.8 * (1 - cursorPeek.weight), dozeClose * 0.86, knitLid, Math.min(0.88, this.privacyClose * 1.85));
         const eScale = this.currentContour.eyeScale;
         const eAspect = this.currentContour.eyeAspect;
-        const irisRx = 0.156 * eScale * (1 + curious * 0.06 + scruff * 0.09 + dizzy * 0.05 + duoWide * 0.10 + startle.eyeShock * 0.08);
+        const irisRx = 0.156 * eScale * (1 + curious * 0.06 + scruff * 0.09 + dizzy * 0.05 + duoWide * 0.10 + startle.eyeShock * 0.08 + cursorPeek.iris);
         const irisRy = Math.max(
           0.018,
-          0.136 * eScale * eAspect * (1 + curious * 0.09 + scruff * 0.13 + dizzy * 0.08 + duoWide * 0.14 + startle.eyeShock * 0.16) * (1 - lidClose),
+          0.136 * eScale * eAspect * (1 + curious * 0.09 + scruff * 0.13 + dizzy * 0.08 + duoWide * 0.14 + startle.eyeShock * 0.16 + cursorPeek.iris) * (1 - lidClose),
         );
 
         const boopShrink = 1 - this.boopCrossEye * 0.26;

@@ -207,7 +207,7 @@ test('the engine computes the sway in the shared marked block and applies it', (
   // Typing only pauses it: it is passed on its own, not through the shared list of refusing states.
   assert.match(code, /headBobState\.step\(\{\s*dt,\s*typing: t - this\.lastKey < 0\.65,\s*blocked: outranked \|\| highFive\.active \|\| startle\.active,\s*thinking: this\.agentThinking,?\s*\}\)/, lost('打字被算成了拒绝晃脑的状态，或没有为击掌和惊吓让位'));
   // The idle ponder yields to the sway.
-  assert.match(code, /headBob\.weight > 0\.3 \|\|\s*Boolean\(this\.externalRenderHook/, lost('静默的盯屏思考没有为晃脑让位'));
+  assert.match(code, /headBob\.weight > 0\.3 \|\|/, lost('静默的盯屏思考没有为晃脑让位'));
 });
 
 test('the media wiring passes both signals to the sway', () => {

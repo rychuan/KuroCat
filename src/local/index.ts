@@ -256,4 +256,6 @@ export { HEAD_BOB, createHeadBobStepper, headBob } from './headBob';
 export type { HeadBobInputs, HeadBobPose, HeadBobSignals, HeadBobStepper } from './headBob';
 export { SIGH, sigh, sighLid, sighSlump } from './sigh';
 export type { SighInputs, SighPose, SighStepper } from './sigh';
+export { CURSOR_PEEK, createCursorPeekStepper, cursorPeek, cursorPeekAtEdge, cursorPeekGaze, cursorPeekSaccade } from './cursorPeek';
+export type { CursorPeekInputs, CursorPeekPose } from './cursorPeek';
 export type { PonderInputs, PonderPose } from './ponder';

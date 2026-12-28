@@ -368,6 +368,14 @@ export const AGENT_RULES = [
     note: '状态机与曲线在 src/local/sigh.ts；同一脚本锁定引擎里每帧一次的计算、六处应用行与击掌优先。',
   },
   {
+    id: 'cursor-peek-rules',
+    requirement: '「追逐光标」：停手满 12 秒、鼠标在宠物窗口边缘 14% 区域内且 1 秒内累计移动 ≥0.45 时锁定；鼠标停住 1.8 秒或开始打字时退出；6 秒冷却',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-cursor-peek.mjs'],
+    evidence: "assert.equal(r.takeLocked(), false, lost('6 秒冷却期内又锁定了'));",
+    note: '状态机与曲线在 src/local/cursorPeek.ts；鼠标位置取引擎已有的窗口内坐标，不是屏幕坐标。同一脚本锁定引擎里每帧一次的计算与各处应用行。',
+  },
+  {
     id: 'merge-only-no-rebase',
     requirement: '同步上游只 merge 不 rebase；主线镜像先 git merge --ff-only upstream/main',
     enforcedBy: 'manual',
