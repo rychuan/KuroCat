@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createPonderDots, createPonderStepper, angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BellyTapTracker, bellyTapEligible3d, triggerBellyPeek3d, projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds, type AngerPlateRunFacts } from './local'
+import { createPonderStepper, angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BellyTapTracker, bellyTapEligible3d, triggerBellyPeek3d, projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -2219,7 +2219,6 @@ export class KuroCatEngine3D {
   private agentThinking = false;
   private thinkAmt = 0;
   private ponderStep = createPonderStepper();
-  private ponderDots = createPonderDots();
   private thinkPhase = 0;
   private nextThinkFx = 0;
   private privacyClose = 0;
@@ -11115,7 +11114,6 @@ export class KuroCatEngine3D {
 
     // LOCAL-FORK: "ponder", the quiet screen-watching pose (src/local/ponder.ts). The weight is decided
     // here and applied at the four `ponder.` lines below: head tilt, gaze, lids, tail sway and tail tip.
-    // The ellipsis above the head (src/local/ponderDots.ts) is drawn from here too.
     const ponder = this.ponderStep({
       t,
       dt,
@@ -11140,8 +11138,6 @@ export class KuroCatEngine3D {
         peekWanted ||
         Boolean(this.externalRenderHook || this.duoPose?.active),
     });
-    this.headMount.getWorldPosition(this.tmpV1).project(this.camera);
-    this.ponderDots.step({ ndcX: this.tmpV1.x, ndcY: this.tmpV1.y, weight: ponder.weight, t });
 
     const duo = this.duoPose?.active ? this.duoPose : null;
     const duoAngry = duo?.angry ?? 0;
