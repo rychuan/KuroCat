@@ -352,6 +352,14 @@ export const AGENT_RULES = [
     note: '状态机与曲线在 src/local/startle.ts；同一脚本锁定引擎里每帧一次的计算、七处应用行、报错时跳过生气，以及按键处理的退格计数。',
   },
   {
+    id: 'head-bob-rules',
+    requirement: '「戴耳机晃脑」：只在 auto 模式因播放戴上耳机且此刻确实在播放时晃动；音乐一暂停就在 0.65 秒内停下，而耳机仍保留到 6 秒后脱下；打字时暂停、停手 1.5 秒后恢复；闭眼在权重 0.55 以上、在 0.45 以下睁开',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-head-bob.mjs'],
+    evidence: "assert.ok(after.weight < 0.05, lost(`音乐暂停 0.65 秒后还在晃",
+    note: '状态机与节拍在 src/local/headBob.ts；同一脚本锁定引擎里每帧一次的计算、五处应用行、静默的盯屏思考为它让位，以及媒体监听透传两路信号。',
+  },
+  {
     id: 'merge-only-no-rebase',
     requirement: '同步上游只 merge 不 rebase；主线镜像先 git merge --ff-only upstream/main',
     enforcedBy: 'manual',

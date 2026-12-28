@@ -40,6 +40,7 @@
 | 29 | 「盯屏思考」常驻微动作：静默 10 秒或 Agent 思考时进入，微歪头、半眯眼、瞳孔读行扫视、尾尖轻点；淡入 0.65 秒、让位 0.25 秒 | `src/local/ponder.ts`；`catEngine3d.ts` 一个标记块及四处应用行 | 本地 ours；引擎手合 | `test-local-ponder.mjs` |
 | 30 | 「完工击掌」庆祝动作：Agent 完成 ≥3 秒的任务，或连续打字 180 秒后停手时触发，12 秒冷却；右爪复用上游的挥爪并前探，配弯眼、腮红、歪头与尾巴两下摇摆 | `src/local/highFive.ts`；`companionWiring.ts` 上报事件；`catEngine3d.ts` 一个标记块及五处应用行 | 本地 ours；引擎手合 | `test-local-high-five.mjs` |
 | 31 | 「惊吓」提醒动作：Agent 报错（取代原来的生气表情）或 1.2 秒内连按 6 次退格时触发，5 秒冷却；身体上蹿、飞机耳、圆睁缩瞳、微仰头、尾巴颤抖 | `src/local/startle.ts`；`companionWiring.ts` 上报报错；`catEngine3d.ts` 与击掌共用一个标记块，另在 `triggerCrossDemo` 与按键块各一行 | 本地 ours；引擎手合 | `test-local-startle.mjs` |
+| 32 | 「戴耳机晃脑」律动：auto 模式下因播放戴耳机且此刻在播放时，头部按 104 BPM 轻摆、耳朵跟随、闭眼享受、尾巴同拍；音乐暂停立刻停下，耳机仍保留到 6 秒后脱下 | `src/local/headBob.ts`；`mediaWiring.ts` 透传原始与去抖两路信号；`catEngine3d.ts` 与击掌、惊吓共用一个标记块，另在盯屏思考的门禁里加一行 | 本地 ours；引擎手合 | `test-local-head-bob.mjs` |
 | 27 | Alice 第五种 3D 键盘：68 键、14 形状实例组、2048×1024 字符图集、外壳玻璃无透射、8 秒超时；2D 回退 65，托盘/MCP 仍四布局 | `src/local/alice*.ts`、`pawReach.ts`、`scene*.ts`、`src/assets/alice/**`；`keyboardLayout.ts`、`keyboard3d.ts`、`config.rs`、`wardrobeTypes.ts`、`dafeiyuRenderer.ts`、`catEngine.ts` 最小分支 | 本地/素材 ours；上游文件手合 | `test-alice-*.mjs`、`test-local-paw-reach.mjs`、`test-local-scale-grip.mjs`、`test-key-bubbles.mjs`、Rust Alice 测试 |
 
 ## 二、同步上游的标准流程

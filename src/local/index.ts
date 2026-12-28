@@ -252,4 +252,6 @@ export { HIGH_FIVE, highFive, highFiveLift, highFiveTap, highFiveTailSwing, high
 export type { HighFiveAgentEvent, HighFiveInputs, HighFivePose, HighFiveStepper } from './highFive';
 export { STARTLE, startle, startleEarFold, startleEyeShock, startleHeadPitch, startlePupilScale, startleTailTremor } from './startle';
 export type { StartlePose, StartleReason, StartleStepper } from './startle';
+export { HEAD_BOB, createHeadBobStepper, headBob } from './headBob';
+export type { HeadBobInputs, HeadBobPose, HeadBobSignals, HeadBobStepper } from './headBob';
 export type { PonderInputs, PonderPose } from './ponder';

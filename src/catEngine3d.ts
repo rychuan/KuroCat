@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createPonderStepper, highFive as highFiveState, STARTLE, startle as startleState, angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BellyTapTracker, bellyTapEligible3d, triggerBellyPeek3d, projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds, type AngerPlateRunFacts } from './local'
+import { createPonderStepper, highFive as highFiveState, STARTLE, startle as startleState, headBob as headBobState, angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BellyTapTracker, bellyTapEligible3d, triggerBellyPeek3d, projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -10883,9 +10883,10 @@ export class KuroCatEngine3D {
     // that read `highFive.` and `startle.`. "High five" (src/local/highFive.ts) celebrates an agent
     // finishing real work or a long stretch of typing ending; its paw rides upstream's wave, so the
     // lift feeds `targetWave` here (paw reach, eyes, blush, head, tail). "Startle" (src/local/startle.ts)
-    // reacts to an agent error or a burst of backspaces (body spring, ears, eyes, chin, tail). The
-    // state before this point does not yet know about mousing or a held gamepad, so both are asked
-    // directly.
+    // reacts to an agent error or a burst of backspaces (body spring, ears, eyes, chin, tail).
+    // "Head bob" (src/local/headBob.ts) sways the head to the beat while music plays through the
+    // headphones (head, ears, eyes, tail). The state before this point does not yet know about
+    // mousing or a held gamepad, so both are asked directly.
     const outranked =
       isNaiwa ||
       this.privacyMode ||
@@ -10906,6 +10907,14 @@ export class KuroCatEngine3D {
     const startle = startleState.step(dt, outranked);
     if (highFive.kick) this.sSquash.kick(0.18);
     if (startle.kick) this.sSquash.kick(STARTLE.squashKick);
+    // Music that put the headphones on and is playing right now. Typing only pauses it, and it
+    // gives way to the two reactions above and to an agent that is thinking (the ponder pose).
+    const headBob = headBobState.step({
+      dt,
+      typing: t - this.lastKey < 0.65,
+      blocked: outranked || highFive.active || startle.active,
+      thinking: this.agentThinking,
+    });
     if (highFive.lift > 0) {
       this.wavePhase = (this.wavePhase + dt * 9.2) % (Math.PI * 2);
       targetWave = Math.max(targetWave, highFive.lift);
@@ -11172,6 +11181,9 @@ export class KuroCatEngine3D {
         chinActive ||
         petActive ||
         peekWanted ||
+        // The idle ponder yields to a cat that is swaying to its music; a thinking agent's ponder does not,
+        // because the sway gives way to it instead.
+        headBob.weight > 0.3 ||
         Boolean(this.externalRenderHook || this.duoPose?.active),
     });
 
@@ -11528,6 +11540,9 @@ export class KuroCatEngine3D {
     targetRoll += highFive.roll;
     targetPitch += highFive.pitch;
     targetPitch += startle.headPitch;
+    targetRoll += headBob.roll;
+    targetPitch += headBob.pitch;
+    targetYaw += headBob.yaw;
 
     const wakeEl = t - this.wakeAt;
     const wakeShake = wakeEl >= 0 && wakeEl < 0.55 ? Math.sin(wakeEl * 36) * 0.20 * (1 - wakeEl / 0.55) : 0;
@@ -11736,6 +11751,7 @@ export class KuroCatEngine3D {
       0.12 * this.excite * (1 - cross) +
       0.16 * curious +
       0.08 * this.thinkAmt +
+      headBob.ear * 0.5 +
       0.14 * peek * (0.4 + 0.6 * this.peekHover) * (1 - this.privacyClose) +
       (this.treatActive && (this.treatPhase === 'tracking' || this.treatPhase === 'approach') ? 0.16 : 0) -
       0.20 * this.treatBlissAmt -
@@ -11822,6 +11838,7 @@ export class KuroCatEngine3D {
       !forceOpenEye &&
       (Boolean(duo?.happyArc) ||
         highFive.arc > 0.5 ||
+        headBob.arc ||
         yawnClose > 0.48 ||
         stretchClose > 0.52 ||
         this.treatBlissAmt > 0.36 ||
@@ -12070,6 +12087,7 @@ export class KuroCatEngine3D {
         pt.x += Math.sin(this.tailPhase * 1.5 + i * 0.68) * 0.045 * w * tailSway;
         pt.x += highFive.tailSwing * 0.14 * w;
         pt.x += startle.tailTremor * w;
+        pt.x += Math.sin(headBob.phase * 0.5 + i * 0.5) * 0.03 * w * headBob.weight;
         pt.y += Math.sin(this.tailPhase * 1.25 + i * 0.85) * 0.05 * w * w * tailSway;
         pt.y += ponder.tipTap * 0.05 * w ** 3;
       }

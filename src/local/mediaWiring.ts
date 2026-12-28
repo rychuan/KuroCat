@@ -15,6 +15,7 @@
  */
 
 import { createMediaGate } from './media'
+import { headBob } from './headBob.ts'
 
 export interface MediaHeadphonesOptions {
   /** Would the cat wear them right now? Asked again after every debounced flip. */
@@ -49,6 +50,10 @@ export async function attachMediaHeadphones(
   const gate = createMediaGate({
     onChange: (active) => {
       options.publish(active)
+      // The debounced answer is one of the two signals the head sway follows (src/local/headBob.ts);
+      // the raw one is the other. Together they let the sway stop as soon as the music pauses,
+      // while the headphones stay on for their six seconds.
+      headBob.noteActive(active, Boolean(options.getAuto()))
       options.apply(options.getAuto())
     },
   })
@@ -58,6 +63,7 @@ export async function attachMediaHeadphones(
     const { listen } = await import('@tauri-apps/api/event')
     unlisten = await listen<{ active?: boolean }>(MEDIA_EVENT, (ev) => {
       gate.setRaw(Boolean(ev.payload?.active))
+      headBob.noteRaw(Boolean(ev.payload?.active), Boolean(options.getAuto()))
     })
   } catch {
     // No Tauri bridge (or an older backend): the gate simply never sees a signal.
@@ -70,6 +76,7 @@ export async function attachMediaHeadphones(
     const { invoke } = await import('@tauri-apps/api/core')
     const now = await invoke<boolean>('local_media_active').catch(() => false)
     gate.setRaw(Boolean(now), true)
+    headBob.noteRaw(Boolean(now), Boolean(options.getAuto()))
   } catch {
     // older backend or non-Tauri
   }
