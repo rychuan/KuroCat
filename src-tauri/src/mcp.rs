@@ -2356,9 +2356,9 @@ function postHook(payload) {{
   }} catch {{}}
 }}
 
-function post(sid, status, text, extra) {{
+function post(sid, status, text, extra, label) {{
   postHook(Object.assign({{
-    session: sid,
+    session: label || sid,
     source: 'OpenCode',
     status,
     text,
@@ -2370,72 +2370,145 @@ function post(sid, status, text, extra) {{
 }}
 
 // Shared state machine for both the OpenCode 1.x and 2.x plugin hosts.
-function createBridge() {{
+function createBridge(ctx) {{
   const busySessions = new Set();
   const sidOf = (raw) => `opencode:${{raw || 'default'}}`;
 
-  const finish = (sid) => {{
+  // Bubble label: prefer the real session title. When unknown, fall back to a
+  // `dsh:`-prefixed opaque key so KuroCat's isOpaqueSessionId() shows the
+  // `source` ("OpenCode") instead of a raw `opencode:ses_xxx` id.
+  const titles = new Map();
+  const emittedSession = new Map();
+  const trimMap = (map, max) => {{
+    if (map.size > max) {{
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }}
+  }};
+  const titleOf = (sessionID) => (sessionID && titles.get(sessionID)) || '';
+  const labelOf = (sessionID) => titleOf(sessionID) || `dsh:${{sidOf(sessionID)}}`;
+
+  const sessionApi = ctx?.session || ctx?.client?.session;
+  const hydrateTitle = (sessionID) => {{
+    if (!sessionID || sessionID === 'default' || titles.has(sessionID) || typeof sessionApi?.get !== 'function') return;
+    titles.set(sessionID, ''); // reserve so concurrent calls do not stack up
+    trimMap(titles, 256);
+    Promise.resolve()
+      .then(() => sessionApi.get(typeof ctx?.session?.get === 'function' ? {{ sessionID }} : {{ path: {{ id: sessionID }}, sessionID }}))
+      .then((info) => {{
+        if (titles.get(sessionID) !== '') return; // superseded by session.renamed or session.deleted
+        const title = String(info?.title || info?.data?.title || '').trim();
+        if (title) titles.set(sessionID, title);
+        else titles.delete(sessionID);
+      }})
+      .catch(() => {{
+        if (titles.get(sessionID) === '') titles.delete(sessionID);
+      }});
+  }};
+
+  const emit = (rawSid, status, text, extra) => {{
+    const sid = sidOf(rawSid);
+    const nextSession = labelOf(rawSid);
+    const prevSession = emittedSession.get(sid);
+    if (prevSession && prevSession !== nextSession) {{
+      // Retire the previous session key immediately so an async title hydration
+      // or `session.renamed` never leaves an orphaned 180s working/autoType bubble.
+      post(prevSession, 'idle', '', {{ autoType: false, sound: false, ttlMs: 1000 }});
+    }}
+    if (status === 'idle') {{
+      emittedSession.delete(sid);
+      if (prevSession && prevSession !== nextSession) return;
+    }} else {{
+      emittedSession.set(sid, nextSession);
+      trimMap(emittedSession, 256);
+    }}
+    post(sid, status, text, extra, nextSession);
+  }};
+
+  const finish = (rawSid) => {{
+    const sid = sidOf(rawSid);
     if (!busySessions.delete(sid)) return;
-    post(sid, 'done', '任务完成！', {{ sound: true, ttlMs: 6500 }});
+    emit(rawSid, 'done', '任务完成！', {{ sound: true, ttlMs: 6500 }});
   }};
 
   return {{
     toolBefore(rawSid, toolName) {{
       const sid = sidOf(rawSid);
       const tool = String(toolName || '');
+      hydrateTitle(rawSid);
       busySessions.add(sid);
       if (isQuestionTool(tool)) {{
-        post(sid, 'waiting', '等你确认操作', {{ tool, sound: true }});
+        emit(rawSid, 'waiting', '等你确认操作', {{ tool, sound: true }});
         return;
       }}
-      post(sid, 'working', describeTool(tool), {{ tool, autoType: true }});
+      emit(rawSid, 'working', describeTool(tool), {{ tool, autoType: true }});
     }},
 
     toolAfter(rawSid, toolName) {{
       const sid = sidOf(rawSid);
       if (!busySessions.has(sid)) return;
-      post(sid, 'thinking', '整理结果中…', {{ tool: String(toolName || '') }});
+      hydrateTitle(rawSid);
+      emit(rawSid, 'thinking', '整理结果中…', {{ tool: String(toolName || '') }});
     }},
 
     // `props` is event.properties (1.x) or event.data (2.x).
     event(type, props) {{
       props = props || {{}};
-      const sid = sidOf(props.sessionID || props.info?.id);
+      const rawSid = props.sessionID || props.info?.id;
+      const sid = sidOf(rawSid);
+      if (type === 'session.renamed') {{
+        const title = String(props.title || props.info?.title || '').trim();
+        if (rawSid && title) {{
+          titles.set(rawSid, title);
+          trimMap(titles, 256);
+        }}
+        return;
+      }}
+      if (type === 'session.deleted') {{
+        busySessions.delete(sid);
+        if (rawSid) titles.delete(rawSid);
+        const prevSession = emittedSession.get(sid);
+        emittedSession.delete(sid);
+        if (prevSession) {{
+          post(prevSession, 'idle', '', {{ autoType: false, sound: false, ttlMs: 1000 }});
+        }}
+        return;
+      }}
+      hydrateTitle(rawSid);
 
       switch (type) {{
         case 'session.status': {{
           const st = String(props.status?.type || props.status || '').toLowerCase();
           if (st === 'busy' || st === 'running' || st === 'retry') {{
             busySessions.add(sid);
-            post(sid, st === 'retry' ? 'working' : 'thinking', st === 'retry' ? '重试中…' : '思考分析中…', {{
+            emit(rawSid, st === 'retry' ? 'working' : 'thinking', st === 'retry' ? '重试中…' : '思考分析中…', {{
               autoType: st === 'retry',
             }});
           }} else if (st === 'idle') {{
-            finish(sid);
+            finish(rawSid);
           }}
           break;
         }}
         case 'session.execution.started':
           busySessions.add(sid);
-          post(sid, 'thinking', '思考分析中…');
+          emit(rawSid, 'thinking', '思考分析中…', null);
           break;
         case 'session.idle':
         case 'session.execution.succeeded':
-          finish(sid);
+          finish(rawSid);
           break;
         case 'session.error':
         case 'session.execution.failed':
           busySessions.delete(sid);
-          post(sid, 'error', '任务出错了', {{ sound: true, ttlMs: 8500 }});
+          emit(rawSid, 'error', '任务出错了', {{ sound: true, ttlMs: 8500 }});
           break;
         case 'session.execution.interrupted':
-        case 'session.deleted':
           busySessions.delete(sid);
-          post(sid, 'idle', '', {{ ttlMs: 1000 }});
+          emit(rawSid, 'idle', '', {{ autoType: false, sound: false, ttlMs: 1000 }});
           break;
         case 'permission.asked':
         case 'permission.updated':
-          post(sid, 'waiting', '等你确认权限', {{ sound: true }});
+          emit(rawSid, 'waiting', '等你确认权限', {{ sound: true }});
           break;
       }}
     }},
@@ -2443,8 +2516,8 @@ function createBridge() {{
 }}
 
 // OpenCode 1.x: `default.server(input)` returns a hooks object.
-async function server() {{
-  const bridge = createBridge();
+async function server(input) {{
+  const bridge = createBridge(input);
   return {{
     'tool.execute.before': async (input) => bridge.toolBefore(input?.sessionID, input?.tool),
     'tool.execute.after': async (input) => bridge.toolAfter(input?.sessionID, input?.tool),
@@ -2454,7 +2527,7 @@ async function server() {{
 
 // OpenCode 2.x: `default.setup(ctx)` registers hooks and returns a cleanup function.
 async function setup(ctx) {{
-  const bridge = createBridge();
+  const bridge = createBridge(ctx);
   const registrations = [];
   const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
 
@@ -3146,7 +3219,7 @@ fn tool_definitions() -> Value {
                     "hoverFadeMode": { "type": "string", "enum": ["off", "ctrl", "locked"], "description": "Hover-peek transparency to reveal content under the pet: 'off' (default), 'ctrl' (hold Ctrl / macOS Control + hover to fade to 14% and temporarily pass clicks through without breaking normal clicks), or 'locked' (supports Ctrl+hover and also auto-fades on hover while clickThroughLocked is enabled; hold Alt/Option to interact)." },
                     "eyeGazeMode": { "type": "string", "enum": ["screen", "window"], "description": "Eye tracking reference: 'screen' (screen-center basis to avoid corner eye-rolling, default) or 'window' (classic pet-window-relative tracking)." },
                     "fpsCap": { "type": "integer", "enum": [0, 30, 60, 999], "description": "Frame rate mode: 0 (auto 60 FPS with 30 FPS game/CAD eco), 999 (uncapped native display refresh rate, disables game/CAD throttling), 60 (always 60 FPS, disables game/CAD frame throttling), or 30 (always 30 FPS eco)." },
-                    "language": { "type": "string", "enum": ["auto", "zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR", "es-ES", "pt-BR", "ru-RU", "de-DE", "ar-EG"] },
+                    "language": { "type": "string", "enum": ["auto", "zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR", "es-ES", "pt-BR", "ru-RU", "de-DE", "fr-FR", "it-IT", "ar-EG"] },
                     "liveCaptureEnabled": { "type": "boolean", "description": "Enable/open the borderless chroma-key capture window ('KuroCat Live') for Live Companion Window Capture." },
                     "liveChromaColor": { "type": "string", "enum": ["blue", "green", "magenta"], "description": "Chroma-key background color for the KuroCat Live capture window ('blue', 'green', or 'magenta')." },
                     "liveHidePet": { "type": "boolean", "description": "Hide the desktop pet while the KuroCat Live capture window is active." },
@@ -4844,6 +4917,20 @@ mod tests {
         assert!(oc_js.contains("setup,"));
         assert!(oc_js.contains("server,"));
         assert!(oc_js.contains("session.execution.succeeded"));
+        // Bubble label: cache real session titles, fall back to `dsh:`-prefixed opaque key,
+        // support both OpenCode 2.x (`ctx.session.get`) and 1.x (`ctx.client.session.get`),
+        // and retire the previous emitted session label before switching so no 180s ghost lingers.
+        assert!(oc_js.contains("const titles = new Map()"));
+        assert!(oc_js.contains("const emittedSession = new Map()"));
+        assert!(oc_js.contains("session.renamed"));
+        assert!(oc_js.contains("const sessionApi = ctx?.session || ctx?.client?.session;"));
+        assert!(oc_js.contains("`dsh:${sidOf(sessionID)}`"));
+        assert!(!oc_js.contains("`dsh:${{"));
+        assert!(oc_js.contains("if (prevSession && prevSession !== nextSession)"));
+        assert!(oc_js.contains("titles.delete(rawSid)"));
+        assert!(oc_js.contains("emittedSession.delete(sid)"));
+        assert!(oc_js.contains("function post(sid, status, text, extra, label)"));
+        assert!(oc_js.contains("session: label || sid"));
     }
 
     #[test]

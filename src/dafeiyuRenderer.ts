@@ -2,9 +2,17 @@ import idleUrl from './assets/dafeiyu/notail_idle.webp';
 import blinkUrl from './assets/dafeiyu/notail_blink.webp';
 import shyUrl from './assets/dafeiyu/notail_shy.webp';
 import happyUrl from './assets/dafeiyu/notail_happy2.webp';
+import {
+  mapDaFeiYuLocalGaze,
+  resolveDaFeiYuPointerGaze,
+  type DaFeiYuEyeGazeMode,
+} from './dafeiyuGaze';
+import { daFeiYuNeutralBlinkMaskWeight } from './dafeiyuBlink';
+import type { ScreenGazeAnchorPoint } from './obsEyeAnchor';
 
 export interface DaFeiYuLayout {
   logicalW: number;
+  logicalH: number;
   kbCenterX: number;
   kbCenterY: number;
   kbWidth: number;
@@ -18,6 +26,12 @@ export interface DaFeiYuLayout {
   mouseRight: boolean;
   mouseActiveAt: number;
   mouseClickAt: number;
+  eyeGazeMode?: DaFeiYuEyeGazeMode;
+  screenGazeAnchor?: ScreenGazeAnchorPoint | null;
+  hasGlobalScreenCursor?: boolean;
+  globalMouseNX?: number;
+  globalMouseNY?: number;
+  cursorOverCat?: boolean;
   petEnergy: number;
   privacyMode: boolean;
   privacyTypingAt: number;
@@ -134,6 +148,8 @@ export class DaFeiYuRenderer {
   private sprites: Record<'idle' | 'blink' | 'shy' | 'happy', HTMLImageElement> | null = null;
   private hairBangsCanvas: HTMLCanvasElement | null = null;
   private hairBangsAttempted = false;
+  private neutralBlinkCanvas: HTMLCanvasElement | null = null;
+  private neutralBlinkSourceIdle: HTMLImageElement | null = null;
 
   private lastKeyAt = -10000;
   private lastKeyGazeAt = -10000;
@@ -247,6 +263,74 @@ export class DaFeiYuRenderer {
       this.hairBangsCanvas = null;
     }
     this.hairBangsAttempted = false;
+    if (this.neutralBlinkCanvas) {
+      this.neutralBlinkCanvas.width = 0;
+      this.neutralBlinkCanvas.height = 0;
+      this.neutralBlinkCanvas = null;
+    }
+    this.neutralBlinkSourceIdle = null;
+  }
+
+  /**
+   * Builds a neutral blink sprite once from the crisp idle art plus only the
+   * closed-eyelid pixels of the upstream happy blink art. The untouched mouth,
+   * blush and bangs stay from idle, so a routine blink no longer flashes a
+   * smile. Privacy mode still uses the original expressive blink sprite.
+   */
+  private ensureNeutralBlinkCanvas(
+    idleImg: HTMLImageElement,
+    blinkImg: HTMLImageElement,
+  ): HTMLCanvasElement | null {
+    if (this.neutralBlinkCanvas && this.neutralBlinkSourceIdle === idleImg) {
+      return this.neutralBlinkCanvas;
+    }
+    if (
+      !idleImg.complete ||
+      idleImg.naturalWidth <= 0 ||
+      !blinkImg.complete ||
+      blinkImg.naturalWidth <= 0
+    ) {
+      return null;
+    }
+    try {
+      const width = 224;
+      const height = 278;
+      const out = document.createElement('canvas');
+      out.width = width;
+      out.height = height;
+      const octx = out.getContext('2d', { willReadFrequently: true }) ?? out.getContext('2d');
+      if (!octx) return null;
+      octx.drawImage(idleImg, 0, 0, width, height);
+      const base = octx.getImageData(0, 0, width, height);
+
+      const blinkLayer = document.createElement('canvas');
+      blinkLayer.width = width;
+      blinkLayer.height = height;
+      const lctx =
+        blinkLayer.getContext('2d', { willReadFrequently: true }) ?? blinkLayer.getContext('2d');
+      if (!lctx) return null;
+      lctx.drawImage(blinkImg, 0, 0, width, height);
+      const lids = lctx.getImageData(0, 0, width, height).data;
+      const dst = base.data;
+
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const w = daFeiYuNeutralBlinkMaskWeight(x, y);
+          if (w <= 0) continue;
+          const i = (y * width + x) * 4;
+          dst[i] = Math.round(dst[i] * (1 - w) + lids[i] * w);
+          dst[i + 1] = Math.round(dst[i + 1] * (1 - w) + lids[i + 1] * w);
+          dst[i + 2] = Math.round(dst[i + 2] * (1 - w) + lids[i + 2] * w);
+          dst[i + 3] = Math.round(dst[i + 3] * (1 - w) + lids[i + 3] * w);
+        }
+      }
+      octx.putImageData(base, 0, 0);
+      this.neutralBlinkCanvas = out;
+      this.neutralBlinkSourceIdle = idleImg;
+      return out;
+    } catch {
+      return null;
+    }
   }
 
   public onPrivacyModeChanged(active: boolean): void {
@@ -553,7 +637,13 @@ export class DaFeiYuRenderer {
         this.rightHand.heldVks.size > 0 ||
         this.tail.heldVks.size > 0);
 
-    let gazeTarget = !layout.privacyMode && !isHappy ? layout.cursor : null;
+    const canGaze = !layout.privacyMode && !isHappy;
+    const pointerGazeAvailable =
+      canGaze &&
+      (Boolean(layout.cursor) ||
+        (layout.eyeGazeMode === 'screen' && Boolean(layout.hasGlobalScreenCursor)));
+    let gazeTarget = pointerGazeAvailable ? layout.cursor : null;
+    let pointerDriven = pointerGazeAvailable;
     if (
       gamepadMode &&
       layout.gamepadLeftHand &&
@@ -566,24 +656,41 @@ export class DaFeiYuRenderer {
         x: (layout.gamepadLeftHand.x + layout.gamepadRightHand.x) * 0.5 + gx * 26,
         y: (layout.gamepadLeftHand.y + layout.gamepadRightHand.y) * 0.5 - gy * 14,
       };
+      pointerDriven = false;
     } else if (activeKeyGaze && (!activeMouseClick || this.lastKeyGazeAt > lastClickTs)) {
       gazeTarget = { x: this.lastKeyPtX, y: this.lastKeyPtY };
-    } else if (!gazeTarget && !isPeeking && (activeMouseClick || mouseMode)) {
+      pointerDriven = false;
+    } else if (!pointerDriven && !gazeTarget && !isPeeking && (activeMouseClick || mouseMode)) {
       gazeTarget = { x: layout.mouseBtnX, y: layout.mouseBtnY };
+      pointerDriven = false;
     }
 
     let gazeTx = 0;
     let gazeTy = 0;
-    if (gazeTarget) {
+    const hasGazeTarget = pointerDriven || Boolean(gazeTarget);
+    if (hasGazeTarget) {
       const eyeWorld = g.spritePointToWorld(0.49, 0.495);
-      const wdx = gazeTarget.x - eyeWorld.x;
-      const wdy = gazeTarget.y - eyeWorld.y;
-      const c = Math.cos(-this.bodyTilt);
-      const s = Math.sin(-this.bodyTilt);
-      const localDx = wdx * c - wdy * s;
-      const localDy = wdx * s + wdy * c;
-      gazeTx = Math.max(-4.6, Math.min(4.6, localDx / 21));
-      gazeTy = Math.max(-4.3, Math.min(4.3, localDy / 29));
+      if (pointerDriven) {
+        const pointerGaze = resolveDaFeiYuPointerGaze({
+          mode: layout.eyeGazeMode,
+          eyeWorld,
+          bodyTilt: this.bodyTilt,
+          logicalW: layout.logicalW,
+          logicalH: layout.logicalH,
+          cursor: layout.cursor,
+          cursorOverCat: Boolean(layout.cursorOverCat),
+          screenGazeAnchor: layout.screenGazeAnchor ?? null,
+          hasGlobalScreenCursor: Boolean(layout.hasGlobalScreenCursor),
+          globalMouseNX: layout.globalMouseNX ?? 0.5,
+          globalMouseNY: layout.globalMouseNY ?? 0.5,
+        });
+        gazeTx = pointerGaze.x;
+        gazeTy = pointerGaze.y;
+      } else if (gazeTarget) {
+        const localGaze = mapDaFeiYuLocalGaze(gazeTarget, eyeWorld, this.bodyTilt);
+        gazeTx = localGaze.x;
+        gazeTy = localGaze.y;
+      }
     }
     if (thinkAmt > 0.005) {
       const w = thinkAmt * 0.85;
@@ -595,7 +702,7 @@ export class DaFeiYuRenderer {
     this.eyeGazeTargetX = gazeTx;
     this.eyeGazeTargetY = gazeTy;
 
-    const gazeRate = gazeTarget || thinkAmt > 0.05 ? 20 : 8.5;
+    const gazeRate = hasGazeTarget || thinkAmt > 0.05 ? 20 : 8.5;
     const gazeLerp = 1 - Math.exp(-gazeRate * dt);
     this.eyeGazeX += (gazeTx - this.eyeGazeX) * gazeLerp;
     this.eyeGazeY += (gazeTy - this.eyeGazeY) * gazeLerp;
@@ -950,7 +1057,8 @@ export class DaFeiYuRenderer {
 
   /**
    * Draws Live2D-style moving sapphire eyes in native 224x278 sprite space when looking toward mouse/keyboard.
-   * Smoothly crossfades to 100% original untouched sprite pixels when looking straight ahead at rest.
+   * Always replaces the eye region at full opacity: a partial alpha fade over the original
+   * open eyes produces a double-iris ghost (blur) whenever the gaze is close to centre.
    */
   private renderLiveEyes(
     ctx: CanvasRenderingContext2D,
@@ -958,10 +1066,6 @@ export class DaFeiYuRenderer {
     gazeY: number,
     idleImg: HTMLImageElement,
   ): void {
-    const gazeMag = Math.hypot(gazeX, gazeY);
-    const alpha = Math.min(1, gazeMag / 0.55);
-    if (alpha <= 0.02) return;
-
     const eyes: Array<{
       side: -1 | 1;
       ix: number;
@@ -1011,7 +1115,6 @@ export class DaFeiYuRenderer {
     ];
 
     ctx.save();
-    ctx.globalAlpha = alpha;
 
     for (const e of eyes) {
       ctx.save();
@@ -1145,8 +1248,16 @@ export class DaFeiYuRenderer {
     else if (isBlinking) exprKey = 'blink';
 
     const sprites = this.ensureSprites();
-    const img = sprites[exprKey] || sprites.idle;
-    if (img && img.complete && img.naturalWidth > 0) {
+    let img: HTMLImageElement | HTMLCanvasElement = sprites[exprKey] || sprites.idle;
+    let imgReady = img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0;
+    if (exprKey === 'blink' && !layout.privacyMode) {
+      const neutralBlink = this.ensureNeutralBlinkCanvas(sprites.idle, sprites.blink);
+      if (neutralBlink) {
+        img = neutralBlink;
+        imgReady = neutralBlink.width > 0;
+      }
+    }
+    if (imgReady) {
       ctx.save();
       if (peekP < 0.05) {
         ctx.beginPath();
@@ -1850,8 +1961,16 @@ export class DaFeiYuRenderer {
     else if (isBlinking && !(pose?.curious && pose.curious > 0.5)) exprKey = 'blink';
 
     const sprites = this.ensureSprites();
-    const img = sprites[exprKey] || sprites.idle;
-    if (img && img.complete && img.naturalWidth > 0) {
+    let img: HTMLImageElement | HTMLCanvasElement = sprites[exprKey] || sprites.idle;
+    let imgReady = img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0;
+    if (exprKey === 'blink' && !layout.privacyMode) {
+      const neutralBlink = this.ensureNeutralBlinkCanvas(sprites.idle, sprites.blink);
+      if (neutralBlink) {
+        img = neutralBlink;
+        imgReady = neutralBlink.width > 0;
+      }
+    }
+    if (imgReady) {
       ctx.save();
       // Cozy sky-blue nautical cushion on the wooden pier right under her shoes/dress hem
       ctx.fillStyle = 'rgba(20, 12, 6, 0.28)';

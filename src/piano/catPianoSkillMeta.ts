@@ -28,6 +28,8 @@ const PIANO_TILE_TEXT: Record<string, { unsupported: string; playing: string; pl
   'pt-BR': { unsupported: 'Skin aberta não suportada', playing: 'Tocando · {title}', playingExit: 'Tocando · Clique para sair', def: 'Piano de concerto 2D / 3D' },
   'ru-RU': { unsupported: 'Открытый скин не поддерживается', playing: 'Играет · {title}', playingExit: 'Играет · Клик для выхода', def: '2D / 3D концертный рояль' },
   'de-DE': { unsupported: 'Offener Skin nicht unterstützt', playing: 'Spielt · {title}', playingExit: 'Spielt · Klicken zum Beenden', def: '2D / 3D Konzertflügel' },
+  'fr-FR': { unsupported: 'Apparence ouverte non prise en charge', playing: 'Lecture · {title}', playingExit: 'Lecture · Clic pour quitter', def: 'Piano de concert 2D / 3D' },
+  'it-IT': { unsupported: 'Aspetto aperto non supportato', playing: 'In riproduzione · {title}', playingExit: 'In riproduzione · Clic per uscire', def: 'Pianoforte da concerto 2D / 3D' },
   'ar-EG': { unsupported: 'المظهر المفتوح غير مدعوم', playing: 'يعزف · {title}', playingExit: 'يعزف · انقر للخروج', def: 'بيانو حفلات 2D / 3D' },
 };
 

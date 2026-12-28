@@ -23,6 +23,7 @@ import { catAudio } from './audio';
 import {
   AgentCompanionController,
   computeAgentBubbleAnchor,
+  computeOverheadBubbleScale,
   type AgentBubbleHeadwearTier,
   type AgentBubbleSkinProfile,
   type AgentCompanionEvent,
@@ -2042,7 +2043,8 @@ function syncTopInteractiveBannerState(): void {
         return;
       }
       const rect = updateToastEl.getBoundingClientRect();
-      const rawH = Math.ceil(rect.bottom - appliedBubbleHeadroomLog + 8);
+      const scaledMargin = Math.max(4, Math.round(8 * currentOverheadScale));
+      const rawH = Math.ceil(rect.bottom - appliedBubbleHeadroomLog + scaledMargin);
       const heightLog = Math.max(54, Math.min(240, Number.isFinite(rawH) ? rawH : 54));
       void invoke('set_update_banner_open', { open: true, heightLog }).catch(() => {});
     });
@@ -6422,6 +6424,35 @@ let tabletActive = false;
 let gamepadActive = false;
 
 const MIN_BUBBLE_STAGE_W_LOG = 280;
+let liveScalePreviewOverride: number | null = null;
+let currentOverheadScale = 1;
+
+function getEffectivePetScaleForOverhead(): number {
+  const raw = liveScalePreviewOverride ?? settings.scale;
+  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0.2, Math.min(2.0, raw)) : 1;
+}
+
+function hasInteractiveOverheadBubbleVisible(): boolean {
+  if (privacyActive) return false;
+  const askVisible = Boolean(askBubbleEl && !askBubbleEl.classList.contains('hidden'));
+  const toastVisible = Boolean(updateToastEl && !updateToastEl.classList.contains('hidden'));
+  return askVisible || toastVisible;
+}
+
+function applyOverheadBubbleScaleCss(
+  petScale = getEffectivePetScaleForOverhead(),
+  hasInteractiveControls = hasInteractiveOverheadBubbleVisible(),
+): { scale: number; changed: boolean } {
+  const nextScale = computeOverheadBubbleScale(petScale, hasInteractiveControls);
+  const changed = Math.abs(nextScale - currentOverheadScale) > 0.0005;
+  currentOverheadScale = nextScale;
+  const cssVal = nextScale === 1 ? '1' : nextScale.toFixed(3);
+  document.documentElement.style.setProperty('--overhead-scale', cssVal);
+  if (overheadStackEl) {
+    overheadStackEl.style.setProperty('--overhead-scale', cssVal);
+  }
+  return { scale: nextScale, changed };
+}
 
 type BubbleHeadroomInsets = {
   top: number;
@@ -6875,21 +6906,30 @@ function applyAgentBubbleStackPosition(): {
     overheadStackEl.classList.toggle('hidden', !visible);
   }
 
+  const { scale: overheadScale, changed: overheadScaleChanged } = applyOverheadBubbleScaleCss(
+    getEffectivePetScaleForOverhead(),
+    askVisible || toastVisible,
+  );
+
   const lowestHasTail =
     !dockInOverheadVisible &&
     !askVisible &&
     !agentVisible &&
     !skillVisible &&
     (companionVisible || santaVisible);
-  const tailPx = lowestHasTail ? 6 : 0;
-  const currentRenderedStackH = visible && overheadStackEl ? Math.ceil(overheadStackEl.offsetHeight) : 0;
-  const currentAgentRenderedH =
+  const tailPx = lowestHasTail ? Math.ceil(6 * overheadScale) : 0;
+  const unscaledRenderedStackH =
+    visible && overheadStackEl ? Math.ceil(overheadStackEl.offsetHeight) : 0;
+  const unscaledAgentRenderedH =
     agentVisible && agentBubbleEl ? Math.ceil(agentBubbleEl.offsetHeight) : 0;
-  const naturalAgentH = agentVisible ? agentCompanion.measureNaturalHeight() : 0;
-  const measuredStackH =
-    visible && naturalAgentH > currentAgentRenderedH
-      ? currentRenderedStackH + (naturalAgentH - currentAgentRenderedH)
-      : currentRenderedStackH;
+  const unscaledNaturalAgentH = agentVisible ? agentCompanion.measureNaturalHeight() : 0;
+  const unscaledMeasuredStackH =
+    visible && unscaledNaturalAgentH > unscaledAgentRenderedH
+      ? unscaledRenderedStackH + (unscaledNaturalAgentH - unscaledAgentRenderedH)
+      : unscaledRenderedStackH;
+  const currentRenderedStackH = Math.ceil(unscaledRenderedStackH * overheadScale);
+  const currentAgentRenderedH = Math.ceil(unscaledAgentRenderedH * overheadScale);
+  const measuredStackH = Math.ceil(unscaledMeasuredStackH * overheadScale);
   const totalStackH = measuredStackH + tailPx;
   const topMargin = 8;
 
@@ -6989,9 +7029,13 @@ function applyAgentBubbleStackPosition(): {
     visitHeadroom.horiz > 0 ||
     resultNeededHoriz > 0;
   const minBubbleStageW = skillVisible ? Math.max(MIN_BUBBLE_STAGE_W_LOG, 316) : MIN_BUBBLE_STAGE_W_LOG;
+  const effectiveMinBubbleStageW = Math.round(minBubbleStageW * overheadScale);
+  const targetMinBubbleStageW = canLiftPianoIntoHeadroom
+    ? Math.max(visible ? effectiveMinBubbleStageW : 0, MIN_BUBBLE_STAGE_W_LOG)
+    : effectiveMinBubbleStageW;
   const baseNeededHoriz =
     (visible || canLiftPianoIntoHeadroom) && !handoverActive
-      ? Math.max(0, Math.ceil(minBubbleStageW - stageW))
+      ? Math.max(0, Math.ceil(targetMinBubbleStageW - stageW))
       : 0;
   const neededHorizLog =
     headroomWanted && !handoverActive
@@ -7016,7 +7060,13 @@ function applyAgentBubbleStackPosition(): {
     // LOCAL-FORK: the stack just moved, so the native hit-test box the pills claim must follow.
     reportBubbleHitRect(agentBubbleEl);
   }
-  if (dockInOverheadVisible) {
+  if (overheadScaleChanged) {
+    requestAnimationFrame(() => {
+      syncAskBubbleHitRectToBackend();
+      if (dockInOverheadVisible) skillDock.syncHitRect();
+      if (toastVisible) syncTopInteractiveBannerState();
+    });
+  } else if (dockInOverheadVisible) {
     requestAnimationFrame(() => skillDock.syncHitRect());
   }
 
@@ -7035,7 +7085,7 @@ function applyAgentBubbleStackPosition(): {
     if (headroomSettledAndShort && measuredStackH > availableStackH + 2) {
       const nonAgentH = Math.max(0, currentRenderedStackH - currentAgentRenderedH);
       const agentBudget = Math.max(24, availableStackH - nonAgentH);
-      agentCompanion.applyHeightBudget(agentBudget);
+      agentCompanion.applyHeightBudget(Math.floor(agentBudget / overheadScale));
     } else if (!headroomSettledAndShort || measuredStackH <= availableStackH) {
       agentCompanion.clearHeightOverflowFold();
     }
@@ -7406,7 +7456,7 @@ if (overheadStackEl && typeof ResizeObserver !== 'undefined') {
       lastObservedStackH = 0;
       return;
     }
-    const h = Math.ceil(overheadStackEl.offsetHeight);
+    const h = Math.ceil(overheadStackEl.offsetHeight * currentOverheadScale);
     if (Math.abs(h - lastObservedStackH) >= 2) {
       lastObservedStackH = h;
       scheduleAgentBubbleLayout();
@@ -7666,7 +7716,7 @@ if (overheadStackEl && typeof ResizeObserver !== 'undefined') {
   let lastObservedStackH = -1;
   const overheadResizeObserver = new ResizeObserver(() => {
     if (bubbleHeadroomInFlight) return;
-    const h = Math.round(overheadStackEl.offsetHeight);
+    const h = Math.round(overheadStackEl.offsetHeight * currentOverheadScale);
     if (h === lastObservedStackH) return;
     lastObservedStackH = h;
     scheduleAgentBubbleLayout();
@@ -9087,7 +9137,6 @@ function syncMenuUI(): void {
     if (legacyTreatBtnEl) {
       legacyTreatBtnEl.classList.toggle('hidden', isNonCat);
     }
-    const isDafeiyu = settings.catBreed === 'dafeiyu';
     const renderModeRowEl = document.getElementById('render-mode-row');
     if (renderModeRowEl) {
       // DaFeiYu is 2D-only and Naiwa is 3D-only — hide render mode switcher for both!
@@ -9179,10 +9228,6 @@ function syncMenuUI(): void {
     menuEl.querySelectorAll<HTMLButtonElement>('[data-hoverfade]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.hoverfade === hoverFadeMode);
     });
-    const eyeGazeRowEl = document.getElementById('eye-gaze-row');
-    if (eyeGazeRowEl) {
-      eyeGazeRowEl.classList.toggle('hidden', isDafeiyu);
-    }
     const gamepadRowEl = document.getElementById('gamepad-row');
     if (gamepadRowEl) {
       gamepadRowEl.classList.remove('hidden');
@@ -9295,7 +9340,14 @@ function syncMenuUI(): void {
   engine?.setFpsCap(fpsCapNum);
   engine3d?.setFpsCap(isWin7Ulw ? 30 : fpsCapNum);
   if (!sliderDragging) {
+    liveScalePreviewOverride = null;
     engine?.setRenderScale(settings.scale);
+  }
+  const { changed: overheadScaleChanged } = applyOverheadBubbleScaleCss(
+    getEffectivePetScaleForOverhead(),
+  );
+  if (overheadScaleChanged) {
+    syncTopInteractiveBannerState();
   }
   catAudio.setMasterVolume(normalizeVolume(settings.soundVolume));
   catAudio.setMuted(Boolean(settings.soundMuted));
@@ -10589,11 +10641,18 @@ async function bootstrap(): Promise<void> {
     slider.addEventListener('input', () => {
       sliderDragging = true;
       const nextScale = Math.max(0.2, Math.min(2.0, Number(slider.value) / 100));
+      liveScalePreviewOverride = nextScale;
       updateScaleSliderVisual(nextScale);
       engine?.setRenderScale(nextScale);
+      const { changed } = applyOverheadBubbleScaleCss(nextScale);
+      if (changed) {
+        scheduleAgentBubbleLayout();
+        syncTopInteractiveBannerState();
+      }
     });
     const commitSliderScale = () => {
       sliderDragging = false;
+      liveScalePreviewOverride = null;
       const nextScale = Math.max(0.2, Math.min(2.0, Number(slider.value) / 100));
       void applySettingsPatch({ scale: nextScale });
     };
@@ -10985,7 +11044,14 @@ async function bootstrap(): Promise<void> {
 
   await listen<number>('kuro-scale-preview', (ev) => {
     if (typeof ev.payload === 'number' && Number.isFinite(ev.payload)) {
-      engine?.setRenderScale(Math.max(0.2, Math.min(2.0, ev.payload)));
+      const nextScale = Math.max(0.2, Math.min(2.0, ev.payload));
+      liveScalePreviewOverride = nextScale;
+      engine?.setRenderScale(nextScale);
+      const { changed } = applyOverheadBubbleScaleCss(nextScale);
+      if (changed) {
+        scheduleAgentBubbleLayout();
+        syncTopInteractiveBannerState();
+      }
     }
   });
 

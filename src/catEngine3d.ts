@@ -652,7 +652,7 @@ function createEyeShaderMaterial(side: -1 | 1): THREE.ShaderMaterial {
           float perpDist = abs(p.y - centerY) / sqrt(1.0 + slope * slope);
           float halfW = ox <= 0.92
             ? mix(0.024, 0.072, smoothstep(-1.00, 0.45, ox))
-            : mix(0.072, 0.010, pow(wt, 0.85));
+            : mix(0.072, 0.010, wt > 1e-5 ? pow(wt, 0.85) : 0.0);
           float inLineX = smoothstep(-1.01, -0.95, ox) * (1.0 - smoothstep(1.25, 1.31, ox));
           eyelinerTailMask = (1.0 - smoothstep(halfW - aa, halfW + aa, perpDist)) * inLineX;
           lashMask = max(lashMask, eyelinerTailMask);
@@ -790,8 +790,9 @@ function createEyeShaderMaterial(side: -1 | 1): THREE.ShaderMaterial {
 
         float alpha = max(outerMask * lidAlpha, eyelinerTailMask * lidAlpha);
         if (alpha < 0.008) discard;
-        gl_FragColor = vec4(col, alpha);
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), clamp(alpha, 0.0, 1.0));
         #include <colorspace_fragment>
+        gl_FragColor = clamp(gl_FragColor, 0.0, 1.0);
       }
     `,
   });
@@ -836,19 +837,22 @@ function createHeadsetMaterial(
       void main() {
         vec3 col = uBase;
         if (uIs3D > 0.5) {
-          vec3 N = normalize(vNormalV);
-          vec3 V = normalize(vViewPos);
+          vec3 N = normalize(vNormalV + vec3(0.0, 0.0, 1e-6));
+          vec3 V = normalize(vViewPos + vec3(0.0, 0.0, 1e-6));
           vec3 L = normalize(vec3(-0.35, 0.72, 0.60));
           float ndl = dot(N, L);
           float wrap = clamp(ndl * 0.52 + 0.58, 0.22, 1.15);
           col = uBase * mix(0.62, 1.18, wrap);
           vec3 H = normalize(L + V);
-          float spec = pow(max(dot(N, H), 0.0), 26.0) * uSpec;
-          float fres = pow(1.0 - max(dot(N, V), 0.0), 2.4) * uRimAmt;
+          float ndh = max(dot(N, H), 0.0);
+          float invNdv = max(0.0, 1.0 - max(dot(N, V), 0.0));
+          float spec = (ndh > 1e-5 ? pow(ndh, 26.0) : 0.0) * uSpec;
+          float fres = (invNdv > 1e-5 ? pow(invNdv, 2.4) : 0.0) * uRimAmt;
           col += vec3(spec) + uRim * fres;
         }
-        gl_FragColor = vec4(col, 1.0);
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
         #include <colorspace_fragment>
+        gl_FragColor = clamp(gl_FragColor, 0.0, 1.0);
       }
     `,
   });
@@ -900,19 +904,22 @@ function createTexturedTreatMaterial(
         vec3 baseCol = texture2D(uMap, vUv).rgb;
         vec3 col = baseCol;
         if (uIs3D > 0.5) {
-          vec3 N = normalize(vNormalV);
-          vec3 V = normalize(vViewPos);
+          vec3 N = normalize(vNormalV + vec3(0.0, 0.0, 1e-6));
+          vec3 V = normalize(vViewPos + vec3(0.0, 0.0, 1e-6));
           vec3 L = normalize(vec3(-0.32, 0.74, 0.58));
           float ndl = dot(N, L);
           float wrap = clamp(ndl * 0.44 + 0.64, 0.34, 1.12);
           col = baseCol * mix(0.70, 1.12, wrap);
           vec3 H = normalize(L + V);
-          float spec = pow(max(dot(N, H), 0.0), uSpecPow) * uSpec;
-          float fres = pow(1.0 - max(dot(N, V), 0.0), 2.6) * uRimAmt;
+          float ndh = max(dot(N, H), 0.0);
+          float invNdv = max(0.0, 1.0 - max(dot(N, V), 0.0));
+          float spec = (ndh > 1e-5 ? pow(ndh, uSpecPow) : 0.0) * uSpec;
+          float fres = (invNdv > 1e-5 ? pow(invNdv, 2.6) : 0.0) * uRimAmt;
           col += vec3(spec) + uRim * fres;
         }
-        gl_FragColor = vec4(col, 1.0);
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
         #include <colorspace_fragment>
+        gl_FragColor = clamp(gl_FragColor, 0.0, 1.0);
       }
     `,
   });
@@ -1284,49 +1291,264 @@ interface WebGLRendererAttempt {
   attrs: WebGLContextAttributes;
 }
 
+function isSafeWebGLRequested(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as {
+    __KUROCAT_SAFE_WEBGL__?: boolean;
+    __KUROCAT_KYLIN_SHELL__?: boolean;
+  };
+  if (typeof w.__KUROCAT_SAFE_WEBGL__ === 'boolean') {
+    return w.__KUROCAT_SAFE_WEBGL__;
+  }
+  return Boolean(w.__KUROCAT_KYLIN_SHELL__);
+}
+
+/**
+ * 2ms offscreen WebGL driver integrity probe for KylinOS / UOS / domestic GPUs / legacy WebKitGTK:
+ * verifies depth-buffer occlusion (front quad drawn BEFORE back quad must win, catching broken
+ * Z-buffers that split `LatheGeometry` down x=0 or eat eyes) AND verifies both bright white
+ * (`#fcfaf4`) and dark velvet (`#141418`) pixels survive `glReadPixels` without noise/alpha loss.
+ */
+function probeWebGLDriverIntegrity(attempt: WebGLRendererAttempt): { ok: boolean; reason?: string } {
+  const probeCanvas = document.createElement('canvas');
+  probeCanvas.width = 16;
+  probeCanvas.height = 16;
+  let gl: WebGLRenderingContext | WebGL2RenderingContext | null = null;
+  try {
+    gl = probeCanvas.getContext(attempt.contextName, attempt.attrs) as
+      | WebGLRenderingContext
+      | WebGL2RenderingContext
+      | null;
+    if (!gl || gl.isContextLost()) {
+      return { ok: false, reason: 'probe context null/lost' };
+    }
+    const depthBits = Number(gl.getParameter(gl.DEPTH_BITS) || 0);
+    if (depthBits < 16) {
+      return { ok: false, reason: `insufficient depthBits=${depthBits}` };
+    }
+
+    const vsSrc = `
+      attribute vec3 aPos;
+      void main() {
+        gl_Position = vec4(aPos, 1.0);
+      }
+    `;
+    const fsSrc = `
+      precision mediump float;
+      uniform vec3 uCol;
+      void main() {
+        vec3 c = clamp(uCol, 0.0, 1.0);
+        gl_FragColor = vec4(c, 1.0);
+      }
+    `;
+    const compile = (type: number, src: string): WebGLShader | null => {
+      const sh = gl!.createShader(type);
+      if (!sh) return null;
+      gl!.shaderSource(sh, src);
+      gl!.compileShader(sh);
+      if (!gl!.getShaderParameter(sh, gl!.COMPILE_STATUS)) {
+        gl!.deleteShader(sh);
+        return null;
+      }
+      return sh;
+    };
+    const vs = compile(gl.VERTEX_SHADER, vsSrc);
+    const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      return { ok: false, reason: 'probe shader compile failed' };
+    }
+    const prog = gl.createProgram();
+    if (!prog) {
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      return { ok: false, reason: 'probe program create failed' };
+    }
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      gl.deleteProgram(prog);
+      return { ok: false, reason: 'probe program link failed' };
+    }
+
+    const aPos = gl.getAttribLocation(prog, 'aPos');
+    const uCol = gl.getUniformLocation(prog, 'uCol');
+    const buf = gl.createBuffer();
+    if (aPos < 0 || !uCol || !buf) {
+      if (buf) gl.deleteBuffer(buf);
+      gl.deleteProgram(prog);
+      return { ok: false, reason: 'probe buffer/loc failed' };
+    }
+
+    // Two full-screen quads: front at z=0.0 drawn FIRST, back at z=0.25 drawn SECOND.
+    const verts = new Float32Array([
+      -1, -1, 0.0,  1, -1, 0.0,  -1, 1, 0.0,   1, 1, 0.0,
+      -1, -1, 0.25, 1, -1, 0.25, -1, 1, 0.25,  1, 1, 0.25,
+    ]);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+    gl.useProgram(prog);
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+
+    gl.viewport(0, 0, 16, 16);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+
+    const px = new Uint8Array(8 * 8 * 4);
+
+    // Pass 1: bright calico white (#fcfaf4) front vs red back
+    gl.clearColor(0, 0, 0, 0);
+    gl.clearDepth(1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.uniform3f(uCol, 252 / 255, 250 / 255, 244 / 255);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.uniform3f(uCol, 1.0, 0.0, 0.0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 4, 4);
+    gl.finish();
+    gl.readPixels(4, 4, 8, 8, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i] < 232 || px[i + 1] < 228 || px[i + 2] < 218 || px[i + 3] < 248) {
+        gl.deleteBuffer(buf);
+        gl.deleteProgram(prog);
+        return {
+          ok: false,
+          reason: `white/depth pass corrupted rgba=(${px[i]},${px[i + 1]},${px[i + 2]},${px[i + 3]})`,
+        };
+      }
+    }
+
+    // Pass 2: dark obsidian velvet (#141418) front vs green back
+    gl.clearColor(0, 0, 0, 0);
+    gl.clearDepth(1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.uniform3f(uCol, 20 / 255, 20 / 255, 24 / 255);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.uniform3f(uCol, 0.0, 1.0, 0.0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 4, 4);
+    gl.finish();
+    gl.readPixels(4, 4, 8, 8, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i] > 42 || px[i + 1] > 42 || px[i + 2] > 48 || px[i + 3] < 248) {
+        gl.deleteBuffer(buf);
+        gl.deleteProgram(prog);
+        return {
+          ok: false,
+          reason: `dark/depth pass corrupted rgba=(${px[i]},${px[i + 1]},${px[i + 2]},${px[i + 3]})`,
+        };
+      }
+    }
+
+    const glErr = gl.getError();
+    gl.deleteBuffer(buf);
+    gl.deleteProgram(prog);
+    if (glErr !== gl.NO_ERROR) {
+      return { ok: false, reason: `glError=0x${glErr.toString(16)}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: String(err) };
+  } finally {
+    try {
+      gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    } catch {
+      // Ignore context teardown errors
+    }
+    probeCanvas.width = 1;
+    probeCanvas.height = 1;
+  }
+}
+
 function createResilientWebGLRenderer(canvas: HTMLCanvasElement): THREE.WebGLRenderer {
   // Linux / KylinOS V10 SP1 builds alias `three` -> `three@0.162.0` (the last release with full
   // WebGL 1.0 support), allowing WebKitGTK 2.28-2.38 and legacy OpenGL drivers to render full 3D.
   const rev = Number.parseInt(String(THREE.REVISION), 10);
   const supportsWebGL1 = Number.isFinite(rev) && rev <= 162;
+  const safeWebGL = isSafeWebGLRequested();
 
-  const attempts: WebGLRendererAttempt[] = [
-    {
-      api: 'webgl2',
-      contextName: 'webgl2',
-      antialias: true,
-      attrs: {
-        alpha: true,
-        antialias: true,
-        depth: true,
-        stencil: false,
-        premultipliedAlpha: true,
-        powerPreference: 'low-power',
-        failIfMajorPerformanceCaveat: false,
-      },
-    },
-    {
-      api: 'webgl2',
-      contextName: 'webgl2',
-      antialias: false,
-      attrs: {
-        alpha: true,
-        antialias: false,
-        depth: true,
-        stencil: false,
-        premultipliedAlpha: true,
-        failIfMajorPerformanceCaveat: false,
-      },
-    },
-    {
-      api: 'webgl2',
-      contextName: 'webgl2',
-      antialias: false,
-      attrs: { alpha: true, antialias: false },
-    },
-  ];
+  const attempts: WebGLRendererAttempt[] = safeWebGL
+    ? [
+        // KylinOS V10 / UOS 20 / domestic GPU / non-composited WebKitGTK Cairo readback:
+        // disable hardware MSAA (`antialias: false`) and enable `preserveDrawingBuffer: true`
+        // so transparent RGBA readback never flickers between idle frames or corrupts MSAA resolves.
+        {
+          api: 'webgl2',
+          contextName: 'webgl2',
+          antialias: false,
+          attrs: {
+            alpha: true,
+            antialias: false,
+            depth: true,
+            stencil: false,
+            premultipliedAlpha: true,
+            preserveDrawingBuffer: true,
+            powerPreference: 'low-power',
+            failIfMajorPerformanceCaveat: false,
+          },
+        },
+        ...(supportsWebGL1
+          ? (['webgl', 'experimental-webgl'] as const).map(
+              (contextName): WebGLRendererAttempt => ({
+                api: 'webgl1',
+                contextName,
+                antialias: false,
+                attrs: {
+                  alpha: true,
+                  antialias: false,
+                  depth: true,
+                  stencil: false,
+                  premultipliedAlpha: true,
+                  preserveDrawingBuffer: true,
+                  failIfMajorPerformanceCaveat: false,
+                },
+              }),
+            )
+          : []),
+      ]
+    : [
+        {
+          api: 'webgl2',
+          contextName: 'webgl2',
+          antialias: true,
+          attrs: {
+            alpha: true,
+            antialias: true,
+            depth: true,
+            stencil: false,
+            premultipliedAlpha: true,
+            powerPreference: 'low-power',
+            failIfMajorPerformanceCaveat: false,
+          },
+        },
+        {
+          api: 'webgl2',
+          contextName: 'webgl2',
+          antialias: false,
+          attrs: {
+            alpha: true,
+            antialias: false,
+            depth: true,
+            stencil: false,
+            premultipliedAlpha: true,
+            failIfMajorPerformanceCaveat: false,
+          },
+        },
+        {
+          api: 'webgl2',
+          contextName: 'webgl2',
+          antialias: false,
+          attrs: { alpha: true, antialias: false },
+        },
+      ];
 
-  if (supportsWebGL1) {
+  if (!safeWebGL && supportsWebGL1) {
     for (const contextName of ['webgl', 'experimental-webgl'] as const) {
       attempts.push(
         {
@@ -1367,6 +1589,18 @@ function createResilientWebGLRenderer(canvas: HTMLCanvasElement): THREE.WebGLRen
 
   const errors: string[] = [];
   for (const attempt of attempts) {
+    if (safeWebGL) {
+      // Probe on a disposable 16x16 canvas BEFORE binding the real canvas, because HTMLCanvasElement
+      // permanently locks its context type after the first successful getContext() call.
+      const probe = probeWebGLDriverIntegrity(attempt);
+      if (!probe.ok) {
+        const msg = `${attempt.contextName}(aa=${attempt.antialias},pdb=true) probe failed: ${probe.reason}`;
+        console.warn(`[KuroCat-3D] ${msg}`);
+        errors.push(msg);
+        continue;
+      }
+    }
+
     let gl: WebGLRenderingContext | WebGL2RenderingContext | null = null;
     try {
       gl = canvas.getContext(attempt.contextName, attempt.attrs) as
@@ -1391,18 +1625,21 @@ function createResilientWebGLRenderer(canvas: HTMLCanvasElement): THREE.WebGLRen
         depth: true,
         stencil: false,
         premultipliedAlpha: true,
+        preserveDrawingBuffer: attempt.attrs.preserveDrawingBuffer === true,
         powerPreference: 'low-power',
       });
       let glVer = 'unknown';
       let glRen = 'unknown';
+      let depthBits = 0;
       try {
         glVer = String(gl.getParameter(gl.VERSION) || 'unknown');
         glRen = String(gl.getParameter(gl.RENDERER) || 'unknown');
+        depthBits = Number(gl.getParameter(gl.DEPTH_BITS) || 0);
       } catch {
         // Ignore restricted GL parameter reads
       }
       console.info(
-        `[KuroCat-3D] initialized: api=${attempt.api} aa=${attempt.antialias} rev=${THREE.REVISION} version=${glVer} renderer=${glRen}`,
+        `[KuroCat-3D] initialized: api=${attempt.api} aa=${attempt.antialias} pdb=${attempt.attrs.preserveDrawingBuffer === true} safe=${safeWebGL} depthBits=${depthBits} rev=${THREE.REVISION} version=${glVer} renderer=${glRen}`,
       );
       return renderer;
     } catch (err) {
@@ -2413,13 +2650,18 @@ export class KuroCatEngine3D {
     } catch {
       this.softwareRenderer = false;
     }
+    if (isSafeWebGLRequested()) {
+      this.maxDprCap = Math.min(this.maxDprCap, 1.0);
+    }
     this.renderer.setPixelRatio(Math.min(this.maxDprCap, window.devicePixelRatio || 1));
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.localClippingEnabled = true;
 
-    this.camera = new THREE.PerspectiveCamera(22, 1.35, 0.1, 100);
-    this.desk = this.skipDesk ? createNoopDesk3D() : new KeyboardAndMouse3D(this.scene);
+    this.camera = new THREE.PerspectiveCamera(22, 1.35, 0.5, 60);
+    this.desk = this.skipDesk
+      ? createNoopDesk3D()
+      : new KeyboardAndMouse3D(this.scene, this.renderer.capabilities.isWebGL2);
     this.desk.setGamepadHome(this.homePos.x, this.homePos.z + 0.98);
     this.nightLamp = this.skipDesk ? createNoopNightLamp3D() : new NightLamp3D(this.scene);
     this.pawMat = this.furSystem.createMaterial('PAW');

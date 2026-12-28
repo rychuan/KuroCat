@@ -21,6 +21,33 @@ export interface AgentBubbleAnchorResult {
   builtInHeadroomPx: number;
 }
 
+export const OVERHEAD_BUBBLE_SCALE_MIN_PET = 0.2;
+export const OVERHEAD_BUBBLE_SCALE_FULL_PET = 0.85;
+export const OVERHEAD_BUBBLE_SCALE_FLOOR = 0.62;
+export const OVERHEAD_BUBBLE_SCALE_INTERACTIVE_FLOOR = 0.72;
+
+/**
+ * Computes a gentle, proportional CSS transform scale for `#overhead-stack` when the pet
+ * is scaled down (`< 85%`), preventing oversized floating bubbles above mini cats (#331)
+ * while keeping text crisp and interactive Ask / Update buttons comfortably clickable.
+ *
+ * - `petScale >= 0.85` -> `1.0` (unchanged full-size bubbles)
+ * - `0.20 <= petScale < 0.85` -> linear ramp from floor (`0.62` default, `0.72` interactive) up to `1.0`
+ */
+export function computeOverheadBubbleScale(
+  petScale: number,
+  hasInteractiveControls = false,
+): number {
+  if (!Number.isFinite(petScale)) return 1;
+  if (petScale >= OVERHEAD_BUBBLE_SCALE_FULL_PET) return 1;
+  const floor = hasInteractiveControls
+    ? OVERHEAD_BUBBLE_SCALE_INTERACTIVE_FLOOR
+    : OVERHEAD_BUBBLE_SCALE_FLOOR;
+  const span = OVERHEAD_BUBBLE_SCALE_FULL_PET - OVERHEAD_BUBBLE_SCALE_MIN_PET;
+  const t = Math.max(0, Math.min(1, (petScale - OVERHEAD_BUBBLE_SCALE_MIN_PET) / span));
+  return Math.round((floor + (1 - floor) * t) * 1000) / 1000;
+}
+
 /**
  * Computes the vertical bottom-anchor for the upward-stacking agent bubble container.
  * - Normal mode: clears ears / Naiwa's tall standing silhouette / Plaza custom skins / headphones / headwear with comfortable breathing room.
@@ -31,7 +58,7 @@ export interface AgentBubbleAnchorResult {
 export function computeAgentBubbleAnchor(input: AgentBubbleAnchorInput): AgentBubbleAnchorResult {
   const stageH = Math.max(1, input.stageHeight);
   const topMargin = 8;
-  const gapAbovePet = Math.max(7, Math.min(12, Math.round(stageH * 0.024)));
+  const gapAbovePet = Math.max(4, Math.min(12, Math.round(stageH * 0.024)));
   const isDafeiyu = input.catBreed === 'dafeiyu';
   const isNaiwa = input.catBreed === 'naiwa';
   const layout = input.keyboardLayout;

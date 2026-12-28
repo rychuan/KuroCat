@@ -36,6 +36,9 @@ test('agent companion label: ids that were already opaque stay opaque', () => {
   for (const id of [
     '',
     'dsh:abc123',
+    'opencode:ses_abc12345',
+    'opencode:ses_814b715b-056c-4548-95b8-7a8442952a48',
+    'opencode:default',
     '8f4c2d1e-7b3a-4c5d-9e6f-1a2b3c4d5e6f',
     'sess_abc123',
     'task-1234',
@@ -47,6 +50,21 @@ test('agent companion label: ids that were already opaque stay opaque', () => {
     assert.equal(isOpaqueSessionId(id), true, id);
     assert.equal(labelFor(id, 'Cursor'), 'Cursor', id);
   }
+});
+
+test('agent companion label: OpenCode bridge session keys fall back to OpenCode', () => {
+  // The generated OpenCode bridge sends `opencode:<sessionID>` as the session key;
+  // OpenCode v2 session IDs are opaque (e.g. `ses_abc12345`) and must not be printed verbatim.
+  assert.equal(labelFor('opencode:ses_abc12345', 'OpenCode'), 'OpenCode');
+  assert.equal(
+    labelFor('opencode:ses_814b715b-056c-4548-95b8-7a8442952a48', 'OpenCode'),
+    'OpenCode',
+  );
+  assert.equal(labelFor('opencode:default', 'OpenCode'), 'OpenCode');
+  assert.equal(labelFor('dsh:opencode:ses_abc12345', 'OpenCode'), 'OpenCode');
+  // Real OpenCode session titles pass through verbatim.
+  assert.equal(labelFor('Fix auth bug', 'OpenCode'), 'Fix auth bug');
+  assert.equal(labelFor('修复登录 Bug', 'OpenCode'), '修复登录 Bug');
 });
 
 test('agent companion label: custom session names are still shown verbatim', () => {
@@ -147,7 +165,7 @@ const translatorFor = (locale) => {
 test('agent status text: every built-in text has a translation in every locale', () => {
   const keys = new Set(Object.values(AGENT_STATUS_TEXT_KEYS).map((k) => k.slice('agent.status.'.length)));
   keys.add('calling_tool');
-  for (const locale of ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'es-ES', 'pt-BR', 'ru-RU', 'de-DE', 'ar-EG']) {
+  for (const locale of ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'es-ES', 'pt-BR', 'ru-RU', 'de-DE', 'fr-FR', 'it-IT', 'ar-EG']) {
     const catalog = loadAgentStatus(locale);
     for (const key of keys) {
       assert.ok(typeof catalog[key] === 'string' && catalog[key].trim(), `${locale} missing agent.status.${key}`);
@@ -231,4 +249,158 @@ test('agent status text: segment splitting', () => {
   assert.equal(localizeAgentStatusText('2/5 - 写代码中…', en), '2/5 - 写代码中…');
   // A known text inside a longer sentence is not translated.
   assert.equal(localizeAgentStatusText('还在写代码中…吗', en), '还在写代码中…吗');
+});
+
+async function loadGeneratedOpenCodePlugin() {
+  const mcpRs = readFileSync(new URL('../src-tauri/src/mcp.rs', import.meta.url), 'utf8');
+  const marker = 'pub fn ensure_opencode_bridge_plugin';
+  const fnIdx = mcpRs.indexOf(marker);
+  assert.notEqual(fnIdx, -1, 'ensure_opencode_bridge_plugin missing in mcp.rs');
+  const rawStart = mcpRs.indexOf('format!(\n        r#"', fnIdx);
+  const altStart = rawStart !== -1 ? rawStart : mcpRs.indexOf('format!(\r\n        r#"', fnIdx);
+  assert.notEqual(altStart, -1, 'format! raw string start missing in ensure_opencode_bridge_plugin');
+  const bodyStart = mcpRs.indexOf('r#"', altStart) + 3;
+  const bodyEnd = mcpRs.indexOf('"#,\n        ver =', bodyStart);
+  const altEnd = bodyEnd !== -1 ? bodyEnd : mcpRs.indexOf('"#,\r\n        ver =', bodyStart);
+  assert.notEqual(altEnd, -1, 'format! raw string end missing in ensure_opencode_bridge_plugin');
+
+  const js = mcpRs
+    .slice(bodyStart, altEnd)
+    .replaceAll('{ver}', '5.2.7')
+    .replaceAll('{port}', '27420')
+    .replaceAll('{{', '{')
+    .replaceAll('}}', '}');
+  const url = `data:text/javascript;base64,${Buffer.from(js, 'utf8').toString('base64')}`;
+  return (await import(url)).default;
+}
+
+test('opencode bridge plugin: retires previous session key when title hydrates or renames (1.x & 2.x)', async () => {
+  const plugin = await loadGeneratedOpenCodePlugin();
+  const sent = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return { ok: true };
+  };
+
+  try {
+    // 1. OpenCode 2.x setup(ctx): async ctx.session.get hydration + session.renamed + session.deleted
+    let resolveTitle;
+    const hooks = {};
+    const eventQueue = [];
+    let notifyEvent;
+    let streamDone = false;
+    const ctx2 = {
+      session: {
+        get: () => new Promise((r) => { resolveTitle = r; }),
+      },
+      tool: {
+        hook: (name, fn) => {
+          hooks[name] = fn;
+          return { dispose() {} };
+        },
+      },
+      event: {
+        subscribe: () => ({
+          [Symbol.asyncIterator]() {
+            return {
+              next() {
+                if (eventQueue.length > 0) {
+                  return Promise.resolve({ value: eventQueue.shift(), done: false });
+                }
+                if (streamDone) {
+                  return Promise.resolve({ value: undefined, done: true });
+                }
+                return new Promise((r) => { notifyEvent = r; });
+              },
+            };
+          },
+        }),
+      },
+    };
+    const pushEvent = (ev) => {
+      if (notifyEvent) {
+        const fn = notifyEvent;
+        notifyEvent = null;
+        fn({ value: ev, done: false });
+      } else {
+        eventQueue.push(ev);
+      }
+    };
+
+    const cleanup = await plugin.setup(ctx2);
+
+    // Before title hydrates, opaque session key uses `dsh:opencode:<id>` -> displays as "OpenCode"
+    hooks['execute.before']({ sessionID: 'ses_abc123', tool: 'bash' });
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].session, 'dsh:opencode:ses_abc123');
+    assert.equal(labelFor(sent[0].session, sent[0].source), 'OpenCode');
+    assert.equal(sent[0].status, 'working');
+    assert.equal(sent[0].autoType, true);
+
+    // Async title hydration resolves (sessionApi.get is scheduled on a microtask)
+    await Promise.resolve();
+    resolveTitle({ title: 'Fix auth bug' });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Next toolAfter must FIRST retire the old opaque key with quiet idle, THEN emit under title
+    hooks['execute.after']({ sessionID: 'ses_abc123', tool: 'bash' });
+    assert.equal(sent.length, 3);
+    assert.equal(sent[1].session, 'dsh:opencode:ses_abc123');
+    assert.equal(sent[1].status, 'idle');
+    assert.equal(sent[1].text, '');
+    assert.equal(sent[1].autoType, false);
+    assert.equal(sent[2].session, 'Fix auth bug');
+    assert.equal(labelFor(sent[2].session, sent[2].source), 'Fix auth bug');
+    assert.equal(sent[2].status, 'thinking');
+
+    // session.renamed followed by session.idle must retire "Fix auth bug" and emit done under new title
+    pushEvent({ type: 'session.renamed', data: { sessionID: 'ses_abc123', title: 'Polish OAuth' } });
+    pushEvent({ type: 'session.idle', data: { sessionID: 'ses_abc123' } });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(sent.length, 5);
+    assert.equal(sent[3].session, 'Fix auth bug');
+    assert.equal(sent[3].status, 'idle');
+    assert.equal(sent[3].autoType, false);
+    assert.equal(sent[4].session, 'Polish OAuth');
+    assert.equal(sent[4].status, 'done');
+
+    // session.deleted retires the last emitted key cleanly
+    pushEvent({ type: 'session.deleted', data: { sessionID: 'ses_abc123' } });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(sent.length, 6);
+    assert.equal(sent[5].session, 'Polish OAuth');
+    assert.equal(sent[5].status, 'idle');
+
+    streamDone = true;
+    if (notifyEvent) notifyEvent({ value: undefined, done: true });
+    await cleanup();
+
+    // 2. OpenCode 1.x server(input): supports input.client.session.get returning { data: { title } }
+    sent.length = 0;
+    let resolveV1;
+    const srv = await plugin.server({
+      client: {
+        session: {
+          get: () => new Promise((r) => { resolveV1 = r; }),
+        },
+      },
+    });
+    await srv['tool.execute.before']({ sessionID: 'ses_v1_99', tool: 'edit' });
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].session, 'dsh:opencode:ses_v1_99');
+
+    await Promise.resolve();
+    resolveV1({ data: { title: 'V1 Refactor' } });
+    await new Promise((r) => setTimeout(r, 10));
+
+    await srv.event({ event: { type: 'session.idle', properties: { sessionID: 'ses_v1_99' } } });
+    assert.equal(sent.length, 3);
+    assert.equal(sent[1].session, 'dsh:opencode:ses_v1_99');
+    assert.equal(sent[1].status, 'idle');
+    assert.equal(sent[2].session, 'V1 Refactor');
+    assert.equal(sent[2].status, 'done');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

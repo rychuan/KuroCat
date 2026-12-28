@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="880" height="112" viewBox="0 0 880 112" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="玩家动力 · 玩黑神话、赛博朋克2077、星露谷等千万款单机游戏">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2563eb" stop-opacity="0.24"/>
+      <stop offset="48%" stop-color="#0f131d" stop-opacity="0.97"/>
+      <stop offset="100%" stop-color="#f97316" stop-opacity="0.20"/>
+    </linearGradient>
+    <linearGradient id="ctaGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="55%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#f97316"/>
+    </linearGradient>
+    <linearGradient id="orangeJoy" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ff9f1c"/>
+      <stop offset="100%" stop-color="#f95b00"/>
+    </linearGradient>
+    <linearGradient id="blueChar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0a84ff"/>
+      <stop offset="100%" stop-color="#0066e6"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="878" height="110" rx="16" fill="#0b0e15"/>
+  <rect x="1" y="1" width="878" height="110" rx="16" fill="url(#bgGrad)" stroke="#3b82f6" stroke-opacity="0.52" stroke-width="1.2"/>
+  <rect x="20" y="29" width="54" height="54" rx="14" fill="#ffffff"/>
+  <g transform="translate(20, 29) scale(0.54)">
+    <rect x="16" y="26" width="24" height="10" rx="2.6" fill="url(#blueChar)"/>
+    <path d="M24 41 C24 39.6 25.1 38.5 26.5 38.5 H30.5 C31.9 38.5 33 39.6 33 41 V46.5 H37.5 C38.9 46.5 40 47.6 40 49 V54.5 C40 55.9 38.9 57 37.5 57 H18.5 C17.1 57 16 55.9 16 54.5 V49 C16 47.6 17.1 46.5 18.5 46.5 H24 Z" fill="url(#blueChar)"/>
+    <path d="M24 62.5 C24 61.1 25.1 60 26.5 60 H30.5 C31.9 60 33 61.1 33 62.5 V70 H38.5 C39.9 70 41 71.1 41 72.5 V77 C41 78.4 39.9 79.5 38.5 79.5 H18.5 C17.1 79.5 16 78.4 16 77 V72.5 C16 71.1 17.1 70 18.5 70 H24 Z" fill="url(#blueChar)"/>
+    <line x1="62" y1="40" x2="68.5" y2="28" stroke="#9ca3af" stroke-width="5" stroke-linecap="round"/>
+    <circle cx="70" cy="27" r="8.2" fill="url(#orangeJoy)"/>
+    <path d="M72.5 22.2 A4.5 4.5 0 0 1 75.5 26.2" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" opacity="0.85"/>
+    <path d="M44 46 C44 41.8 47.4 38.5 51.6 38.5 H75.4 C79.6 38.5 83 41.8 83 46 V46.8 C83 47.9 82.1 48.8 81 48.8 H46 C44.9 48.8 44 47.9 44 46.8 Z" fill="url(#orangeJoy)"/>
+    <path d="M53.5 51.5 H61.5 V62.5 C61.5 66.2 58.6 69 55 69 H53 V77 C53 78.4 51.9 79.5 50.5 79.5 H46.5 C45.1 79.5 44 78.4 44 77 V62.8 C44 61 45.4 59.6 47.2 59.6 H53.5 Z" fill="url(#blueChar)"/>
+    <path d="M65.5 51.5 H73.8 V70 H80.8 C82.2 70 83.3 71.1 83.3 72.5 V77 C83.3 78.4 82.2 79.5 80.8 79.5 H68.2 C66.7 79.5 65.5 78.3 65.5 76.8 Z" fill="url(#blueChar)"/>
+  </g>
+  <rect x="92" y="19" width="160" height="22" rx="11" fill="#1b2438" stroke="#f97316" stroke-opacity="0.62"/>
+  <text x="172" y="34" text-anchor="middle" fill="#fdba74" font-size="11.5" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif">玩家动力 · 游戏生态合作</text>
+  <text x="264" y="34" fill="#94a3b8" font-size="11.5" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif">单机游戏 Mod / 修改器一键安装平台（合作推荐）</text>
+  <text x="92" y="64" fill="#f8fafc" font-size="15.5" font-weight="800" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif">玩《黑神话》《赛博朋克2077》《星露谷》等<tspan fill="#60a5fa">千万款单机游戏</tspan>！</text>
+  <text x="92" y="88" fill="#cbd5e1" font-size="12.5" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif">一键安装使用Mod/修改器，搭配桌宠同步拍键更带感！！玩家动力首页同步推荐 KuroCat。</text>
+  <rect x="706" y="35" width="152" height="42" rx="21" fill="url(#ctaGrad)"/>
+  <text x="782" y="61" text-anchor="middle" fill="#ffffff" font-size="13.5" font-weight="800" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif">免费体验 ↗</text>
+</svg>

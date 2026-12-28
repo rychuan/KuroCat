@@ -110,6 +110,8 @@ struct TrayCheckHandles {
     lang_pt_br: CheckMenuItem<Wry>,
     lang_ru_ru: CheckMenuItem<Wry>,
     lang_de_de: CheckMenuItem<Wry>,
+    lang_fr_fr: CheckMenuItem<Wry>,
+    lang_it_it: CheckMenuItem<Wry>,
     lang_ar_eg: CheckMenuItem<Wry>,
 }
 
@@ -374,6 +376,8 @@ pub fn sync_checkmarks(s: &AppSettings) {
         let _ = h.lang_pt_br.set_checked(s.language == "pt-BR");
         let _ = h.lang_ru_ru.set_checked(s.language == "ru-RU");
         let _ = h.lang_de_de.set_checked(s.language == "de-DE");
+        let _ = h.lang_fr_fr.set_checked(s.language == "fr-FR");
+        let _ = h.lang_it_it.set_checked(s.language == "it-IT");
         let _ = h.lang_ar_eg.set_checked(s.language == "ar-EG");
     }
 }
@@ -866,6 +870,8 @@ fn build_tray_menu(
     let lang_pt_br = CheckMenuItem::with_id(app, "lang_pt-BR", "Português", true, initial.language == "pt-BR", None::<&str>)?;
     let lang_ru_ru = CheckMenuItem::with_id(app, "lang_ru-RU", "Русский", true, initial.language == "ru-RU", None::<&str>)?;
     let lang_de_de = CheckMenuItem::with_id(app, "lang_de-DE", "Deutsch", true, initial.language == "de-DE", None::<&str>)?;
+    let lang_fr_fr = CheckMenuItem::with_id(app, "lang_fr-FR", "Français", true, initial.language == "fr-FR", None::<&str>)?;
+    let lang_it_it = CheckMenuItem::with_id(app, "lang_it-IT", "Italiano", true, initial.language == "it-IT", None::<&str>)?;
     let lang_ar_eg = CheckMenuItem::with_id(app, "lang_ar-EG", "العربية", true, initial.language == "ar-EG", None::<&str>)?;
     let lang_menu = Submenu::with_items(
         app,
@@ -883,6 +889,8 @@ fn build_tray_menu(
             &lang_pt_br,
             &lang_ru_ru,
             &lang_de_de,
+            &lang_fr_fr,
+            &lang_it_it,
             &lang_ar_eg,
         ],
     )?;
@@ -1158,6 +1166,8 @@ fn build_tray_menu(
         lang_pt_br,
         lang_ru_ru,
         lang_de_de,
+        lang_fr_fr,
+        lang_it_it,
         lang_ar_eg,
     };
 
@@ -1918,6 +1928,8 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                 "lang_pt-BR" => apply_language_and_save(app, "pt-BR"),
                 "lang_ru-RU" => apply_language_and_save(app, "ru-RU"),
                 "lang_de-DE" => apply_language_and_save(app, "de-DE"),
+                "lang_fr-FR" => apply_language_and_save(app, "fr-FR"),
+                "lang_it-IT" => apply_language_and_save(app, "it-IT"),
                 "lang_ar-EG" => apply_language_and_save(app, "ar-EG"),
                 "desktop_shortcut" => {
                     let _ = crate::config::create_desktop_shortcut();

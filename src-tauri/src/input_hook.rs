@@ -4027,6 +4027,7 @@ mod win_raw_input {
             ) {
                 reset_ptp_gestures();
                 bump_windows_display_wake_seq();
+                crate::request_windows_topmost_recheck();
                 if let Ok(mut guard) = WIN_DISPLAY_SLEEP_TRACKER.lock() {
                     let next = guard.on_system_resume();
                     drop(guard);
@@ -4044,6 +4045,7 @@ mod win_raw_input {
                     let monitor_off = pbs.data[0] == 0;
                     if !monitor_off {
                         bump_windows_display_wake_seq();
+                        crate::request_windows_topmost_recheck();
                     }
                     if let Ok(mut guard) = WIN_DISPLAY_SLEEP_TRACKER.lock() {
                         let next = guard.on_monitor_power(monitor_off);

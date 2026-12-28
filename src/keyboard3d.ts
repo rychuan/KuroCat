@@ -743,10 +743,14 @@ function makeGamepadShoulderPillTexture(
   return tex;
 }
 
-function createInstancedKeyTopMaterial(atlasTex: THREE.CanvasTexture): THREE.ShaderMaterial {
+function createInstancedKeyTopMaterial(
+  atlasTex: THREE.CanvasTexture,
+  decodeAtlasSrgb = false,
+): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uAtlas: { value: atlasTex },
+      uDecodeAtlasSrgb: { value: decodeAtlasSrgb ? 1.0 : 0.0 },
     },
     vertexShader: `
       attribute vec4 aUvRect;
@@ -766,12 +770,24 @@ function createInstancedKeyTopMaterial(atlasTex: THREE.CanvasTexture): THREE.Sha
     `,
     fragmentShader: `
       uniform sampler2D uAtlas;
+      uniform float uDecodeAtlasSrgb;
       varying vec2 vAtlasUv;
       varying vec3 vTint;
+      float srgbToLinCh(float c) {
+        return c <= 0.04045 ? c / 12.92 : pow(max(1e-5, (c + 0.055) / 1.055), 2.4);
+      }
       void main() {
         vec4 texel = texture2D(uAtlas, vAtlasUv);
-        gl_FragColor = vec4(texel.rgb * vTint, 1.0);
+        vec3 baseRgb = texel.rgb;
+        // On WebGL 1 (three@0.162.0 Kylin/UOS fallback), SRGBColorSpace CanvasTexture is uploaded
+        // without hardware SRGB8_ALPHA8 decode; decode once here before colorspace_fragment re-encodes
+        // so bright white keycaps do not double-gamma overexpose or overflow premultiplied alpha.
+        if (uDecodeAtlasSrgb > 0.5) {
+          baseRgb = vec3(srgbToLinCh(baseRgb.r), srgbToLinCh(baseRgb.g), srgbToLinCh(baseRgb.b));
+        }
+        gl_FragColor = vec4(clamp(baseRgb * vTint, 0.0, 1.0), 1.0);
         #include <colorspace_fragment>
+        gl_FragColor = clamp(gl_FragColor, 0.0, 1.0);
       }
     `,
   });
@@ -978,8 +994,10 @@ export class KeyboardAndMouse3D {
   private privacyPlate: THREE.Mesh | null = null;
   private privacyMat: THREE.MeshBasicMaterial;
   private privacyLabelText = '';
+  private readonly decodeAtlasSrgb: boolean;
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, isWebGL2 = true) {
+    this.decodeAtlasSrgb = !isWebGL2;
     // Open-ended 4-sided beveled keycap frustum (no invisible underside!)
     this.capSideGeo = new THREE.CylinderGeometry(Math.SQRT1_2 * 0.80, Math.SQRT1_2, 1, 4, 1, true);
     this.capSideGeo.rotateY(Math.PI / 4);
@@ -2513,7 +2531,7 @@ export class KeyboardAndMouse3D {
     topGeo.setAttribute('aUvRect', uvAttr);
     topGeo.setAttribute('aTint', tintAttr);
 
-    const topMat = createInstancedKeyTopMaterial(atlas.tex);
+    const topMat = createInstancedKeyTopMaterial(atlas.tex, this.decodeAtlasSrgb);
     const topInst = new THREE.InstancedMesh(topGeo, topMat, keyCount);
     topInst.frustumCulled = false;
     this.boardDisposables.push(sideInst, topInst, topGeo, topMat);

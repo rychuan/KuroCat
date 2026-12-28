@@ -3046,9 +3046,10 @@ html.win7-ulw-mode .companion-night-lamp {
   box-sizing: border-box;
   bottom: var(--overhead-stack-bottom, calc(100vh - 56px));
   left: calc(var(--pet-stage-w, 100vw) * 0.5);
-  transform: translateX(-50%);
-  width: calc(var(--pet-stage-w, 100vw) - 16px);
-  max-width: calc(var(--pet-stage-w, 100vw) - 16px);
+  transform-origin: center bottom;
+  transform: translateX(-50%) scale(var(--overhead-scale, 1));
+  width: calc((var(--pet-stage-w, 100vw) - 16px) / var(--overhead-scale, 1));
+  max-width: calc((var(--pet-stage-w, 100vw) - 16px) / var(--overhead-scale, 1));
   display: flex;
   flex-direction: column-reverse;
   align-items: center;
@@ -3065,18 +3066,20 @@ html.win7-ulw-mode .companion-night-lamp {
 .overhead-stack[data-peek='left'] {
   left: 6px;
   right: auto;
-  transform: none;
-  width: calc(100vw - 12px);
-  max-width: calc(100vw - 12px);
+  transform-origin: left bottom;
+  transform: scale(var(--overhead-scale, 1));
+  width: calc((100vw - 12px) / var(--overhead-scale, 1));
+  max-width: calc((100vw - 12px) / var(--overhead-scale, 1));
   align-items: flex-start;
 }
 
 .overhead-stack[data-peek='right'] {
   left: auto;
   right: 6px;
-  transform: none;
-  width: calc(100vw - 12px);
-  max-width: calc(100vw - 12px);
+  transform-origin: right bottom;
+  transform: scale(var(--overhead-scale, 1));
+  width: calc((100vw - 12px) / var(--overhead-scale, 1));
+  max-width: calc((100vw - 12px) / var(--overhead-scale, 1));
   align-items: flex-end;
 }
 
@@ -3113,7 +3116,7 @@ html.win7-ulw-mode .companion-night-lamp {
 
 .ask-card {
   position: relative;
-  width: min(262px, calc(100vw - 18px));
+  width: min(262px, 100%);
   max-width: 100%;
   padding: 9px 11px 8px;
   border-radius: 13px;
@@ -3384,6 +3387,10 @@ html.win7-ulw-mode .ask-card::after {
   animation: overheadChildIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+.overhead-stack > .update-toast.has-notes {
+  max-width: min(332px, 100%);
+}
+
 @keyframes overheadChildIn {
   from {
     opacity: 0;
@@ -3595,8 +3602,8 @@ html.win7-ulw-mode .ask-card::after {
 
 @media (max-width: 340px) {
   .overhead-stack {
-    width: calc(var(--pet-stage-w, 100vw) - 12px);
-    max-width: calc(var(--pet-stage-w, 100vw) - 12px);
+    width: calc((var(--pet-stage-w, 100vw) - 12px) / var(--overhead-scale, 1));
+    max-width: calc((var(--pet-stage-w, 100vw) - 12px) / var(--overhead-scale, 1));
     gap: 4px;
   }
 
@@ -3623,8 +3630,8 @@ html.win7-ulw-mode .ask-card::after {
 
 @media (max-width: 220px) {
   .overhead-stack {
-    width: calc(var(--pet-stage-w, 100vw) - 6px);
-    max-width: calc(var(--pet-stage-w, 100vw) - 6px);
+    width: calc((var(--pet-stage-w, 100vw) - 6px) / var(--overhead-scale, 1));
+    max-width: calc((var(--pet-stage-w, 100vw) - 6px) / var(--overhead-scale, 1));
     gap: 3px;
   }
 

@@ -108,6 +108,7 @@ interface SessionGuard {
 
 export {
   computeAgentBubbleAnchor,
+  computeOverheadBubbleScale,
   type AgentBubbleAnchorInput,
   type AgentBubbleAnchorResult,
   type AgentBubbleHeadwearTier,

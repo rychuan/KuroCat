@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">KuroCat</string>
+    <string name="accessibility_service_label">KuroCat Synchro de frappe &amp; protection des mots de passe</string>
+    <string name="accessibility_service_desc">Synchronise le rythme de frappe avec la mascotte flottante et protège automatiquement les champs de mot de passe. KuroCat ne lit, n\'enregistre et n\'envoie jamais aucun texte ni mot de passe.</string>
+    <string name="treat_chicken">Friandise au poulet</string>
+    <string name="treat_salmon">Friandise au saumon</string>
+    <string name="treat_lobster">Friandise au homard</string>
+    <string name="fishing_title">Pêche en voilier</string>
+    <string name="fishing_start">Commencer la pêche</string>
+    <string name="fishing_stop">Arrêter la pêche</string>
+    <string name="fishing_mode_auto">Auto</string>
+    <string name="fishing_mode_manual">Manuel</string>
+    <string name="fishing_typing_cast">500 saisies = 1 lancer</string>
+    <string name="fishing_crown">Couronne en or</string>
+    <string name="fishing_gold_rod">Canne en or</string>
+</resources>

@@ -193,9 +193,32 @@ fn generate_session_token() -> Option<String> {
 pub fn build_tauri_shim_js(label: &str, token: &str) -> String {
     let label_js = serde_json::to_string(label).unwrap_or_else(|_| "\"main\"".to_string());
     let token_js = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string());
+    let safe_webgl = match std::env::var("KUROCAT_SAFE_WEBGL") {
+        Ok(v) => {
+            let low = v.trim().to_ascii_lowercase();
+            !low.is_empty() && low != "0" && low != "false" && low != "off"
+        }
+        Err(_) => [
+            "KUROCAT_SOFTWARE_RENDER",
+            "WEBKIT_DISABLE_COMPOSITING_MODE",
+            "WEBKIT_DISABLE_DMABUF_RENDERER",
+        ]
+        .iter()
+        .any(|k| {
+            std::env::var(k)
+                .map(|v| {
+                    let low = v.trim().to_ascii_lowercase();
+                    !low.is_empty() && low != "0" && low != "false"
+                })
+                .unwrap_or(false)
+        }),
+    };
+    let safe_webgl_js = if safe_webgl { "true" } else { "false" };
 
     format!(
         r#"(function() {{
+  window.__KUROCAT_KYLIN_SHELL__ = true;
+  window.__KUROCAT_SAFE_WEBGL__ = {safe_webgl_js};
   if (typeof globalThis === 'undefined') {{
     window.globalThis = window;
   }}

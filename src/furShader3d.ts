@@ -641,7 +641,7 @@ export class FurShaderSystem {
           float chinRest = clamp(uChinRest, 0.0, 1.0);
           float headW = smoothstep(1.14, 1.44, y0);
           float sSpine = smoothstep(0.14, 1.75, y0);
-          float wTorso = pow(max(0.0, sSpine), 1.45);
+          float wTorso = sSpine > 1e-5 ? pow(sSpine, 1.45) : 0.0;
           float w = mix(wTorso, W_HEAD, headW);
           float sw = smoothstep(0.18, BODY_H, y0);
           float headSinkY = HEAD_CY * (1.0 - uBend.z * S_HEAD);
@@ -713,14 +713,14 @@ export class FurShaderSystem {
           localPos = vec3(pDef.x + uBend.x * w, mix(torsoY, headRigidY, headW), pDef.z + uBend.y * w);
         #endif
 
-        vNormal = normalize(normalMatrix * localNrm);
+        vNormal = normalize(normalMatrix * localNrm + vec3(0.0, 0.0, 1e-6));
         vec4 mv = modelViewMatrix * vec4(localPos, 1.0);
         #ifdef ARM
           if (uArmOpaque < 0.5) {
             ${ARM_ROOT_PUSH_GLSL}
           }
         #endif
-        vViewDir = normalize(-mv.xyz);
+        vViewDir = normalize(-mv.xyz + vec3(0.0, 0.0, 1e-6));
         gl_Position = projectionMatrix * mv;
       }
     `;
@@ -766,6 +766,9 @@ export class FurShaderSystem {
         return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
       }
 
+      float safePow(float base, float expv) {
+        return base > 1e-5 ? pow(base, expv) : 0.0;
+      }
       float blob(vec2 p, vec2 c, vec2 r) {
         return 1.0 - smoothstep(0.92, 1.0, length((p - c) / r));
       }
@@ -1117,8 +1120,8 @@ export class FurShaderSystem {
         #endif
 
         // Designer-vinyl / soft matte-velvet 3D studio lighting (inspired by KuroCat app icon — ZERO KeyCat white outline!)
-        vec3 n = normalize(vNormal);
-        vec3 v = normalize(vViewDir);
+        vec3 n = normalize(vNormal + vec3(0.0, 0.0, 1e-6));
+        vec3 v = normalize(vViewDir + vec3(0.0, 0.0, 1e-6));
         float ndv = clamp(dot(n, v), 0.0, 1.0);
         // Pre-normalized (-0.28, 0.74, 0.62) and (0.58, 0.24, 0.45)
         float keyLit = dot(n, vec3(-0.2785, 0.7361, 0.6167));
@@ -1148,10 +1151,10 @@ export class FurShaderSystem {
 
         if (uIsDarkFur > 0.5) {
           // True deep velvety jet-black in linear space (gamma-correct subtle sheen + crisp dark-velvet silhouette rim!)
-          float velvetKey = pow(max(0.0, keyLit), 1.65);
+          float velvetKey = safePow(keyLit, 1.65);
           float velvetFill = max(0.0, fillLit) * 0.16;
           vec3 sheen = vec3(0.0115, 0.0125, 0.0165) * (velvetKey + velvetFill);
-          vec3 rimGlow = vec3(0.022, 0.025, 0.034) * pow(1.0 - ndv, 2.7) * (1.0 - armRootBlend);
+          vec3 rimGlow = vec3(0.022, 0.025, 0.034) * safePow(1.0 - ndv, 2.7) * (1.0 - armRootBlend);
           col += (sheen + rimGlow) * uShade;
           col *= mix(1.0, baseAO, uShade);
         } else {
@@ -1166,7 +1169,7 @@ export class FurShaderSystem {
           #else
             float rimStrength = mix(0.14, 0.03, uPlushAmt);
           #endif
-          col *= 1.0 - uShade * rimStrength * pow(1.0 - ndv, 2.2);
+          col *= 1.0 - uShade * rimStrength * safePow(1.0 - ndv, 2.2);
         }
 
         // Optional British Shorthair / Long-Haired Plush Velvet Fur Layer (bypassed at 0 cost when uPlushAmt == 0)
@@ -1245,14 +1248,18 @@ export class FurShaderSystem {
           #endif
 
           // Signature British Shorthair silver-blue velvet grazing sheen ("高级银蓝绒毛光晕")
-          float rimVelvet = pow(1.0 - ndv, 2.15);
+          float rimVelvet = safePow(1.0 - ndv, 2.15);
           float rimFluff = 0.72 + 0.28 * vnoise3(p * 20.0);
           vec3 silverGlow = vec3(0.085, 0.098, 0.118) * rimVelvet * rimFluff * uPlushSilver * pAmt;
           col += silverGlow * (0.55 + 0.45 * max(0.0, keyLit * 0.5 + 0.5));
         }
 
-        gl_FragColor = vec4(col, armRootAlpha);
+        // Strict [0, 1] clamp before & after sRGB conversion prevents NaN from negative pow()
+        // and RGB > Alpha premultiplied overflow artifacts on KylinOS / WebKitGTK Cairo readback.
+        col = clamp(col, 0.0, 1.0);
+        gl_FragColor = vec4(col, clamp(armRootAlpha, 0.0, 1.0));
         #include <colorspace_fragment>
+        gl_FragColor = clamp(gl_FragColor, 0.0, 1.0);
       }
     `;
 
@@ -1334,7 +1341,7 @@ export class FurShaderSystem {
           float chinRest = clamp(uChinRest, 0.0, 1.0);
           float headW = smoothstep(1.14, 1.44, y0);
           float sSpine = smoothstep(0.14, 1.75, y0);
-          float wTorso = pow(max(0.0, sSpine), 1.45);
+          float wTorso = sSpine > 1e-5 ? pow(sSpine, 1.45) : 0.0;
           float w = mix(wTorso, W_HEAD, headW);
           float sw = smoothstep(0.18, BODY_H, y0);
           float headSinkY = HEAD_CY * (1.0 - uBend.z * S_HEAD);
@@ -1397,9 +1404,9 @@ export class FurShaderSystem {
           localPos = vec3(pDef.x + uBend.x * w, mix(torsoY, headRigidY, headW), pDef.z + uBend.y * w);
         #endif
 
-        vNormal = normalize(normalMatrix * localNrm);
+        vNormal = normalize(normalMatrix * localNrm + vec3(0.0, 0.0, 1e-6));
         vec4 mv = modelViewMatrix * vec4(localPos, 1.0);
-        vViewDir = normalize(-mv.xyz);
+        vViewDir = normalize(-mv.xyz + vec3(0.0, 0.0, 1e-6));
         gl_Position = projectionMatrix * mv;
       }
     `;
@@ -1439,8 +1446,8 @@ export class FurShaderSystem {
       void main() {
         if (uPlushAmt < 0.01 || vFluffMask < 0.04) discard;
         vec3 p = vRest;
-        vec3 n = normalize(vNormal);
-        vec3 v = normalize(vViewDir);
+        vec3 n = normalize(vNormal + vec3(0.0, 0.0, 1e-6));
+        vec3 v = normalize(vViewDir + vec3(0.0, 0.0, 1e-6));
         float ndv = clamp(dot(n, v), 0.0, 1.0);
 
         // Layered shaggy British Shorthair fur strands (drooping slightly downward on outer shells!)
@@ -1454,7 +1461,8 @@ export class FurShaderSystem {
         float alpha = smoothstep(cutoff - 0.14, cutoff + 0.16, density);
         alpha *= mix(0.56, 0.24, uShellFrac) * clamp(vFluffMask, 0.0, 1.0) * uPlushAmt;
         // Emphasize silhouette fuzz & soft shaggy tufts without washing out inner volume
-        float rimBoost = mix(0.62, 1.32, pow(1.0 - ndv, 1.15));
+        float invNdv = max(0.0, 1.0 - ndv);
+        float rimBoost = mix(0.62, 1.32, invNdv > 1e-5 ? pow(invNdv, 1.15) : 0.0);
         alpha = clamp(alpha * rimBoost, 0.0, 0.78);
         if (alpha < 0.02) discard;
 
@@ -1474,8 +1482,10 @@ export class FurShaderSystem {
         col *= tipLift;
         col += vec3(0.068, 0.078, 0.096) * uShellFrac * (0.45 + 0.55 * (1.0 - ndv)) * uPlushSilver * uPlushAmt;
 
-        gl_FragColor = vec4(col, alpha);
+        col = clamp(col, 0.0, 1.0);
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
         #include <colorspace_fragment>
+        gl_FragColor = clamp(gl_FragColor, 0.0, 1.0);
       }
     `;
 

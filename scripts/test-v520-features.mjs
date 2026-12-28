@@ -320,7 +320,7 @@ function flattenJson(obj, prefix = '') {
   return out;
 }
 
-test('10-locale parity: all locales/*.json have complete non-empty knitting, wardrobe/plaza, and naiwa keys', () => {
+test('12-locale parity: all locales/*.json have complete non-empty knitting, wardrobe/plaza, and naiwa keys', () => {
   const expectedLocales = [
     'zh-CN',
     'zh-TW',
@@ -331,6 +331,8 @@ test('10-locale parity: all locales/*.json have complete non-empty knitting, war
     'pt-BR',
     'ru-RU',
     'de-DE',
+    'fr-FR',
+    'it-IT',
     'ar-EG',
   ];
   const localesDir = path.join(repoRoot, 'locales');
@@ -366,7 +368,7 @@ test('10-locale parity: all locales/*.json have complete non-empty knitting, war
     'fishing.toast_naiwa_auto_crown',
   ];
 
-  const nonCjkLocales = new Set(['en-US', 'ko-KR', 'es-ES', 'pt-BR', 'ru-RU', 'de-DE', 'ar-EG']);
+  const nonCjkLocales = new Set(['en-US', 'ko-KR', 'es-ES', 'pt-BR', 'ru-RU', 'de-DE', 'fr-FR', 'it-IT', 'ar-EG']);
 
   for (const loc of expectedLocales) {
     const catalog = flatByLocale[loc];
@@ -393,12 +395,12 @@ test('10-locale parity: all locales/*.json have complete non-empty knitting, war
   }
 });
 
-test('Android KuroI18n.kt & KuroPrefs.kt: 9-locale skins_badge(8), sw_santa_hat_*, skin.naiwa & 5400s parity', () => {
+test('Android KuroI18n.kt & KuroPrefs.kt: 11-locale skins_badge(8), sw_santa_hat_*, skin.naiwa & 5400s parity', () => {
   const i18nKt = fs.readFileSync(
     path.join(repoRoot, 'android/app/src/main/java/com/kurocat/pet/KuroI18n.kt'),
     'utf8',
   );
-  const blocks = ['ZH_CN', 'ZH_TW', 'EN_US', 'JA_JP', 'KO_KR', 'ES_ES', 'PT_BR', 'RU_RU', 'DE_DE'];
+  const blocks = ['ZH_CN', 'ZH_TW', 'EN_US', 'JA_JP', 'KO_KR', 'ES_ES', 'PT_BR', 'RU_RU', 'DE_DE', 'FR_FR', 'IT_IT'];
 
   for (let i = 0; i < blocks.length; i++) {
     const name = blocks[i];

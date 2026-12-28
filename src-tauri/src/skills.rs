@@ -491,6 +491,8 @@ fn build_builtin_cat_piano_meta() -> InstalledSkillMeta {
     name.insert("pt-BR".to_string(), "Piano de Concerto".to_string());
     name.insert("ru-RU".to_string(), "Кото-Рояль".to_string());
     name.insert("de-DE".to_string(), "Katzen-Konzertflügel".to_string());
+    name.insert("fr-FR".to_string(), "Piano de concert des chats".to_string());
+    name.insert("it-IT".to_string(), "Pianoforte da concerto dei gatti".to_string());
     name.insert("ar-EG".to_string(), "بيانو حفلات القطط".to_string());
 
     let mut tagline = BTreeMap::new();
@@ -529,6 +531,14 @@ fn build_builtin_cat_piano_meta() -> InstalledSkillMeta {
     tagline.insert(
         "de-DE".to_string(),
         "3D-Konzertflügel auf dem Desktop: Tippen-als-Musik, Auto-Duett, Rhythmusspiel & MIDI".to_string(),
+    );
+    tagline.insert(
+        "fr-FR".to_string(),
+        "Piano à queue 3D sur le bureau : joue en tapant, duo auto, jeu de rythme et import MIDI".to_string(),
+    );
+    tagline.insert(
+        "it-IT".to_string(),
+        "Pianoforte a coda 3D sul desktop: suona digitando, duetto automatico, gioco ritmico e import MIDI".to_string(),
     );
     tagline.insert(
         "ar-EG".to_string(),

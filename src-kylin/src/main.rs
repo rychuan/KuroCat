@@ -137,6 +137,7 @@ struct LinuxWebkitEnvPlan {
     disable_dmabuf: bool,
     disable_compositing: bool,
     software_render: bool,
+    safe_webgl: bool,
     disable_nv_explicit_sync: bool,
     prefer_x11: bool,
 }
@@ -173,6 +174,11 @@ fn select_linux_webkit_env(
             (false, true, false, false)
         };
 
+    let safe_webgl = domestic_os_or_gpu
+        || software_or_vm_gl
+        || disable_compositing
+        || disable_dmabuf
+        || force_shm;
     let disable_nv_explicit_sync = nvidia_driver && !has_nv_explicit_sync_override;
     let prefer_x11 = has_wayland_display
         && has_x11_display
@@ -184,6 +190,7 @@ fn select_linux_webkit_env(
         disable_dmabuf,
         disable_compositing,
         software_render,
+        safe_webgl,
         disable_nv_explicit_sync,
         prefer_x11,
     }
@@ -441,6 +448,9 @@ fn configure_kylin_display_env() {
     if plan.software_render {
         std::env::set_var("KUROCAT_SOFTWARE_RENDER", "1");
     }
+    if plan.safe_webgl && std::env::var_os("KUROCAT_SAFE_WEBGL").is_none() {
+        std::env::set_var("KUROCAT_SAFE_WEBGL", "1");
+    }
     if plan.disable_nv_explicit_sync {
         std::env::set_var("__NV_DISABLE_EXPLICIT_SYNC", "1");
     }
@@ -449,7 +459,7 @@ fn configure_kylin_display_env() {
     }
 
     eprintln!(
-        "[kurocat-kylin] linux display: webkit={:?} nvidia={} domestic={} sw_or_vm={} force_shm={} disable_dmabuf={} disable_compositing={} sw_render={} nv_no_sync={} prefer_x11={}",
+        "[kurocat-kylin] linux display: webkit={:?} nvidia={} domestic={} sw_or_vm={} force_shm={} disable_dmabuf={} disable_compositing={} sw_render={} safe_webgl={} nv_no_sync={} prefer_x11={}",
         webkit_ver,
         nvidia_driver,
         domestic_os_or_gpu,
@@ -458,6 +468,7 @@ fn configure_kylin_display_env() {
         plan.disable_dmabuf,
         plan.disable_compositing,
         plan.software_render,
+        plan.safe_webgl,
         plan.disable_nv_explicit_sync,
         plan.prefer_x11
     );
@@ -546,6 +557,7 @@ mod tests {
                 disable_dmabuf: true,
                 disable_compositing: true,
                 software_render: true,
+                safe_webgl: true,
                 disable_nv_explicit_sync: false,
                 prefer_x11: false,
             }
@@ -571,6 +583,7 @@ mod tests {
                 disable_dmabuf: true,
                 disable_compositing: false,
                 software_render: false,
+                safe_webgl: true,
                 disable_nv_explicit_sync: false,
                 prefer_x11: false,
             }
@@ -596,6 +609,7 @@ mod tests {
                 disable_dmabuf: false,
                 disable_compositing: false,
                 software_render: false,
+                safe_webgl: true,
                 disable_nv_explicit_sync: true,
                 prefer_x11: true,
             }
@@ -621,6 +635,7 @@ mod tests {
                 disable_dmabuf: false,
                 disable_compositing: false,
                 software_render: false,
+                safe_webgl: false,
                 disable_nv_explicit_sync: false,
                 prefer_x11: false,
             }

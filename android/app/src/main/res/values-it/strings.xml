@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">KuroCat</string>
+    <string name="accessibility_service_label">KuroCat Sync digitazione &amp; protezione password</string>
+    <string name="accessibility_service_desc">Sincronizza il ritmo di digitazione con il pet fluttuante e protegge automaticamente i campi password. KuroCat non legge, salva o invia mai testi né password.</string>
+    <string name="treat_chicken">Snack al pollo</string>
+    <string name="treat_salmon">Snack al salmone</string>
+    <string name="treat_lobster">Snack all\'aragosta</string>
+    <string name="fishing_title">Pesca in barca a vela</string>
+    <string name="fishing_start">Inizia a pescare</string>
+    <string name="fishing_stop">Smetti di pescare</string>
+    <string name="fishing_mode_auto">Auto</string>
+    <string name="fishing_mode_manual">Manuale</string>
+    <string name="fishing_typing_cast">500 input = 1 lancio</string>
+    <string name="fishing_crown">Corona d\'oro</string>
+    <string name="fishing_gold_rod">Canna d\'oro</string>
+</resources>

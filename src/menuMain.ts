@@ -61,6 +61,7 @@ import {
 } from './skillDockPrefs';
 import { DEFAULT_TAIL_KEY_IDS, type KeyboardOrientation, type TailKeyMode } from './tailKeyTypes';
 import { DEFAULT_BUILTIN_CATS, isNonCatBreedId, type CatSkinConfig } from './catSkins';
+import { countWornNativeAccessories } from './accessoryBadgeCount';
 import {
   getCompatiblePlazaAccessoryCount,
   getImportedNonPinnedSkinCount,
@@ -71,6 +72,7 @@ import {
   isInlineTextInputFocused,
   isOpen2DOnlySkinId,
   isOpenCharacterSkinId,
+  refreshInlineAccCount,
   setInlineWardrobeState,
   syncInlineWardrobe,
 } from './menuInlineWardrobe';
@@ -834,6 +836,20 @@ function getFollowPopoverCopy(): FollowPopoverCopy {
       sub: 'Open-Source-Projekt · dein Star motiviert',
       ghBtn: '⭐ Star auf GitHub geben ↗',
       discBtn: '💬 Feedback & Diskussionen ↗',
+    },
+    'fr-FR': {
+      btnTitle: 'Suivre et commenter',
+      title: 'Soutenir KuroCat',
+      sub: 'Projet open source · ta Star nous motive',
+      ghBtn: '⭐ Mettre une Star sur GitHub ↗',
+      discBtn: '💬 Avis et discussions ↗',
+    },
+    'it-IT': {
+      btnTitle: 'Segui e feedback',
+      title: 'Sostieni KuroCat',
+      sub: 'Progetto open source · la tua Star ci motiva',
+      ghBtn: '⭐ Metti una Star su GitHub ↗',
+      discBtn: '💬 Feedback e discussioni ↗',
     },
     'ar-EG': {
       btnTitle: 'متابعة واقتراحات',
@@ -2629,6 +2645,10 @@ function syncInteractCollapseUI(): void {
     styleSummaryPillEl.classList.toggle('hidden', !interactCollapsed.style || extras.length === 0);
   }
 
+  // Issue #340: keep the 饰品装扮 worn-count badge in sync whenever native gear
+  // (collar/headset/crowns/santa hat/scarf) or breed changes.
+  refreshInlineAccCount();
+
   if (displaySummaryPillEl) {
     const isNonCatNow = isNonCatBreedId(settings.catBreed);
     const dimLabel = isNonCatNow
@@ -3105,7 +3125,6 @@ function syncUI(): void {
   const breedSwitched = lastSyncedTagBreed !== curBreedId;
   lastSyncedTagBreed = curBreedId;
 
-  const isDafeiyu = settings.catBreed === 'dafeiyu';
   const isNaiwa = settings.catBreed === 'naiwa';
   // DaFeiYu is 2D-only and Naiwa is 3D-only — hide render mode switcher (and its divider) for both!
   document.getElementById('render-mode-row')?.classList.toggle('hidden', isNonCat);
@@ -3241,8 +3260,6 @@ function syncUI(): void {
   document.querySelectorAll<HTMLButtonElement>('[data-hudmode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.hudmode === desktopHudMode);
   });
-  document.getElementById('eye-gaze-row')?.classList.toggle('hidden', isDafeiyu);
-  document.getElementById('eye-gaze-divider')?.classList.toggle('hidden', isDafeiyu);
   const gamepadRowEl = document.getElementById('gamepad-row');
   if (gamepadRowEl) {
     gamepadRowEl.classList.remove('hidden');
@@ -4790,6 +4807,22 @@ async function bootstrap(): Promise<void> {
     isTauri: () => inTauriMode,
     getCatBreed: () => settings.catBreed || 'black',
     getRenderMode: () => (settings.renderMode === '2d' ? '2d' : '3d'),
+    getWornNativeAccessoryCount: () =>
+      countWornNativeAccessories({
+        catBreed: settings.catBreed,
+        collarColor: settings.collarColor,
+        headphoneMode: settings.headphoneMode,
+        crownUnlocked: fishingState.crownUnlocked,
+        wearCrown: fishingState.wearCrown,
+        diamondCrownUnlocked: fishingState.diamondCrownUnlocked,
+        wearDiamondCrown: fishingState.wearDiamondCrown,
+        twinCrownUnlocked: fishingState.twinCrownUnlocked,
+        wearTwinCrown: fishingState.wearTwinCrown,
+        santaHatUnlocked: knittingState.santaHatUnlocked,
+        wearSantaHat: knittingState.wearSantaHat,
+        christmasScarfUnlocked: knittingState.christmasScarfUnlocked,
+        wearChristmasScarf: knittingState.wearChristmasScarf,
+      }),
     onAppliedSkin: (nextSettings, nextWardrobe) => {
       if (nextSettings && typeof nextSettings === 'object') {
         settings = nextSettings as AppSettings;

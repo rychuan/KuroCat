@@ -36,6 +36,7 @@ const WM_APP_REASSERT_TOPMOST: u32 = WM_APP + 6;
 const WM_APP_SHUTDOWN: u32 = WM_APP + 7;
 const WM_APP_SET_OPACITY: u32 = WM_APP + 8;
 const WM_APP_RELEASE_CAPTURE: u32 = WM_APP + 9;
+const WM_APP_REBIND_TOPMOST: u32 = WM_APP + 10;
 const HOVER_FADE_ALPHA: u8 = 36;
 
 struct PendingFrame {
@@ -738,6 +739,31 @@ unsafe extern "system" fn ulw_wnd_proc(
             }
             0
         }
+        WM_APP_REBIND_TOPMOST => {
+            hub().always_on_top.store(true, Ordering::Relaxed);
+            if hub().visible.load(Ordering::Relaxed) {
+                SetWindowPos(
+                    hwnd,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                sync_overlay_zorder(true);
+            }
+            0
+        }
         WM_APP_SHUTDOWN => {
             let _ = DestroyWindow(hwnd);
             0
@@ -1147,6 +1173,27 @@ pub fn reassert_topmost() {
         unsafe {
             let _ = PostMessageW(h, WM_APP_REASSERT_TOPMOST, 0, 0);
         }
+    }
+}
+
+/// Force a `HWND_NOTOPMOST -> HWND_TOPMOST` Z-order rebind on the Win7 ULW window when a stale
+/// `WS_EX_TOPMOST` bit left it buried beneath normal desktop windows.
+pub fn rebind_topmost() {
+    hub().always_on_top.store(true, Ordering::Relaxed);
+    if let Some(h) = hwnd() {
+        unsafe {
+            let _ = PostMessageW(h, WM_APP_REBIND_TOPMOST, 0, 0);
+        }
+    }
+}
+
+/// Keep `always_on_top` state consistent and synchronously position the Win7 ULW window directly
+/// below a topmost blocker (`target_hwnd`) without posting an async `WM_APP_SET_TOPMOST` message
+/// that would race later and promote the pet back above the blocker.
+pub fn place_below_topmost(target_hwnd: HWND, force_rebind_topmost: bool) {
+    hub().always_on_top.store(true, Ordering::Relaxed);
+    if let Some(h) = hwnd() {
+        crate::win_place_below_hwnd(h, target_hwnd, false, force_rebind_topmost);
     }
 }
 

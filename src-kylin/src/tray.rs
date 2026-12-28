@@ -452,6 +452,8 @@ pub fn build_tray_items(s: &AppSettings, paused: bool) -> Vec<TrayItemSpec> {
         ("pt-BR", "Português".to_string()),
         ("ru-RU", "Русский".to_string()),
         ("de-DE", "Deutsch".to_string()),
+        ("fr-FR", "Français".to_string()),
+        ("it-IT", "Italiano".to_string()),
         ("ar-EG", "العربية".to_string()),
     ] {
         items.push(TrayItemSpec::check(

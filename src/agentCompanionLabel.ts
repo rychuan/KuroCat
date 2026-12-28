@@ -9,7 +9,7 @@
 export function isOpaqueSessionId(raw: string): boolean {
   const s = raw.trim();
   if (!s) return true;
-  if (/^dsh:/i.test(s)) return true;
+  if (/^(dsh|opencode):/i.test(s)) return true;
   // Orca hands out machine handles, not names: a chat pane key is
   // `structured-agent-session-<orcaSessionId>:<paneUuid>` and a terminal is `term_<uuid>`.
   // Both are session keys for bubble de-duplication only; the label is the `Orca · <workspace>`

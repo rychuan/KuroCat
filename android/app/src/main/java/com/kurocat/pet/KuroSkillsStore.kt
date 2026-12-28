@@ -704,6 +704,8 @@ object KuroSkillsStore {
             "pt-BR" to "Piano de Concerto",
             "ru-RU" to "Кото-Рояль",
             "de-DE" to "Katzen-Konzertflügel",
+            "fr-FR" to "Piano de concert des chats",
+            "it-IT" to "Pianoforte da concerto dei gatti",
             "ar-EG" to "بيانو حفلات القطط",
         ),
         tagline = mapOf(
@@ -716,6 +718,8 @@ object KuroSkillsStore {
             "pt-BR" to "Piano de cauda 3D: toque digitando, dueto automático, ritmo e MIDI",
             "ru-RU" to "3D-рояль: музыка от печати, авто-дуэт, ритм-игра и импорт MIDI",
             "de-DE" to "3D-Konzertflügel: Tippen-als-Musik, Auto-Duett, Rhythmusspiel & MIDI",
+            "fr-FR" to "Piano à queue 3D : joue en tapant, duo auto, jeu de rythme et MIDI",
+            "it-IT" to "Pianoforte a coda 3D: suona digitando, duetto automatico, gioco ritmico e MIDI",
             "ar-EG" to "بيانو حفلات ثلاثي الأبعاد: اعزف بالكتابة، وعزف ثنائي تلقائي، ولعبة إيقاع",
         ),
         sourceUrl = "https://github.com/qianyiai/KuroCat",

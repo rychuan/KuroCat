@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   computeBodySpotTransform,
   computeDesktop2DViewportTransform,
+  computeSprite2DPawOffsetX,
 } from '../src/cat2dMath.ts';
 
 test('#177: horizontal/vertical AI bubble expansion never shrinks 2D pet or keyboard', () => {
@@ -216,5 +217,50 @@ test('#144: upper-chest, off-center, and lower-hip spots track spinePoint withou
   assert.ok(
     extremeSpot.cx < spClamp.x + 0.2 * 65 * extremeSpot.scaleX,
     `out-of-range spot should follow leftward spine tangent: cx=${extremeSpot.cx}`,
+  );
+});
+
+test('#330: sprite_2d leftOffsetX ignores leaked mouse X while leftPaw is in mouse mode', () => {
+  const catCenterX = 196;
+  const idleOffset = computeSprite2DPawOffsetX({
+    pawX: catCenterX - 19,
+    pawMode: 'idle',
+    catCenterX,
+    side: 'left',
+  });
+  const mouseModeOffset = computeSprite2DPawOffsetX({
+    pawX: 54,
+    pawMode: 'mouse',
+    catCenterX,
+    side: 'left',
+  });
+  assert.ok(Math.abs(idleOffset - 0.7) < 1e-9);
+  assert.equal(mouseModeOffset, idleOffset);
+});
+
+test('#330: sprite_2d paw offsets preserve keyboard tracking and ±22 clamping for non-mouse modes', () => {
+  const catCenterX = 196;
+  const leftPoke = computeSprite2DPawOffsetX({
+    pawX: 122,
+    pawMode: 'poke',
+    catCenterX,
+    side: 'left',
+  });
+  const rightPoke = computeSprite2DPawOffsetX({
+    pawX: 270,
+    pawMode: 'poke',
+    catCenterX,
+    side: 'right',
+  });
+  assert.ok(Math.abs(leftPoke - (122 - (catCenterX - 24)) * 0.14) < 1e-9);
+  assert.ok(Math.abs(rightPoke - (270 - (catCenterX + 24)) * 0.14) < 1e-9);
+
+  assert.equal(
+    computeSprite2DPawOffsetX({ pawX: -500, pawMode: 'poke', catCenterX, side: 'left' }),
+    -22,
+  );
+  assert.equal(
+    computeSprite2DPawOffsetX({ pawX: 900, pawMode: 'poke', catCenterX, side: 'right' }),
+    22,
   );
 });

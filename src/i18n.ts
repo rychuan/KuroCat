@@ -10,6 +10,8 @@ export type ShippedLocale =
   | 'pt-BR'
   | 'ru-RU'
   | 'de-DE'
+  | 'fr-FR'
+  | 'it-IT'
   | 'ar-EG';
 export type LanguageSetting = 'auto' | ShippedLocale;
 
@@ -23,6 +25,8 @@ export const SHIPPED_LOCALES: readonly ShippedLocale[] = [
   'pt-BR',
   'ru-RU',
   'de-DE',
+  'fr-FR',
+  'it-IT',
   'ar-EG',
 ];
 
@@ -37,6 +41,8 @@ const LOCALE_LOADERS: Partial<
   'pt-BR': () => import('../locales/pt-BR.json'),
   'ru-RU': () => import('../locales/ru-RU.json'),
   'de-DE': () => import('../locales/de-DE.json'),
+  'fr-FR': () => import('../locales/fr-FR.json'),
+  'it-IT': () => import('../locales/it-IT.json'),
   'ar-EG': () => import('../locales/ar-EG.json'),
 };
 
@@ -149,6 +155,8 @@ export function resolveLocaleTag(raw?: string | null): ShippedLocale {
   if (primary === 'pt') return 'pt-BR';
   if (primary === 'ru') return 'ru-RU';
   if (primary === 'de') return 'de-DE';
+  if (primary === 'fr') return 'fr-FR';
+  if (primary === 'it') return 'it-IT';
   if (primary === 'ar') return 'ar-EG';
   if (primary === 'en') return 'en-US';
   return 'en-US';

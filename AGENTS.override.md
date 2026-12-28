@@ -20,7 +20,7 @@
 
 - `src/pet.css`、`locales/*.json`、`src-tauri/src/mcp.rs` 不写定制。
 - 不新增 `LOCAL-FORK:` 标记：`src/` 与 `src-tauri/src/` 总数保持 **25**，`menu.html` 保持 **1**。
-- 版本号三处一致：**5.2.8**（官方 + 1 补丁），不改版本号。
+- 版本号三处一致：**5.2.9**（官方 + 1 补丁），不改版本号。
 
 ## 开工三件事
 

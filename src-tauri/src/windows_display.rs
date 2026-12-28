@@ -527,6 +527,9 @@ fn watch_topology(app: AppHandle, mut previous: Vec<Display>) {
             if sig.is_empty() {
                 continue;
             }
+            if sig != previous_sig {
+                crate::request_windows_topmost_recheck();
+            }
             if !in_wake_reconcile && sig == previous_sig {
                 continue;
             }

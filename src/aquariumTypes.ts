@@ -486,6 +486,8 @@ export function getCrabSignText(locale: string): string {
   if (loc.startsWith('ko')) return '딴짓 적발!';
   if (loc.startsWith('de')) return 'ERWISCHT!';
   if (loc.startsWith('es')) return '¡PILLADO!';
+  if (loc.startsWith('fr')) return 'PRIS !';
+  if (loc.startsWith('it')) return 'BECCATO!';
   if (loc.startsWith('pt')) return 'PEGUEI!';
   if (loc.startsWith('ru')) return 'ПОПАЛСЯ!';
   if (loc.startsWith('ar')) return 'ضبطتك!';
