@@ -10880,18 +10880,22 @@ export class KuroCatEngine3D {
     this.groomEarPressR += (targetEarPressR - this.groomEarPressR) * approach(16, dt);
     this.kneadAmt += (targetKnead - this.kneadAmt) * approach(9, dt);
 
-    // LOCAL-FORK: two one-off reactions, computed once per frame here and applied at the lines below
-    // that read `highFive.` and `startle.`. "High five" (src/local/highFive.ts) celebrates an agent
-    // finishing real work or a long stretch of typing ending; its paw rides upstream's wave, so the
-    // lift feeds `targetWave` here (paw reach, eyes, blush, head, tail). "Startle" (src/local/startle.ts)
-    // reacts to an agent error or a burst of backspaces (body spring, ears, eyes, chin, tail).
-    // "Head bob" (src/local/headBob.ts) sways the head to the beat while music plays through the
-    // headphones (head, ears, eyes, tail). "Sigh" (src/local/sigh.ts) lets the cat sink a little
-    // when a long brisk stretch of typing ends (body, head, lids, gaze, tail). "Cursor peek"
-    // (src/local/cursorPeek.ts) locks onto a pointer travelling near the window's edges after a
-    // while without typing (body, head, ears, gaze, eyes). The state before this point does not
-    // yet know about
-    // mousing or a held gamepad, so both are asked directly.
+    // LOCAL-FORK: the fork's five short reactions are computed once per frame here and applied
+    // at the lines below that read `highFive.`, `startle.`, `cursorPeek.`, `headBob.` and `sigh.`:
+    //   - "high five" (src/local/highFive.ts): an agent finishing real work, or a long stretch of
+    //     typing ending. Its paw rides upstream's wave, so the lift feeds `targetWave` here
+    //     (paw reach, eyes, blush, head, tail).
+    //   - "startle" (src/local/startle.ts): an agent error, or a burst of backspaces (body spring,
+    //     ears, eyes, chin, tail).
+    //   - "cursor peek" (src/local/cursorPeek.ts): a pointer travelling near the window's edges
+    //     after a while without typing (body, head, ears, gaze, eyes).
+    //   - "head bob" (src/local/headBob.ts): music playing through the headphones (head, ears,
+    //     eyes, tail).
+    //   - "sigh" (src/local/sigh.ts): a long brisk stretch of typing ending (body, head, lids,
+    //     gaze, tail).
+    // The state before this point does not yet know about mousing or a held gamepad, so both are
+    // asked directly. Where two of them could play at once, the order below says who gives way:
+    // the sway gives way to everything, the cursor peek to the sigh, the sigh to the first two.
     const outranked =
       isNaiwa ||
       this.privacyMode ||
@@ -10912,14 +10916,6 @@ export class KuroCatEngine3D {
     const startle = startleState.step(dt, outranked);
     if (highFive.kick) this.sSquash.kick(0.18);
     if (startle.kick) this.sSquash.kick(STARTLE.squashKick);
-    // Music that put the headphones on and is playing right now. Typing only pauses it, and it
-    // gives way to the two reactions above and to an agent that is thinking (the ponder pose).
-    const headBob = headBobState.step({
-      dt,
-      typing: t - this.lastKey < 0.65,
-      blocked: outranked || highFive.active || startle.active,
-      thinking: this.agentThinking,
-    });
     // Typing ends a sigh, and a stretch long enough to be celebrated is left to the celebration.
     const sigh = sighState.step({
       t,
@@ -10935,6 +10931,14 @@ export class KuroCatEngine3D {
       y: this.lastSampleY ?? 0.5,
       idleSec: t - this.lastKey,
       blocked: outranked || t - this.lastKey < 0.65 || highFive.active || startle.active || sigh.active,
+    });
+    // Music that put the headphones on and is playing right now. Typing only pauses it, and it
+    // gives way to every reaction above and to an agent that is thinking (the ponder pose).
+    const headBob = headBobState.step({
+      dt,
+      typing: t - this.lastKey < 0.65,
+      blocked: outranked || highFive.active || startle.active || sigh.active || cursorPeek.locked,
+      thinking: this.agentThinking,
     });
     if (highFive.lift > 0) {
       this.wavePhase = (this.wavePhase + dt * 9.2) % (Math.PI * 2);

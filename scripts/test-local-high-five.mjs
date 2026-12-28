@@ -274,7 +274,7 @@ test('the engine computes the celebration once per frame and applies it in the f
   assert.equal(code.split('+ highFive.tailLift').length - 1, 1, lost('尾巴没有竖起'));
   assert.equal(code.split('highFive.tailSwing * 0.14').length - 1, 1, lost('尾巴没有摇晃'));
   // The calculation sits in the local marked block it shares with the startle, ahead of the wave's smoothing.
-  const marker = engine.indexOf('// LOCAL-FORK: two one-off reactions');
+  const marker = engine.indexOf('// LOCAL-FORK: the fork\'s five short reactions');
   const stepInEngine = engine.indexOf('highFiveState.step({');
   const smooth = code.indexOf('this.waveAmt += (targetWave - this.waveAmt)');
   assert.ok(marker >= 0 && stepInEngine > marker && stepInEngine - marker < 2_400, lost('击掌的计算不在本地标记块里'));

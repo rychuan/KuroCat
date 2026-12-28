@@ -168,6 +168,73 @@ test('the eyes look where the pointer is, in the right direction on both axes', 
   }
 });
 
+test('many minutes of start-and-stop pointer movement leave the travel measure exact', () => {
+  // The travel window is kept in place rather than rebuilt every frame (audit of local/5.2.9-7),
+  // so this checks that nothing drifts over a long run: a lock still needs 0.45 inside one second
+  // and still ends after 1.8 s of stillness, the ten-thousandth time as much as the first.
+  const step = createCursorPeekStepper();
+  let t = 0;
+  let locks = 0;
+  let wasLocked = false;
+  const move = (t) => [0.92, 0.5 + 0.25 * Math.sin(t * Math.PI * 2)];
+  for (let round = 0; round < 200; round += 1) {
+    for (let i = 0; i < 60; i += 1) {
+      t += DT;
+      const [x, y] = move(t);
+      const pose = step({ t, dt: DT, x, y, idleSec: 1_000, blocked: false });
+      if (pose.locked && !wasLocked) locks += 1;
+      wasLocked = pose.locked;
+    }
+    const lockedAfterMoving = wasLocked;
+    for (let i = 0; i < 150; i += 1) {
+      t += DT;
+      const pose = step({ t, dt: DT, x: 0.92, y: 0.5, idleSec: 1_000, blocked: false });
+      wasLocked = pose.locked;
+    }
+    assert.equal(lockedAfterMoving, true, `round ${round}: did not lock`);
+    assert.equal(wasLocked, false, `round ${round}: did not unlock after 2.5 s of stillness`);
+    // Inside the cooldown: moving again does nothing.
+    for (let i = 0; i < 60; i += 1) {
+      t += DT;
+      const [x, y] = move(t);
+      assert.equal(step({ t, dt: DT, x, y, idleSec: 1_000, blocked: false }).locked, false, `round ${round}: locked inside the cooldown`);
+    }
+    t += 5; // past the cooldown
+  }
+  assert.equal(locks, 200);
+});
+
+test('the gaze is handed to the engine unscaled, so the engine scales it exactly once', () => {
+  // Found in the audit of local/5.2.9-7: scaled here and blended with the weight again there, the
+  // eyes moved by the square of the weight and barely moved at all while the pose faded.
+  const step = createCursorPeekStepper();
+  // A sweep along the right edge earns the lock; afterwards the pointer only has to keep
+  // moving a little, near the top-right corner, for the lock to hold.
+  const sweep = (t) => [0.92, 0.5 + 0.25 * Math.sin(t * Math.PI * 2)];
+  const near = (t) => [0.95 + 0.01 * Math.sin(t * 9), 0.2 + 0.01 * Math.cos(t * 7)];
+  /** Runs `seconds` with the pointer at `pointer(t)` and returns the last pose. */
+  const drive = (stepper, from, seconds, pointer) => {
+    let pose = null;
+    for (let i = 0; i < Math.round(seconds / DT); i += 1) {
+      const t = from + i * DT;
+      const [x, y] = pointer(t);
+      pose = stepper({ t, dt: DT, x, y, idleSec: 1_000, blocked: false });
+    }
+    return pose;
+  };
+  const locked = drive(step, 0, 0.6, sweep);
+  assert.equal(locked.locked, true, 'the sweep should earn the lock');
+  const pose = drive(step, 0.6, 3, near);
+  const full = cursorPeekGaze(0.95, 0.2);
+  assert.ok(Math.abs(pose.gazeX - full.x) < 0.04, `at full weight the eyes look at ${pose.gazeX}, the pointer is at ${full.x}`);
+  // Half way through the fade the target itself is unchanged: only the engine's blend is smaller.
+  const fresh = createCursorPeekStepper();
+  drive(fresh, 0, 0.6, sweep);
+  const half = drive(fresh, 0.6, 0.17, near);
+  assert.ok(half.weight > 0.3 && half.weight < 0.9, `expected a half-faded pose, got weight ${half.weight}`);
+  assert.ok(Math.abs(half.gazeX - full.x) < 0.04, `while fading the target already shrank to ${half.gazeX}`);
+});
+
 test('the engine computes the pose in the shared marked block and applies it', () => {
   const engine = read('src/catEngine3d.ts');
   const code = engine.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
@@ -180,7 +247,7 @@ test('the engine computes the pose in the shared marked block and applies it', (
   assert.equal(code.split('+ cursorPeek.iris)').length - 1, 2, lost('眼眶没有微放大'));
   assert.equal(code.split('blinkClose * 0.8 * (1 - cursorPeek.weight)').length - 1, 1, lost('没有压过慢眨眼'));
   assert.equal(code.split('cursorPeek.weight > 0.3 ||').length - 1, 1, lost('静默的盯屏思考没有为追逐光标让位'));
-  const marker = engine.indexOf('// LOCAL-FORK: two one-off reactions');
+  const marker = engine.indexOf('// LOCAL-FORK: the fork\'s five short reactions');
   const stepAt = engine.indexOf('cursorPeekState({');
   assert.ok(marker >= 0 && stepAt > marker && stepAt - marker < 6_400, lost('追逐光标的计算不在本地标记块里'));
   // The position is the engine's own window-relative pointer position.

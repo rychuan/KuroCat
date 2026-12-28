@@ -253,7 +253,7 @@ export type { HighFiveAgentEvent, HighFiveInputs, HighFivePose, HighFiveStepper 
 export { STARTLE, startle, startleEarFold, startleEyeShock, startleHeadPitch, startlePupilScale, startleTailTremor } from './startle';
 export type { StartlePose, StartleReason, StartleStepper } from './startle';
 export { HEAD_BOB, createHeadBobStepper, headBob } from './headBob';
-export type { HeadBobInputs, HeadBobPose, HeadBobSignals, HeadBobStepper } from './headBob';
+export type { HeadBobInputs, HeadBobPose, HeadBobStepper } from './headBob';
 export { SIGH, sigh, sighLid, sighSlump } from './sigh';
 export type { SighInputs, SighPose, SighStepper } from './sigh';
 export { CURSOR_PEEK, createCursorPeekStepper, cursorPeek, cursorPeekAtEdge, cursorPeekGaze, cursorPeekSaccade } from './cursorPeek';

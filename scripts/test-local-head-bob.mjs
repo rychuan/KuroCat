@@ -20,8 +20,9 @@ function rig() {
   const stepper = createHeadBobStepper();
   /** Music through `auto`: playing right now, and the debounced answer agrees. */
   const listening = () => {
-    stepper.noteRaw(true, true);
-    stepper.noteActive(true, true);
+    stepper.noteMode(true);
+    stepper.noteRaw(true);
+    stepper.noteActive(true);
   };
   /** Runs `seconds` of frames and returns the last pose. */
   const advance = (seconds, inputs = {}, each) => {
@@ -60,15 +61,32 @@ test('a pause stops the sway at once, long before the headphones come off', () =
   r.listening();
   r.advance(3);
   // The music pauses: the raw signal drops, the debounced answer stays true for six more seconds.
-  r.stepper.noteRaw(false, true);
+  r.stepper.noteRaw(false);
   const after = r.advance(0.65);
   assert.ok(after.weight < 0.05, lost(`音乐暂停 0.65 秒后还在晃，权重 ${after.weight}`));
   // Still "active": the headphones have not come off, and that alone must not keep the sway going.
   assert.equal(r.advance(2).weight, 0);
   // The music returns inside those six seconds: the sway comes back without a jump.
-  r.stepper.noteRaw(true, true);
+  r.stepper.noteRaw(true);
   const back = r.advance(0.1);
   assert.ok(back.weight > 0 && back.weight < 0.5, `it fades back in, got ${back.weight}`);
+});
+
+test('switching the headphones away from auto stops a sway that is already playing', () => {
+  // Found in the audit of local/5.2.9-5: while the mode is not `auto` no playback signal
+  // arrives, so without this the sway would keep its last answer and go on until the song ended.
+  const r = rig();
+  r.listening();
+  assert.ok(r.advance(3).weight > 0.95);
+  r.stepper.noteMode(false);
+  const after = r.advance(0.65);
+  assert.ok(after.weight < 0.05, lost(`耳机模式切走 0.65 秒后还在晃，权重 ${after.weight}`));
+  assert.equal(after.arc, false);
+  // Back on auto, with the music still playing, it returns.
+  r.stepper.noteMode(true);
+  r.stepper.noteRaw(true);
+  r.stepper.noteActive(true);
+  assert.ok(r.advance(1).weight > 0.5, lost('切回 auto 模式后没有恢复晃动'));
 });
 
 test('the sway needs auto: headphones set to on or off never sway', () => {
@@ -78,8 +96,9 @@ test('the sway needs auto: headphones set to on or off never sway', () => {
     [false, true, true, 'paused'],
   ]) {
     const r = rig();
-    r.stepper.noteRaw(raw, auto);
-    r.stepper.noteActive(active, auto);
+    r.stepper.noteMode(auto);
+    r.stepper.noteRaw(raw);
+    r.stepper.noteActive(active);
     assert.equal(r.advance(3).weight, 0, `${name}: the cat swayed`);
   }
 });
@@ -141,9 +160,9 @@ test('the beat advances only while the sway moves, and never jumps when it retur
   const beat = (Math.PI * 2 * HEAD_BOB.bpm) / 60;
   const frames = [];
   r.advance(3, {}, (pose) => frames.push(pose));
-  r.stepper.noteRaw(false, true);
+  r.stepper.noteRaw(false);
   r.advance(1, {}, (pose) => frames.push(pose));
-  r.stepper.noteRaw(true, true);
+  r.stepper.noteRaw(true);
   r.advance(0.3, {}, (pose) => frames.push(pose));
 
   let lastMoving = null;
@@ -182,7 +201,7 @@ test('the eyes close above 0.55 and open below 0.45, without flickering in betwe
   assert.ok(sawClosed, 'the eyes never closed in a happy arc');
   assert.equal(sawOpenAboveOn, false, 'the eyes stayed open although the weight was above the closing point');
   // Fading out from full: the eyes stay closed through the band between the two thresholds.
-  r.stepper.noteRaw(false, true);
+  r.stepper.noteRaw(false);
   let flickered = false;
   let was = true;
   r.advance(1, {}, (pose) => {
@@ -201,11 +220,14 @@ test('the engine computes the sway in the shared marked block and applies it', (
   assert.equal(code.split('headBob.ear * 0.5').length - 1, 1, lost('耳朵没有跟随'));
   assert.equal(code.split('headBob.arc ||').length - 1, 1, lost('没有闭眼享受'));
   assert.equal(code.split('Math.sin(headBob.phase * 0.5 + i * 0.5)').length - 1, 1, lost('尾巴没有贴合节拍'));
-  const marker = engine.indexOf('// LOCAL-FORK: two one-off reactions');
+  const marker = engine.indexOf('// LOCAL-FORK: the fork\'s five short reactions');
   const stepAt = engine.indexOf('headBobState.step({');
   assert.ok(marker >= 0 && stepAt > marker && stepAt - marker < 3_200, lost('晃脑的计算不在本地标记块里'));
   // Typing only pauses it: it is passed on its own, not through the shared list of refusing states.
-  assert.match(code, /headBobState\.step\(\{\s*dt,\s*typing: t - this\.lastKey < 0\.65,\s*blocked: outranked \|\| highFive\.active \|\| startle\.active,\s*thinking: this\.agentThinking,?\s*\}\)/, lost('打字被算成了拒绝晃脑的状态，或没有为击掌和惊吓让位'));
+  assert.match(code, /headBobState\.step\(\{\s*dt,\s*typing: t - this\.lastKey < 0\.65,\s*blocked: outranked \|\| highFive\.active \|\| startle\.active \|\| sigh\.active \|\| cursorPeek\.locked,\s*thinking: this\.agentThinking,?\s*\}\)/, lost('晃脑没有为击掌、惊吓、叹气或追逐光标让位'));
+  // The sway is computed after those two, so it reads their state of this very frame.
+  const bobAt = code.indexOf('headBobState.step({');
+  assert.ok(code.indexOf('sighState.step({') < bobAt && code.indexOf('cursorPeekState({') < bobAt, lost('晃脑在叹气和追逐光标之前计算，读到的是上一帧的状态'));
   // The idle ponder yields to the sway.
   assert.match(code, /headBob\.weight > 0\.3 \|\|/, lost('静默的盯屏思考没有为晃脑让位'));
 });
@@ -214,4 +236,10 @@ test('the media wiring passes both signals to the sway', () => {
   const wiring = read('src/local/mediaWiring.ts');
   assert.equal(wiring.split('headBob.noteRaw(').length - 1, 2, lost('原始播放信号没有透传给晃脑（事件与启动拉取各一次）'));
   assert.equal(wiring.split('headBob.noteActive(').length - 1, 1, lost('去抖后的状态没有透传给晃脑'));
+  // The mode comes from the setting itself, not from "the headphones should be on": that is
+  // also true when the mode is simply `on`.
+  assert.ok(wiring.includes("options.getMode() === 'auto'"), lost('晃脑没有直接读取耳机模式'));
+  assert.ok(wiring.includes('setInterval(() => headBob.noteMode(isAuto()), 1_000)'), lost('耳机模式切换后没有重新读取'));
+  assert.ok(wiring.includes('clearInterval(modeWatch)'), lost('模式检查的定时器没有随监听一起清理'));
+  assert.ok(read('src/main.ts').includes("getMode: () => settings.headphoneMode ?? 'off',"), lost('main.ts 没有把耳机模式告诉媒体监听'));
 });

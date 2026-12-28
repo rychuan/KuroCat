@@ -59,7 +59,10 @@ export interface CursorPeekPose {
   yaw: number;
   roll: number;
   ear: number;
-  /** Where the eyes look, in the engine's gaze units, including the small corrections. */
+  /**
+   * Where the eyes look, in the engine's gaze units, including the small corrections. Not scaled
+   * by `weight`: the engine blends these with the weight itself, once.
+   */
   gazeX: number;
   gazeY: number;
   /** To add to the eye's width and height, as a share. */
@@ -110,7 +113,11 @@ export function createCursorPeekStepper(): (inputs: CursorPeekInputs) => CursorP
   let lastX = NaN;
   let lastY = NaN;
   let lastMoveAt = -Infinity;
+  // Steps of the pointer still inside the one-second window, oldest first; `travelFrom` is where
+  // the live ones start. Expired steps are dropped in place, so an idle frame allocates nothing.
   let travel: { t: number; d: number }[] = [];
+  let travelFrom = 0;
+  let travelled = 0;
   let locked = false;
   let cooledUntil = -Infinity;
   let weight = 0;
@@ -121,13 +128,21 @@ export function createCursorPeekStepper(): (inputs: CursorPeekInputs) => CursorP
       const d = Math.hypot(x - lastX, y - lastY);
       if (d > 0.0005) {
         travel.push({ t, d });
+        travelled += d;
         lastMoveAt = t;
       }
     }
     lastX = x;
     lastY = y;
-    travel = travel.filter((s) => t - s.t <= CURSOR_PEEK.travelWindowSec);
-    const travelled = travel.reduce((sum, s) => sum + s.d, 0);
+    while (travelFrom < travel.length && t - travel[travelFrom].t > CURSOR_PEEK.travelWindowSec) {
+      travelled -= travel[travelFrom].d;
+      travelFrom += 1;
+    }
+    // Reclaim the array once the dead steps outnumber the live ones, instead of on every frame.
+    if (travelFrom > 64 && travelFrom * 2 > travel.length) {
+      travel = travel.slice(travelFrom);
+      travelFrom = 0;
+    }
 
     const idleEnough = idleSec >= CURSOR_PEEK.idleAfterSec;
     if (!locked) {
@@ -169,8 +184,8 @@ export function createCursorPeekStepper(): (inputs: CursorPeekInputs) => CursorP
       yaw: clamp((x - 0.5) * CURSOR_PEEK.yawRad, -CURSOR_PEEK.yawMax, CURSOR_PEEK.yawMax) * w,
       roll: clamp((x - 0.5) * -CURSOR_PEEK.rollRad, -CURSOR_PEEK.rollMax, CURSOR_PEEK.rollMax) * w,
       ear: CURSOR_PEEK.earRad * w,
-      gazeX: gaze.x * w + saccade.x,
-      gazeY: gaze.y * w + saccade.y,
+      gazeX: gaze.x + saccade.x,
+      gazeY: gaze.y + saccade.y,
       iris: CURSOR_PEEK.irisWide * w,
       locked,
     };

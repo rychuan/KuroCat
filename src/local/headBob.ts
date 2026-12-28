@@ -39,16 +39,6 @@ export const HEAD_BOB = {
 
 const BEAT_RAD_PER_SEC = (Math.PI * 2 * HEAD_BOB.bpm) / 60;
 
-/** What `mediaWiring.ts` knows: whether playback is running right now, and whether the debounced answer says so. */
-export interface HeadBobSignals {
-  /** The raw signal: true while audio is actually being produced. */
-  raw: boolean;
-  /** The debounced answer that puts the headphones on and takes them off six seconds later. */
-  active: boolean;
-  /** The headphones are on because of `auto`: this is false when the person set them to `on` or `off`. */
-  auto: boolean;
-}
-
 export interface HeadBobPose {
   /** 0..1, smoothed. */
   weight: number;
@@ -77,8 +67,15 @@ export interface HeadBobInputs {
 }
 
 export interface HeadBobStepper {
-  noteRaw(raw: boolean, auto: boolean): void;
-  noteActive(active: boolean, auto: boolean): void;
+  /** Reports the raw signal: true while audio is actually being produced. */
+  noteRaw(raw: boolean): void;
+  /** Reports the debounced answer that puts the headphones on and takes them off six seconds later. */
+  noteActive(active: boolean): void;
+  /**
+   * Reports whether the headphones are on `auto`. False while they are set to `on` or `off` by
+   * hand: a cat that wears them because it was told to has nothing to sway to.
+   */
+  noteMode(auto: boolean): void;
   step(inputs: HeadBobInputs): HeadBobPose;
 }
 
@@ -93,14 +90,16 @@ export function createHeadBobStepper(): HeadBobStepper {
   let sinceTypingSec = Infinity;
 
   return {
-    noteRaw(next, nextAuto) {
+    noteRaw(next) {
       raw = next;
-      auto = nextAuto;
     },
 
-    noteActive(next, nextAuto) {
+    noteActive(next) {
       active = next;
-      auto = nextAuto;
+    },
+
+    noteMode(next) {
+      auto = next;
     },
 
     step({ dt, typing, blocked, thinking }: HeadBobInputs): HeadBobPose {

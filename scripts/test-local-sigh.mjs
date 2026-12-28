@@ -72,7 +72,7 @@ test('the numbers are the ones the design promised', () => {
 
 test('half a minute of brisk typing, then a pause of 0.9 seconds, is a sigh', () => {
   const r = rig();
-  r.type(30, BRISK);
+  r.type(31, BRISK);
   const before = r.quiet(0.85);
   assert.equal(before.active, false, lost('停手不到 0.9 秒就叹气了'));
   const after = r.quiet(0.1);
@@ -89,10 +89,22 @@ test('too short a stretch, or too few keys, earns no sigh', () => {
   const keys = slow.type(34, 0.6);
   assert.ok(keys >= 15 && keys < 60, `the slow stretch should be well under 60 keys, got ${keys}`);
   assert.equal(slow.quiet(2).active, false, lost('慢悠悠地敲了几下也叹气了'));
-  // Exactly 30 s is not enough: it has to be reached.
-  const edge = rig();
-  edge.type(30.2, BRISK);
-  assert.equal(edge.quiet(1).active, true, lost('刚好超过 30 秒的连续打字没有叹气'));
+  // The boundary is the time from the first key to the last one. The pause that follows is not
+  // typing, so it does not count towards it (tightened in the audit of local/5.2.9-6).
+  for (const [span, expected, name] of [[29.9, false, '29.9'], [30, true, '30.0']]) {
+    const stepper = createSighStepper();
+    let t = 0;
+    for (let i = 0; i < 60; i += 1) {
+      t = (i / 59) * span;
+      stepper.noteKey(t);
+    }
+    let sighed = false;
+    for (let i = 0; i < 120; i += 1) {
+      t += DT;
+      if (stepper.step({ t, dt: DT, typing: false, blocked: false, celebrationDue: false }).active) sighed = true;
+    }
+    assert.equal(sighed, expected, lost(`按键跨度 ${name} 秒${expected ? '没有' : '却'}叹气了`));
+  }
 });
 
 test('a pause longer than a gap splits the stretch, and an old stretch is not sighed later', () => {
@@ -108,20 +120,31 @@ test('a pause longer than a gap splits the stretch, and an old stretch is not si
   assert.equal(late.quiet(3).active, false, lost('过时的打字段在之后又叹了一次气'));
 });
 
+test('typing that resumes right after a judged pause is a new stretch in its own right', () => {
+  // Found in the audit of local/5.2.9-6: once a stretch had been judged, typing resumed inside
+  // one gap left the next stretch without a start time, and no later stretch ever earned a sigh.
+  const r = rig();
+  r.type(31, BRISK);
+  // A pause long enough to be judged, but refused: the celebration takes this one.
+  r.quiet(1.2, { celebrationDue: true });
+  r.type(31, BRISK);
+  assert.equal(r.quiet(1).active, true, lost('紧接着继续打的那一段永远不能叹气'));
+});
+
 test('nothing is sighed twice inside 45 seconds', () => {
   const r = rig();
-  r.type(30, BRISK);
+  r.type(31, BRISK);
   assert.ok(r.quiet(5).active === false, 'the first sigh has run its course');
-  r.type(30, BRISK);
+  r.type(31, BRISK);
   assert.equal(r.quiet(2).active, false, lost('45 秒冷却期内又叹气了'));
   r.quiet(20);
-  r.type(30, BRISK);
+  r.type(31, BRISK);
   assert.equal(r.quiet(1).active, true, lost('冷却期过后不再叹气'));
 });
 
 test('a stretch that will be celebrated is left to the celebration', () => {
   const r = rig();
-  r.type(30, BRISK);
+  r.type(31, BRISK);
   assert.equal(r.quiet(1, { celebrationDue: true }).active, false, lost('该击掌的那一次停手叹了气'));
 });
 
@@ -131,7 +154,7 @@ test('a new key, privacy mode or any other outranking state sits the cat back up
     [{ blocked: true }, 'privacyMode'],
   ]) {
     const r = rig();
-    r.type(30, BRISK);
+    r.type(31, BRISK);
     r.quiet(1.6);
     const mid = r.quiet(0.9);
     assert.equal(mid.active, true, `${name}: the sigh never started`);
@@ -186,9 +209,9 @@ test('the engine computes the sigh in the shared marked block and applies it', (
   assert.equal(code.split('targetGazeY += sigh.gazeY').length - 1, 1, lost('视线没有垂落'));
   assert.equal(code.split('* ponder.swayDamp * sigh.tailDamp').length - 1, 1, lost('尾巴没有贴平'));
   assert.ok(code.includes('sighState.noteKey(this.elapsed);'), lost('按键处理没有统计击键'));
-  const marker = engine.indexOf('// LOCAL-FORK: two one-off reactions');
+  const marker = engine.indexOf('// LOCAL-FORK: the fork\'s five short reactions');
   const stepAt = engine.indexOf('sighState.step({');
-  assert.ok(marker >= 0 && stepAt > marker && stepAt - marker < 4_200, lost('叹气的计算不在本地标记块里'));
+  assert.ok(marker >= 0 && stepAt > marker && stepAt - marker < 2_800, lost('叹气的计算不在本地标记块里'));
   // Typing and the two reactions end it, and a stretch that will be celebrated is handed over.
   assert.match(code, /blocked: outranked \|\| t - this\.lastKey < 0\.65 \|\| highFive\.active \|\| startle\.active,\s*celebrationDue: highFiveState\.streakSeconds\(\) >= HIGH_FIVE\.streakSec/, lost('叹气没有为打字、击掌和惊吓让位'));
 });

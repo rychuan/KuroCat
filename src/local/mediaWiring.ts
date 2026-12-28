@@ -27,6 +27,12 @@ export interface MediaHeadphonesOptions {
    * variable `getAuto` reads) is already up to date when it answers.
    */
   publish(active: boolean): void
+  /**
+   * The headphone mode as the person set it. Only `auto` means "because music is playing": `getAuto`
+   * is also true when the headphones are simply set to `on`, and a cat told to wear them does not
+   * sway. Optional, so an older caller still works; then `auto` is taken from `getAuto`.
+   */
+  getMode?(): 'auto' | 'on' | 'off'
 }
 
 export interface MediaHeadphonesHandle {
@@ -53,17 +59,25 @@ export async function attachMediaHeadphones(
       // The debounced answer is one of the two signals the head sway follows (src/local/headBob.ts);
       // the raw one is the other. Together they let the sway stop as soon as the music pauses,
       // while the headphones stay on for their six seconds.
-      headBob.noteActive(active, Boolean(options.getAuto()))
+      headBob.noteActive(active)
+      headBob.noteMode(isAuto())
       options.apply(options.getAuto())
     },
   })
+
+  const isAuto = (): boolean => (options.getMode ? options.getMode() === 'auto' : Boolean(options.getAuto()))
+  // The playback signal only arrives while the mode is `auto` (the native poller reads nothing
+  // otherwise), so a change of mode mid-song would leave the sway's last answer standing. The
+  // mode is therefore re-read on its own, about once a second.
+  const modeWatch = setInterval(() => headBob.noteMode(isAuto()), 1_000)
+  headBob.noteMode(isAuto())
 
   let unlisten: (() => void) | null = null
   try {
     const { listen } = await import('@tauri-apps/api/event')
     unlisten = await listen<{ active?: boolean }>(MEDIA_EVENT, (ev) => {
       gate.setRaw(Boolean(ev.payload?.active))
-      headBob.noteRaw(Boolean(ev.payload?.active), Boolean(options.getAuto()))
+      headBob.noteRaw(Boolean(ev.payload?.active))
     })
   } catch {
     // No Tauri bridge (or an older backend): the gate simply never sees a signal.
@@ -76,13 +90,14 @@ export async function attachMediaHeadphones(
     const { invoke } = await import('@tauri-apps/api/core')
     const now = await invoke<boolean>('local_media_active').catch(() => false)
     gate.setRaw(Boolean(now), true)
-    headBob.noteRaw(Boolean(now), Boolean(options.getAuto()))
+    headBob.noteRaw(Boolean(now))
   } catch {
     // older backend or non-Tauri
   }
 
   return {
     dispose(): void {
+      clearInterval(modeWatch)
       gate.dispose()
       unlisten?.()
       unlisten = null

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test, { after } from 'node:test';
 import { createServer } from 'vite';
 
@@ -17,7 +17,10 @@ const {
   ALICE_LAYOUT,
   ALICE_MODEL_IDS,
 } = await vite.ssrLoadModule('/src/local/aliceLayoutData.ts');
-const sourceModels = JSON.parse(readFileSync('/tmp/kurocat-plan/orca-tighten-00/keycraft-keycap-models.json', 'utf8'));
+// The original keycap manifest is not part of the repo (a scratch folder).
+const manifestPath = '/tmp/kurocat-plan/orca-tighten-00/keycraft-keycap-models.json';
+const manifestMissing = !existsSync(manifestPath);
+const sourceModels = manifestMissing ? null : JSON.parse(readFileSync(manifestPath, 'utf8'));
 const { ensureAliceLayoutButtons } = await vite.ssrLoadModule('/src/local/aliceLayoutMenu.ts');
 
 test('Alice layout: registered as the fifth layout without changing the fallback or old layouts', () => {
@@ -33,14 +36,12 @@ test('Alice layout: registered as the fifth layout without changing the fallback
   assert.equal(layoutModule.getKeyboardLayout('macbook'), layoutModule.KEYBOARD_LAYOUTS.macbook);
 });
 
-test('Alice layout: 68 unique physical ids with exact source placement and model assignments', () => {
+test('Alice layout: 68 unique physical ids, each with a well-formed placement', () => {
   assert.equal(ALICE_KEY_DEFS.length, 68);
   assert.equal(new Set(ALICE_KEY_DEFS.map((key) => key.spec.id)).size, 68);
   assert.equal(new Set(ALICE_KEY_DEFS.map((key) => key.modelId)).size, 14);
-  assert.deepEqual(new Set(ALICE_MODEL_IDS), new Set(Object.keys(sourceModels.models)));
-  const sourceById = new Map(sourceModels.keys.map((key) => [key.id, key]));
+  assert.equal(new Set(ALICE_MODEL_IDS).size, 14);
   for (const key of ALICE_KEY_DEFS) {
-    assert.equal(key.modelId, sourceById.get(key.rawId).modelId, key.rawId);
     assert.equal(key.placement.local_mm.length, 3);
     assert.equal(key.placement.rotY_deg, Number(key.placement.rotY_deg));
     assert.equal(key.spec.row, Number(key.rawId.split(',')[0]));
@@ -50,6 +51,19 @@ test('Alice layout: 68 unique physical ids with exact source placement and model
     assert.ok(ALICE_KEY_BY_ID.has(id), id);
   }
 });
+
+// The comparison against the original manifest skips, saying why, when the manifest is not there.
+test(
+  'Alice layout: model ids and per-key model assignments are the ones in the original manifest',
+  { skip: manifestMissing && `the original keycap manifest is absent: ${manifestPath}` },
+  () => {
+    assert.deepEqual(new Set(ALICE_MODEL_IDS), new Set(Object.keys(sourceModels.models)));
+    const sourceById = new Map(sourceModels.keys.map((key) => [key.id, key]));
+    for (const key of ALICE_KEY_DEFS) {
+      assert.equal(key.modelId, sourceById.get(key.rawId).modelId, key.rawId);
+    }
+  },
+);
 
 test('Alice layout: hardware VK resolves left duplicates while both physical duplicates keep their own VK', () => {
   for (const [vk, leftId, rightId] of [[0x59, 'y', 'y_right'], [0x42, 'b', 'b_right'], [0x20, 'space', 'space_right']]) {

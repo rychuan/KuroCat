@@ -10,7 +10,11 @@ const SOURCE = '/tmp/kurocat-plan/orca-tighten-00';
 const ASSETS = path.join(ROOT, 'src/assets/alice');
 const placement = JSON.parse(readFileSync(path.join(ASSETS, 'keycraft-keycap-placement.json'), 'utf8'));
 const textures = JSON.parse(readFileSync(path.join(ASSETS, 'keycraft-top-textures.json'), 'utf8'));
-const modelManifest = JSON.parse(readFileSync(path.join(SOURCE, 'keycraft-keycap-models.json'), 'utf8'));
+const manifestPath = path.join(SOURCE, 'keycraft-keycap-models.json');
+/** The original keycap manifest and website textures are not part of the repo (a scratch folder). */
+const manifestMissing = !existsSync(manifestPath);
+const modelManifest = manifestMissing ? null : JSON.parse(readFileSync(manifestPath, 'utf8'));
+const firstTextureSource = path.join(SOURCE, 'keycraft-top-textures-perkey', textures.items[0].texture.split('/').pop());
 const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 const files = (dir) => readdirSync(dir).filter((name) => statSync(path.join(dir, name)).isFile()).sort();
 
@@ -48,19 +52,40 @@ test(
   },
 );
 
-test('Alice assets: 14 keycaps, 68 textures and no orphan files', () => {
-  assert.deepEqual(files(path.join(ASSETS, 'keycaps')), Object.keys(modelManifest.models).map((id) => `${id}.glb`).sort());
-  for (const [id, model] of Object.entries(modelManifest.models)) {
-    const target = path.join(ASSETS, 'keycaps', `${id}.glb`);
-    assert.equal(sha(target), model.sha256, id);
-    assert.equal(statSync(target).size, model.size_bytes, id);
-  }
+test('Alice assets: 68 textures, no orphan files and the same total size', () => {
   assert.deepEqual(files(path.join(ASSETS, 'textures')), placement.keys.map((key) => `${key.id}.png`).sort());
   assert.equal(placement.keys.length, 68);
   assert.equal(textures.items.length, 68);
-  assert.equal(Object.keys(modelManifest.models).length, 14);
   assert.equal(walk(ASSETS).reduce((sum, file) => sum + statSync(file).size, 0), 14_005_294);
 });
+
+// The comparisons against the originals skip, saying why, when the originals are not there.
+test(
+  'Alice assets: the 14 keycaps are the ones in the original manifest, byte for byte',
+  { skip: manifestMissing && `the original keycap manifest is absent: ${manifestPath}` },
+  () => {
+    assert.deepEqual(files(path.join(ASSETS, 'keycaps')), Object.keys(modelManifest.models).map((id) => `${id}.glb`).sort());
+    for (const [id, model] of Object.entries(modelManifest.models)) {
+      const target = path.join(ASSETS, 'keycaps', `${id}.glb`);
+      assert.equal(sha(target), model.sha256, id);
+      assert.equal(statSync(target).size, model.size_bytes, id);
+    }
+    assert.equal(Object.keys(modelManifest.models).length, 14);
+  },
+);
+
+test(
+  'Alice assets: every PNG is byte-identical to the website original',
+  { skip: !existsSync(firstTextureSource) && `the original textures are absent from ${SOURCE}` },
+  () => {
+    const byId = new Map(textures.items.map((item) => [item.id, item]));
+    for (const key of placement.keys) {
+      const sourceName = byId.get(key.id).texture.split('/').pop();
+      const source = path.join(SOURCE, 'keycraft-top-textures-perkey', sourceName);
+      assert.equal(sha(path.join(ASSETS, 'textures', `${key.id}.png`)), sha(source), key.id);
+    }
+  },
+);
 
 test('Alice assets: every GLB has the glTF magic and every PNG matches the website dimensions', () => {
   for (const file of [path.join(ASSETS, 'case.glb'), path.join(ASSETS, 'badges.glb'), ...files(path.join(ASSETS, 'keycaps')).map((name) => path.join(ASSETS, 'keycaps', name))]) {
@@ -69,9 +94,6 @@ test('Alice assets: every GLB has the glTF magic and every PNG matches the websi
   const byId = new Map(textures.items.map((item) => [item.id, item]));
   for (const key of placement.keys) {
     const file = path.join(ASSETS, 'textures', `${key.id}.png`);
-    const sourceName = byId.get(key.id).texture.split('/').pop();
-    const source = path.join(SOURCE, 'keycraft-top-textures-perkey', sourceName);
-    assert.equal(sha(file), sha(source), key.id);
     const png = readFileSync(file);
     assert.equal(png.subarray(1, 4).toString('ascii'), 'PNG', key.id);
     assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], byId.get(key.id).texture_px, key.id);

@@ -12109,6 +12109,7 @@ async function bootstrap(): Promise<void> {
     // src/local/angerPlateWiring.ts (LOCAL_FORK.md #23).
     attachMediaHeadphones({
       getAuto: shouldWearHeadphonesNow,
+      getMode: () => settings.headphoneMode ?? 'off',
       apply: (wear) => {
         engine?.setHeadphones(wear);
         engine3d?.setHeadphones(wear);

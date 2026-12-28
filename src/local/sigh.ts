@@ -129,8 +129,10 @@ export function createSighStepper(): SighStepper {
 
   return {
     noteKey(t) {
-      if (!Number.isFinite(lastKeyAt) || t - lastKeyAt >= SIGH.gapSec) {
-        clearStretch();
+      // A new stretch begins when there was none (the last one has just been judged, and the
+      // person went straight back to typing), or when the person was away for longer than a gap.
+      if (!Number.isFinite(firstKeyAt) || t - lastKeyAt >= SIGH.gapSec) {
+        keys = 0;
         firstKeyAt = t;
       }
       keys += 1;
@@ -140,9 +142,8 @@ export function createSighStepper(): SighStepper {
     step({ t, dt, typing, blocked, celebrationDue }: SighInputs): SighPose {
       if (Number.isFinite(lastKeyAt)) {
         const quiet = t - lastKeyAt;
-        // The stretch runs from its first key to the moment the person stopped: thirty seconds of
-        // typing and then a pause is thirty seconds of work, not a fraction less.
-        const activeSec = lastKeyAt - firstKeyAt + quiet;
+        // The stretch runs from its first key to its last one: the pause that follows is not typing.
+        const activeSec = lastKeyAt - firstKeyAt;
         const earned = activeSec >= SIGH.minActiveSec && keys >= SIGH.minKeys;
         if (quiet >= SIGH.pauseSec) {
           // A stretch is judged exactly once, when the person has been quiet for `pauseSec`: then

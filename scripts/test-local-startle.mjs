@@ -175,9 +175,9 @@ test('the engine computes the startle in the shared marked block and applies it'
   assert.equal(code.split('targetPitch += startle.headPitch').length - 1, 1, lost('头部没有微仰'));
   assert.equal(code.split('pt.x += startle.tailTremor * w').length - 1, 1, lost('尾巴没有颤抖'));
   // Both reactions are computed from the one marked block.
-  const marker = engine.indexOf('// LOCAL-FORK: two one-off reactions');
+  const marker = engine.indexOf('// LOCAL-FORK: the fork\'s five short reactions');
   const stepAt = engine.indexOf('startleState.step(dt, outranked)');
-  assert.ok(marker >= 0 && stepAt > marker && stepAt - marker < 1_800, lost('惊吓的计算不在本地标记块里'));
+  assert.ok(marker >= 0 && stepAt > marker && stepAt - marker < 2_800, lost('惊吓的计算不在本地标记块里'));
   // Typing is not among the states that refuse it.
   const block = engine.slice(marker, stepAt);
   assert.ok(!/const outranked =(?:(?!;).)*lastKey/.test(block), lost('打字被算成了拒绝惊吓的状态'));
