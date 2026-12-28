@@ -248,4 +248,6 @@ export type { AliceBoard } from './aliceBoard';
 export { attachAliceLayoutMenu, ensureAliceLayoutButtons } from './aliceLayoutMenu';
 export type { AliceLayoutMenuHandle } from './aliceLayoutMenu';
 export { PONDER, createPonderStepper, ponderGazeX, ponderTailTap } from './ponder';
+export { HIGH_FIVE, highFive, highFiveLift, highFiveTap, highFiveTailSwing, highFivePose } from './highFive';
+export type { HighFiveAgentEvent, HighFiveInputs, HighFivePose, HighFiveStepper } from './highFive';
 export type { PonderInputs, PonderPose } from './ponder';

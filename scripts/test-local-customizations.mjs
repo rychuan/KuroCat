@@ -248,7 +248,8 @@ test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
     // Anger tuning: one marker per engine block, all numbers in src/local/grumpy.ts.
     'src/catEngine.ts': 2,
     // 3: grumpy numbers, the anger-plate block, and the ponder pose (src/local/ponder.ts).
-    'src/catEngine3d.ts': 3,
+    // 4: grumpy numbers, the anger-plate block, the ponder pose (src/local/ponder.ts) and the high five (src/local/highFive.ts).
+    'src/catEngine3d.ts': 4,
   };
   for (const [rel, budget] of Object.entries(budgets)) {
     const n = count(rel);
@@ -271,7 +272,7 @@ test('the LOCAL-FORK markers stay inside their per-file budgets', () => {
     'src/catEngine.ts',
     'src/catEngine3d.ts',
   ].reduce((sum, rel) => sum + count(rel), 0);
-  assert.equal(total, 25, lost(`LOCAL-FORK: 标记总数从 25 变成了 ${total}`));
+  assert.equal(total, 26, lost(`LOCAL-FORK: 标记总数从 26 变成了 ${total}`));
 
   // Markers belong in upstream's hot files; a marker inside our own directory means logic drifted
   // back out of the module that was supposed to own it.
@@ -446,9 +447,9 @@ test('the anger plate is driven from a marker block in the engine, not from a bl
   );
 
   // The plate is one marker *less* than nothing: it reuses the grumpy block's marker. The third
-  // marker in this file is the ponder pose, so a dedicated plate marker would push it to 4 > its budget of 3.
+  // markers in this file are the ponder pose and the high five, so a dedicated plate marker would push it to 5 > its budget of 4.
   const engineMarkers = (engine.match(/LOCAL-FORK:/g) ?? []).length;
-  assert.ok(engineMarkers <= 3, lost(`src/catEngine3d.ts 的 LOCAL-FORK: 标记涨到 ${engineMarkers} 处`));
+  assert.ok(engineMarkers <= 4, lost(`src/catEngine3d.ts 的 LOCAL-FORK: 标记涨到 ${engineMarkers} 处`));
 
   // The rule that keeps this feature mergeable: the plate lives in our directory, and the barrel is
   // the only way in.

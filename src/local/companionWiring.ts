@@ -17,6 +17,7 @@ import { advanceGuardTs, bubbleTtlMs, shouldDropOutOfOrder, type PhaseClock } fr
 import { decisionFeedback, isDecisionEvent, type DecisionEventLike } from './decisionFeedback.ts'
 import { playDecisionSound } from './decisionSound.ts'
 import { decisionText } from './strings'
+import { highFive } from './highFive.ts'
 
 /** What the companion's per-session event guard looks like from here. */
 export interface LocalGuardState {
@@ -51,6 +52,9 @@ export interface LocalGuardVerdict {
 export function localGuardEvent(ev: LocalGuardEventLike, guard: LocalGuardState): LocalGuardVerdict {
   const evTs = typeof ev.ts === 'number' && Number.isFinite(ev.ts) ? ev.ts : 0
   const drop = shouldDropOutOfOrder(evTs, guard.lastTs)
+  // Every applied event also feeds the celebration clock: a task that took real work and then
+  // finished is what `highFive` waits for.
+  if (!drop) highFive.noteAgentEvent(ev, Date.now());
   if (!drop && isDecisionEvent(ev)) {
     decisionFeedback.record(ev, Date.now())
     ev.text = decisionText()

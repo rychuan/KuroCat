@@ -41,10 +41,10 @@ export const AGENT_RULES = [
   },
   {
     id: 'marker-budget',
-    requirement: 'LOCAL-FORK: 标记总数保持 25（上游热文件里的重放清单）',
+    requirement: 'LOCAL-FORK: 标记总数保持 26（上游热文件里的重放清单）',
     enforcedBy: 'test',
     where: ['scripts/test-local-customizations.mjs'],
-    evidence: 'assert.equal(total, 25',
+    evidence: 'assert.equal(total, 26',
   },
   {
     id: 'menu-marker-one',
@@ -334,6 +334,14 @@ export const AGENT_RULES = [
     where: ['scripts/test-local-ponder.mjs'],
     evidence: "assert.ok(Math.abs(at(0) - -1) < 1e-9, 'a line starts at the left')",
     note: '状态机与曲线是 src/local/ponder.ts 的纯函数；同一脚本还锁定 catEngine3d.ts 里每帧一次的计算、门禁清单与四处应用行。',
+  },
+  {
+    id: 'high-five-rules',
+    requirement: '「完工击掌」：Agent 完成 ≥3 秒的任务，或连续打字 180 秒后停手 1.2 秒时触发；12 秒冷却；高优先级状态打断时右爪在 0.18 秒内落下且不恢复',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-high-five.mjs'],
+    evidence: "assert.ok(after.lift < 0.01",
+    note: '状态机与曲线在 src/local/highFive.ts；同一脚本锁定 catEngine3d.ts 里每帧一次的计算、门禁清单与五处应用行，以及事件层的上报。',
   },
   {
     id: 'merge-only-no-rebase',

@@ -380,6 +380,6 @@ test('the wrapper and guards keep markers and the 2D engine untouched', () => {
   assert.match(engine, /!this\.privacyMode && !this\.asleep && !scruffWanted/);
   assert.equal((read('src/agentCompanion.ts').match(/LOCAL-FORK:/g) ?? []).length, 4);
   assert.equal((read('src/catEngine.ts').match(/LOCAL-FORK:/g) ?? []).length, 2);
-  // grumpy numbers, the anger-plate block, and the ponder pose.
-  assert.equal((engine.match(/LOCAL-FORK:/g) ?? []).length, 3);
+  // grumpy numbers, the anger-plate block, the ponder pose, and the high five.
+  assert.equal((engine.match(/LOCAL-FORK:/g) ?? []).length, 4);
 });

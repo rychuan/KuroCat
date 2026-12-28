@@ -9,7 +9,7 @@
 1. **rebase 把同一个冲突逐提交重解** → rebase 会重放每个提交，同一个文件的冲突要解 N 次 → **只 `merge` 不 `rebase`**；主线镜像先 `git merge --ff-only upstream/main`。
 2. **`src/pet.css` / `locales/*.json` 出现本地改动** → 这两个文件必须与上游逐字节一致，定制应住 `src/local/` → 合并时**取 theirs**；注意**没有字节级 diff 测试**，只有值/键/CRLF 层断言，必须人工对照 upstream 核一遍。
 3. **`README.md` 只剩一边** → 上游天天改 README，我们的 Orca 一节不能丢 → **两边都留**（`git checkout --merge -- README.md`）；`docs/i18n/README.*` 同理。
-4. **`src-tauri/src/mcp.rs` 合并后桥接失效** → 上游会重写整个文件，我们的 `use` / `if` / 调用会被吃掉 → 先取上游，再**重插挂接点**；`lib.rs` 保留 5 个标记；合并后全仓 `LOCAL-FORK:` 仍 **25**、`menu.html` 仍 **1**。
+4. **`src-tauri/src/mcp.rs` 合并后桥接失效** → 上游会重写整个文件，我们的 `use` / `if` / 调用会被吃掉 → 先取上游，再**重插挂接点**；`lib.rs` 保留 5 个标记；合并后全仓 `LOCAL-FORK:` 仍 **26**、`menu.html` 仍 **1**。
 5. **被上游提交数量吓到** → 上游会改写历史（revert 后又重新提交），提交数不等于实际改动 → 合并前用 `git log --oneline main..upstream/main` **加内容 diff** 判断，不要只看数量。
 6. **上游 tag 没变却改了本地版本号** → 版本不变式是「官方 + 1 补丁」 → 上游 tag 没变时**本地版本号也不变**，三处（`package.json` / `tauri.conf.json` / `Cargo.toml`）保持一致。
 

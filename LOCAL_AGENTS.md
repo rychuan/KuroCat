@@ -62,7 +62,7 @@
 ## 4. 不许碰
 
 - `src/pet.css`、`locales/*.json`、`src-tauri/src/mcp.rs`：上游热文件/语言包，定制不写回去。
-- **不新增 `LOCAL-FORK:` 标记**：`grep -rn 'LOCAL-FORK:' src src-tauri/src | wc -l` 必须仍是 **25**；
+- **不新增 `LOCAL-FORK:` 标记**：`grep -rn 'LOCAL-FORK:' src src-tauri/src | wc -l` 必须仍是 **26**；
   `menu.html` 的标记保持 **1** 处（只扩展现有块）。
 - **不改版本号**：`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处一致，
   版本恒为 **5.2.9**（= 上游官方 5.2.8 + 1 个补丁号）。

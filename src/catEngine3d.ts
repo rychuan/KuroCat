@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createPonderStepper, angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BellyTapTracker, bellyTapEligible3d, triggerBellyPeek3d, projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds, type AngerPlateRunFacts } from './local'
+import { createPonderStepper, highFive as highFiveState, angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BellyTapTracker, bellyTapEligible3d, triggerBellyPeek3d, projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -10874,6 +10874,38 @@ export class KuroCatEngine3D {
     this.groomEarPressL += (targetEarPressL - this.groomEarPressL) * approach(16, dt);
     this.groomEarPressR += (targetEarPressR - this.groomEarPressR) * approach(16, dt);
     this.kneadAmt += (targetKnead - this.kneadAmt) * approach(9, dt);
+
+    // LOCAL-FORK: "high five", the celebration when an agent finishes real work or a long stretch of
+    // typing ends (src/local/highFive.ts). The paw rides upstream's wave, so the lift feeds `targetWave`
+    // here; the other numbers are applied at the `highFive.` lines below (paw reach, eyes, blush,
+    // head, tail). The state before this point does not yet know about mousing or a held gamepad,
+    // so both are asked directly.
+    const highFive = highFiveState.step({
+      t,
+      dt,
+      typing: t - this.lastKey < 0.65,
+      blocked:
+        isNaiwa ||
+        this.privacyMode ||
+        this.asleep ||
+        t - this.lastKey < 0.65 ||
+        this.isMousing() ||
+        this.desk.isGamepadActive() ||
+        this.isCross ||
+        scruffWanted ||
+        this.treatActive ||
+        this.knittingActive ||
+        this.teaserWandVisualActive ||
+        dizzyActive ||
+        boopActive ||
+        peekWanted ||
+        Boolean(this.externalRenderHook || this.duoPose?.active),
+    });
+    if (highFive.kick) this.sSquash.kick(0.18);
+    if (highFive.lift > 0) {
+      this.wavePhase = (this.wavePhase + dt * 9.2) % (Math.PI * 2);
+      targetWave = Math.max(targetWave, highFive.lift);
+    }
     this.waveAmt += (targetWave - this.waveAmt) * approach(12, dt);
     this.cheerAmt += (targetCheer - this.cheerAmt) * approach(13, dt);
 
@@ -11489,6 +11521,8 @@ export class KuroCatEngine3D {
     // The chin-rest pose already tilts the head: ponder adds its own tilt only to the extent that one is absent.
     targetRoll += ponder.roll * (1 - this.thinkAmt);
     targetPitch += ponder.pitch;
+    targetRoll += highFive.roll;
+    targetPitch += highFive.pitch;
 
     const wakeEl = t - this.wakeAt;
     const wakeShake = wakeEl >= 0 && wakeEl < 0.55 ? Math.sin(wakeEl * 36) * 0.20 * (1 - wakeEl / 0.55) : 0;
@@ -11782,6 +11816,7 @@ export class KuroCatEngine3D {
       !isSleepOrPrivacy &&
       !forceOpenEye &&
       (Boolean(duo?.happyArc) ||
+        highFive.arc > 0.5 ||
         yawnClose > 0.48 ||
         stretchClose > 0.52 ||
         this.treatBlissAmt > 0.36 ||
@@ -11816,6 +11851,7 @@ export class KuroCatEngine3D {
     );
     this.blushMat.opacity += (blushGoal - this.blushMat.opacity) * approach(8, dt);
     if (this.blushMat.opacity < 0.004 && blushGoal === 0) this.blushMat.opacity = 0;
+    this.blushMat.opacity = Math.max(this.blushMat.opacity, highFive.blush);
     const showBlush = this.blushMat.opacity > 0.004;
 
     if (
@@ -11973,7 +12009,7 @@ export class KuroCatEngine3D {
     const tmpTail = this.tmpTailScratch;
     this.catRoot.updateMatrixWorld(false);
     const activeTailRestPts = this.tailStyle === 'plume' ? this.tailPlumeRestPts : this.tailRestPts;
-    const twTailUp = twPose.tailUpright * twW;
+    const twTailUp = twPose.tailUpright * twW + highFive.tailLift;
     const tailCounterPitch = -twPose.rootPitch * twW * twTailUp;
     const tcCos = Math.cos(tailCounterPitch);
     const tcSin = Math.sin(tailCounterPitch);
@@ -12027,6 +12063,7 @@ export class KuroCatEngine3D {
         pt.z += tailStretchDz;
       } else {
         pt.x += Math.sin(this.tailPhase * 1.5 + i * 0.68) * 0.045 * w * tailSway;
+        pt.x += highFive.tailSwing * 0.14 * w;
         pt.y += Math.sin(this.tailPhase * 1.25 + i * 0.85) * 0.05 * w * w * tailSway;
         pt.y += ponder.tipTap * 0.05 * w ** 3;
       }
@@ -12431,7 +12468,11 @@ export class KuroCatEngine3D {
         // Friendly right-paw wave right beside the cheek (away from the left-side lamp!)
         const w = Math.sin(this.wavePhase);
         this.tmpV1
-          .set(0.54 + w * 0.14, 0.02 + Math.cos(this.wavePhase) * 0.06, 0.36)
+          .set(
+            0.54 + w * 0.14 - highFive.tap * 0.1,
+            0.02 + Math.cos(this.wavePhase) * 0.06 + highFive.tap * 0.08,
+            0.36 + highFive.tap * 0.28,
+          )
           .applyMatrix4(this.headMount.matrixWorld);
         paw.pos.lerp(this.tmpV1, approach(22, dt));
         paw.spring.x.copy(paw.pos);
