@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createPonderStepper, highFive as highFiveState, angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BellyTapTracker, bellyTapEligible3d, triggerBellyPeek3d, projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds, type AngerPlateRunFacts } from './local'
+import { createPonderStepper, highFive as highFiveState, STARTLE, startle as startleState, angerLevelOnRealKey, angerLevelTick, angerLevelTyping, angerLevelWantsOutburst, angerLevelTailPoke, angerLevelTailSync, createAngerLevelTail, angerPerSecond, angerPlateText, createAngerLevel, grumpyParams, isMashingBurst, outburstOver, stepAngerPlate, LEVEL_UP_PUNCH, levelUpPunchOnRise, levelUpPunchSmall, levelUpPunchImpulseDue, petPunchEligible, BellyTapTracker, bellyTapEligible3d, triggerBellyPeek3d, projectKeyboardClientBounds, projectKeyboardFrontBezelClientBounds, type AngerPlateRunFacts } from './local'
 import {
   isNonCatBreedId,
   resolveCatContour,
@@ -7233,6 +7233,8 @@ export class KuroCatEngine3D {
   }
 
   public triggerCrossDemo(): void {
+    // An agent's error startles instead (src/local/startle.ts): the startle took over this request.
+    if (startleState.takeErrorHandover()) return;
     this.wake('gentle');
     this.wakeAt = -100;
     this.curiousUntil = -100;
@@ -8231,6 +8233,8 @@ export class KuroCatEngine3D {
       // Round 78: every real key refreshes the 2-second clock, and a burst charges the level even
       // while `isCross` (pokeAnnoy above refuses in that state on purpose — the level must not).
       if (this.plateLevel) angerLevelOnRealKey(this.plateLevel, this.elapsed);
+      // Backspace is 0x08 on every layout; a burst of them is one startle (src/local/startle.ts).
+      if (vk === 0x08) startleState.noteBackspace();
     }
 
     const impulseScale = (synthetic ? 0.42 : 1.0) * this.getSmallStageAtten();
@@ -10875,33 +10879,33 @@ export class KuroCatEngine3D {
     this.groomEarPressR += (targetEarPressR - this.groomEarPressR) * approach(16, dt);
     this.kneadAmt += (targetKnead - this.kneadAmt) * approach(9, dt);
 
-    // LOCAL-FORK: "high five", the celebration when an agent finishes real work or a long stretch of
-    // typing ends (src/local/highFive.ts). The paw rides upstream's wave, so the lift feeds `targetWave`
-    // here; the other numbers are applied at the `highFive.` lines below (paw reach, eyes, blush,
-    // head, tail). The state before this point does not yet know about mousing or a held gamepad,
-    // so both are asked directly.
-    const highFive = highFiveState.step({
-      t,
-      dt,
-      typing: t - this.lastKey < 0.65,
-      blocked:
-        isNaiwa ||
-        this.privacyMode ||
-        this.asleep ||
-        t - this.lastKey < 0.65 ||
-        this.isMousing() ||
-        this.desk.isGamepadActive() ||
-        this.isCross ||
-        scruffWanted ||
-        this.treatActive ||
-        this.knittingActive ||
-        this.teaserWandVisualActive ||
-        dizzyActive ||
-        boopActive ||
-        peekWanted ||
-        Boolean(this.externalRenderHook || this.duoPose?.active),
-    });
+    // LOCAL-FORK: two one-off reactions, computed once per frame here and applied at the lines below
+    // that read `highFive.` and `startle.`. "High five" (src/local/highFive.ts) celebrates an agent
+    // finishing real work or a long stretch of typing ending; its paw rides upstream's wave, so the
+    // lift feeds `targetWave` here (paw reach, eyes, blush, head, tail). "Startle" (src/local/startle.ts)
+    // reacts to an agent error or a burst of backspaces (body spring, ears, eyes, chin, tail). The
+    // state before this point does not yet know about mousing or a held gamepad, so both are asked
+    // directly.
+    const outranked =
+      isNaiwa ||
+      this.privacyMode ||
+      this.asleep ||
+      this.isMousing() ||
+      this.desk.isGamepadActive() ||
+      this.isCross ||
+      scruffWanted ||
+      this.treatActive ||
+      this.knittingActive ||
+      this.teaserWandVisualActive ||
+      dizzyActive ||
+      boopActive ||
+      peekWanted ||
+      Boolean(this.externalRenderHook || this.duoPose?.active);
+    // Typing ends a celebration, but it is no reason to look away from a startle.
+    const highFive = highFiveState.step({ t, dt, typing: t - this.lastKey < 0.65, blocked: t - this.lastKey < 0.65 || outranked });
+    const startle = startleState.step(dt, outranked);
     if (highFive.kick) this.sSquash.kick(0.18);
+    if (startle.kick) this.sSquash.kick(STARTLE.squashKick);
     if (highFive.lift > 0) {
       this.wavePhase = (this.wavePhase + dt * 9.2) % (Math.PI * 2);
       targetWave = Math.max(targetWave, highFive.lift);
@@ -11523,6 +11527,7 @@ export class KuroCatEngine3D {
     targetPitch += ponder.pitch;
     targetRoll += highFive.roll;
     targetPitch += highFive.pitch;
+    targetPitch += startle.headPitch;
 
     const wakeEl = t - this.wakeAt;
     const wakeShake = wakeEl >= 0 && wakeEl < 0.55 ? Math.sin(wakeEl * 36) * 0.20 * (1 - wakeEl / 0.55) : 0;
@@ -11726,7 +11731,7 @@ export class KuroCatEngine3D {
 
     // 6) Compact ears: perk when curious, fold flat sideways into airplane ears when cross, press down when grooming!
     const duoAirplane = duo?.airplaneEars ?? 0;
-    const effEarCross = Math.max(cross, duoAirplane);
+    const effEarCross = Math.max(cross, duoAirplane, startle.earFold);
     const earTarget =
       0.12 * this.excite * (1 - cross) +
       0.16 * curious +
@@ -11902,15 +11907,15 @@ export class KuroCatEngine3D {
       if (showOpenEye) {
         const knitLid = this.knitAmt * (1 - this.knitGlanceAmt) * 0.24;
         const lidClose =
-          dizzy > 0.05
+          dizzy > 0.05 || startle.eyeShock > 0.5
             ? 0
             : Math.max(ponder.lidClose, blinkClose * 0.8, dozeClose * 0.86, knitLid, Math.min(0.88, this.privacyClose * 1.85));
         const eScale = this.currentContour.eyeScale;
         const eAspect = this.currentContour.eyeAspect;
-        const irisRx = 0.156 * eScale * (1 + curious * 0.06 + scruff * 0.09 + dizzy * 0.05 + duoWide * 0.10);
+        const irisRx = 0.156 * eScale * (1 + curious * 0.06 + scruff * 0.09 + dizzy * 0.05 + duoWide * 0.10 + startle.eyeShock * 0.08);
         const irisRy = Math.max(
           0.018,
-          0.136 * eScale * eAspect * (1 + curious * 0.09 + scruff * 0.13 + dizzy * 0.08 + duoWide * 0.14) * (1 - lidClose),
+          0.136 * eScale * eAspect * (1 + curious * 0.09 + scruff * 0.13 + dizzy * 0.08 + duoWide * 0.14 + startle.eyeShock * 0.16) * (1 - lidClose),
         );
 
         const boopShrink = 1 - this.boopCrossEye * 0.26;
@@ -11920,7 +11925,7 @@ export class KuroCatEngine3D {
         let pRx: number;
         let pRy: number;
         if (pShape === 'round') {
-          const rP = (0.110 + curious * 0.012 + scruff * 0.010 + duoWide * 0.012 + this.excite * 0.004) * pMul * (1 - eyeCrossEff * 0.18) * boopShrink;
+          const rP = (0.110 + curious * 0.012 + scruff * 0.010 + duoWide * 0.012 + this.excite * 0.004) * pMul * startle.pupil * (1 - eyeCrossEff * 0.18) * boopShrink;
           const maxR = Math.max(0.028, Math.min(irisRx - 0.010, irisRy - 0.007));
           const rCircle = clamp(rP, 0.028, maxR);
           pRx = rCircle;
@@ -12064,6 +12069,7 @@ export class KuroCatEngine3D {
       } else {
         pt.x += Math.sin(this.tailPhase * 1.5 + i * 0.68) * 0.045 * w * tailSway;
         pt.x += highFive.tailSwing * 0.14 * w;
+        pt.x += startle.tailTremor * w;
         pt.y += Math.sin(this.tailPhase * 1.25 + i * 0.85) * 0.05 * w * w * tailSway;
         pt.y += ponder.tipTap * 0.05 * w ** 3;
       }

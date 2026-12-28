@@ -273,20 +273,20 @@ test('the engine computes the celebration once per frame and applies it in the f
   assert.equal(code.split('targetRoll += highFive.roll').length - 1, 1, lost('头部没有配合歪头'));
   assert.equal(code.split('+ highFive.tailLift').length - 1, 1, lost('尾巴没有竖起'));
   assert.equal(code.split('highFive.tailSwing * 0.14').length - 1, 1, lost('尾巴没有摇晃'));
-  // The calculation sits in its own marked block, ahead of the wave's smoothing.
-  const marker = engine.indexOf('// LOCAL-FORK: "high five"');
-  const stepInCode = code.indexOf('highFiveState.step({');
-  const step = engine.indexOf('highFiveState.step({');
+  // The calculation sits in the local marked block it shares with the startle, ahead of the wave's smoothing.
+  const marker = engine.indexOf('// LOCAL-FORK: two one-off reactions');
+  const stepInEngine = engine.indexOf('highFiveState.step({');
   const smooth = code.indexOf('this.waveAmt += (targetWave - this.waveAmt)');
-  assert.ok(marker >= 0 && step > marker && step - marker < 1_200, lost('击掌的计算不在它自己的标记块里'));
+  assert.ok(marker >= 0 && stepInEngine > marker && stepInEngine - marker < 2_400, lost('击掌的计算不在本地标记块里'));
   assert.ok(code.indexOf('targetWave = Math.max(targetWave, highFive.lift)') < smooth, lost('击掌在挥爪幅度更新之后才计算，右爪会晚一帧或不动'));
-  // The blocker list names the states the design lists, by the engine's own names.
-  const hook = code.slice(stepInCode, code.indexOf('})', stepInCode));
+  // The states that refuse it are listed once, in `outranked`, by the engine's own names.
+  const listAt = code.indexOf('const outranked =');
+  assert.ok(listAt > 0, lost('找不到列出高优先级状态的 outranked'));
+  const list = code.slice(listAt, code.indexOf(';', listAt));
   for (const gate of [
     'isNaiwa',
     'this.privacyMode',
     'this.asleep',
-    'this.lastKey',
     'this.isMousing()',
     'this.desk.isGamepadActive()',
     'this.isCross',
@@ -300,8 +300,10 @@ test('the engine computes the celebration once per frame and applies it in the f
     'this.externalRenderHook',
     'this.duoPose',
   ]) {
-    assert.ok(hook.includes(gate), lost(`门禁里没有 ${gate}`));
+    assert.ok(list.includes(gate), lost(`门禁里没有 ${gate}`));
   }
+  // Typing ends a celebration: it is on the celebration's own line, not in the shared list.
+  assert.match(code, /highFiveState\.step\(\{[^\n]*blocked: t - this\.lastKey < 0\.65 \|\| outranked \}\)/, lost('打字不再打断完工击掌'));
 });
 
 test('every applied agent event feeds the celebration clock', () => {

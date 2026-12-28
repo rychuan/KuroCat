@@ -18,6 +18,7 @@ import { decisionFeedback, isDecisionEvent, type DecisionEventLike } from './dec
 import { playDecisionSound } from './decisionSound.ts'
 import { decisionText } from './strings'
 import { highFive } from './highFive.ts'
+import { startle } from './startle.ts'
 
 /** What the companion's per-session event guard looks like from here. */
 export interface LocalGuardState {
@@ -55,6 +56,9 @@ export function localGuardEvent(ev: LocalGuardEventLike, guard: LocalGuardState)
   // Every applied event also feeds the celebration clock: a task that took real work and then
   // finished is what `highFive` waits for.
   if (!drop) highFive.noteAgentEvent(ev, Date.now());
+  // A reported error startles the cat. When that is accepted, the startle takes the place of the
+  // angry face the companion asks the engine for right after this (see `triggerCrossDemo`).
+  if (!drop && ev.status === 'error') startle.request('error');
   if (!drop && isDecisionEvent(ev)) {
     decisionFeedback.record(ev, Date.now())
     ev.text = decisionText()

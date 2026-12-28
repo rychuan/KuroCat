@@ -344,6 +344,14 @@ export const AGENT_RULES = [
     note: '状态机与曲线在 src/local/highFive.ts；同一脚本锁定 catEngine3d.ts 里每帧一次的计算、门禁清单与五处应用行，以及事件层的上报。',
   },
   {
+    id: 'startle-rules',
+    requirement: '「惊吓」：Agent 报错或 1.2 秒内连按 6 次退格时触发，5 秒冷却；报错时取代原来的生气表情；隐私、被拎起等状态拒绝触发；打字不拒绝',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-startle.mjs'],
+    evidence: "assert.equal(r.stepper.request('error'), 'cooldown'",
+    note: '状态机与曲线在 src/local/startle.ts；同一脚本锁定引擎里每帧一次的计算、七处应用行、报错时跳过生气，以及按键处理的退格计数。',
+  },
+  {
     id: 'merge-only-no-rebase',
     requirement: '同步上游只 merge 不 rebase；主线镜像先 git merge --ff-only upstream/main',
     enforcedBy: 'manual',

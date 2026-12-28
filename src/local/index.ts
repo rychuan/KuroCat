@@ -250,4 +250,6 @@ export type { AliceLayoutMenuHandle } from './aliceLayoutMenu';
 export { PONDER, createPonderStepper, ponderGazeX, ponderTailTap } from './ponder';
 export { HIGH_FIVE, highFive, highFiveLift, highFiveTap, highFiveTailSwing, highFivePose } from './highFive';
 export type { HighFiveAgentEvent, HighFiveInputs, HighFivePose, HighFiveStepper } from './highFive';
+export { STARTLE, startle, startleEarFold, startleEyeShock, startleHeadPitch, startlePupilScale, startleTailTremor } from './startle';
+export type { StartlePose, StartleReason, StartleStepper } from './startle';
 export type { PonderInputs, PonderPose } from './ponder';
