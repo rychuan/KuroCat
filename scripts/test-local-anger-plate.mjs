@@ -5181,6 +5181,50 @@ async function outburstRun(THREE, scene, camera, board, { cross, frames = 700, d
 /** The plate `stepAngerPlate` reports for a hold tier, in seconds — `popMs + holdMs + fadeMs`. */
 const plateSecFor = (holdSec) => (TIMING.popMs + holdSec * 1000 + TIMING.fadeMs) / 1000;
 
+test('anger plate: with no host canvas the plate has no say in how long the shout lasts', async () => {
+  // Found in the audit of local/5.3.1-2: the run's duration was written before the function looked
+  // for a canvas to paint on. With the 2D pet showing there is none, the function answers 0, but
+  // the duration it had already written made the engine hold the shout for the full plate length.
+  const THREE = await import('three');
+  const restoreDom = installFakeCanvasDom();
+  setAngerPlateSettings(null);
+  try {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(22, CANVAS_W / CANVAS_H, 0.1, 100);
+    camera.position.set(0.06, 4.31, 8.01);
+    camera.lookAt(new THREE.Vector3(0.06, 0.82, 0.36));
+    const board = new THREE.Group();
+    const keys = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.05, 0.14), new THREE.MeshBasicMaterial(), 4);
+    [[-1.1, 0.7], [-1.1, 1.5], [1.1, 0.7], [1.1, 1.5]].forEach(([x, z], i) => {
+      keys.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0.1, z));
+    });
+    keys.instanceMatrix.needsUpdate = true;
+    board.add(keys);
+    scene.add(board);
+    const doc = globalThis.document;
+    const lookup = doc.getElementById;
+    const run = { available: false };
+    // Settle the mount, as the other tests do, then shout for a few frames with the canvas in place.
+    stepAngerPlate(THREE, scene, camera, board, -100, 1 / 60, TEXT, 1, run);
+    let up = 0;
+    for (let i = 0; i < 8; i += 1) up = Math.max(up, stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT, 1, run));
+    assert.ok(up > 0 && run.plateSec > 0, `with its canvas the plate reports a length, got step ${up} and run ${run.plateSec}`);
+    // The 2D pet takes over: there is no 3D canvas to paint on any more.
+    doc.getElementById = () => null;
+    try {
+      const stepSec = stepAngerPlate(THREE, scene, camera, board, 3.5, 1 / 60, TEXT, 1, run);
+      assert.equal(stepSec, 0, 'with no canvas the function should answer 0');
+      assert.equal(run.plateSec, 0, '没有画布时，字牌仍然对这一轮喊话的时长报了数');
+    } finally {
+      doc.getElementById = lookup;
+    }
+    // (The plate does not come back inside the same shout: hiding it ends the run, and only a
+    // new shout starts another. That is the module's design and not what this test is about.)
+  } finally {
+    restoreDom();
+  }
+});
+
 test('anger plate: the plate decides when the outburst ends — at all three holds, to the frame', async () => {
   const THREE = await import('three');
   const restoreDom = installFakeCanvasDom();

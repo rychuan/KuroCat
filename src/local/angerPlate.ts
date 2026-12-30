@@ -4222,7 +4222,6 @@ export function stepAngerPlate(
     // The same scalar the facts carry: the engine closes the outburst on this very frame.
     return endedSec;
   }
-  if (run) run.plateSec = plannedSec;
 
   // Project once: the bake size, the min-size floor, the owner's multiplier and the shake amplitude
   // all come off it. Every buffer is the mount's, so a visible frame allocates nothing (see
@@ -4303,6 +4302,10 @@ export function stepAngerPlate(
     makeCopy(hit, deviceWidth);
     useBake(mount, hit);
   }
+  // Only now, with a host canvas and a bake to draw from, does the plate have a say in how long the
+  // shout lasts. The bail-outs above return 0 and have to leave `plateSec` at 0 with it: writing it
+  // before them made a shout without any plate last the full plate length (audit of local/5.3.1-2).
+  if (run) run.plateSec = plannedSec;
 
   const ctx = syncOverlay(mount, host);
   // No 2d context on the overlay: same answer as no bake.
