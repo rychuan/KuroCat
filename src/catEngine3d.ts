@@ -11183,7 +11183,7 @@ export class KuroCatEngine3D {
     }
 
     // LOCAL-FORK: "ponder", the quiet screen-watching pose (src/local/ponder.ts). The weight is decided
-    // here and applied at the four `ponder.` lines below: head tilt, gaze, lids, tail sway and tail tip.
+    // here and applied at the `ponder.` lines below: head tilt, gaze, lids, tail sway and tail tip.
     const ponder = this.ponderStep({
       t,
       dt,
@@ -11210,6 +11210,12 @@ export class KuroCatEngine3D {
         // because the sway gives way to it instead.
         headBob.weight > 0.3 ||
         cursorPeek.weight > 0.3 ||
+        // ...and to the celebration, the startle and the sigh, which are computed above in this
+        // same frame. Without this an error that startles the cat, or the sigh after a long
+        // stretch of typing, played underneath a freshly drawn ponder (audit of local/5.3.1-2).
+        highFive.active ||
+        startle.active ||
+        sigh.active ||
         Boolean(this.externalRenderHook || this.duoPose?.active),
     });
 

@@ -210,6 +210,19 @@ test('the tail tap lifts briefly and rests for most of each beat', () => {
   assert.ok(resting > 5_400 && resting < 5_600, `the tip should rest a little over half the time, rested ${resting} ms`);
 });
 
+test('the gaze is handed to the engine unscaled, so the engine scales it exactly once', () => {
+  // Found in the audit of local/5.3.1-2: scaled here and blended with the weight again there, the
+  // eyes moved by the square of the weight.
+  const step = createPonderStepper();
+  let pose = null;
+  for (let i = 0; i < 10; i += 1) {
+    pose = step({ t: 50 + i / 60, dt: 1 / 60, idleSec: 30, agentThinking: false, blocked: false });
+  }
+  assert.ok(pose.weight > 0.5 && pose.weight < 0.9, `expected a half-faded pose, got weight ${pose.weight}`);
+  assert.ok(Math.abs(pose.gazeX - ponderGazeX(50 + 9 / 60) * PONDER.gazeX) < 1e-9, `the gaze target shrank to ${pose.gazeX}`);
+  assert.ok(Math.abs(pose.gazeY - PONDER.gazeY) < 1e-9, `the gaze target shrank to ${pose.gazeY}`);
+});
+
 test('the 3D engine computes the pose once per frame and applies it in the four places', () => {
   const engine = read('src/catEngine3d.ts');
   const code = engine.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
@@ -239,6 +252,9 @@ test('the 3D engine computes the pose once per frame and applies it in the four 
     'this.externalRenderHook',
     'this.duoPose',
     'isNaiwa',
+    'highFive.active',
+    'startle.active',
+    'sigh.active',
   ]) {
     const hookAt = code.indexOf('this.ponderStep({');
     const hook = code.slice(hookAt, code.indexOf('})', hookAt));

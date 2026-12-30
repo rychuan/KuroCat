@@ -160,8 +160,9 @@ export function createPonderStepper(random: () => number = Math.random): (inputs
       roll: side * PONDER.rollRad * w + Math.sin(t * 0.9) * PONDER.breathRad * w,
       pitch: PONDER.pitchRad * w,
       lidClose: PONDER.lidClose * w,
-      gazeX: ponderGazeX(t) * PONDER.gazeX * w,
-      gazeY: PONDER.gazeY * w,
+      // Not scaled by the weight: the engine blends these with the weight itself, once.
+      gazeX: ponderGazeX(t) * PONDER.gazeX,
+      gazeY: PONDER.gazeY,
       tipTap: ponderTailTap(t) * w,
       swayDamp: 1 - 0.82 * w,
       trigger,
