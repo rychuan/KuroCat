@@ -270,7 +270,7 @@ pub fn cancel_all_asks(reason: &str) {
     ask_broker().cancel_all(reason);
 }
 
-fn clean_ask_text(raw: &str, max_chars: usize) -> Option<String> {
+pub(crate) fn clean_ask_text(raw: &str, max_chars: usize) -> Option<String> {
     let collapsed = raw
         .replace(['\r', '\n', '\t'], " ")
         .split_whitespace()
@@ -2788,7 +2788,7 @@ fn summarize_hook_tool_detail(raw_payload: &Value) -> Option<String> {
             "description",
         ] {
             if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
-                if let Some(clean) = clean_ask_text(s, 220) {
+                if let Some(clean) = crate::local::redact::clean_detail(s, 220) {
                     return Some(clean);
                 }
             }
@@ -2798,7 +2798,7 @@ fn summarize_hook_tool_detail(raw_payload: &Value) -> Option<String> {
         .get("message")
         .or_else(|| raw_payload.get("command"))
         .and_then(|v| v.as_str())
-        .and_then(|s| clean_ask_text(s, 220))
+        .and_then(|s| crate::local::redact::clean_detail(s, 220))
 }
 
 fn build_hook_ask_request(

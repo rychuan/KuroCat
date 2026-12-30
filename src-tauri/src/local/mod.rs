@@ -14,5 +14,6 @@ pub mod orca_bridge;
 pub mod orca_bridge_install;
 pub mod orca_jump;
 pub mod peek_return;
+pub mod redact;
 pub mod scale_grip;
 pub mod plate_settings;

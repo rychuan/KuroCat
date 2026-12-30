@@ -359,3 +359,23 @@ test('Rust decision_mcp, orca adapter, and Orca bridge stay wired without growin
   assert.ok(bridge.includes('export function summarizeToolInput('));
   assert.ok(bridge.includes('...(event.detail ? { detail: event.detail } : {})'));
 });
+
+test('a detail line that arrives through the command-line hook is redacted like the bridge one', () => {
+  // Found in the audit of local/5.3.1-2: the bridge blanks credentials before it sends a detail
+  // line, but the hook path copied the command through verbatim, and the detail is both shown on
+  // hover and copied to the clipboard when the terminal jump is unavailable.
+  const mcp = read('src-tauri/src/mcp.rs');
+  const summary = mcp.slice(
+    mcp.indexOf('fn summarize_hook_tool_detail('),
+    mcp.indexOf('fn build_hook_ask_request('),
+  );
+  assert.equal(
+    summary.split('crate::local::redact::clean_detail(s, 220)').length - 1,
+    2,
+    'the hook detail summary no longer redacts both of the places it builds a line',
+  );
+  assert.ok(!/clean_ask_text\(s, 220\)/.test(summary), 'a hook detail line skips the redactor');
+  const redact = read('src-tauri/src/local/redact.rs');
+  assert.match(redact, /pub fn redact_secrets\(/);
+  assert.match(read('src-tauri/src/local/mod.rs'), /^pub mod redact;$/m, 'the redactor is not compiled in');
+});
