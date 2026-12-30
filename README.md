@@ -3,7 +3,7 @@
   <h1>KuroCat — 开源 3D 桌面打字小黑猫 &amp; AI 伴侣</h1>
   <p>
     <strong>免费开源的 3D / 2D 透明置顶桌面打字小黑猫 &amp; AI 编程伴侣 · 唯一官网 <a href="https://kurocat.org/">kurocat.org</a></strong><br />
-    <sub>轻量 Rust + Tauri v2 打造 · 谨防假冒木马站 kurocat.net · 一张照片把自家毛孩子放上桌 · 实时显示 AI Agent 任务进度 · 输密码自动捂眼 · OBS 免抠像</sub>
+    <sub>轻量 Rust + Tauri v2 打造 · 一张照片把自家毛孩子放上桌 · 实时显示 AI Agent 任务进度 · 输密码自动捂眼 · OBS 免抠像</sub>
   </p>
 
   <p>
@@ -64,14 +64,8 @@
   <a href="https://kurocat.org/media/fishing-v519-18s.mp4">⛵ 帆船钓鱼 1080P 原片</a>
 </p>
 
-> **💡 夸克网盘全平台分流**：[**打开「KuroCat 谦一_官方」→**](https://pan.quark.cn/s/673684ea4103)（口令 `/~f3813cZv6O~:/`），点开即免费支持开源！  
-> 🚨 **谨防假冒木马站 `kurocat.net`！** 唯一官方：[**kurocat.org**](https://kurocat.org/) · [GitHub](https://github.com/qianyiai/KuroCat) · [**安全公告**](https://kurocat.org/security/) · [`SECURITY.md`](./.github/SECURITY.md)
+> **💡 夸克网盘全平台分流**：[**打开「KuroCat 谦一_官方」→**](https://pan.quark.cn/s/673684ea4103)（口令 `/~f3813cZv6O~:/`），点开即免费支持开源！
 
-<p>
-  <a href="https://qwenwork.cn/download?utm_source=rentuibang&amp;utm_content=banner2425" target="_blank" rel="noopener sponsored">
-    <img src="docs/qwenwork-promo-banner.svg" alt="千问办公 PC 端 · 阿里千问大模型 × 钉钉生态 · 不止于对话，更注重交付（一句话自动生成可编辑文档、表格、PPT 与网页）" width="100%" />
-  </a>
-</p>
 
 <p>
   <a href="https://kurocat.org/go/aliyun/" target="_blank" rel="noopener sponsored">
@@ -83,70 +77,6 @@
   <a href="https://kurocat.org/go/wanjiadongli/" target="_blank" rel="noopener sponsored">
     <img src="docs/wanjiadongli-promo-banner.svg" alt="玩家动力 · 玩《黑神话》《赛博朋克2077》《星露谷》等千万款单机游戏！一键安装使用Mod/修改器，搭配桌宠同步拍键更带感！！" width="100%" />
   </a>
-</p>
-
----
-
-<a id="skills"></a>
-
-## 🧩 开源技能广场（一键技能码 · 零外网沙箱 · AI 共创）
-
-<a href="https://kurocat.org/skills/" target="_blank" rel="noopener">
-  <img src="docs/skills-demo.webp" alt="KuroCat 开源技能生态实机演示：☕ 猫猫咖啡厅 3D 透明吧台手冲与交互拉花 · 📊 今日打字战绩 24h 效率曲线与专属猫咪战绩图" width="100%" />
-</a>
-
-- **一键技能码安装 · 自动适配你的猫**：客户端右键 **「互动 → 技能」** 粘贴 `KCS-` 技能码即装即用（默认零预装不臃肿），所有技能都会自动用你当前正在养的猫咪（含社区皮肤与饰品）实时展示。
-- **首发两大官方技能**：☕ **猫猫咖啡厅（`KCS-CAT-CAFE`）**（3D 透明吧台挂机手冲、5 款交互手画拉花、3 杯现点现喝）与 📊 **今日打字战绩（`KCS-DAILY-STATS`）**（24h 效率曲线、下班打卡提醒与 1080×1440 专属猫咪战绩图）。
-- **100% 开源 · 纯本地零外网沙箱**：全部技能源码公开、安装强制 SHA-256 校验、运行期锁定 `connect-src 'none'` 零网络请求；输密码自动暂停计数，绝不记录或上传任何按键内容。
-- **AI 一键造技能 · 双渠道共建**：技能广场内置 AI 技能开发提示词，复制给任意 AI 即可快速创作新技能，欢迎通过 [GitHub（`qianyiai/KuroCat-Skills`）](https://github.com/qianyiai/KuroCat-Skills) 或 [腾讯云 CNB](https://cnb.cool/kurocat/KuroCat/-/tree/skills-mirror) 提交 PR 分享给全网用户！
-
-<p align="center">
-  <strong>🎬 <a href="https://kurocat.org/media/skills-v523-18s.mp4">观看 18s 猫猫咖啡厅 &amp; 打字战绩 1080P 原片 →</a></strong> &nbsp;·&nbsp;
-  <strong>🧩 <a href="https://kurocat.org/skills/">打开开源技能广场（kurocat.org/skills）→</a></strong><br />
-  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/cat-cafe">☕ 猫猫咖啡厅</a> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/daily-typing-report">📊 今日打字战绩</a> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skills/">✦ 投稿我的技能</a> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills">📦 技能源码仓</a>
-</p>
-
----
-
-<a id="skins"></a>
-
-## 🎨 社区皮肤与角色广场（免费领养 · 在线捏猫 · AI 投稿）
-
-<a href="https://kurocat.org/skins/" target="_blank" rel="noopener">
-  <img src="docs/skins-plaza-demo.webp" alt="KuroCat 社区皮肤与角色广场：免费领养 3D/2D 社区桌宠、饰品库、网页捏猫工坊与 AI 零代码投稿" width="100%" />
-</a>
-
-- **不止是猫，全网社区免费领养**：汇聚 **3D / 2D 参数猫** 与 **开放角色**（`sprite_2d` / `procedural_3d` / `glb_3d`，如像素柴犬、机甲猫、二次元形象等），复制 `KC-` 领养码即可在桌面端一键导入上桌。
-- **头饰 / 脸饰 / 颈饰自由叠戴**：内置光环、礼帽、墨镜、蝴蝶结等饰品库，3D 骨骼跟随与 2D 矢量实时同步，并按皮肤独立记忆。
-- **网页在线捏猫工坊 &amp; AI 零代码投稿**：浏览器免安装实时定制毛色、五官与配饰；也能把照片或脑洞发给 `豆包 / DeepSeek / Claude / Cursor`，AI 自动生成并投稿上架，获得专属领养码与作者署名。
-
-<p align="center">
-  <strong>🎨 <a href="https://kurocat.org/skins/">打开 KuroCat 皮肤广场免费领养（kurocat.org/skins）→</a></strong> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skins/?tab=accessories">🎩 饰品库</a> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skins/?tab=studio">🖌️ 网页捏猫工坊</a> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skins/?tab=api">✦ AI 捏宠投稿</a>
-</p>
-
----
-
-<a id="fishing"></a>
-
-## ⛵ 全新桌面帆船钓鱼 &amp; 鲜鱼猫条（`v5.1.9` 新玩法）
-
-<a href="https://kurocat.org/#fishing-demo" target="_blank" rel="noopener">
-  <img src="docs/fishing-demo.webp" alt="KuroCat v5.1.9 桌面帆船钓鱼实机演示：自动/手动绿条拉鱼、现钓现喂鲜鱼猫条幸运加持与神秘隐藏彩蛋" width="100%" />
-</a>
-
-- **打字攒竿出海**：日常敲满 **500 下键盘** 自动攒 1 根鱼竿，右键小猫即可开着 **3D / 2D 小帆船** 在桌面扬帆钓鱼（全皮肤通用，含水花与收线实录音效）。
-- **自动挂机 &amp; 手动控竿双模式**：上班可挂机全自动甩竿收鱼；想亲手过瘾也能随时按住控竿，玩「绿条追鱼」拉大鱼上船。
-- **现钓现喂猫条 + 神秘彩蛋**：钓到的鲜鱼直接变身 **三文鱼 / 鲜龙虾猫条**，喂给猫咪抱爪狂炫即触发 **幸运加持（下 3 杆稀有爆率提升）**，还有神秘隐藏道具等你亲自钓出！
-
-<p align="center">
-  <strong>🎬 <a href="https://kurocat.org/media/fishing-v519-18s.mp4">观看 18s 帆船钓鱼 1080P 60fps 含音效原片 →</a></strong> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/#fishing-demo">⛵ 前往官网专题区观看</a>
 </p>
 
 ---
@@ -251,6 +181,70 @@ orca plugin dev load ./orca-plugin/kurocat-bridge --approve ap1-…
 自定义猫咪配置保存在 `%APPDATA%\kuro-cat-pet\cats.json`（Windows）或 `~/Library/Application Support/kuro-cat-pet/cats.json`（macOS），支持手动编辑热重载。
 
 </details>
+
+---
+
+<a id="skills"></a>
+
+## 🧩 开源技能广场（一键技能码 · 零外网沙箱 · AI 共创）
+
+<a href="https://kurocat.org/skills/" target="_blank" rel="noopener">
+  <img src="docs/skills-demo.webp" alt="KuroCat 开源技能生态实机演示：☕ 猫猫咖啡厅 3D 透明吧台手冲与交互拉花 · 📊 今日打字战绩 24h 效率曲线与专属猫咪战绩图" width="100%" />
+</a>
+
+- **一键技能码安装 · 自动适配你的猫**：客户端右键 **「互动 → 技能」** 粘贴 `KCS-` 技能码即装即用（默认零预装不臃肿），所有技能都会自动用你当前正在养的猫咪（含社区皮肤与饰品）实时展示。
+- **首发两大官方技能**：☕ **猫猫咖啡厅（`KCS-CAT-CAFE`）**（3D 透明吧台挂机手冲、5 款交互手画拉花、3 杯现点现喝）与 📊 **今日打字战绩（`KCS-DAILY-STATS`）**（24h 效率曲线、下班打卡提醒与 1080×1440 专属猫咪战绩图）。
+- **100% 开源 · 纯本地零外网沙箱**：全部技能源码公开、安装强制 SHA-256 校验、运行期锁定 `connect-src 'none'` 零网络请求；输密码自动暂停计数，绝不记录或上传任何按键内容。
+- **AI 一键造技能 · 双渠道共建**：技能广场内置 AI 技能开发提示词，复制给任意 AI 即可快速创作新技能，欢迎通过 [GitHub（`qianyiai/KuroCat-Skills`）](https://github.com/qianyiai/KuroCat-Skills) 或 [腾讯云 CNB](https://cnb.cool/kurocat/KuroCat/-/tree/skills-mirror) 提交 PR 分享给全网用户！
+
+<p align="center">
+  <strong>🎬 <a href="https://kurocat.org/media/skills-v523-18s.mp4">观看 18s 猫猫咖啡厅 &amp; 打字战绩 1080P 原片 →</a></strong> &nbsp;·&nbsp;
+  <strong>🧩 <a href="https://kurocat.org/skills/">打开开源技能广场（kurocat.org/skills）→</a></strong><br />
+  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/cat-cafe">☕ 猫猫咖啡厅</a> &nbsp;·&nbsp;
+  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/daily-typing-report">📊 今日打字战绩</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skills/">✦ 投稿我的技能</a> &nbsp;·&nbsp;
+  <a href="https://github.com/qianyiai/KuroCat-Skills">📦 技能源码仓</a>
+</p>
+
+---
+
+<a id="skins"></a>
+
+## 🎨 社区皮肤与角色广场（免费领养 · 在线捏猫 · AI 投稿）
+
+<a href="https://kurocat.org/skins/" target="_blank" rel="noopener">
+  <img src="docs/skins-plaza-demo.webp" alt="KuroCat 社区皮肤与角色广场：免费领养 3D/2D 社区桌宠、饰品库、网页捏猫工坊与 AI 零代码投稿" width="100%" />
+</a>
+
+- **不止是猫，全网社区免费领养**：汇聚 **3D / 2D 参数猫** 与 **开放角色**（`sprite_2d` / `procedural_3d` / `glb_3d`，如像素柴犬、机甲猫、二次元形象等），复制 `KC-` 领养码即可在桌面端一键导入上桌。
+- **头饰 / 脸饰 / 颈饰自由叠戴**：内置光环、礼帽、墨镜、蝴蝶结等饰品库，3D 骨骼跟随与 2D 矢量实时同步，并按皮肤独立记忆。
+- **网页在线捏猫工坊 &amp; AI 零代码投稿**：浏览器免安装实时定制毛色、五官与配饰；也能把照片或脑洞发给 `豆包 / DeepSeek / Claude / Cursor`，AI 自动生成并投稿上架，获得专属领养码与作者署名。
+
+<p align="center">
+  <strong>🎨 <a href="https://kurocat.org/skins/">打开 KuroCat 皮肤广场免费领养（kurocat.org/skins）→</a></strong> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skins/?tab=accessories">🎩 饰品库</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skins/?tab=studio">🖌️ 网页捏猫工坊</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skins/?tab=api">✦ AI 捏宠投稿</a>
+</p>
+
+---
+
+<a id="fishing"></a>
+
+## ⛵ 全新桌面帆船钓鱼 &amp; 鲜鱼猫条（`v5.1.9` 新玩法）
+
+<a href="https://kurocat.org/#fishing-demo" target="_blank" rel="noopener">
+  <img src="docs/fishing-demo.webp" alt="KuroCat v5.1.9 桌面帆船钓鱼实机演示：自动/手动绿条拉鱼、现钓现喂鲜鱼猫条幸运加持与神秘隐藏彩蛋" width="100%" />
+</a>
+
+- **打字攒竿出海**：日常敲满 **500 下键盘** 自动攒 1 根鱼竿，右键小猫即可开着 **3D / 2D 小帆船** 在桌面扬帆钓鱼（全皮肤通用，含水花与收线实录音效）。
+- **自动挂机 &amp; 手动控竿双模式**：上班可挂机全自动甩竿收鱼；想亲手过瘾也能随时按住控竿，玩「绿条追鱼」拉大鱼上船。
+- **现钓现喂猫条 + 神秘彩蛋**：钓到的鲜鱼直接变身 **三文鱼 / 鲜龙虾猫条**，喂给猫咪抱爪狂炫即触发 **幸运加持（下 3 杆稀有爆率提升）**，还有神秘隐藏道具等你亲自钓出！
+
+<p align="center">
+  <strong>🎬 <a href="https://kurocat.org/media/fishing-v519-18s.mp4">观看 18s 帆船钓鱼 1080P 60fps 含音效原片 →</a></strong> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/#fishing-demo">⛵ 前往官网专题区观看</a>
+</p>
 
 ---
 

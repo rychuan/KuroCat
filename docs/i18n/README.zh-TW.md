@@ -3,7 +3,7 @@
   <h1>KuroCat — 開源 3D 桌面打字小黑貓 &amp; AI 伴侶</h1>
   <p>
     <strong>免費開源的 3D / 2D 透明置頂桌面打字小黑貓 &amp; AI 程式開發伴侶</strong><br />
-    <sub>輕量 Rust + Tauri v2 打造 · 謹防假冒木馬站 kurocat.net · 一張照片把毛孩放上桌 · 即時顯示 AI Agent 任務進度 · 輸密碼自動遮眼 · OBS 免去背</sub>
+    <sub>輕量 Rust + Tauri v2 打造 · 一張照片把毛孩放上桌 · 即時顯示 AI Agent 任務進度 · 輸密碼自動遮眼 · OBS 免去背</sub>
   </p>
 
   <p>
@@ -46,8 +46,7 @@
   </p>
 </div>
 
-> **💡 夸克網盤全平台分流**：[**開啟「KuroCat 谦一_官方」→**](https://pan.quark.cn/s/673684ea4103)（口令 `/~f3813cZv6O~:/`），點開即免費支持開源！  
-> 🚨 **謹防假冒木馬站 `kurocat.net`！** 唯一官方：[**kurocat.org**](https://kurocat.org/zh-tw/) · [GitHub](https://github.com/qianyiai/KuroCat) · [**安全公告**](https://kurocat.org/zh-tw/security/) · [`SECURITY.md`](../../.github/SECURITY.md)
+> **💡 夸克網盤全平台分流**：[**開啟「KuroCat 谦一_官方」→**](https://pan.quark.cn/s/673684ea4103)（口令 `/~f3813cZv6O~:/`），點開即免費支持開源！
 
 ## 🎬 實機展示 &nbsp;<a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=TypeScript" alt="qianyiai/KuroCat | Trendshift" width="155" height="34" align="absmiddle" /></a>&nbsp;<a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=Rust" alt="qianyiai/KuroCat | Trendshift Rust #8" width="155" height="34" align="absmiddle" /></a>
 
@@ -61,70 +60,6 @@
   <a href="https://kurocat.org/media/wake-pet-9s.mp4">🐈‍⬛ 9s 含音效 MP4</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/whale-douyin-14s.mp4">🐳 大肥魚 1080P 原片</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/fishing-v519-18s.mp4">⛵ 帆船釣魚 1080P 原片</a>
-</p>
-
----
-
-<a id="skills"></a>
-
-## 🧩 開源技能廣場（一鍵技能碼 · 零外網沙箱 · AI 共創）
-
-<a href="https://kurocat.org/skills/?lang=zh-tw" target="_blank" rel="noopener">
-  <img src="../skills-demo.webp" alt="KuroCat 開源技能生態實機展示：☕ 貓貓咖啡廳 3D 透明吧台手沖與互動拉花 · 📊 今日打字戰績 24h 效率曲線與專屬貓咪戰績圖" width="100%" />
-</a>
-
-- **一鍵技能碼安裝 · 自動適配你的貓**：用戶端右鍵 **「互動 → 技能」** 貼上 `KCS-` 技能碼即裝即用（預設零預裝不臃腫），所有技能皆會自動以你目前正在養的貓咪（含社群皮膚與飾品）即時呈現。
-- **首發兩大官方技能**：☕ **貓貓咖啡廳（`KCS-CAT-CAFE`）**（3D 透明吧台掛機手沖、5 款互動手畫拉花、3 杯現點現喝）與 📊 **今日打字戰績（`KCS-DAILY-STATS`）**（24h 效率曲線、下班打卡提醒與 1080×1440 專屬貓咪戰績圖）。
-- **100% 開源 · 純本地零外網沙箱**：全部技能原始碼公開、安裝強制 SHA-256 校驗、執行期鎖定 `connect-src 'none'` 零網路請求；輸入密碼自動暫停計數，絕不記錄或上傳任何按鍵內容。
-- **AI 一鍵造技能 · 雙管道共建**：技能廣場內建 AI 技能開發提示詞，複製給任意 AI 即可快速創作新技能，歡迎透過 [GitHub（`qianyiai/KuroCat-Skills`）](https://github.com/qianyiai/KuroCat-Skills) 或 [騰訊雲 CNB](https://cnb.cool/kurocat/KuroCat/-/tree/skills-mirror) 提交 PR 分享給全網玩家！
-
-<p align="center">
-  <strong>🎬 <a href="https://kurocat.org/media/skills-v523-18s.mp4">觀看 18s 貓貓咖啡廳 &amp; 打字戰績 1080P 原片 →</a></strong> &nbsp;·&nbsp;
-  <strong>🧩 <a href="https://kurocat.org/skills/?lang=zh-tw">開啟開源技能廣場（kurocat.org/skills）→</a></strong><br />
-  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/cat-cafe">☕ 貓貓咖啡廳</a> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/daily-typing-report">📊 今日打字戰績</a> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skills/?lang=zh-tw">✦ 投稿我的技能</a> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills">📦 技能原始碼倉</a>
-</p>
-
----
-
-<a id="skins"></a>
-
-## 🎨 社群皮膚與角色廣場（免費領養 · 線上捏貓 · AI 投稿）
-
-<a href="https://kurocat.org/skins/?lang=zh-tw" target="_blank" rel="noopener">
-  <img src="../skins-plaza-demo.webp" alt="KuroCat 社群皮膚與角色廣場：免費領養 3D/2D 社群桌寵、飾品庫、網頁捏貓工坊與 AI 零程式碼投稿" width="100%" />
-</a>
-
-- **不只是貓，全網社群免費領養**：匯聚 **3D / 2D 參數貓** 與 **開放角色**（`sprite_2d` / `procedural_3d` / `glb_3d`，如像素柴犬、機甲貓、二次元角色等），複製 `KC-` 領養碼即可在桌面端一鍵匯入上桌。
-- **頭飾 / 臉飾 / 頸飾自由疊戴**：內建光環、禮帽、墨鏡、蝴蝶結等飾品庫，3D 骨骼跟隨與 2D 向量即時同步，並按皮膚獨立記憶。
-- **網頁線上捏貓工坊 &amp; AI 零程式碼投稿**：瀏覽器免安裝即時客製毛色、五官與配飾；也能把照片或靈感發給 `Claude / Cursor / DeepSeek / 豆包`，AI 自動生成並投稿上架，獲得專屬領養碼與作者署名。
-
-<p align="center">
-  <strong>🎨 <a href="https://kurocat.org/skins/?lang=zh-tw">開啟 KuroCat 皮膚廣場免費領養（kurocat.org/skins）→</a></strong> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skins/?tab=accessories&amp;lang=zh-tw">🎩 飾品庫</a> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skins/?tab=studio&amp;lang=zh-tw">🖌️ 網頁捏貓工坊</a> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skins/?tab=api&amp;lang=zh-tw">✦ AI 捏寵投稿</a>
-</p>
-
----
-
-<a id="fishing"></a>
-
-## ⛵ 全新桌面帆船釣魚 &amp; 鮮魚肉泥（`v5.1.9` 新玩法）
-
-<a href="https://kurocat.org/zh-tw/#fishing-demo" target="_blank" rel="noopener">
-  <img src="../fishing-demo.webp" alt="KuroCat v5.1.9 桌面帆船釣魚實機演示：自動/手動綠條拉魚、現釣現餵鮮魚肉泥與神秘彩蛋" width="100%" />
-</a>
-
-- **打字存竿出海**：日常敲滿 **500 下鍵盤** 自動存 1 根魚竿，右鍵小貓即可開著 **3D / 2D 小帆船** 在桌面出海釣魚（附水花與收線音效）。
-- **自動掛機 &amp; 手動控竿雙模式**：上班可掛機全自動甩竿收魚；想親手互動也能按住控竿，體驗「綠條追魚」拉大魚上船。
-- **現釣現餵肉泥 + 神秘彩蛋**：漁獲直接變成 **鮭魚 / 鮮龍蝦肉泥**，抱爪狂炫即觸發 **幸運加持（下 3 竿稀有爆率提升）**，更藏有神秘隱藏彩蛋等你揭曉！
-
-<p align="center">
-  <strong>🎬 <a href="https://kurocat.org/media/fishing-v519-18s.mp4">觀看 18s 帆船釣魚 1080P 60fps 含音效原片 →</a></strong> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/zh-tw/#fishing-demo">⛵ 前往官網專題區觀看</a>
 </p>
 
 ---
@@ -203,6 +138,70 @@
 自訂貓咪設定儲存在 `%APPDATA%\kuro-cat-pet\cats.json`（Windows）或 `~/Library/Application Support/kuro-cat-pet/cats.json`（macOS），支援手動編輯熱重載。
 
 </details>
+
+---
+
+<a id="skills"></a>
+
+## 🧩 開源技能廣場（一鍵技能碼 · 零外網沙箱 · AI 共創）
+
+<a href="https://kurocat.org/skills/?lang=zh-tw" target="_blank" rel="noopener">
+  <img src="../skills-demo.webp" alt="KuroCat 開源技能生態實機展示：☕ 貓貓咖啡廳 3D 透明吧台手沖與互動拉花 · 📊 今日打字戰績 24h 效率曲線與專屬貓咪戰績圖" width="100%" />
+</a>
+
+- **一鍵技能碼安裝 · 自動適配你的貓**：用戶端右鍵 **「互動 → 技能」** 貼上 `KCS-` 技能碼即裝即用（預設零預裝不臃腫），所有技能皆會自動以你目前正在養的貓咪（含社群皮膚與飾品）即時呈現。
+- **首發兩大官方技能**：☕ **貓貓咖啡廳（`KCS-CAT-CAFE`）**（3D 透明吧台掛機手沖、5 款互動手畫拉花、3 杯現點現喝）與 📊 **今日打字戰績（`KCS-DAILY-STATS`）**（24h 效率曲線、下班打卡提醒與 1080×1440 專屬貓咪戰績圖）。
+- **100% 開源 · 純本地零外網沙箱**：全部技能原始碼公開、安裝強制 SHA-256 校驗、執行期鎖定 `connect-src 'none'` 零網路請求；輸入密碼自動暫停計數，絕不記錄或上傳任何按鍵內容。
+- **AI 一鍵造技能 · 雙管道共建**：技能廣場內建 AI 技能開發提示詞，複製給任意 AI 即可快速創作新技能，歡迎透過 [GitHub（`qianyiai/KuroCat-Skills`）](https://github.com/qianyiai/KuroCat-Skills) 或 [騰訊雲 CNB](https://cnb.cool/kurocat/KuroCat/-/tree/skills-mirror) 提交 PR 分享給全網玩家！
+
+<p align="center">
+  <strong>🎬 <a href="https://kurocat.org/media/skills-v523-18s.mp4">觀看 18s 貓貓咖啡廳 &amp; 打字戰績 1080P 原片 →</a></strong> &nbsp;·&nbsp;
+  <strong>🧩 <a href="https://kurocat.org/skills/?lang=zh-tw">開啟開源技能廣場（kurocat.org/skills）→</a></strong><br />
+  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/cat-cafe">☕ 貓貓咖啡廳</a> &nbsp;·&nbsp;
+  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/daily-typing-report">📊 今日打字戰績</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skills/?lang=zh-tw">✦ 投稿我的技能</a> &nbsp;·&nbsp;
+  <a href="https://github.com/qianyiai/KuroCat-Skills">📦 技能原始碼倉</a>
+</p>
+
+---
+
+<a id="skins"></a>
+
+## 🎨 社群皮膚與角色廣場（免費領養 · 線上捏貓 · AI 投稿）
+
+<a href="https://kurocat.org/skins/?lang=zh-tw" target="_blank" rel="noopener">
+  <img src="../skins-plaza-demo.webp" alt="KuroCat 社群皮膚與角色廣場：免費領養 3D/2D 社群桌寵、飾品庫、網頁捏貓工坊與 AI 零程式碼投稿" width="100%" />
+</a>
+
+- **不只是貓，全網社群免費領養**：匯聚 **3D / 2D 參數貓** 與 **開放角色**（`sprite_2d` / `procedural_3d` / `glb_3d`，如像素柴犬、機甲貓、二次元角色等），複製 `KC-` 領養碼即可在桌面端一鍵匯入上桌。
+- **頭飾 / 臉飾 / 頸飾自由疊戴**：內建光環、禮帽、墨鏡、蝴蝶結等飾品庫，3D 骨骼跟隨與 2D 向量即時同步，並按皮膚獨立記憶。
+- **網頁線上捏貓工坊 &amp; AI 零程式碼投稿**：瀏覽器免安裝即時客製毛色、五官與配飾；也能把照片或靈感發給 `Claude / Cursor / DeepSeek / 豆包`，AI 自動生成並投稿上架，獲得專屬領養碼與作者署名。
+
+<p align="center">
+  <strong>🎨 <a href="https://kurocat.org/skins/?lang=zh-tw">開啟 KuroCat 皮膚廣場免費領養（kurocat.org/skins）→</a></strong> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skins/?tab=accessories&amp;lang=zh-tw">🎩 飾品庫</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skins/?tab=studio&amp;lang=zh-tw">🖌️ 網頁捏貓工坊</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skins/?tab=api&amp;lang=zh-tw">✦ AI 捏寵投稿</a>
+</p>
+
+---
+
+<a id="fishing"></a>
+
+## ⛵ 全新桌面帆船釣魚 &amp; 鮮魚肉泥（`v5.1.9` 新玩法）
+
+<a href="https://kurocat.org/zh-tw/#fishing-demo" target="_blank" rel="noopener">
+  <img src="../fishing-demo.webp" alt="KuroCat v5.1.9 桌面帆船釣魚實機演示：自動/手動綠條拉魚、現釣現餵鮮魚肉泥與神秘彩蛋" width="100%" />
+</a>
+
+- **打字存竿出海**：日常敲滿 **500 下鍵盤** 自動存 1 根魚竿，右鍵小貓即可開著 **3D / 2D 小帆船** 在桌面出海釣魚（附水花與收線音效）。
+- **自動掛機 &amp; 手動控竿雙模式**：上班可掛機全自動甩竿收魚；想親手互動也能按住控竿，體驗「綠條追魚」拉大魚上船。
+- **現釣現餵肉泥 + 神秘彩蛋**：漁獲直接變成 **鮭魚 / 鮮龍蝦肉泥**，抱爪狂炫即觸發 **幸運加持（下 3 竿稀有爆率提升）**，更藏有神秘隱藏彩蛋等你揭曉！
+
+<p align="center">
+  <strong>🎬 <a href="https://kurocat.org/media/fishing-v519-18s.mp4">觀看 18s 帆船釣魚 1080P 60fps 含音效原片 →</a></strong> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/zh-tw/#fishing-demo">⛵ 前往官網專題區觀看</a>
+</p>
 
 ---
 

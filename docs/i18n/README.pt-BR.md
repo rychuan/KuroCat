@@ -45,8 +45,6 @@
   </p>
 </div>
 
-> 🚨 **Site falso com malware `kurocat.net`!** Oficial: [**kurocat.org**](https://kurocat.org/pt/) · [GitHub](https://github.com/qianyiai/KuroCat) · [**Segurança**](https://kurocat.org/pt/security/) · [`SECURITY.md`](../../.github/SECURITY.md)
-
 ## 🎬 Demonstrações ao Vivo &nbsp;<a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=TypeScript" alt="qianyiai/KuroCat | Trendshift" width="155" height="34" align="absmiddle" /></a>&nbsp;<a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=Rust" alt="qianyiai/KuroCat | Trendshift Rust #8" width="155" height="34" align="absmiddle" /></a>
 
 <a href="https://kurocat.org/pt/" target="_blank" rel="noopener">
@@ -60,6 +58,68 @@
   <a href="https://kurocat.org/media/whale-douyin-14s-pt.mp4">🐳 BigFish 1080P 60fps</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/fishing-v519-18s-en.mp4">⛵ Pesca de Veleiro 1080P 60fps</a>
 </p>
+
+---
+
+<a id="mcp"></a>
+
+## <img src="../icon-ai-companion.svg" width="24" height="24" align="absmiddle" alt="" /> Companheiro de Código IA &amp; Seu Pet em Um Só Prompt &nbsp;[![KuroCat MCP server on Glama](https://glama.ai/mcp/servers/qianyiai/KuroCat/badges/score.svg)](https://glama.ai/mcp/servers/qianyiai/KuroCat)
+
+### 📡 Progresso de Tarefas do Agente ao Vivo na Área de Trabalho (Hooks Nativos sem Tokens)
+
+<img src="../ai-companion-demo-en.webp" alt="KuroCat AI Coding Companion: live Agent task progress" width="100%" />
+
+- **Pilha multissessão ao vivo**: Exibe até 4 balões de progresso simultâneos acima do gato (`💻 Codando` · `🧠 Pensando` · `⏳ Aguardando` · `✅ Concluído` · `❌ Erro`) sem cobrir o pet.
+- **Nunca perca uma aprovação**: O KuroCat digita sozinho enquanto a IA escreve código e acende um aviso âmbar com som suave quando o agente espera sua confirmação ou finaliza.
+- **Configuração em um clique**: Botão direito → **Enviar configuração automática para IA** e cole no `Claude Code`, `Cursor`, `Codex`, `Antigravity`, `Windsurf`, `DeepSeek` ou `OpenCode`.
+
+### 📸 Uma Foto + Um Prompt para Colocar Seu Pet na Área de Trabalho
+
+Sem editar JSON, o mesmo prompt no Windows, macOS e Linux. O KuroCat traz um servidor MCP **Streamable HTTP local (`127.0.0.1:27420`)** e **Stdio** ativado por padrão ao abrir (sem Node.js ou Python).
+
+| ① Abra o KuroCat | ② Envie a foto do seu pet | ③ Cole o prompt universal |
+| :---: | :---: | :---: |
+| MCP local ativado por padrão<br /><sub>Sem dependências · Sem ajustar caminhos</sub> | Foto de rosto ou corpo inteiro<br /><sub>Envie ao seu cliente de IA local</sub> | Recria pelagem e manchas<br /><sub>Aplica ao vivo sem reiniciar</sub> |
+
+**✨ Prompt universal para personalizar seu gato** (Win · macOS · Linux — clique no canto superior direito para copiar):
+
+```text
+Olhe esta foto do meu pet e crie um pet de área de trabalho KuroCat personalizado inspirado nele, alternando para ele imediatamente:
+1. O KuroCat já está rodando nesta máquina com o servidor MCP local multiplataforma ativado por padrão (http://127.0.0.1:27420/mcp, funciona em Win / Mac / Linux). Se o MCP ainda não estiver configurado neste cliente, envie requisições POST JSON-RPC 2.0 padrão diretamente para http://127.0.0.1:27420/mcp (ou configure primeiro).
+2. Chame get_cat_schema primeiro para obter os parâmetros de skin mais recentes; depois analise a cor base da pelagem, pontas das orelhas e focinho, cor dos olhos (incluindo heterocromia), listras/tricolor/manchas e uma cor de destaque do teclado combinando.
+3. Chame upsert_cat com activate: true para salvar e trocar ao vivo sem reiniciar; depois me informe nome, ID e detalhes para eu continuar ajustando!
+```
+
+🐾 <sub>**Quer ajustar depois?** Continue pedindo *"orelhas mais rosadas"*, *"olho esquerdo âmbar"* ou *"trocar para 108 teclas"* — atualiza na hora (requer cliente de IA desktop; chats web não acessam `127.0.0.1`).</sub>
+
+<details>
+<summary>📋 <b>Ver configuração JSON manual (HTTP / Stdio) e as 10 ferramentas MCP integradas</b></summary>
+
+<br />
+
+```json
+{
+  "mcpServers": {
+    "kurocat": {
+      "url": "http://127.0.0.1:27420/mcp"
+    }
+  }
+}
+```
+
+| Ferramenta | Descrição |
+| --- | --- |
+| `list_cats` | Lista todas as skins integradas e personalizadas e o personagem ativo |
+| `get_cat_schema` | Obtém padrões de pelagem, 16 coordenadas de manchas e contornos 2D/3D |
+| `upsert_cat` | Cria ou atualiza um gato personalizado com recarga ao vivo em 2D e 3D |
+| `patch_cat` | Ajusta parcialmente um gato existente ou integrado |
+| `switch_cat` | Alterna imediatamente o pet ativo pelo ID |
+| `delete_cat` | Remove um gato personalizado (ou restaura uma skin integrada) |
+| `get_settings` / `update_settings` | Lê ou altera escala, opacidade, teclado, bolhas, ronronar, clique atravessado e início automático |
+| `set_agent_status` | Sincroniza o estado do agente de IA (pensando, codando, comando, aguardando, erro, concluído) |
+| `trigger_action` | Dispara animações interativas (`pet`, `happy`, `angry`, `curious`, `sleep`, `wake`, `tail_pat`) |
+
+</details>
 
 ---
 
@@ -124,68 +184,6 @@
   <strong>🎬 <a href="https://kurocat.org/media/fishing-v519-18s-en.mp4">Assistir vídeo 1080P 60fps com áudio (18s) →</a></strong> &nbsp;·&nbsp;
   <a href="https://kurocat.org/pt/#fishing-demo">⛵ Ver em kurocat.org</a>
 </p>
-
----
-
-<a id="mcp"></a>
-
-## <img src="../icon-ai-companion.svg" width="24" height="24" align="absmiddle" alt="" /> Companheiro de Código IA &amp; Seu Pet em Um Só Prompt &nbsp;[![KuroCat MCP server on Glama](https://glama.ai/mcp/servers/qianyiai/KuroCat/badges/score.svg)](https://glama.ai/mcp/servers/qianyiai/KuroCat)
-
-### 📡 Progresso de Tarefas do Agente ao Vivo na Área de Trabalho (Hooks Nativos sem Tokens)
-
-<img src="../ai-companion-demo-en.webp" alt="KuroCat AI Coding Companion: live Agent task progress" width="100%" />
-
-- **Pilha multissessão ao vivo**: Exibe até 4 balões de progresso simultâneos acima do gato (`💻 Codando` · `🧠 Pensando` · `⏳ Aguardando` · `✅ Concluído` · `❌ Erro`) sem cobrir o pet.
-- **Nunca perca uma aprovação**: O KuroCat digita sozinho enquanto a IA escreve código e acende um aviso âmbar com som suave quando o agente espera sua confirmação ou finaliza.
-- **Configuração em um clique**: Botão direito → **Enviar configuração automática para IA** e cole no `Claude Code`, `Cursor`, `Codex`, `Antigravity`, `Windsurf`, `DeepSeek` ou `OpenCode`.
-
-### 📸 Uma Foto + Um Prompt para Colocar Seu Pet na Área de Trabalho
-
-Sem editar JSON, o mesmo prompt no Windows, macOS e Linux. O KuroCat traz um servidor MCP **Streamable HTTP local (`127.0.0.1:27420`)** e **Stdio** ativado por padrão ao abrir (sem Node.js ou Python).
-
-| ① Abra o KuroCat | ② Envie a foto do seu pet | ③ Cole o prompt universal |
-| :---: | :---: | :---: |
-| MCP local ativado por padrão<br /><sub>Sem dependências · Sem ajustar caminhos</sub> | Foto de rosto ou corpo inteiro<br /><sub>Envie ao seu cliente de IA local</sub> | Recria pelagem e manchas<br /><sub>Aplica ao vivo sem reiniciar</sub> |
-
-**✨ Prompt universal para personalizar seu gato** (Win · macOS · Linux — clique no canto superior direito para copiar):
-
-```text
-Olhe esta foto do meu pet e crie um pet de área de trabalho KuroCat personalizado inspirado nele, alternando para ele imediatamente:
-1. O KuroCat já está rodando nesta máquina com o servidor MCP local multiplataforma ativado por padrão (http://127.0.0.1:27420/mcp, funciona em Win / Mac / Linux). Se o MCP ainda não estiver configurado neste cliente, envie requisições POST JSON-RPC 2.0 padrão diretamente para http://127.0.0.1:27420/mcp (ou configure primeiro).
-2. Chame get_cat_schema primeiro para obter os parâmetros de skin mais recentes; depois analise a cor base da pelagem, pontas das orelhas e focinho, cor dos olhos (incluindo heterocromia), listras/tricolor/manchas e uma cor de destaque do teclado combinando.
-3. Chame upsert_cat com activate: true para salvar e trocar ao vivo sem reiniciar; depois me informe nome, ID e detalhes para eu continuar ajustando!
-```
-
-🐾 <sub>**Quer ajustar depois?** Continue pedindo *"orelhas mais rosadas"*, *"olho esquerdo âmbar"* ou *"trocar para 108 teclas"* — atualiza na hora (requer cliente de IA desktop; chats web não acessam `127.0.0.1`).</sub>
-
-<details>
-<summary>📋 <b>Ver configuração JSON manual (HTTP / Stdio) e as 10 ferramentas MCP integradas</b></summary>
-
-<br />
-
-```json
-{
-  "mcpServers": {
-    "kurocat": {
-      "url": "http://127.0.0.1:27420/mcp"
-    }
-  }
-}
-```
-
-| Ferramenta | Descrição |
-| --- | --- |
-| `list_cats` | Lista todas as skins integradas e personalizadas e o personagem ativo |
-| `get_cat_schema` | Obtém padrões de pelagem, 16 coordenadas de manchas e contornos 2D/3D |
-| `upsert_cat` | Cria ou atualiza um gato personalizado com recarga ao vivo em 2D e 3D |
-| `patch_cat` | Ajusta parcialmente um gato existente ou integrado |
-| `switch_cat` | Alterna imediatamente o pet ativo pelo ID |
-| `delete_cat` | Remove um gato personalizado (ou restaura uma skin integrada) |
-| `get_settings` / `update_settings` | Lê ou altera escala, opacidade, teclado, bolhas, ronronar, clique atravessado e início automático |
-| `set_agent_status` | Sincroniza o estado do agente de IA (pensando, codando, comando, aguardando, erro, concluído) |
-| `trigger_action` | Dispara animações interativas (`pet`, `happy`, `angry`, `curious`, `sleep`, `wake`, `tail_pat`) |
-
-</details>
 
 ---
 

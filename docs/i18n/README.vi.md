@@ -3,7 +3,7 @@
   <h1>KuroCat — Mèo Gõ Phím 3D Mã Nguồn Mở &amp; Bạn Đồng Hành AI Trên Desktop</h1>
   <p>
     <strong>Thú Cưng Mèo Đen Gõ Phím 3D / 2D Trong Suốt Mã Nguồn Mở Miễn Phí &amp; Bạn Đồng Hành Lập Trình AI · Trang Chính Thức: <a href="https://kurocat.org/vi/">kurocat.org</a></strong><br />
-    <sub>Rust + Tauri v2 · Cảnh giác trang giả mạo kurocat.net · Một bức ảnh để đưa thú cưng lên bàn làm việc · Tiến độ tác vụ AI Agent trực tiếp · Che mắt khi nhập mật khẩu · OBS Alpha</sub>
+    <sub>Rust + Tauri v2 · Một bức ảnh để đưa thú cưng lên bàn làm việc · Tiến độ tác vụ AI Agent trực tiếp · Che mắt khi nhập mật khẩu · OBS Alpha</sub>
   </p>
 
   <p>
@@ -47,8 +47,6 @@
 
 **KuroCat** là một **thú cưng mèo đen gõ phím 3D / 2D trên desktop &amp; bạn đồng hành lập trình AI** miễn phí, mã nguồn mở (trang web chính thức: **[kurocat.org](https://kurocat.org/vi/)**, lựa chọn thay thế hiện đại cho Bongo Cat). Được xây dựng bằng Rust + Tauri v2 siêu nhẹ, mèo ngồi trên bàn phím trong suốt mô phỏng từng cú gõ phím và thao tác chuột theo thời gian thực, tích hợp 7 nhân vật sẵn có, Quảng trường Skin &amp; Kỹ năng Mở (Open Skills) từ cộng đồng, lớp phủ OBS trong suốt gốc, bảo vệ quyền riêng tư tự động che mắt khi nhập mật khẩu và MCP server tích hợp sẵn cho Claude Code, Cursor và Codex trên Windows, macOS, Linux và Android.
 
-> 🚨 **Cảnh giác trang chứa mã độc giả mạo `kurocat.net`!** Kênh chính thức duy nhất: [**kurocat.org**](https://kurocat.org/vi/) · [GitHub](https://github.com/qianyiai/KuroCat) · [**Bảo mật**](https://kurocat.org/vi/security/) · [`SECURITY.md`](../../.github/SECURITY.md)
-
 ## 🎬 Demo Trực Tiếp &nbsp;<a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=TypeScript" alt="qianyiai/KuroCat | Trendshift" width="155" height="34" align="absmiddle" /></a>&nbsp;<a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=Rust" alt="qianyiai/KuroCat | Trendshift Rust #8" width="155" height="34" align="absmiddle" /></a>
 
 <a href="https://kurocat.org/vi/" target="_blank" rel="noopener">
@@ -61,70 +59,6 @@
   <a href="https://kurocat.org/media/wake-pet-9s-en.mp4">🐈‍⬛ MP4 9 giây có âm thanh</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/whale-douyin-14s-en.mp4">🐳 BigFish 1080P 60fps</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/fishing-v519-18s-en.mp4">⛵ Câu Cá Thuyền Buồm 1080P 60fps</a>
-</p>
-
----
-
-<a id="skills"></a>
-
-## 🧩 Quảng Trường Kỹ Năng Mở (Mã Kỹ Năng 1-Click · Sandbox Không Mạng · Đồng Sáng Tạo AI)
-
-<a href="https://kurocat.org/skills/?lang=vi" target="_blank" rel="noopener">
-  <img src="../skills-demo-en.webp" alt="KuroCat Open Skills Live Demo: ☕ Quầy pha cà phê Cat Café Barista 3D trong suốt & vẽ latte tương tác + 📊 Báo Cáo Gõ Phím Hằng Ngày với biểu đồ nhịp độ 24h & thẻ thú cưng chia sẻ" width="100%" />
-</a>
-
-- **Cài Đặt Bằng Mã Kỹ Năng 1-Click · Tự Thích Ứng Với Mèo Hiện Tại**: Nhấp chuột phải vào thú cưng → **Tương tác (Interact) → Kỹ năng (Skills)**, dán bất kỳ mã `KCS-` nào để cài đặt theo nhu cầu (không cài sẵn rác nặng máy), và mọi kỹ năng đều hiển thị trực tiếp cùng chú mèo bạn đang chọn—bao gồm cả skin và phụ kiện từ cộng đồng.
-- **2 Kỹ Năng Chính Thức Nổi Bật Khi Ra Mắt**: ☕ **Thợ Pha Chế Cat Café (`KCS-CAT-CAFE`)** (quầy cà phê 3D trong suốt với hoạt ảnh rót cà phê khi rảnh, 5 mẫu latte vẽ tay tương tác &amp; 3 tách cà phê bấm vào để nhấm nháp) và 📊 **Báo Cáo Gõ Phím Hằng Ngày (`KCS-DAILY-STATS`)** (biểu đồ năng suất 24h, nhắc nhở tan làm &amp; thẻ tổng kết thú cưng 1080×1440 dễ chia sẻ).
-- **100% Mã Nguồn Mở · Sandbox Ngoại Tuyến Nghiêm Ngặt**: Mọi kỹ năng đều là mã nguồn mở, được kiểm tra SHA-256 khi cài đặt và khóa ở chế độ `connect-src 'none'` với không một yêu cầu mạng nào khi chạy; tự động tạm dừng khi nhập mật khẩu và không bao giờ ghi lại phím bấm.
-- **Tạo Kỹ Năng Mới Với Bất Kỳ AI Nào · Mở Cửa Gửi PR**: Sao chép prompt tạo kỹ năng AI tích hợp ngay từ Quảng trường Kỹ năng để xây dựng kỹ năng mới chỉ trong vài phút, và gửi PR qua [GitHub (`qianyiai/KuroCat-Skills`)](https://github.com/qianyiai/KuroCat-Skills) hoặc [Tencent Cloud CNB](https://cnb.cool/kurocat/KuroCat/-/tree/skills-mirror) để chia sẻ với mọi người!
-
-<p align="center">
-  <strong>🎬 <a href="https://kurocat.org/media/skills-v523-18s-en.mp4">Xem Video 18 giây Cat Café &amp; Báo Cáo Gõ Phím 1080P 60fps →</a></strong> &nbsp;·&nbsp;
-  <strong>🧩 <a href="https://kurocat.org/skills/?lang=vi">Mở Quảng Trường Kỹ Năng (kurocat.org/skills) →</a></strong><br />
-  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/cat-cafe">☕ Cat Café Barista</a> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/daily-typing-report">📊 Báo Cáo Gõ Phím Hằng Ngày</a> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skills/?lang=vi">✦ Gửi Kỹ Năng Của Bạn</a> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills">📦 Kho Kỹ Năng</a>
-</p>
-
----
-
-<a id="skins"></a>
-
-## 🎨 Quảng Trường Skin &amp; Nhân Vật Cộng Đồng (Nhận Nuôi Miễn Phí · Studio Mèo · Trình Tạo AI)
-
-<a href="https://kurocat.org/skins/?lang=vi" target="_blank" rel="noopener">
-  <img src="../skins-plaza-demo-en.webp" alt="Quảng Trường Skin & Nhân Vật Cộng Đồng KuroCat: nhận nuôi miễn phí thú cưng 3D/2D cộng đồng, thư viện phụ kiện, Studio Mèo trên trình duyệt & gửi tác phẩm bằng AI" width="100%" />
-</a>
-
-- **Không Chỉ Là Mèo — Nhận Nuôi Thú Cưng Cộng Đồng Miễn Phí**: Duyệt qua các **chú mèo tham số 3D / 2D** và **nhân vật mở** (`sprite_2d` / `procedural_3d` / `glb_3d` — chó Shiba Inu, mèo cyber, nhân vật anime v.v.), sao chép bất kỳ mã nhận nuôi `KC-` nào và nhập trực tiếp vào ứng dụng desktop.
-- **Phối Phụ Kiện Tự Do (Đầu / Mặt / Cổ)**: Kết hợp vòng hào quang, mũ chóp cao, kính râm pixel, nơ bướm &amp; nhãn dán tùy chỉnh với theo dõi xương 3D trực tiếp và đồng bộ vector 2D, lưu riêng theo từng skin.
-- **Studio Mèo Trên Trình Duyệt &amp; Gửi Tác Phẩm Không Cần Code Bằng AI**: Tinh chỉnh bộ lông, đôi mắt &amp; phụ kiện ngay trên trình duyệt, hoặc gửi ảnh/ý tưởng cho `Claude / Cursor / DeepSeek / Doubao` để tạo và xuất bản thú cưng desktop tùy chỉnh kèm ghi danh tác giả.
-
-<p align="center">
-  <strong>🎨 <a href="https://kurocat.org/skins/?lang=vi">Khám Phá Quảng Trường Skin KuroCat Miễn Phí (kurocat.org/skins) →</a></strong> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skins/?tab=accessories&amp;lang=vi">🎩 Phụ Kiện</a> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skins/?tab=studio&amp;lang=vi">🖌️ Studio Mèo</a> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skins/?tab=api&amp;lang=vi">✦ Gửi Bằng AI</a>
-</p>
-
----
-
-<a id="fishing"></a>
-
-## ⛵ Câu Cá Thuyền Buồm 3D / 2D Trên Desktop &amp; Mồi Thưởng Cá Tươi (Mới từ `v5.1.9`)
-
-<a href="https://kurocat.org/vi/#fishing-demo" target="_blank" rel="noopener">
-  <img src="../fishing-demo-en.webp" alt="KuroCat v5.1.9 Demo Câu Cá Thuyền Buồm: Câu Tự Động & Thủ Công thanh xanh, Bánh Thưởng Cá Tươi tăng May Mắn, và Trứng Phục Sinh Bí Ẩn" width="100%" />
-</a>
-
-- **Gõ Phím Tích Lượt Thả Cần**: Cứ mỗi **500 lần nhấn phím** tích được 1 lượt câu cá—nhấp chuột phải vào thú cưng để ra khơi trên **thuyền buồm 3D / 2D** ngay trên desktop cùng âm thanh sóng nước và guồng câu.
-- **Hai Chế Độ Tự Động &amp; Thủ Công**: Để KuroCat tự động câu rảnh tay khi bạn làm việc, hoặc nhấn giữ để điều khiển **minigame thanh lực xanh** và tự mình kéo những mẻ cá lớn.
-- **Bánh Thưởng Tăng Tỉ Lệ May Mắn &amp; Trứng Phục Sinh Bí Ẩn**: Cho mèo ăn chiến lợi phẩm như **Bánh Thưởng Cá Hồi / Tôm Hùm Tươi** để nhận **Buff May Mắn trong 3 lượt câu**, cùng những vật phẩm sưu tầm bí ẩn hiếm đang chờ bạn khám phá!
-
-<p align="center">
-  <strong>🎬 <a href="https://kurocat.org/media/fishing-v519-18s-en.mp4">Xem Video Câu Cá 18 giây 1080P 60fps có âm thanh →</a></strong> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/vi/#fishing-demo">⛵ Xem trên kurocat.org</a>
 </p>
 
 ---
@@ -203,6 +137,70 @@ Hãy quan sát bức ảnh thú cưng của tôi và tạo hình một thú cưn
 Skin tùy chỉnh được lưu tại `%APPDATA%\kuro-cat-pet\cats.json` (Windows) hoặc `~/Library/Application Support/kuro-cat-pet/cats.json` (macOS) với cơ chế tải lại nóng trực tiếp.
 
 </details>
+
+---
+
+<a id="skills"></a>
+
+## 🧩 Quảng Trường Kỹ Năng Mở (Mã Kỹ Năng 1-Click · Sandbox Không Mạng · Đồng Sáng Tạo AI)
+
+<a href="https://kurocat.org/skills/?lang=vi" target="_blank" rel="noopener">
+  <img src="../skills-demo-en.webp" alt="KuroCat Open Skills Live Demo: ☕ Quầy pha cà phê Cat Café Barista 3D trong suốt & vẽ latte tương tác + 📊 Báo Cáo Gõ Phím Hằng Ngày với biểu đồ nhịp độ 24h & thẻ thú cưng chia sẻ" width="100%" />
+</a>
+
+- **Cài Đặt Bằng Mã Kỹ Năng 1-Click · Tự Thích Ứng Với Mèo Hiện Tại**: Nhấp chuột phải vào thú cưng → **Tương tác (Interact) → Kỹ năng (Skills)**, dán bất kỳ mã `KCS-` nào để cài đặt theo nhu cầu (không cài sẵn rác nặng máy), và mọi kỹ năng đều hiển thị trực tiếp cùng chú mèo bạn đang chọn—bao gồm cả skin và phụ kiện từ cộng đồng.
+- **2 Kỹ Năng Chính Thức Nổi Bật Khi Ra Mắt**: ☕ **Thợ Pha Chế Cat Café (`KCS-CAT-CAFE`)** (quầy cà phê 3D trong suốt với hoạt ảnh rót cà phê khi rảnh, 5 mẫu latte vẽ tay tương tác &amp; 3 tách cà phê bấm vào để nhấm nháp) và 📊 **Báo Cáo Gõ Phím Hằng Ngày (`KCS-DAILY-STATS`)** (biểu đồ năng suất 24h, nhắc nhở tan làm &amp; thẻ tổng kết thú cưng 1080×1440 dễ chia sẻ).
+- **100% Mã Nguồn Mở · Sandbox Ngoại Tuyến Nghiêm Ngặt**: Mọi kỹ năng đều là mã nguồn mở, được kiểm tra SHA-256 khi cài đặt và khóa ở chế độ `connect-src 'none'` với không một yêu cầu mạng nào khi chạy; tự động tạm dừng khi nhập mật khẩu và không bao giờ ghi lại phím bấm.
+- **Tạo Kỹ Năng Mới Với Bất Kỳ AI Nào · Mở Cửa Gửi PR**: Sao chép prompt tạo kỹ năng AI tích hợp ngay từ Quảng trường Kỹ năng để xây dựng kỹ năng mới chỉ trong vài phút, và gửi PR qua [GitHub (`qianyiai/KuroCat-Skills`)](https://github.com/qianyiai/KuroCat-Skills) hoặc [Tencent Cloud CNB](https://cnb.cool/kurocat/KuroCat/-/tree/skills-mirror) để chia sẻ với mọi người!
+
+<p align="center">
+  <strong>🎬 <a href="https://kurocat.org/media/skills-v523-18s-en.mp4">Xem Video 18 giây Cat Café &amp; Báo Cáo Gõ Phím 1080P 60fps →</a></strong> &nbsp;·&nbsp;
+  <strong>🧩 <a href="https://kurocat.org/skills/?lang=vi">Mở Quảng Trường Kỹ Năng (kurocat.org/skills) →</a></strong><br />
+  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/cat-cafe">☕ Cat Café Barista</a> &nbsp;·&nbsp;
+  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/daily-typing-report">📊 Báo Cáo Gõ Phím Hằng Ngày</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skills/?lang=vi">✦ Gửi Kỹ Năng Của Bạn</a> &nbsp;·&nbsp;
+  <a href="https://github.com/qianyiai/KuroCat-Skills">📦 Kho Kỹ Năng</a>
+</p>
+
+---
+
+<a id="skins"></a>
+
+## 🎨 Quảng Trường Skin &amp; Nhân Vật Cộng Đồng (Nhận Nuôi Miễn Phí · Studio Mèo · Trình Tạo AI)
+
+<a href="https://kurocat.org/skins/?lang=vi" target="_blank" rel="noopener">
+  <img src="../skins-plaza-demo-en.webp" alt="Quảng Trường Skin & Nhân Vật Cộng Đồng KuroCat: nhận nuôi miễn phí thú cưng 3D/2D cộng đồng, thư viện phụ kiện, Studio Mèo trên trình duyệt & gửi tác phẩm bằng AI" width="100%" />
+</a>
+
+- **Không Chỉ Là Mèo — Nhận Nuôi Thú Cưng Cộng Đồng Miễn Phí**: Duyệt qua các **chú mèo tham số 3D / 2D** và **nhân vật mở** (`sprite_2d` / `procedural_3d` / `glb_3d` — chó Shiba Inu, mèo cyber, nhân vật anime v.v.), sao chép bất kỳ mã nhận nuôi `KC-` nào và nhập trực tiếp vào ứng dụng desktop.
+- **Phối Phụ Kiện Tự Do (Đầu / Mặt / Cổ)**: Kết hợp vòng hào quang, mũ chóp cao, kính râm pixel, nơ bướm &amp; nhãn dán tùy chỉnh với theo dõi xương 3D trực tiếp và đồng bộ vector 2D, lưu riêng theo từng skin.
+- **Studio Mèo Trên Trình Duyệt &amp; Gửi Tác Phẩm Không Cần Code Bằng AI**: Tinh chỉnh bộ lông, đôi mắt &amp; phụ kiện ngay trên trình duyệt, hoặc gửi ảnh/ý tưởng cho `Claude / Cursor / DeepSeek / Doubao` để tạo và xuất bản thú cưng desktop tùy chỉnh kèm ghi danh tác giả.
+
+<p align="center">
+  <strong>🎨 <a href="https://kurocat.org/skins/?lang=vi">Khám Phá Quảng Trường Skin KuroCat Miễn Phí (kurocat.org/skins) →</a></strong> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skins/?tab=accessories&amp;lang=vi">🎩 Phụ Kiện</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skins/?tab=studio&amp;lang=vi">🖌️ Studio Mèo</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skins/?tab=api&amp;lang=vi">✦ Gửi Bằng AI</a>
+</p>
+
+---
+
+<a id="fishing"></a>
+
+## ⛵ Câu Cá Thuyền Buồm 3D / 2D Trên Desktop &amp; Mồi Thưởng Cá Tươi (Mới từ `v5.1.9`)
+
+<a href="https://kurocat.org/vi/#fishing-demo" target="_blank" rel="noopener">
+  <img src="../fishing-demo-en.webp" alt="KuroCat v5.1.9 Demo Câu Cá Thuyền Buồm: Câu Tự Động & Thủ Công thanh xanh, Bánh Thưởng Cá Tươi tăng May Mắn, và Trứng Phục Sinh Bí Ẩn" width="100%" />
+</a>
+
+- **Gõ Phím Tích Lượt Thả Cần**: Cứ mỗi **500 lần nhấn phím** tích được 1 lượt câu cá—nhấp chuột phải vào thú cưng để ra khơi trên **thuyền buồm 3D / 2D** ngay trên desktop cùng âm thanh sóng nước và guồng câu.
+- **Hai Chế Độ Tự Động &amp; Thủ Công**: Để KuroCat tự động câu rảnh tay khi bạn làm việc, hoặc nhấn giữ để điều khiển **minigame thanh lực xanh** và tự mình kéo những mẻ cá lớn.
+- **Bánh Thưởng Tăng Tỉ Lệ May Mắn &amp; Trứng Phục Sinh Bí Ẩn**: Cho mèo ăn chiến lợi phẩm như **Bánh Thưởng Cá Hồi / Tôm Hùm Tươi** để nhận **Buff May Mắn trong 3 lượt câu**, cùng những vật phẩm sưu tầm bí ẩn hiếm đang chờ bạn khám phá!
+
+<p align="center">
+  <strong>🎬 <a href="https://kurocat.org/media/fishing-v519-18s-en.mp4">Xem Video Câu Cá 18 giây 1080P 60fps có âm thanh →</a></strong> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/vi/#fishing-demo">⛵ Xem trên kurocat.org</a>
+</p>
 
 ---
 

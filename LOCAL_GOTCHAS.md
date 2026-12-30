@@ -18,7 +18,7 @@
 1. **`npm run tauri:build` 挂在 DMG 上 30 分钟** → 它会顺带打 DMG，`bundle_dmg`/`hdiutil` 可能卡死 → 只用 **`npx tauri build --bundles app`**，发布脚本带 10 分钟无产出的看门狗。
 2. **找不到构建产物** → 路径写成了复数 `bundles/` → 真实路径是 `src-tauri/target/release/**bundle**/macos/KuroCat.app`（**单数**）；发布脚本运行时探测，不在源码里硬编码复数。
 3. **装完界面悄悄变英文** → 进程环境带了 `LANG`/`LC_*`，常见漏网的是 **`LC_CTYPE`** → 启动前动态 unset **全部** `LANG` / `LANGUAGE` / `LC_*`（含 `LC_CTYPE`），不要写死三件套。
-4. **tag 号算错** → 未排序的 `git tag | tail` 会把 `-9` 排在 `-10` 之后 → 用 `git tag --list 'local/5.2.9*' | sort -V`（发布脚本用数值后缀 `nextLocalTag`）。
+4. **tag 号算错** → 未排序的 `git tag | tail` 会把 `-9` 排在 `-10` 之后 → 用 `git tag --list 'local/5.3.1*' | sort -V`（发布脚本用数值后缀 `nextLocalTag`）。
 5. **本机 app 不是 HEAD** → 合并/改动后忘了重装 → 每次改动后都**按 HEAD 重新构建安装**，并验四项：sha256 与构建产物一致、`codesign -d -r-` 命中 `Apple Development: 283957594@qq.com (CZW2ZSC4ZM)`（按 DR 判，不是 cdhash）、`/health` 版本、进程无 `LANG`/`LC_*`。
 
 ## C. 前端 / CSS

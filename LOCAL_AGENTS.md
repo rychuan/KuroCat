@@ -65,7 +65,7 @@
 - **不新增 `LOCAL-FORK:` 标记**：`grep -rn 'LOCAL-FORK:' src src-tauri/src | wc -l` 必须仍是 **26**；
   `menu.html` 的标记保持 **1** 处（只扩展现有块）。
 - **不改版本号**：`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处一致，
-  版本恒为 **5.2.9**（= 上游官方 5.2.8 + 1 个补丁号）。
+  版本恒为 **5.3.1**（= 上游官方 5.3.0 + 1 个补丁号）。
 - 不新增 Tauri 命令/事件、不给 `main.ts`/`obsMain.ts` 加第二个挂接点、不改绘制公式；这些属于
   `LOCAL_FORK.md` 的取舍表。
 
@@ -78,7 +78,7 @@
 3. **每件的验收标准**：可执行、可判定（测试名/断言/命令/数字），不是“看起来对”。
 4. **证据形式**：命令原文、passed/failed 数字、文件:行、反向验证的变红输出、sha256 前 12 位等。
 5. **门禁与 tag/push 要求**：跑哪些门禁、一个 commit、tag 号（`local/<版本>-<n>`，先
-   `git tag --list 'local/5.2.9*' | sort -V | tail -2` 确认）、是否 push、是否构建安装。
+   `git tag --list 'local/5.3.1*' | sort -V | tail -2` 确认）、是否 push、是否构建安装。
 6. 代码类任务另写：起点 HEAD/tag、工作树必须干净、安装四项校验（签名/`/health`/无 `LANG`/sha256）。
 
 ## 6. 更多细节

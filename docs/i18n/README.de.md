@@ -45,8 +45,6 @@
   </p>
 </div>
 
-> 🚨 **Fake-Malware-Seite `kurocat.net`!** Offiziell: [**kurocat.org**](https://kurocat.org/de/) · [GitHub](https://github.com/qianyiai/KuroCat) · [**Sicherheit**](https://kurocat.org/de/security/) · [`SECURITY.md`](../../.github/SECURITY.md)
-
 ## 🎬 Live-Demos &nbsp;<a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=TypeScript" alt="qianyiai/KuroCat | Trendshift" width="155" height="34" align="absmiddle" /></a>&nbsp;<a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=Rust" alt="qianyiai/KuroCat | Trendshift Rust #8" width="155" height="34" align="absmiddle" /></a>
 
 <a href="https://kurocat.org/de/" target="_blank" rel="noopener">
@@ -60,6 +58,68 @@
   <a href="https://kurocat.org/media/whale-douyin-14s-de.mp4">🐳 BigFish 1080P 60fps</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/fishing-v519-18s-en.mp4">⛵ Segelboot-Angeln 1080P 60fps</a>
 </p>
+
+---
+
+<a id="mcp"></a>
+
+## <img src="../icon-ai-companion.svg" width="24" height="24" align="absmiddle" alt="" /> KI-Coding-Begleiter &amp; Dein Haustier mit Einem Prompt &nbsp;[![KuroCat MCP server on Glama](https://glama.ai/mcp/servers/qianyiai/KuroCat/badges/score.svg)](https://glama.ai/mcp/servers/qianyiai/KuroCat)
+
+### 📡 Live-Aufgabenfortschritt deiner KI-Agents auf dem Desktop (Zero-Token Native Hooks)
+
+<img src="../ai-companion-demo-en.webp" alt="KuroCat AI Coding Companion: live Agent task progress" width="100%" />
+
+- **Multi-Session-Stapel**: Zeigt bis zu 4 parallele Agent-Statusblasen direkt über der Katze (`💻 Coden` · `🧠 Denken` · `⏳ Wartet` · `✅ Fertig` · `❌ Fehler`), ohne das Tier zu verdecken.
+- **Keine Freigabe mehr verpassen**: KuroCat tippt automatisch mit, während die KI programmiert, und meldet sich per bernsteinfarbener Blase + dezentem Ton, sobald ein Agent auf Bestätigung wartet oder fertig ist.
+- **Ein-Klick-Setup**: Rechtsklick auf die Katze → **An KI zur Auto-Einrichtung senden** und in `Claude Code`, `Cursor`, `Codex`, `Antigravity`, `Windsurf`, `DeepSeek` oder `OpenCode` einfügen.
+
+### 📸 Ein Foto + Ein Prompt — Dein Eigenes Haustier auf dem Desktop
+
+Ohne JSON-Konfiguration, identisch unter Windows, macOS &amp; Linux. KuroCat startet seinen lokalen **Streamable-HTTP-MCP-Server (`127.0.0.1:27420`)** sowie **Stdio** automatisch beim Öffnen (ohne Node.js oder Python).
+
+| ① KuroCat öffnen | ② Foto deines Haustiers hochladen | ③ Universal-Prompt einfügen |
+| :---: | :---: | :---: |
+| Lokales MCP sofort aktiv<br /><sub>Kein Setup · Keine Pfade ändern</sub> | Porträt- oder Ganzkörperfoto<br /><sub>An deinen lokalen KI-Client senden</sub> | Erkennt Fellfarbe &amp; Muster<br /><sub>Sofort live ohne Neustart</sub> |
+
+**✨ Universeller One-Prompt-Katzen-Customizer** (Win · macOS · Linux — oben rechts kopieren):
+
+```text
+Schau dir dieses Foto meines Haustiers an, erstelle daraus ein individuelles KuroCat-Desktop-Haustier und wechsle sofort zu ihm:
+1. KuroCat läuft bereits auf diesem Gerät mit standardmäßig aktiviertem plattformübergreifendem lokalem MCP-Server (http://127.0.0.1:27420/mcp, für Win / Mac / Linux). Falls MCP in diesem Client noch nicht eingerichtet ist, sende Standard-JSON-RPC-2.0-POST-Anfragen direkt an http://127.0.0.1:27420/mcp (oder richte es zuerst ein).
+2. Rufe zuerst get_cat_schema auf, um die aktuellen Skin-Parameter zu laden; analysiere dann Grundfellfarbe, Ohrenspitzen & Nase, Augenfarben (inkl. Heterochromie), Tiger-/Glückskatzen-/Fleckenmuster sowie eine passende Tastatur-Akzentfarbe.
+3. Rufe upsert_cat mit activate: true auf, um das Haustier ohne Neustart zu speichern und live zu aktivieren, und nenne mir danach Name, ID und Details für weitere Feinanpassungen!
+```
+
+🐾 <sub>**Feintuning gewünscht?** Schreib einfach *„Ohren etwas rosafarbener“*, *„linkes Auge bernsteinfarben“* oder *„108-Tasten-Layout“* — sofort live ohne Neustart (Desktop-KI-Client nötig; Browser-Chats erreichen `127.0.0.1` nicht).</sub>
+
+<details>
+<summary>📋 <b>Manuelle Entwickler-MCP-JSON (HTTP / Stdio) &amp; alle 10 integrierten MCP-Tools anzeigen</b></summary>
+
+<br />
+
+```json
+{
+  "mcpServers": {
+    "kurocat": {
+      "url": "http://127.0.0.1:27420/mcp"
+    }
+  }
+}
+```
+
+| Tool | Beschreibung |
+| --- | --- |
+| `list_cats` | Alle integrierten &amp; eigenen Skins sowie den aktiven Charakter auflisten |
+| `get_cat_schema` | Vollständige Fellmuster, 16 Flecken-Koordinaten &amp; 2D/3D-Kontur-Parameter abrufen |
+| `upsert_cat` | Eigene Katze erstellen oder aktualisieren mit sofortigem 2D/3D-Hot-Reload |
+| `patch_cat` | Bestehende oder integrierte Katze gezielt anpassen |
+| `switch_cat` | Aktive Desktop-Katze sofort per ID wechseln |
+| `delete_cat` | Eigene Katze löschen (oder angepassten Standard-Skin zurücksetzen) |
+| `get_settings` / `update_settings` | Skalierung, Deckkraft, Tastaturlayout, Blasen, Schnurren, Durchklick &amp; Autostart steuern |
+| `set_agent_status` | KI-Agent-Status synchronisieren (Denken, Coden, Befehl, Warten, Fehler, Fertig) |
+| `trigger_action` | Interaktive Animationen auslösen (`pet`, `happy`, `angry`, `curious`, `sleep`, `wake`, `tail_pat`) |
+
+</details>
 
 ---
 
@@ -124,68 +184,6 @@
   <strong>🎬 <a href="https://kurocat.org/media/fishing-v519-18s-en.mp4">18s-Video in 1080P 60fps mit Ton ansehen →</a></strong> &nbsp;·&nbsp;
   <a href="https://kurocat.org/de/#fishing-demo">⛵ Auf kurocat.org ansehen</a>
 </p>
-
----
-
-<a id="mcp"></a>
-
-## <img src="../icon-ai-companion.svg" width="24" height="24" align="absmiddle" alt="" /> KI-Coding-Begleiter &amp; Dein Haustier mit Einem Prompt &nbsp;[![KuroCat MCP server on Glama](https://glama.ai/mcp/servers/qianyiai/KuroCat/badges/score.svg)](https://glama.ai/mcp/servers/qianyiai/KuroCat)
-
-### 📡 Live-Aufgabenfortschritt deiner KI-Agents auf dem Desktop (Zero-Token Native Hooks)
-
-<img src="../ai-companion-demo-en.webp" alt="KuroCat AI Coding Companion: live Agent task progress" width="100%" />
-
-- **Multi-Session-Stapel**: Zeigt bis zu 4 parallele Agent-Statusblasen direkt über der Katze (`💻 Coden` · `🧠 Denken` · `⏳ Wartet` · `✅ Fertig` · `❌ Fehler`), ohne das Tier zu verdecken.
-- **Keine Freigabe mehr verpassen**: KuroCat tippt automatisch mit, während die KI programmiert, und meldet sich per bernsteinfarbener Blase + dezentem Ton, sobald ein Agent auf Bestätigung wartet oder fertig ist.
-- **Ein-Klick-Setup**: Rechtsklick auf die Katze → **An KI zur Auto-Einrichtung senden** und in `Claude Code`, `Cursor`, `Codex`, `Antigravity`, `Windsurf`, `DeepSeek` oder `OpenCode` einfügen.
-
-### 📸 Ein Foto + Ein Prompt — Dein Eigenes Haustier auf dem Desktop
-
-Ohne JSON-Konfiguration, identisch unter Windows, macOS &amp; Linux. KuroCat startet seinen lokalen **Streamable-HTTP-MCP-Server (`127.0.0.1:27420`)** sowie **Stdio** automatisch beim Öffnen (ohne Node.js oder Python).
-
-| ① KuroCat öffnen | ② Foto deines Haustiers hochladen | ③ Universal-Prompt einfügen |
-| :---: | :---: | :---: |
-| Lokales MCP sofort aktiv<br /><sub>Kein Setup · Keine Pfade ändern</sub> | Porträt- oder Ganzkörperfoto<br /><sub>An deinen lokalen KI-Client senden</sub> | Erkennt Fellfarbe &amp; Muster<br /><sub>Sofort live ohne Neustart</sub> |
-
-**✨ Universeller One-Prompt-Katzen-Customizer** (Win · macOS · Linux — oben rechts kopieren):
-
-```text
-Schau dir dieses Foto meines Haustiers an, erstelle daraus ein individuelles KuroCat-Desktop-Haustier und wechsle sofort zu ihm:
-1. KuroCat läuft bereits auf diesem Gerät mit standardmäßig aktiviertem plattformübergreifendem lokalem MCP-Server (http://127.0.0.1:27420/mcp, für Win / Mac / Linux). Falls MCP in diesem Client noch nicht eingerichtet ist, sende Standard-JSON-RPC-2.0-POST-Anfragen direkt an http://127.0.0.1:27420/mcp (oder richte es zuerst ein).
-2. Rufe zuerst get_cat_schema auf, um die aktuellen Skin-Parameter zu laden; analysiere dann Grundfellfarbe, Ohrenspitzen & Nase, Augenfarben (inkl. Heterochromie), Tiger-/Glückskatzen-/Fleckenmuster sowie eine passende Tastatur-Akzentfarbe.
-3. Rufe upsert_cat mit activate: true auf, um das Haustier ohne Neustart zu speichern und live zu aktivieren, und nenne mir danach Name, ID und Details für weitere Feinanpassungen!
-```
-
-🐾 <sub>**Feintuning gewünscht?** Schreib einfach *„Ohren etwas rosafarbener“*, *„linkes Auge bernsteinfarben“* oder *„108-Tasten-Layout“* — sofort live ohne Neustart (Desktop-KI-Client nötig; Browser-Chats erreichen `127.0.0.1` nicht).</sub>
-
-<details>
-<summary>📋 <b>Manuelle Entwickler-MCP-JSON (HTTP / Stdio) &amp; alle 10 integrierten MCP-Tools anzeigen</b></summary>
-
-<br />
-
-```json
-{
-  "mcpServers": {
-    "kurocat": {
-      "url": "http://127.0.0.1:27420/mcp"
-    }
-  }
-}
-```
-
-| Tool | Beschreibung |
-| --- | --- |
-| `list_cats` | Alle integrierten &amp; eigenen Skins sowie den aktiven Charakter auflisten |
-| `get_cat_schema` | Vollständige Fellmuster, 16 Flecken-Koordinaten &amp; 2D/3D-Kontur-Parameter abrufen |
-| `upsert_cat` | Eigene Katze erstellen oder aktualisieren mit sofortigem 2D/3D-Hot-Reload |
-| `patch_cat` | Bestehende oder integrierte Katze gezielt anpassen |
-| `switch_cat` | Aktive Desktop-Katze sofort per ID wechseln |
-| `delete_cat` | Eigene Katze löschen (oder angepassten Standard-Skin zurücksetzen) |
-| `get_settings` / `update_settings` | Skalierung, Deckkraft, Tastaturlayout, Blasen, Schnurren, Durchklick &amp; Autostart steuern |
-| `set_agent_status` | KI-Agent-Status synchronisieren (Denken, Coden, Befehl, Warten, Fehler, Fertig) |
-| `trigger_action` | Interaktive Animationen auslösen (`pet`, `happy`, `angry`, `curious`, `sleep`, `wake`, `tail_pat`) |
-
-</details>
 
 ---
 

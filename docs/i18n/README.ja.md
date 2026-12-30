@@ -45,8 +45,6 @@
   </p>
 </div>
 
-> 🚨 **偽サイト `kurocat.net` 厳禁！** 公式：[**kurocat.org**](https://kurocat.org/ja/) · [GitHub](https://github.com/qianyiai/KuroCat) · [**偽サイト警告**](https://kurocat.org/ja/security/) · [`SECURITY.md`](../../.github/SECURITY.md)
-
 ## 🎬 実機デモ &nbsp;<a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=TypeScript" alt="qianyiai/KuroCat | Trendshift" width="155" height="34" align="absmiddle" /></a>&nbsp;<a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=Rust" alt="qianyiai/KuroCat | Trendshift Rust #8" width="155" height="34" align="absmiddle" /></a>
 
 <a href="https://kurocat.org/ja/" target="_blank" rel="noopener">
@@ -60,6 +58,68 @@
   <a href="https://kurocat.org/media/whale-douyin-14s-ja.mp4">🐳 クジラ娘 1080P 動画</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/fishing-v519-18s-en.mp4">⛵ 帆船釣り 1080P 動画</a>
 </p>
+
+---
+
+<a id="mcp"></a>
+
+## <img src="../icon-ai-companion.svg" width="24" height="24" align="absmiddle" alt="" /> AI コーディング相棒 &amp; ワンプロンプト愛猫カスタム &nbsp;[![KuroCat MCP server on Glama](https://glama.ai/mcp/servers/qianyiai/KuroCat/badges/score.svg)](https://glama.ai/mcp/servers/qianyiai/KuroCat)
+
+### 📡 エージェント連携・タスク進捗をデスクトップにリアルタイム表示（トークン消費ゼロ）
+
+<img src="../ai-companion-demo-en.webp" alt="KuroCat AI Coding Companion: live Agent task progress" width="100%" />
+
+- **マルチセッション同時表示**：猫の頭上に最大 4 件の Agent 進捗バブル（`💻 実装中` · `🧠 思考中` · `⏳ 承認待ち` · `✅ 完了` · `❌ エラー`）を上方向に自動スタック表示。
+- **別ウィンドウ作業中でも承認を見逃さない**：コーディング中は猫が自動でタイピング、承認待ちや完了時はカラー点灯＆通知音でお知らせします。
+- **ワンクリック導入**：右クリック → **「AI へ自動設定を送信」** を `Claude Code` / `Cursor` / `Codex` / `Antigravity` / `Windsurf` / `DeepSeek` / `OpenCode` に送るだけでネイティブ Hooks 連携完了。
+
+### 📸 写真 1 枚 ＋ プロンプト 1 つで、うちの愛猫をデスクトップに
+
+JSON 設定不要、Windows / macOS / Linux 共通。KuroCat はローカル **Streamable HTTP（`127.0.0.1:27420`）** と **Stdio** の MCP サーバーを単体バイナリに内蔵し、起動するだけで自動的に有効になります（Node.js / Python 不要）。
+
+| ① KuroCat を起動 | ② 愛猫の写真をアップロード | ③ 下の共通プロンプトを貼り付け |
+| :---: | :---: | :---: |
+| ローカル MCP が自動起動<br /><sub>環境構築・パス変更不要</sub> | 正面または全身写真<br /><sub>MCP・端末対応の AI に送信</sub> | 模様・毛色を自動で再現<br /><sub>再起動なしで即デスクトップ反映</sub> |
+
+**✨ 共通カスタム猫ワンクリックプロンプト**（Win · macOS · Linux 共通・右上からコピー）：
+
+```text
+添付したうちの子（ペット）の写真を見て、専用の KuroCat デスクトップペットを作成し、すぐに切り替えてください：
+1. この PC で KuroCat が起動中で、クロスプラットフォームのローカル MCP サーバー（http://127.0.0.1:27420/mcp、Win / Mac / Linux 共通）がデフォルトで有効です。このクライアントに未接続の場合は、POST http://127.0.0.1:27420/mcp へ標準 JSON-RPC 2.0 リクエストを直接送信してツールを呼び出してください（または先に設定してから呼び出してください）。
+2. まず get_cat_schema で最新のスキン仕様を取得し、写真の毛色のベース・耳先と鼻先・瞳の色（オッドアイ含む）・しま模様／三毛／斑点の位置・似合うキーボード発光色を観察してください。
+3. upsert_cat（activate: true を指定）を呼び出して保存＆即座に切り替え（再起動不要）、後から微調整できるよう名前・ID・再現ポイントを教えてください！
+```
+
+🐾 <sub>**微調整も自然言語で**：*「耳をもう少しピンクに」* / *「左目をアンバーのオッドアイに」* / *「108 キーに切替」* と言えば再起動なしで即反映（ブラウザ専用チャットは `127.0.0.1` に接続不可）。</sub>
+
+<details>
+<summary>📋 <b>開発者向け手動 MCP JSON（HTTP / Stdio）と内蔵 10 MCP ツール一覧を開く</b></summary>
+
+<br />
+
+```json
+{
+  "mcpServers": {
+    "kurocat": {
+      "url": "http://127.0.0.1:27420/mcp"
+    }
+  }
+}
+```
+
+| ツール | 機能 |
+| --- | --- |
+| `list_cats` | 内蔵・カスタムスキン一覧と現在アクティブな猫を取得 |
+| `get_cat_schema` | 模様・16 スポット座標・2D/3D 輪郭スキーマを取得 |
+| `upsert_cat` | カスタム猫を作成・更新し 2D/3D に即座反映 |
+| `patch_cat` | 既存または内蔵スキンを部分微調整 |
+| `switch_cat` | ID 指定で即座にスキン切替 |
+| `delete_cat` | カスタム猫を削除（または内蔵スキンをリセット） |
+| `get_settings` / `update_settings` | ズーム・不透明度・配列・バブル・ゴロゴロ音・透過ロック等を変更 |
+| `set_agent_status` | AI エージェント状態（思考／実装／実行／待機／エラー／完了）を同期 |
+| `trigger_action` | なでなで・喜び・怒り・居眠りアクションを再生 |
+
+</details>
 
 ---
 
@@ -124,68 +184,6 @@
   <strong>🎬 <a href="https://kurocat.org/media/fishing-v519-18s-en.mp4">18秒 1080P 60fps 音声付きデモ動画を見る →</a></strong> &nbsp;·&nbsp;
   <a href="https://kurocat.org/ja/#fishing-demo">⛵ 公式サイトで見る</a>
 </p>
-
----
-
-<a id="mcp"></a>
-
-## <img src="../icon-ai-companion.svg" width="24" height="24" align="absmiddle" alt="" /> AI コーディング相棒 &amp; ワンプロンプト愛猫カスタム &nbsp;[![KuroCat MCP server on Glama](https://glama.ai/mcp/servers/qianyiai/KuroCat/badges/score.svg)](https://glama.ai/mcp/servers/qianyiai/KuroCat)
-
-### 📡 エージェント連携・タスク進捗をデスクトップにリアルタイム表示（トークン消費ゼロ）
-
-<img src="../ai-companion-demo-en.webp" alt="KuroCat AI Coding Companion: live Agent task progress" width="100%" />
-
-- **マルチセッション同時表示**：猫の頭上に最大 4 件の Agent 進捗バブル（`💻 実装中` · `🧠 思考中` · `⏳ 承認待ち` · `✅ 完了` · `❌ エラー`）を上方向に自動スタック表示。
-- **別ウィンドウ作業中でも承認を見逃さない**：コーディング中は猫が自動でタイピング、承認待ちや完了時はカラー点灯＆通知音でお知らせします。
-- **ワンクリック導入**：右クリック → **「AI へ自動設定を送信」** を `Claude Code` / `Cursor` / `Codex` / `Antigravity` / `Windsurf` / `DeepSeek` / `OpenCode` に送るだけでネイティブ Hooks 連携完了。
-
-### 📸 写真 1 枚 ＋ プロンプト 1 つで、うちの愛猫をデスクトップに
-
-JSON 設定不要、Windows / macOS / Linux 共通。KuroCat はローカル **Streamable HTTP（`127.0.0.1:27420`）** と **Stdio** の MCP サーバーを単体バイナリに内蔵し、起動するだけで自動的に有効になります（Node.js / Python 不要）。
-
-| ① KuroCat を起動 | ② 愛猫の写真をアップロード | ③ 下の共通プロンプトを貼り付け |
-| :---: | :---: | :---: |
-| ローカル MCP が自動起動<br /><sub>環境構築・パス変更不要</sub> | 正面または全身写真<br /><sub>MCP・端末対応の AI に送信</sub> | 模様・毛色を自動で再現<br /><sub>再起動なしで即デスクトップ反映</sub> |
-
-**✨ 共通カスタム猫ワンクリックプロンプト**（Win · macOS · Linux 共通・右上からコピー）：
-
-```text
-添付したうちの子（ペット）の写真を見て、専用の KuroCat デスクトップペットを作成し、すぐに切り替えてください：
-1. この PC で KuroCat が起動中で、クロスプラットフォームのローカル MCP サーバー（http://127.0.0.1:27420/mcp、Win / Mac / Linux 共通）がデフォルトで有効です。このクライアントに未接続の場合は、POST http://127.0.0.1:27420/mcp へ標準 JSON-RPC 2.0 リクエストを直接送信してツールを呼び出してください（または先に設定してから呼び出してください）。
-2. まず get_cat_schema で最新のスキン仕様を取得し、写真の毛色のベース・耳先と鼻先・瞳の色（オッドアイ含む）・しま模様／三毛／斑点の位置・似合うキーボード発光色を観察してください。
-3. upsert_cat（activate: true を指定）を呼び出して保存＆即座に切り替え（再起動不要）、後から微調整できるよう名前・ID・再現ポイントを教えてください！
-```
-
-🐾 <sub>**微調整も自然言語で**：*「耳をもう少しピンクに」* / *「左目をアンバーのオッドアイに」* / *「108 キーに切替」* と言えば再起動なしで即反映（ブラウザ専用チャットは `127.0.0.1` に接続不可）。</sub>
-
-<details>
-<summary>📋 <b>開発者向け手動 MCP JSON（HTTP / Stdio）と内蔵 10 MCP ツール一覧を開く</b></summary>
-
-<br />
-
-```json
-{
-  "mcpServers": {
-    "kurocat": {
-      "url": "http://127.0.0.1:27420/mcp"
-    }
-  }
-}
-```
-
-| ツール | 機能 |
-| --- | --- |
-| `list_cats` | 内蔵・カスタムスキン一覧と現在アクティブな猫を取得 |
-| `get_cat_schema` | 模様・16 スポット座標・2D/3D 輪郭スキーマを取得 |
-| `upsert_cat` | カスタム猫を作成・更新し 2D/3D に即座反映 |
-| `patch_cat` | 既存または内蔵スキンを部分微調整 |
-| `switch_cat` | ID 指定で即座にスキン切替 |
-| `delete_cat` | カスタム猫を削除（または内蔵スキンをリセット） |
-| `get_settings` / `update_settings` | ズーム・不透明度・配列・バブル・ゴロゴロ音・透過ロック等を変更 |
-| `set_agent_status` | AI エージェント状態（思考／実装／実行／待機／エラー／完了）を同期 |
-| `trigger_action` | なでなで・喜び・怒り・居眠りアクションを再生 |
-
-</details>
 
 ---
 

@@ -3,7 +3,7 @@
   <h1>KuroCat — แมวเหมียวพิมพ์งาน 3D บนเดสก์ท็อปแบบโอเพนซอร์ส &amp; ผู้ช่วย AI</h1>
   <p>
     <strong>แมวเหมียวพิมพ์งานโปร่งใส 3D / 2D ฟรีและโอเพนซอร์ส &amp; ผู้ช่วยเขียนโค้ด AI · เว็บไซต์ทางการ: <a href="https://kurocat.org/th/">kurocat.org</a></strong><br />
-    <sub>Rust + Tauri v2 · ระวังเว็บปลอม kurocat.net · รูปเดียวเสกสัตว์เลี้ยงของคุณขึ้นโต๊ะ · สถานะ AI Agent แบบเรียลไทม์ · ปิดตาอัตโนมัติเมื่อพิมพ์รหัสผ่าน · OBS Alpha</sub>
+    <sub>Rust + Tauri v2 · รูปเดียวเสกสัตว์เลี้ยงของคุณขึ้นโต๊ะ · สถานะ AI Agent แบบเรียลไทม์ · ปิดตาอัตโนมัติเมื่อพิมพ์รหัสผ่าน · OBS Alpha</sub>
   </p>
 
   <p>
@@ -47,8 +47,6 @@
 
 **KuroCat** คือ**สัตว์เลี้ยงแมวดำพิมพ์งานบนเดสก์ท็อป 3D / 2D และผู้ช่วยเขียนโค้ด AI แบบโอเพนซอร์สฟรี** (เว็บไซต์ทางการ: **[kurocat.org](https://kurocat.org/th/)**, ทางเลือกยุคใหม่แทน Bongo Cat) พัฒนาด้วย Rust + Tauri v2 ที่เบาและเร็ว นั่งบนคีย์บอร์ดโปร่งใสคอยขยับตามทุกการกดปุ่มและคลิกเมาส์แบบเรียลไทม์ มาพร้อมตัวละครในตัว 7 แบบ, ลานชุมชนสกิน (Skins Plaza) และสกิลเปิด (Open Skills Plaza), ระบบซ้อนภาพโปร่งใสบน OBS แบบเนทีฟ, ระบบปิดตาอัตโนมัติเมื่อพิมพ์รหัสผ่านเพื่อปกป้องความเป็นส่วนตัว และเซิร์ฟเวอร์ MCP ในตัวสำหรับ Claude Code, Cursor และ Codex รองรับทั้ง Windows, macOS, Linux และ Android
 
-> 🚨 **ระวังเว็บไซต์ปลอมที่มีมัลแวร์ `kurocat.net`!** ช่องทางทางการมีเพียง: [**kurocat.org**](https://kurocat.org/th/) · [GitHub](https://github.com/qianyiai/KuroCat) · [**ความปลอดภัย**](https://kurocat.org/th/security/) · [`SECURITY.md`](../../.github/SECURITY.md)
-
 ## 🎬 ตัวอย่างการใช้งานจริง &nbsp;<a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=TypeScript" alt="qianyiai/KuroCat | Trendshift" width="155" height="34" align="absmiddle" /></a>&nbsp;<a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=Rust" alt="qianyiai/KuroCat | Trendshift Rust #8" width="155" height="34" align="absmiddle" /></a>
 
 <a href="https://kurocat.org/th/" target="_blank" rel="noopener">
@@ -61,70 +59,6 @@
   <a href="https://kurocat.org/media/wake-pet-9s-en.mp4">🐈‍⬛ คลิป 9 วินาทีพร้อมเสียง MP4</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/whale-douyin-14s-en.mp4">🐳 BigFish 1080P 60fps</a> &nbsp;·&nbsp;
   <a href="https://kurocat.org/media/fishing-v519-18s-en.mp4">⛵ ล่องเรือใบตกปลา 1080P 60fps</a>
-</p>
-
----
-
-<a id="skills"></a>
-
-## 🧩 Open Skills Plaza (รหัสสกิลติดตั้งคลิกเดียว · แซนด์บ็อกซ์ไร้เน็ต · ร่วมสร้างด้วย AI)
-
-<a href="https://kurocat.org/skills/?lang=th" target="_blank" rel="noopener">
-  <img src="../skills-demo-en.webp" alt="ตัวอย่าง KuroCat Open Skills: ☕ บาริสต้าคาเฟ่แมว เคาน์เตอร์ดริป 3D โปร่งใสและลาเต้อาร์ตโต้ตอบได้ + 📊 รายงานการพิมพ์ประจำวัน กราฟจังหวะ 24 ชม. และการ์ดสรุปแชร์ได้" width="100%" />
-</a>
-
-- **ติดตั้งด้วยรหัสสกิลในคลิกเดียว · ปรับตามแมวที่คุณใช้อยู่**: คลิกขวาที่สัตว์เลี้ยง → **โต้ตอบ → สกิล** (Interact → Skills) แล้ววางรหัส `KCS-` เพื่อติดตั้งเฉพาะสกิลที่ต้องการ (ไม่ยัดไฟล์หนักเครื่อง) ทุกสกิลจะแสดงผลร่วมกับแมวตัวปัจจุบันของคุณแบบสด ๆ รวมถึงสกินชุมชนและเครื่องประดับด้วย
-- **2 สกิลเรือธงทางการพร้อมเปิดตัว**: ☕ **บาริสต้าคาเฟ่แมว (`KCS-CAT-CAFE`)** (เคาน์เตอร์คาเฟ่ 3D โปร่งใส ดริปกาแฟตอนพักเครื่อง พร้อมลายลาเต้อาร์ตวาดมือ 5 แบบ และแก้วกาแฟ 3 ใบที่คลิกจิบได้) และ 📊 **รายงานการพิมพ์ประจำวัน (`KCS-DAILY-STATS`)** (กราฟประสิทธิภาพตลอด 24 ชม., แจ้งเตือนเลิกงาน และการ์ดสรุปสัตว์เลี้ยงขนาด 1080×1440 สำหรับแชร์)
-- **โอเพนซอร์ส 100% · แซนด์บ็อกซ์ออฟไลน์เข้มงวด**: ทุกสกิลเปิดซอร์สโค้ด ตรวจสอบด้วย SHA-256 ตอนติดตั้ง และล็อกด้วย `connect-src 'none'` จึงไม่มีการเชื่อมต่อเครือข่ายใด ๆ ขณะทำงาน พักการทำงานอัตโนมัติขณะกรอกรหัสผ่าน และไม่บันทึกข้อความที่พิมพ์
-- **สร้างสกิลใหม่ด้วย AI ตัวไหนก็ได้ · เปิดรับ PR จากชุมชน**: คัดลอกพรอมต์สร้างสกิลในตัวจาก Skills Plaza เพื่อสร้างสกิลใหม่ในไม่กี่นาที แล้วส่ง PR ผ่าน [GitHub (`qianyiai/KuroCat-Skills`)](https://github.com/qianyiai/KuroCat-Skills) หรือ [Tencent Cloud CNB](https://cnb.cool/kurocat/KuroCat/-/tree/skills-mirror) เพื่อแบ่งปันให้ทุกคน!
-
-<p align="center">
-  <strong>🎬 <a href="https://kurocat.org/media/skills-v523-18s-en.mp4">ชมวิดีโอคาเฟ่แมวและรายงานการพิมพ์ 18 วินาที 1080P 60fps →</a></strong> &nbsp;·&nbsp;
-  <strong>🧩 <a href="https://kurocat.org/skills/?lang=th">เปิด Skills Plaza (kurocat.org/skills) →</a></strong><br />
-  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/cat-cafe">☕ บาริสต้าคาเฟ่แมว</a> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/daily-typing-report">📊 รายงานการพิมพ์ประจำวัน</a> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skills/?lang=th">✦ ส่งสกิลของคุณ</a> &nbsp;·&nbsp;
-  <a href="https://github.com/qianyiai/KuroCat-Skills">📦 คลังสกิล</a>
-</p>
-
----
-
-<a id="skins"></a>
-
-## 🎨 ลานชุมชนสกินและตัวละคร (รับเลี้ยงฟรี · Cat Studio · สร้างด้วย AI)
-
-<a href="https://kurocat.org/skins/?lang=th" target="_blank" rel="noopener">
-  <img src="../skins-plaza-demo-en.webp" alt="ลานชุมชนสกินและตัวละคร KuroCat: รับเลี้ยงสัตว์เลี้ยงชุมชน 3D/2D ฟรี คลังเครื่องประดับ Cat Studio บนเบราว์เซอร์ และการส่งผลงานด้วย AI" width="100%" />
-</a>
-
-- **มากกว่าแค่แมว — รับเลี้ยงสัตว์เลี้ยงชุมชนฟรี**: เลือกชม**แมวพาราเมตริก 3D / 2D** และ**ตัวละครเปิด** (`sprite_2d` / `procedural_3d` / `glb_3d` เช่น ชิบะอินุ, แมวไซเบอร์, ตัวละครอนิเมะ และอีกมากมาย) คัดลอกรหัสรับเลี้ยง `KC-` แล้วนำเข้าแอปเดสก์ท็อปได้ทันที
-- **มิกซ์แอนด์แมตช์เครื่องประดับ (หัว / ใบหน้า / คอ)**: สวมวงแหวนนางฟ้า หมวกทรงสูง แว่นพิกเซล หูกระต่าย และสติกเกอร์กำหนดเอง พร้อมระบบติดตามกระดูก 3D แบบเรียลไทม์และซิงก์เวกเตอร์ 2D โดยบันทึกแยกตามแต่ละสกิน
-- **Cat Studio ในเบราว์เซอร์ &amp; ส่งผลงานด้วย AI แบบไร้โค้ด**: ปั้นสีขน ดวงตา และเครื่องประดับบนเบราว์เซอร์โดยตรง หรือส่งรูปถ่าย/ไอเดียให้ `Claude / Cursor / DeepSeek / Doubao` ช่วยสร้างและเผยแพร่สัตว์เลี้ยงเดสก์ท็อปพร้อมใส่เครดิตผู้สร้าง
-
-<p align="center">
-  <strong>🎨 <a href="https://kurocat.org/skins/?lang=th">สำรวจ KuroCat Skin Plaza ฟรี (kurocat.org/skins) →</a></strong> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skins/?tab=accessories&amp;lang=th">🎩 เครื่องประดับ</a> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skins/?tab=studio&amp;lang=th">🖌️ Cat Studio</a> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/skins/?tab=api&amp;lang=th">✦ ส่งผลงานด้วย AI</a>
-</p>
-
----
-
-<a id="fishing"></a>
-
-## ⛵ ล่องเรือใบตกปลาบนเดสก์ท็อป 3D / 2D และขนมปลาสด (ใหม่ใน `v5.1.9`)
-
-<a href="https://kurocat.org/th/#fishing-demo" target="_blank" rel="noopener">
-  <img src="../fishing-demo-en.webp" alt="ตัวอย่างเรือใบตกปลา KuroCat v5.1.9: โหมดตกปลาอัตโนมัติและบังคับแถบสีเขียวด้วยตัวเอง ขนมแมวปลาสดเพิ่มโชค และอีสเตอร์เอ้กลึกลับที่ซ่อนอยู่" width="100%" />
-</a>
-
-- **พิมพ์งานสะสมรอบเหวี่ยงเบ็ด**: ทุก **500 ครั้งที่กดแป้นพิมพ์** จะได้รับสิทธิ์เหวี่ยงเบ็ด 1 ครั้ง — คลิกขวาที่สัตว์เลี้ยงเพื่อออกเรือใบ **3D / 2D** บนหน้าจอเดสก์ท็อปของคุณพร้อมเสียงคลื่นน้ำและรอกตกปลา
-- **โหมดคู่ อัตโนมัติ &amp; บังคับเอง**: ปล่อยให้ KuroCat ตกปลาอัตโนมัติแบบไม่ต้องจับเมาส์ระหว่างทำงาน หรือกดค้างเพื่อคุม**มินิเกมแถบแรงตึงสีเขียว**แล้วดึงปลาใหญ่ขึ้นมาเอง
-- **ขนมปลาสดเพิ่มโชค &amp; ไอเทมลับ**: นำปลาที่ตกได้มาป้อนเป็น**ขนมแมวแซลมอน / ล็อบสเตอร์สด** เพื่อรับบัฟ **เพิ่มโอกาสดรอปหายาก 3 ครั้ง** พร้อมของสะสมลึกลับสุดหายากที่รอให้คุณค้นพบ!
-
-<p align="center">
-  <strong>🎬 <a href="https://kurocat.org/media/fishing-v519-18s-en.mp4">ชมวิดีโอตกปลา 18 วินาที 1080P 60fps พร้อมเสียง →</a></strong> &nbsp;·&nbsp;
-  <a href="https://kurocat.org/th/#fishing-demo">⛵ ดูบน kurocat.org</a>
 </p>
 
 ---
@@ -203,6 +137,70 @@
 สกินกำหนดเองจะถูกบันทึกไว้ที่ `%APPDATA%\kuro-cat-pet\cats.json` (Windows) หรือ `~/Library/Application Support/kuro-cat-pet/cats.json` (macOS) พร้อมระบบโหลดซ้ำแบบสด
 
 </details>
+
+---
+
+<a id="skills"></a>
+
+## 🧩 Open Skills Plaza (รหัสสกิลติดตั้งคลิกเดียว · แซนด์บ็อกซ์ไร้เน็ต · ร่วมสร้างด้วย AI)
+
+<a href="https://kurocat.org/skills/?lang=th" target="_blank" rel="noopener">
+  <img src="../skills-demo-en.webp" alt="ตัวอย่าง KuroCat Open Skills: ☕ บาริสต้าคาเฟ่แมว เคาน์เตอร์ดริป 3D โปร่งใสและลาเต้อาร์ตโต้ตอบได้ + 📊 รายงานการพิมพ์ประจำวัน กราฟจังหวะ 24 ชม. และการ์ดสรุปแชร์ได้" width="100%" />
+</a>
+
+- **ติดตั้งด้วยรหัสสกิลในคลิกเดียว · ปรับตามแมวที่คุณใช้อยู่**: คลิกขวาที่สัตว์เลี้ยง → **โต้ตอบ → สกิล** (Interact → Skills) แล้ววางรหัส `KCS-` เพื่อติดตั้งเฉพาะสกิลที่ต้องการ (ไม่ยัดไฟล์หนักเครื่อง) ทุกสกิลจะแสดงผลร่วมกับแมวตัวปัจจุบันของคุณแบบสด ๆ รวมถึงสกินชุมชนและเครื่องประดับด้วย
+- **2 สกิลเรือธงทางการพร้อมเปิดตัว**: ☕ **บาริสต้าคาเฟ่แมว (`KCS-CAT-CAFE`)** (เคาน์เตอร์คาเฟ่ 3D โปร่งใส ดริปกาแฟตอนพักเครื่อง พร้อมลายลาเต้อาร์ตวาดมือ 5 แบบ และแก้วกาแฟ 3 ใบที่คลิกจิบได้) และ 📊 **รายงานการพิมพ์ประจำวัน (`KCS-DAILY-STATS`)** (กราฟประสิทธิภาพตลอด 24 ชม., แจ้งเตือนเลิกงาน และการ์ดสรุปสัตว์เลี้ยงขนาด 1080×1440 สำหรับแชร์)
+- **โอเพนซอร์ส 100% · แซนด์บ็อกซ์ออฟไลน์เข้มงวด**: ทุกสกิลเปิดซอร์สโค้ด ตรวจสอบด้วย SHA-256 ตอนติดตั้ง และล็อกด้วย `connect-src 'none'` จึงไม่มีการเชื่อมต่อเครือข่ายใด ๆ ขณะทำงาน พักการทำงานอัตโนมัติขณะกรอกรหัสผ่าน และไม่บันทึกข้อความที่พิมพ์
+- **สร้างสกิลใหม่ด้วย AI ตัวไหนก็ได้ · เปิดรับ PR จากชุมชน**: คัดลอกพรอมต์สร้างสกิลในตัวจาก Skills Plaza เพื่อสร้างสกิลใหม่ในไม่กี่นาที แล้วส่ง PR ผ่าน [GitHub (`qianyiai/KuroCat-Skills`)](https://github.com/qianyiai/KuroCat-Skills) หรือ [Tencent Cloud CNB](https://cnb.cool/kurocat/KuroCat/-/tree/skills-mirror) เพื่อแบ่งปันให้ทุกคน!
+
+<p align="center">
+  <strong>🎬 <a href="https://kurocat.org/media/skills-v523-18s-en.mp4">ชมวิดีโอคาเฟ่แมวและรายงานการพิมพ์ 18 วินาที 1080P 60fps →</a></strong> &nbsp;·&nbsp;
+  <strong>🧩 <a href="https://kurocat.org/skills/?lang=th">เปิด Skills Plaza (kurocat.org/skills) →</a></strong><br />
+  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/cat-cafe">☕ บาริสต้าคาเฟ่แมว</a> &nbsp;·&nbsp;
+  <a href="https://github.com/qianyiai/KuroCat-Skills/tree/main/skills/daily-typing-report">📊 รายงานการพิมพ์ประจำวัน</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skills/?lang=th">✦ ส่งสกิลของคุณ</a> &nbsp;·&nbsp;
+  <a href="https://github.com/qianyiai/KuroCat-Skills">📦 คลังสกิล</a>
+</p>
+
+---
+
+<a id="skins"></a>
+
+## 🎨 ลานชุมชนสกินและตัวละคร (รับเลี้ยงฟรี · Cat Studio · สร้างด้วย AI)
+
+<a href="https://kurocat.org/skins/?lang=th" target="_blank" rel="noopener">
+  <img src="../skins-plaza-demo-en.webp" alt="ลานชุมชนสกินและตัวละคร KuroCat: รับเลี้ยงสัตว์เลี้ยงชุมชน 3D/2D ฟรี คลังเครื่องประดับ Cat Studio บนเบราว์เซอร์ และการส่งผลงานด้วย AI" width="100%" />
+</a>
+
+- **มากกว่าแค่แมว — รับเลี้ยงสัตว์เลี้ยงชุมชนฟรี**: เลือกชม**แมวพาราเมตริก 3D / 2D** และ**ตัวละครเปิด** (`sprite_2d` / `procedural_3d` / `glb_3d` เช่น ชิบะอินุ, แมวไซเบอร์, ตัวละครอนิเมะ และอีกมากมาย) คัดลอกรหัสรับเลี้ยง `KC-` แล้วนำเข้าแอปเดสก์ท็อปได้ทันที
+- **มิกซ์แอนด์แมตช์เครื่องประดับ (หัว / ใบหน้า / คอ)**: สวมวงแหวนนางฟ้า หมวกทรงสูง แว่นพิกเซล หูกระต่าย และสติกเกอร์กำหนดเอง พร้อมระบบติดตามกระดูก 3D แบบเรียลไทม์และซิงก์เวกเตอร์ 2D โดยบันทึกแยกตามแต่ละสกิน
+- **Cat Studio ในเบราว์เซอร์ &amp; ส่งผลงานด้วย AI แบบไร้โค้ด**: ปั้นสีขน ดวงตา และเครื่องประดับบนเบราว์เซอร์โดยตรง หรือส่งรูปถ่าย/ไอเดียให้ `Claude / Cursor / DeepSeek / Doubao` ช่วยสร้างและเผยแพร่สัตว์เลี้ยงเดสก์ท็อปพร้อมใส่เครดิตผู้สร้าง
+
+<p align="center">
+  <strong>🎨 <a href="https://kurocat.org/skins/?lang=th">สำรวจ KuroCat Skin Plaza ฟรี (kurocat.org/skins) →</a></strong> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skins/?tab=accessories&amp;lang=th">🎩 เครื่องประดับ</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skins/?tab=studio&amp;lang=th">🖌️ Cat Studio</a> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/skins/?tab=api&amp;lang=th">✦ ส่งผลงานด้วย AI</a>
+</p>
+
+---
+
+<a id="fishing"></a>
+
+## ⛵ ล่องเรือใบตกปลาบนเดสก์ท็อป 3D / 2D และขนมปลาสด (ใหม่ใน `v5.1.9`)
+
+<a href="https://kurocat.org/th/#fishing-demo" target="_blank" rel="noopener">
+  <img src="../fishing-demo-en.webp" alt="ตัวอย่างเรือใบตกปลา KuroCat v5.1.9: โหมดตกปลาอัตโนมัติและบังคับแถบสีเขียวด้วยตัวเอง ขนมแมวปลาสดเพิ่มโชค และอีสเตอร์เอ้กลึกลับที่ซ่อนอยู่" width="100%" />
+</a>
+
+- **พิมพ์งานสะสมรอบเหวี่ยงเบ็ด**: ทุก **500 ครั้งที่กดแป้นพิมพ์** จะได้รับสิทธิ์เหวี่ยงเบ็ด 1 ครั้ง — คลิกขวาที่สัตว์เลี้ยงเพื่อออกเรือใบ **3D / 2D** บนหน้าจอเดสก์ท็อปของคุณพร้อมเสียงคลื่นน้ำและรอกตกปลา
+- **โหมดคู่ อัตโนมัติ &amp; บังคับเอง**: ปล่อยให้ KuroCat ตกปลาอัตโนมัติแบบไม่ต้องจับเมาส์ระหว่างทำงาน หรือกดค้างเพื่อคุม**มินิเกมแถบแรงตึงสีเขียว**แล้วดึงปลาใหญ่ขึ้นมาเอง
+- **ขนมปลาสดเพิ่มโชค &amp; ไอเทมลับ**: นำปลาที่ตกได้มาป้อนเป็น**ขนมแมวแซลมอน / ล็อบสเตอร์สด** เพื่อรับบัฟ **เพิ่มโอกาสดรอปหายาก 3 ครั้ง** พร้อมของสะสมลึกลับสุดหายากที่รอให้คุณค้นพบ!
+
+<p align="center">
+  <strong>🎬 <a href="https://kurocat.org/media/fishing-v519-18s-en.mp4">ชมวิดีโอตกปลา 18 วินาที 1080P 60fps พร้อมเสียง →</a></strong> &nbsp;·&nbsp;
+  <a href="https://kurocat.org/th/#fishing-demo">⛵ ดูบน kurocat.org</a>
+</p>
 
 ---
 

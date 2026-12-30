@@ -70,7 +70,7 @@ export const AGENT_RULES = [
   },
   {
     id: 'version-invariant',
-    requirement: '本地版本 = 上游官方版本 + 1 个补丁号（当前 5.2.9），不是任意自增',
+    requirement: '本地版本 = 上游官方版本 + 1 个补丁号（当前 5.3.1），不是任意自增',
     enforcedBy: 'test',
     where: ['scripts/test-local-release-script.mjs'],
     evidence: "assert.equal(assertVersionInvariant('5.2.4', '5.2.3'), '5.2.4')",

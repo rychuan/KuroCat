@@ -1,6 +1,6 @@
 # LOCAL_FORK — 本仓库相对上游 `qianyiai/KuroCat` 的定制清单
 
-本文件只登记**当前状态与合并契约**。上游：`https://github.com/qianyiai/KuroCat`（remote `upstream`）；合并基线以 `git merge-base HEAD upstream/main` 为准（2026-12-28 合并后为 `0a4e2eb`）。
+本文件只登记**当前状态与合并契约**。上游：`https://github.com/qianyiai/KuroCat`（remote `upstream`）；合并基线以 `git merge-base HEAD upstream/main` 为准（2026-12-30 合并后为 `0b67e83`）。
 逐轮演变、旧快照、字牌设置字段与外观参数完整保存在 `LOCAL_FORK_HISTORY.md`，默认不需要阅读。
 通用角色规则、踩坑与发布细节分别见 `LOCAL_AGENTS.md`、`LOCAL_GOTCHAS.md`，此处不重复。
 
@@ -20,7 +20,7 @@
 | 8 | 九个语言包不增加本地 key | `locales/*.json` | theirs | 同上 #4 |
 | 9 | 多气泡栈布局、优先级及 OBS clamp | `src/agentCompanion.ts`、`obsMain.ts`、`main.ts` | 手合 | `test-orca-bubble-priority.mjs`、`test-tall-accessory-bubble-stack.mjs` |
 | 10 | Orca 机器 handle 只作不透明 id，不直接显示 | `src/agentCompanionLabel.ts` | 手合 | `test-agent-companion-label.mjs` |
-| 11 | item 11 版本规则：官方版本 +1 补丁；当前 **5.2.9**，三段 semver 且三处一致 | `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` | 手合 | `test-local-customizations.mjs` #5 |
+| 11 | item 11 版本规则：官方版本 +1 补丁；当前 **5.3.1**，三段 semver 且三处一致 | `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` | 手合 | `test-local-customizations.mjs` #5 |
 | 12 | 锁文件不手合，取上游后重生成 | `package-lock.json`、`src-tauri/Cargo.lock` | theirs 后 `npm install`/`cargo build` | 同上 #5 |
 | 13 | 固定本地签名身份 `Apple Development: 283957594@qq.com (CZW2ZSC4ZM)` | `src-tauri/tauri.conf.json` | ours | `codesign -d -r-` 人工核对 |
 | 14 | Fork、Orca 与协作文档共存 | `README.md`、`LOCAL_*.md`、`orca-plugin/kurocat-bridge/README.md` | README 两边都留，其余 ours | 文档审阅 |
