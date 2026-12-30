@@ -57,6 +57,7 @@ test('the numbers are the ones the design promised', () => {
   assert.equal(STARTLE.backspaceWindowSec, 1.2);
   assert.equal(STARTLE.squashKick, -0.72);
   assert.equal(STARTLE.pupilShrink, 0.42);
+  assert.equal(STARTLE.handoverSec, 0.25);
 });
 
 test('an agent error startles, and takes the place of the angry face exactly once', () => {
@@ -67,6 +68,19 @@ test('an agent error startles, and takes the place of the angry face exactly onc
   assert.equal(r.stepper.takeErrorHandover(), false, 'a second ask would swallow an unrelated angry face');
   r.advance(0.05);
   assert.equal(r.kicks, 1, lost(`身体弹起了 ${r.kicks} 次`));
+});
+
+test('an error that nobody asked an angry face for does not swallow a later one', () => {
+  // Found in the audit of local/5.3.1-2: while the person types, the companion asks no engine for
+  // an angry face, and the 2D engine never does. The handover used to wait forever for one.
+  const r = rig();
+  r.stepper.request('error');
+  r.advance(0.5);
+  assert.equal(r.stepper.takeErrorHandover(), false, lost('过了很久的生气表情还被报错那次的惊吓接管'));
+  // A new error is handed over again, within its short window.
+  r.at(10);
+  r.stepper.request('error');
+  assert.equal(r.stepper.takeErrorHandover(), true, 'a fresh error takes over the face asked right after it');
 });
 
 test('a backspace burst is six presses inside 1.2 seconds, and then starts over', () => {

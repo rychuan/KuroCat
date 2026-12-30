@@ -41,6 +41,8 @@ export const STARTLE = {
   tailEnd: 0.45,
   tailTremorHz: 28,
   tailTremor: 0.06,
+  /** How long an accepted error may stand in for the angry face asked for right after it. */
+  handoverSec: 0.25,
 } as const;
 
 const clamp01 = (x: number): number => Math.min(1, Math.max(0, x));
@@ -127,7 +129,7 @@ export function createStartleStepper(clock: () => number = nowSec): StartleStepp
   let startedAt = NaN;
   let elapsedSec = 0;
   let pending: StartleReason | null = null;
-  let errorHandover = false;
+  let errorHandoverAt = NaN;
   let blocked = false;
   const backspaces: number[] = [];
 
@@ -142,7 +144,7 @@ export function createStartleStepper(clock: () => number = nowSec): StartleStepp
   return {
     request(reason) {
       const answer = ask(reason);
-      if (reason === 'error' && answer === 'accepted') errorHandover = true;
+      if (reason === 'error' && answer === 'accepted') errorHandoverAt = clock();
       return answer;
     },
 
@@ -157,9 +159,13 @@ export function createStartleStepper(clock: () => number = nowSec): StartleStepp
     },
 
     takeErrorHandover() {
-      const taken = errorHandover;
-      errorHandover = false;
-      return taken;
+      // Only the angry face the companion asks for right after the error belongs to this startle.
+      // Nobody asks when the person is typing or the pet is paused for privacy, and the 2D engine
+      // never asks; there the handover must lapse, or it would swallow some later, unrelated
+      // angry face (found in the audit of local/5.3.1-2).
+      const at = errorHandoverAt;
+      errorHandoverAt = NaN;
+      return Number.isFinite(at) && clock() - at <= STARTLE.handoverSec;
     },
 
     step(dt, blockedNow) {
