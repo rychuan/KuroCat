@@ -257,11 +257,11 @@ fn any_producing_app(mut matches: impl FnMut(&str) -> bool) -> bool {
     if status != 0 || size == 0 {
         return false;
     }
-    let count = size as usize / std::mem::size_of::<u32>();
+    let listed = size as usize / std::mem::size_of::<u32>();
     // A stack array, not a Vec: this runs on every poll while audio plays, and no machine runs
     // hundreds of CoreAudio processes. A list longer than the array is read up to its capacity.
     let mut ids = [0u32; 512];
-    let count = count.min(ids.len());
+    let (count, mut size) = process_list_slice(listed, ids.len());
     let status = unsafe {
         AudioObjectGetPropertyData(
             SYSTEM_OBJECT,
@@ -329,6 +329,16 @@ const PLAYER_PATHS: [&str; 17] = [
     "/Brave Browser.app/",
     "/YesPlayMusic.app/",
 ];
+
+/// How much of the CoreAudio process list to read into a buffer of `capacity` ids: the number of
+/// ids, and the byte size to hand the API.
+///
+/// That byte size is the buffer's size on the way in: the API takes it as the space it may write to,
+/// so it must describe the buffer and not the whole list, or a long list runs past the buffer.
+fn process_list_slice(listed: usize, capacity: usize) -> (usize, u32) {
+    let count = listed.min(capacity);
+    (count, (count * std::mem::size_of::<u32>()) as u32)
+}
 
 /// Whether this executable path belongs to an app we treat as a media player.
 pub(crate) fn is_player_path(path: &str) -> bool {
@@ -642,6 +652,17 @@ mod tests {
         assert!(!should_poll(false, "off"), "off is also the default mode");
         assert!(!should_poll(false, "on"));
         assert!(!should_poll(true, "off"));
+    }
+
+    /// The process list is read into a fixed stack buffer, so the size handed to CoreAudio is
+    /// the buffer's, never the list's (found in the audit of local/5.3.1-2).
+    #[test]
+    fn a_long_process_list_is_read_only_up_to_the_buffer() {
+        let (count, size) = process_list_slice(520, 512);
+        assert_eq!(count, 512);
+        assert_eq!(size, 2048, "the API would write 2080 bytes into a 2048-byte buffer");
+        assert_eq!(process_list_slice(300, 512), (300, 1200));
+        assert_eq!(process_list_slice(0, 512), (0, 0));
     }
 
     /// The media trace is a diagnostic, not a feature: absent, empty, `0` or `false` all mean off,
