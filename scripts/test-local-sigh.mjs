@@ -65,6 +65,7 @@ test('the numbers are the ones the design promised', () => {
   assert.equal(SIGH.minKeys, 60);
   assert.equal(SIGH.gapSec, 2.5);
   assert.equal(SIGH.pauseSec, 0.9);
+  assert.equal(SIGH.celebrationWaitSec, 1.3);
   assert.equal(SIGH.exitSec, 0.25);
   assert.equal(SIGH.squash, 0.08);
   assert.equal(SIGH.lid, 0.68);
@@ -129,6 +130,27 @@ test('typing that resumes right after a judged pause is a new stretch in its own
   r.quiet(1.2, { celebrationDue: true });
   r.type(31, BRISK);
   assert.equal(r.quiet(1).active, true, lost('紧接着继续打的那一段永远不能叹气'));
+});
+
+test('when the celebration a pause was owed to is dropped, the pause is sighed after all', () => {
+  // Found in the audit of local/5.3.1-2: the sigh was judged at 0.9 s and gave way to a
+  // celebration that is only decided at 1.2 s. When that was dropped (say, the pointer crossed the
+  // window), neither played.
+  const dropped = rig();
+  dropped.type(31, BRISK);
+  assert.equal(dropped.quiet(1, { celebrationDue: true }).active, false, 'the sigh did not wait for the celebration');
+  // The celebration does not play: the streak is spent and nothing is blocking.
+  assert.equal(dropped.quiet(0.4).active, true, lost('击掌被丢弃后，这次停手既不击掌也不叹气'));
+  // When the celebration does play, the sigh stays out of its way.
+  const played = rig();
+  played.type(31, BRISK);
+  played.quiet(1, { celebrationDue: true });
+  played.quiet(1, { blocked: true });
+  let sighed = false;
+  played.quiet(4, {}, (pose) => {
+    if (pose.active) sighed = true;
+  });
+  assert.equal(sighed, false, lost('击掌播放时叹气也跟着播放了'));
 });
 
 test('nothing is sighed twice inside 45 seconds', () => {

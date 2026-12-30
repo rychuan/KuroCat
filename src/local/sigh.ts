@@ -28,6 +28,8 @@ export const SIGH = {
   gapSec: 2.5,
   /** The sigh starts after the person has been quiet this long. */
   pauseSec: 0.9,
+  /** When a celebration may be due on the same pause, the sigh waits until it has been decided. */
+  celebrationWaitSec: 1.3,
   /** How fast the cat sits back up when something more important happens. */
   exitSec: 0.25,
   /** The body sinks by this share of its height. */
@@ -148,13 +150,17 @@ export function createSighStepper(): SighStepper {
         if (quiet >= SIGH.pauseSec) {
           // A stretch is judged exactly once, when the person has been quiet for `pauseSec`: then
           // it either becomes a sigh, or it is dropped. Waiting longer must not make it qualify.
-          if (earned && !typing && !blocked && !celebrationDue && t - lastSighAt >= SIGH.cooldownSec) {
+          // The one exception: a stretch long enough to be celebrated waits until the celebration
+          // has been decided (at its own, later pause). The celebration wins when it plays; when it
+          // is dropped, the sigh is still owed. Found in the audit of local/5.3.1-2.
+          const waitingForCelebration = earned && celebrationDue && quiet < SIGH.celebrationWaitSec;
+          if (!waitingForCelebration && earned && !typing && !blocked && !celebrationDue && t - lastSighAt >= SIGH.cooldownSec) {
             startedAt = t;
             lastSighAt = t;
             weight = 0;
             heldSec = SIGH.durationSec;
           }
-          clearStretch();
+          if (!waitingForCelebration) clearStretch();
         }
       }
 
