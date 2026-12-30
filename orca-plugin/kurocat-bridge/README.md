@@ -47,7 +47,7 @@ should not have to be answered by eye. Next to the sources the app therefore wri
 .install-stamp
 # sha256 covers, in this order and joined by one NUL byte: orca-plugin.json, src/kurocat.ts, src/worker.ts.
 # Do not edit by hand: the next app start rewrites it, and a hand edit is the drift the verifier reports.
-version=0.2.8
+version=0.2.9
 sha256=26ef1a4df0abafdd134711f26377c531a23d07e4a8f718e7b18e863387acd926
 ```
 
@@ -91,7 +91,7 @@ app:
 
 ```
 VERSION.lock
-version=0.2.8
+version=0.2.9
 sha256=26ef1a4df0abafdd134711f26377c531a23d07e4a8f718e7b18e863387acd926
 ```
 
@@ -218,7 +218,7 @@ why a given agent stayed quiet:
 {
   "ok": true,
   "scope": "focused",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "focusedWorkspace": "KuroCat 改造人",
   "focusedWorkspaceId": "folder:efaafdbc-..."
 }

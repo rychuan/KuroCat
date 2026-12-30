@@ -113,6 +113,13 @@ fn orca_decision_reason(payload: &Value, status: &str) -> Option<String> {
         .map(|_| "decision".to_string())
 }
 
+fn orca_detail(payload: &Value) -> Option<String> {
+    payload
+        .get("detail")
+        .and_then(Value::as_str)
+        .and_then(|s| clean_short_text(s, 240))
+}
+
 /// Bubble lifetime for one Orca state.
 ///
 /// Orca only dispatches `agent.status.changed` on a transition, and it dispatches nothing at all
@@ -303,6 +310,14 @@ pub(crate) fn parse_orca_agent_event(raw: &Value) -> Option<AgentCompanionEvent>
         // sub-agent is doing the work, and the frontend says so in the pill's copy.
         main_agent_state: orca_main_agent_state(payload),
         reason: orca_decision_reason(payload, status),
+        detail: orca_detail(payload),
+        plate_text: crate::local::decision_mcp::sanitize_plate_text(
+            payload.get("plateText").and_then(Value::as_str),
+        ),
+        plate_tone: payload
+            .get("plateTone")
+            .and_then(Value::as_str)
+            .map(|s| crate::local::decision_mcp::normalize_plate_tone(Some(s)).to_string()),
     })
 }
 
@@ -718,5 +733,24 @@ mod tests {
         .expect("ordinary waiting should dispatch");
         assert_eq!(missing.reason, None);
         assert_eq!(missing.text.as_deref(), Some("等你确认操作"));
+    }
+
+    #[test]
+    fn orca_preserves_approval_detail_and_plate_fields() {
+        let ev = parse_orca_agent_event(&orca_chat_payload(
+            "blocked",
+            json!({
+                "tool": "Bash",
+                "detail": "Bash: cargo test --lib",
+                "plateText": "Bash?",
+                "plateTone": "warn"
+            }),
+        ))
+        .expect("blocked with detail should dispatch");
+        assert_eq!(ev.status.as_deref(), Some("waiting"));
+        assert_eq!(ev.tool.as_deref(), Some("Bash"));
+        assert_eq!(ev.detail.as_deref(), Some("Bash: cargo test --lib"));
+        assert_eq!(ev.plate_text.as_deref(), Some("Bash?"));
+        assert_eq!(ev.plate_tone.as_deref(), Some("warn"));
     }
 }

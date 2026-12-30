@@ -564,7 +564,7 @@ test('status is read-only and setScope persists the selected scope', async () =>
   assert.deepEqual(before, {
     ok: true,
     scope: 'focused',
-    version: '0.2.8',
+    version: '0.2.9',
     focusedWorkspace: 'KuroCat › sockeye',
     focusedWorkspaceId: FOCUSED_LIST_ID
   })
@@ -1258,6 +1258,31 @@ test('the receipt line says accepted, not drawn', async () => {
   assert.ok(receipt, `the receipt is logged: ${JSON.stringify(worker.logs)}`)
   assert.match(receipt, /\(queued for the pet\)$/, 'accepted == parsed, not "the pet drew it"')
   assert.ok(!worker.logs.some((line) => line.includes('KuroCat took')), 'the old wording is gone')
+
+  await worker.deactivate()
+  restore(calls)
+})
+
+test('a terminal approval carries the pending agent.tool.before command preview to KuroCat', async () => {
+  const calls = fakeKurocat()
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': workspaces } }) })
+  const terminalId = 'term_approve_detail'
+
+  await worker.emit('agent.status.changed', statusPayload('working', { terminalId }) as never)
+  await worker.hooks.fire('agent.tool.before', {
+    agent: 'claude',
+    terminalId,
+    workspaceId: WORKSPACE_ID,
+    tool: 'Bash',
+    input: { command: 'rm -rf dist && npm run build' },
+    callId: 'call_approval_1'
+  } as never)
+  await worker.emit('agent.status.changed', statusPayload('blocked', { terminalId }) as never)
+
+  const blocked = calls.find((call) => call.body.state === 'blocked')
+  assert.ok(blocked, `blocked event posted: ${JSON.stringify(calls)}`)
+  assert.equal(blocked.body.tool, 'Bash')
+  assert.equal(blocked.body.detail, 'Bash: rm -rf dist && npm run build')
 
   await worker.deactivate()
   restore(calls)

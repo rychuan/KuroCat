@@ -126,7 +126,7 @@ pub(crate) fn in_orca_agent_environment() -> bool {
 /// does not push a second bubble. Outside Orca the event goes to the local HTTP endpoint as
 /// before.
 pub(crate) fn emit_mcp_agent_event(port: u16, ev: &AgentCompanionEvent, yield_to_orca_plugin: bool) {
-    if yield_to_orca_plugin {
+    if yield_to_orca_plugin && ev.kind != "plate" {
         return;
     }
     if let Ok(val) = serde_json::to_value(ev) {

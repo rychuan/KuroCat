@@ -15,7 +15,7 @@
  * logged at activate and returned by `setScope`, which is how a person confirms which copy Orca is
  * actually running: `orca plugin logs local.kurocat-bridge` / `orca plugin dev request . setScope`.
  */
-export const BRIDGE_VERSION = '0.2.8'
+export const BRIDGE_VERSION = '0.2.9'
 
 /** Where KuroCat listens unless something overrides it. */
 export const DEFAULT_PORT = 27420
@@ -256,7 +256,75 @@ export interface OrcaToolPayload {
   terminalId?: string
   workspaceId?: string | null
   tool: string
+  input?: unknown
   callId?: string
+}
+
+const TOOL_DETAIL_MAX_CHARS = 200
+
+function redactToolSecrets(raw: string): string {
+  return raw
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer ***')
+    .replace(/\b(password|passwd|token|api[_-]?key|secret)\s*([:=])\s*([^\s,'"&;]+)/gi, '$1$2***')
+}
+
+function cleanInlineText(raw: string, maxChars: number): string | undefined {
+  const collapsed = redactToolSecrets(raw.replace(/[\r\n\t]+/g, ' ')).replace(/\s+/g, ' ').trim()
+  if (!collapsed) return undefined
+  if (collapsed.length <= maxChars) return collapsed
+  return `${collapsed.slice(0, maxChars - 1)}…`
+}
+
+/**
+ * Turns `agent.tool.before`'s `input` into one concise, secret-redacted preview line so a blocked
+ * approval bubble can show the actual command or file path awaiting confirmation.
+ */
+export function summarizeToolInput(tool: string | undefined, input: unknown): string | undefined {
+  const toolName = (tool ?? '').trim()
+  let core: string | undefined
+  if (typeof input === 'string') {
+    core = cleanInlineText(input, TOOL_DETAIL_MAX_CHARS)
+  } else if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const obj = input as Record<string, unknown>
+    const preferredKeys = [
+      'command',
+      'cmd',
+      'CommandLine',
+      'file_path',
+      'filePath',
+      'path',
+      'Path',
+      'url',
+      'pattern',
+      'query',
+      'prompt',
+      'description',
+    ]
+    for (const key of preferredKeys) {
+      const val = obj[key]
+      if (typeof val === 'string' && val.trim()) {
+        core = cleanInlineText(val, TOOL_DETAIL_MAX_CHARS)
+        if (core) break
+      }
+    }
+    if (!core) {
+      const parts: string[] = []
+      for (const [k, v] of Object.entries(obj)) {
+        if (parts.length >= 3) break
+        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+          const text = String(v).trim()
+          if (!text) continue
+          parts.push(`${k}=${text.slice(0, 48)}`)
+        }
+      }
+      if (parts.length > 0) core = cleanInlineText(parts.join(' '), TOOL_DETAIL_MAX_CHARS)
+    }
+  }
+  if (!core) return undefined
+  if (toolName && !core.toLowerCase().startsWith(`${toolName.toLowerCase()}:`)) {
+    return cleanInlineText(`${toolName}: ${core}`, TOOL_DETAIL_MAX_CHARS)
+  }
+  return core
 }
 
 /**
@@ -300,6 +368,11 @@ export interface KurocatEvent {
   mainAgentState?: OrcaAgentState
   tool?: string
   /**
+   * Concise command/file summary captured from `agent.tool.before` while a terminal agent is
+   * blocked/waiting for approval, so KuroCat can show what needs confirmation right on hover.
+   */
+  detail?: string
+  /**
    * Present on `working` events only, and always decided here rather than by KuroCat: only the
    * bridge sees the order of tool hooks against the roughly once-a-second status events. Absent
    * on `idle`/`waiting`/`done`. KuroCat falls back to its own tool-name heuristic without it.
@@ -333,6 +406,7 @@ export function wirePayloadOf(event: KurocatEvent): KurocatWireEvent {
     ...(event.outcome ? { outcome: event.outcome } : {}),
     ...(event.mainAgentState ? { mainAgentState: event.mainAgentState } : {}),
     ...(event.tool ? { tool: event.tool } : {}),
+    ...(event.detail ? { detail: event.detail } : {}),
     ...(event.phase ? { phase: event.phase } : {}),
     ...(event.text ? { text: event.text } : {}),
     ts: event.ts
@@ -545,6 +619,8 @@ export class KurocatBridge {
   private readonly lastToolAt = new Map<string, number>()
   /** sessionKey -> callId -> start time of a tool call that is still running (no `after` yet). */
   private readonly inflightTools = new Map<string, Map<string, number>>()
+  /** sessionKey -> callId -> latest pending tool + summarized input for approval previews. */
+  private readonly inflightToolDetails = new Map<string, Map<string, { tool?: string; detail: string }>>()
   /**
    * Sessions this host has ever fired a tool hook for.
    *
@@ -604,7 +680,13 @@ export class KurocatBridge {
    * not tell "a long command is still running" from "the model is thinking" and a `sleep 20`
    * would flicker back to the chin-rest pose.
    */
-  public noteToolStart(key: string, callId: string, now: number = this.now()): void {
+  public noteToolStart(
+    key: string,
+    callId: string,
+    now: number = this.now(),
+    tool?: string,
+    input?: unknown,
+  ): void {
     if (!key) return
     this.toolHooksSeen.add(key)
     const calls = this.inflightTools.get(key) ?? new Map<string, number>()
@@ -614,15 +696,41 @@ export class KurocatBridge {
       const oldest = calls.keys().next().value as string | undefined
       if (oldest === undefined) break
       calls.delete(oldest)
+      this.inflightToolDetails.get(key)?.delete(oldest)
     }
     this.inflightTools.set(key, calls)
+    const summary = summarizeToolInput(tool, input)
+    if (summary) {
+      const details = this.inflightToolDetails.get(key) ?? new Map<string, { tool?: string; detail: string }>()
+      details.set(callId, { tool: tool?.trim() || undefined, detail: summary })
+      while (details.size > MAX_INFLIGHT_TOOLS) {
+        const oldest = details.keys().next().value as string | undefined
+        if (oldest === undefined) break
+        details.delete(oldest)
+      }
+      this.inflightToolDetails.set(key, details)
+    }
   }
 
   public noteToolEnd(key: string, callId: string): void {
     const calls = this.inflightTools.get(key)
-    if (!calls) return
-    calls.delete(callId)
-    if (calls.size === 0) this.inflightTools.delete(key)
+    if (calls) {
+      calls.delete(callId)
+      if (calls.size === 0) this.inflightTools.delete(key)
+    }
+    const details = this.inflightToolDetails.get(key)
+    if (details) {
+      details.delete(callId)
+      if (details.size === 0) this.inflightToolDetails.delete(key)
+    }
+  }
+
+  public pendingToolDetailOf(key: string): { tool?: string; detail: string } | undefined {
+    const details = this.inflightToolDetails.get(key)
+    if (!details || details.size === 0) return undefined
+    let latest: { tool?: string; detail: string } | undefined
+    for (const entry of details.values()) latest = entry
+    return latest
   }
 
   /**
@@ -638,6 +746,7 @@ export class KurocatBridge {
   public forgetSession(key: string): void {
     if (!key) return
     this.inflightTools.delete(key)
+    this.inflightToolDetails.delete(key)
     this.toolHooksSeen.delete(key)
     this.workingSince.delete(key)
     this.lastToolAt.delete(key)
@@ -854,6 +963,7 @@ export class KurocatBridge {
       event.outcome ?? '',
       event.mainAgentState ?? '',
       event.tool ?? '',
+      event.detail ?? '',
       event.phase ?? '',
       event.text ?? '',
       normalizePaneTitle(event.title)
@@ -884,6 +994,7 @@ export class KurocatBridge {
       this.lastSent.delete(oldest)
       this.lastToolAt.delete(oldest)
       this.inflightTools.delete(oldest)
+      this.inflightToolDetails.delete(oldest)
       this.toolHooksSeen.delete(oldest)
       this.workingSince.delete(oldest)
       this.lastReportAt.delete(oldest)
@@ -925,11 +1036,22 @@ export class KurocatBridge {
     const phase = this.phaseOf(key, event)
     if (phase) event.phase = phase
     else delete event.phase
+    // Attach the active in-flight tool input preview to blocked/waiting events so the pet can
+    // display the exact command or file awaiting approval.
+    if (isPinnedState(event.state)) {
+      const pending = this.pendingToolDetailOf(key)
+      if (pending) {
+        if (!event.detail) event.detail = pending.detail
+        if (!event.tool && pending.tool) event.tool = pending.tool
+      }
+    } else if (event.state === 'done' || event.state === 'idle') {
+      this.inflightToolDetails.delete(key)
+    }
     const signature = this.signatureOf(event)
     // A renewal exists precisely to repeat a signature the pet has already accepted, so it skips
     // the de-duplication — and nothing else.
     if (!options.renewal && this.lastSent.get(key) === signature) return 'duplicate'
-    if (event.tool) {
+    if (event.tool && !isPinnedState(event.state)) {
       const lastToolAt = this.lastToolAt.get(key) ?? 0
       if (this.now() - lastToolAt < TOOL_MIN_GAP_MS) return 'throttled'
     }

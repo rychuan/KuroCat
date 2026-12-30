@@ -14,8 +14,13 @@
  */
 
 import { advanceGuardTs, bubbleTtlMs, shouldDropOutOfOrder, type PhaseClock } from './bubblePolicy'
-import { decisionFeedback, isDecisionEvent, type DecisionEventLike } from './decisionFeedback.ts'
-import { playDecisionSound } from './decisionSound.ts'
+import {
+  decisionFeedback,
+  decisionSessionKey,
+  isDecisionEvent,
+  type DecisionEventLike,
+} from './decisionFeedback.ts'
+import { playDecisionSound, playDecisionTone } from './decisionSound.ts'
 import { decisionText } from './strings'
 import { highFive } from './highFive.ts'
 import { startle } from './startle.ts'
@@ -51,6 +56,21 @@ export interface LocalGuardVerdict {
  * of these lines compared raw timestamps and assigned them in two separate places.
  */
 export function localGuardEvent(ev: LocalGuardEventLike, guard: LocalGuardState): LocalGuardVerdict {
+  const now = Date.now()
+  if (ev.kind === 'plate') {
+    const key = decisionSessionKey(ev)
+    const status = typeof ev.status === 'string' ? ev.status.trim().toLowerCase() : ''
+    if (status === 'idle' || !ev.plateText) {
+      decisionFeedback.clearCustomPlate(key)
+    } else {
+      decisionFeedback.setCustomPlate(key, ev.plateText, ev.plateTone, ev.ttlMs, now)
+      if (ev.sound === true && decisionFeedback.claimExternalSound(now)) {
+        playDecisionTone()
+      }
+    }
+    return { drop: true, lastTs: guard.lastTs }
+  }
+
   const evTs = typeof ev.ts === 'number' && Number.isFinite(ev.ts) ? ev.ts : 0
   const drop = shouldDropOutOfOrder(evTs, guard.lastTs)
   // Every applied event also feeds the celebration clock: a task that took real work and then
@@ -59,12 +79,22 @@ export function localGuardEvent(ev: LocalGuardEventLike, guard: LocalGuardState)
   // A reported error startles the cat. When that is accepted, the startle takes the place of the
   // angry face the companion asks the engine for right after this (see `triggerCrossDemo`).
   if (!drop && ev.status === 'error') startle.request('error');
+  if (!drop) {
+    decisionFeedback.recordDetail(ev, now)
+    const key = decisionSessionKey(ev)
+    const status = typeof ev.status === 'string' ? ev.status.trim().toLowerCase() : ''
+    if ((status === 'waiting' || status === 'blocked') && ev.plateText) {
+      decisionFeedback.setCustomPlate(key, ev.plateText, ev.plateTone, ev.ttlMs ?? 180_000, now)
+    } else if (ev.kind === 'status' && status && status !== 'waiting' && status !== 'blocked') {
+      decisionFeedback.clearCustomPlate(key)
+    }
+  }
   if (!drop && isDecisionEvent(ev)) {
-    decisionFeedback.record(ev, Date.now())
+    decisionFeedback.record(ev, now)
     ev.text = decisionText()
     ev.sound = false
   } else if (!drop) {
-    decisionFeedback.record(ev, Date.now())
+    decisionFeedback.record(ev, now)
   }
   return {
     drop,

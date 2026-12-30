@@ -151,3 +151,89 @@
   opacity: 1;
   pointer-events: auto;
 }
+
+/* ---- approval detail hover popover (mounted on document.body) ---------------- */
+
+.local-approval-popover {
+  position: fixed;
+  z-index: 2147483100;
+  min-width: 176px;
+  max-width: 268px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: rgba(18, 26, 40, 0.94);
+  border: 1px solid rgba(139, 233, 255, 0.45);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+  color: #f3f7ff;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif;
+  pointer-events: auto;
+  user-select: text;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+.local-approval-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.local-approval-badge {
+  font-size: 10px;
+  font-weight: 600;
+  color: #8be9ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.local-approval-detail {
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: rgba(9, 14, 24, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.38;
+  color: #e6f2ff;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 88px;
+  overflow-y: auto;
+}
+
+.local-approval-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.local-approval-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #eaf2ff;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 10px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.local-approval-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.local-approval-btn.is-primary {
+  border-color: rgba(76, 201, 255, 0.65);
+  background: rgba(76, 201, 255, 0.22);
+  color: #ffffff;
+}
+
+.local-approval-btn.is-primary:hover {
+  background: rgba(76, 201, 255, 0.34);
+}

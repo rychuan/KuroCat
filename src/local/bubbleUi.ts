@@ -1,12 +1,13 @@
 /**
  * LOCAL FORK CUSTOMIZATIONS — this file is OURS, not upstream's.
  *
- * The DOM half of our bubble work: the hover tooltip and the click-to-jump handler.
+ * The DOM half of our bubble work: the hover tooltip, interactive approval preview popover,
+ * and the click-to-jump handler.
  *
  * The pill is one 8.5px nowrap line (`local/overrides.css`), so a long sentence is clipped by
  * CSS and there is no way to read it. Upstream's stack is also `pointer-events: none` end to
  * end: it never wanted to be interactive. We keep upstream's rule untouched and hand the mouse
- * back to the pill alone from our own stylesheet, then wire the two behaviours here.
+ * back to the pill alone from our own stylesheet, then wire the behaviours here.
  *
  * Nothing in `agentCompanion.ts` binds events; it only sets `title` + `dataset.jumpKey` on the
  * pill it just rendered. All listeners live here, on the host element, so an upstream rewrite of
@@ -16,11 +17,16 @@
  * pure helpers under Node; the `invoke` bridge is imported lazily inside the click handler.
  */
 
+import { decisionFeedback, type SessionApprovalDetail } from './decisionFeedback.ts'
+
 /** Attribute the render loop stamps on a pill with the Orca session it belongs to. */
 export const JUMP_KEY_ATTR = 'jumpKey'
 
 /** How long the pill keeps its "jumped/copied" ring after a click, in ms. */
 const FEEDBACK_MS = 1_200
+
+/** Grace window before closing the hover popover when the cursor leaves pill → card. */
+const POPOVER_HIDE_DELAY_MS = 180
 
 /**
  * The browser tooltip for one pill: the whole sentence, uncut.
@@ -34,14 +40,17 @@ export function bubbleTooltipText(input: {
   text?: string | null
   meta?: string | null
   count?: number | null
+  detail?: string | null
 }): string {
   const label = (input.label ?? '').trim()
   const text = (input.text ?? '').trim()
   const meta = (input.meta ?? '').trim()
+  const detail = (input.detail ?? '').trim()
   const count = Math.max(1, Math.floor(Number(input.count) || 1))
   const headline = label && text && !text.startsWith(label) ? `${label} · ${text}` : text || label
   const lines = [headline]
   if (count > 1) lines.push(`共 ${count} 个会话`)
+  if (detail) lines.push(detail)
   if (meta) lines.push(meta)
   return lines.filter(Boolean).join('\n')
 }
@@ -59,18 +68,6 @@ export function jumpTargetOf(
 /**
  * The pill stack's box in pet-stage-normalized coordinates (`0..1`), which is the frame the
  * native hit-test loop already works in (`rx`/`ry` in `lib.rs`).
- *
- * Reported so the window can stop being click-through over the pills and only over them: the cat
- * keeps its own silhouette rects, and every pixel outside the stack's box is untouched. `null`
- * means "nobody should catch the mouse here", which is what a hidden or empty stack reports — and
- * also what a stack with no usable stage reports.
- *
- * The stage is not optional detail. Normalizing against a missing stage used to fall back to
- * `left/top = 0, width/height = 1`, which hands out **pixels** where the native side expects 0..1;
- * `sanitize_rect` clamps those into a box the cursor (normalized) can never be inside, so the pill
- * looked clickable and swallowed nothing — the window stayed click-through (2026-12-10 audit, F4).
- * A frame we cannot measure is a frame we do not report: same answer as a hidden stack, and the
- * `host` half already worked this way.
  */
 export function stackHitRect(
   host: { getBoundingClientRect(): DOMRectLike } | null | undefined,
@@ -90,6 +87,20 @@ export function stackHitRect(
     if (!Number.isFinite(value)) return null
   }
   return rect
+}
+
+/** Combines two normalized `[left, top, width, height]` rects into their bounding box. */
+export function unionNormalizedRects(
+  a: [number, number, number, number] | null,
+  b: [number, number, number, number] | null,
+): [number, number, number, number] | null {
+  if (!a) return b
+  if (!b) return a
+  const left = Math.min(a[0], b[0])
+  const top = Math.min(a[1], b[1])
+  const right = Math.max(a[0] + a[2], b[0] + b[2])
+  const bottom = Math.max(a[1] + a[3], b[1] + b[3])
+  return [left, top, right - left, bottom - top]
 }
 
 interface DOMRectLike {
@@ -123,14 +134,13 @@ function stageElement(): HTMLElement | null {
 
 let lastReportedRect: [number, number, number, number] | null | undefined
 let reportRaf: number | null = null
+let activePopoverEl: HTMLElement | null = null
+let activePopoverHost: HTMLElement | null = null
+let activePopoverSession: string | null = null
+let hidePopoverTimer: ReturnType<typeof setTimeout> | null = null
 
 /**
- * Tells the native hit-test loop where the pills are.
- *
- * Called on every layout change (`main.ts`) and whenever the stack resizes, so the region the
- * window claims the mouse for is never stale — a stale rect would either eat desktop clicks or
- * make a visible pill unclickable. Repeated identical rects are dropped before they cross the IPC
- * boundary.
+ * Tells the native hit-test loop where the pills (and any open approval preview card) are.
  */
 export function reportBubbleHitRect(host: HTMLElement | null | undefined): void {
   if (!host || !hasTauri()) return
@@ -148,8 +158,14 @@ export function reportBubbleHitRect(host: HTMLElement | null | undefined): void 
 }
 
 function pushBubbleHitRect(host: HTMLElement): void {
+  const stage = stageElement()
   const hidden = host.classList?.contains('hidden') ?? false
-  const rect = hidden ? null : stackHitRect(host, stageElement())
+  const hostRect = hidden ? null : stackHitRect(host, stage)
+  const popRect =
+    activePopoverEl && !activePopoverEl.classList.contains('hidden')
+      ? stackHitRect(activePopoverEl, stage)
+      : null
+  const rect = unionNormalizedRects(hostRect, popRect)
   const same =
     lastReportedRect === rect ||
     (Array.isArray(rect) &&
@@ -158,6 +174,171 @@ function pushBubbleHitRect(host: HTMLElement): void {
   if (same) return
   lastReportedRect = rect
   void callTauri('set_bubble_hit_rect', { rect: rect ? Array.from(rect) : null })
+}
+
+function cancelPopoverHide(): void {
+  if (hidePopoverTimer !== null) {
+    clearTimeout(hidePopoverTimer)
+    hidePopoverTimer = null
+  }
+}
+
+export function hideApprovalPopover(): void {
+  cancelPopoverHide()
+  if (activePopoverEl) {
+    activePopoverEl.remove()
+    activePopoverEl = null
+  }
+  activePopoverSession = null
+  const host = activePopoverHost
+  activePopoverHost = null
+  if (host) reportBubbleHitRect(host)
+}
+
+function schedulePopoverHide(): void {
+  cancelPopoverHide()
+  hidePopoverTimer = setTimeout(() => {
+    hidePopoverTimer = null
+    hideApprovalPopover()
+  }, POPOVER_HIDE_DELAY_MS)
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    const nav = (globalThis as { navigator?: { clipboard?: { writeText?: (s: string) => Promise<void> } } }).navigator
+    if (nav?.clipboard?.writeText) {
+      await nav.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // Fallback below
+  }
+  return false
+}
+
+function positionPopover(popover: HTMLElement, anchor: HTMLElement): void {
+  const win = globalThis.window
+  const vw = Math.max(220, win?.innerWidth || 320)
+  const vh = Math.max(180, win?.innerHeight || 320)
+  const rect = anchor.getBoundingClientRect()
+  const maxW = Math.min(268, Math.max(180, vw - 16))
+  popover.style.maxWidth = `${maxW}px`
+  const popRect = popover.getBoundingClientRect()
+  const popW = popRect.width > 0 ? popRect.width : maxW
+  const popH = popRect.height > 0 ? popRect.height : 96
+
+  let left = rect.left + rect.width / 2 - popW / 2
+  left = Math.max(8, Math.min(vw - popW - 8, left))
+
+  let top = rect.bottom + 6
+  if (top + popH > vh - 8 && rect.top - popH - 6 >= 8) {
+    top = rect.top - popH - 6
+  } else if (top + popH > vh - 8) {
+    top = Math.max(8, vh - popH - 8)
+  }
+
+  popover.style.left = `${Math.round(left)}px`
+  popover.style.top = `${Math.round(top)}px`
+}
+
+function canJumpSession(sessionKey: string): boolean {
+  return (
+    sessionKey.startsWith('term_') ||
+    sessionKey.startsWith('structured-agent-session') ||
+    sessionKey.startsWith('structworker_')
+  )
+}
+
+export function showApprovalPopover(
+  host: HTMLElement,
+  pill: HTMLElement,
+  approval: SessionApprovalDetail,
+): HTMLElement | null {
+  const doc = (globalThis as { document?: Document }).document
+  if (!doc?.body) return null
+  cancelPopoverHide()
+
+  if (activePopoverEl && activePopoverSession === approval.sessionKey) {
+    positionPopover(activePopoverEl, pill)
+    reportBubbleHitRect(host)
+    return activePopoverEl
+  }
+
+  if (activePopoverEl) {
+    activePopoverEl.remove()
+    activePopoverEl = null
+  }
+
+  const popover = doc.createElement('div')
+  popover.className = 'local-approval-popover'
+  popover.setAttribute('role', 'dialog')
+  popover.setAttribute('aria-label', '待审批内容')
+
+  const head = doc.createElement('div')
+  head.className = 'local-approval-head'
+  const badge = doc.createElement('span')
+  badge.className = 'local-approval-badge'
+  const titleParts = [approval.source, approval.tool].filter(Boolean)
+  badge.textContent = titleParts.length > 0 ? `⏳ ${titleParts.join(' · ')}` : '⏳ 待确认内容'
+  head.appendChild(badge)
+  popover.appendChild(head)
+
+  const body = doc.createElement('div')
+  body.className = 'local-approval-detail'
+  body.textContent = approval.detail
+  popover.appendChild(body)
+
+  const actions = doc.createElement('div')
+  actions.className = 'local-approval-actions'
+
+  if (canJumpSession(approval.sessionKey)) {
+    const jumpBtn = doc.createElement('button')
+    jumpBtn.type = 'button'
+    jumpBtn.className = 'local-approval-btn is-primary'
+    jumpBtn.textContent = '↗ 跳转终端'
+    jumpBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation()
+      void callTauri<string>('local_orca_jump', {
+        sessionKey: approval.sessionKey,
+        tip: approval.detail,
+      }).then((outcome) => {
+        flashPillFeedback(pill, outcome)
+        hideApprovalPopover()
+      })
+    })
+    actions.appendChild(jumpBtn)
+  }
+
+  const copyBtn = doc.createElement('button')
+  copyBtn.type = 'button'
+  copyBtn.className = 'local-approval-btn'
+  copyBtn.textContent = '📋 复制'
+  copyBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation()
+    void copyText(approval.detail).then((ok) => {
+      copyBtn.textContent = ok ? '✓ 已复制' : '已选中'
+      setTimeout(() => {
+        if (copyBtn.parentNode) copyBtn.textContent = '📋 复制'
+      }, 1_000)
+    })
+  })
+  actions.appendChild(copyBtn)
+
+  popover.appendChild(actions)
+
+  const stopProp = (ev: Event) => ev.stopPropagation()
+  popover.addEventListener('mousedown', stopProp)
+  popover.addEventListener('pointerdown', stopProp)
+  popover.addEventListener('mouseenter', cancelPopoverHide)
+  popover.addEventListener('mouseleave', schedulePopoverHide)
+
+  doc.body.appendChild(popover)
+  activePopoverEl = popover
+  activePopoverHost = host
+  activePopoverSession = approval.sessionKey
+  positionPopover(popover, pill)
+  reportBubbleHitRect(host)
+  return popover
 }
 
 const attached = new WeakSet<HTMLElement>()
@@ -175,6 +356,22 @@ export function attachBubbleStack(host: HTMLElement | null | undefined): void {
     host.addEventListener('click', (event) => {
       void handleBubbleClick(event)
     })
+    host.addEventListener('mouseover', (event) => {
+      handleBubbleHover(host, event)
+    })
+    host.addEventListener('mouseout', (event) => {
+      const related = (event as MouseEvent).relatedTarget as Node | null
+      if (related && (host.contains(related) || activePopoverEl?.contains(related))) return
+      schedulePopoverHide()
+    })
+  }
+  const doc = (globalThis as { document?: Document }).document
+  if (doc && typeof doc.addEventListener === 'function') {
+    doc.addEventListener('keydown', (event) => {
+      if ((event as KeyboardEvent).key === 'Escape' && activePopoverEl) {
+        hideApprovalPopover()
+      }
+    })
   }
   const Observer = (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver
   if (typeof Observer === 'function') {
@@ -186,6 +383,25 @@ export function attachBubbleStack(host: HTMLElement | null | undefined): void {
     }
   }
   reportBubbleHitRect(host)
+}
+
+function handleBubbleHover(host: HTMLElement, event: Event): void {
+  const target = event.target as (HTMLElement & { closest?: (sel: string) => HTMLElement | null }) | null
+  const pill: HTMLElement | null = target?.closest?.('.agent-bubble') ?? null
+  if (!pill) return
+  const sessionKey = String(pill.dataset?.[JUMP_KEY_ATTR] ?? '').trim()
+  if (!sessionKey) {
+    schedulePopoverHide()
+    return
+  }
+  const approval = decisionFeedback.detailOf(sessionKey)
+  if (!approval) {
+    if (activePopoverSession && activePopoverSession !== sessionKey) {
+      hideApprovalPopover()
+    }
+    return
+  }
+  showApprovalPopover(host, pill, approval)
 }
 
 async function handleBubbleClick(event: Event): Promise<void> {

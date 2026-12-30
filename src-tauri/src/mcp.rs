@@ -38,6 +38,8 @@ pub struct AskPromptEvent {
     pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plate_text: Option<String>,
     pub options: [String; 2],
     pub primary_index: usize,
     pub timeout_ms: u64,
@@ -303,6 +305,11 @@ fn parse_ask_request(parsed: &Value) -> Result<AskPromptEvent, &'static str> {
         .and_then(|v| v.as_str())
         .and_then(|s| clean_ask_text(s, 40));
 
+    let plate_text = parsed
+        .get("plateText")
+        .and_then(|v| v.as_str())
+        .and_then(|s| clean_ask_text(s, 16));
+
     let options: [String; 2] = match parsed.get("options") {
         Some(Value::Array(arr)) => {
             if arr.len() != 2 {
@@ -339,12 +346,64 @@ fn parse_ask_request(parsed: &Value) -> Result<AskPromptEvent, &'static str> {
         question,
         detail,
         source,
+        plate_text,
         options,
         primary_index,
         timeout_ms,
         queue_remaining: 0,
         created_at: now_epoch_ms(),
     })
+}
+
+pub(crate) fn execute_ask_blocking(parsed: &Value) -> Result<Value, String> {
+    let prompt = parse_ask_request(parsed).map_err(str::to_string)?;
+    let timeout_ms = prompt.timeout_ms;
+    let broker = ask_broker();
+
+    if broker.has_frontend_handler() {
+        if !is_ask_enabled() {
+            return Ok(json!({
+                "ok": false,
+                "disabled": true,
+                "error": "Desktop confirmation bubble is disabled in KuroCat settings"
+            }));
+        }
+        let (ask_id, rx) = broker.enqueue(prompt).map_err(|code| match code {
+            "busy" => "Too many pending confirmation bubbles (max 3)".to_string(),
+            other => other.to_string(),
+        })?;
+        return Ok(match rx.recv_timeout(Duration::from_millis(timeout_ms)) {
+            Ok(AskResolution::Answered { index, answer }) => json!({
+                "ok": true,
+                "id": ask_id,
+                "index": index,
+                "answer": answer
+            }),
+            Ok(AskResolution::Cancelled { reason }) => {
+                if reason == "disabled" {
+                    json!({ "ok": false, "id": ask_id, "disabled": true })
+                } else {
+                    json!({ "ok": false, "id": ask_id, "cancelled": true, "reason": reason })
+                }
+            }
+            Err(_) => {
+                broker.expire(ask_id, "timeout");
+                json!({ "ok": false, "id": ask_id, "timeout": true })
+            }
+        });
+    }
+
+    let settings = load_settings();
+    if !settings.mcp_enabled || !settings.ask_bubble_enabled {
+        return Ok(json!({
+            "ok": false,
+            "disabled": true,
+            "error": "Desktop confirmation bubble is disabled in KuroCat settings"
+        }));
+    }
+    let port = if settings.mcp_port == 0 { 27420 } else { settings.mcp_port };
+    post_loopback_json_with_response(port, "/ask", parsed, timeout_ms.saturating_add(3_000))
+        .ok_or_else(|| "Could not reach running KuroCat desktop confirmation UI on loopback /ask".to_string())
 }
 
 struct McpConnGuard;
@@ -569,6 +628,12 @@ pub struct AgentCompanionEvent {
     pub main_agent_state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plate_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plate_tone: Option<String>,
 }
 
 const MAX_AGENT_USAGE_COST: f64 = 1_000_000.0;
@@ -1490,6 +1555,7 @@ fn parse_hook_payload_inner(
                 session,
                 text: override_text.or_else(|| Some("等你确认操作".to_string())),
                 tool: clean_short_text(tool_name, 36),
+                detail: summarize_hook_tool_detail(raw),
                 auto_type: Some(false),
                 sound: Some(explicit_sound.unwrap_or(true)),
                 ttl_ms: Some(explicit_ttl.unwrap_or(180_000)),
@@ -1521,6 +1587,7 @@ fn parse_hook_payload_inner(
                     session,
                     text: override_text.or_else(|| Some("等你确认操作".to_string())),
                     tool: clean_short_text(tool_name, 36),
+                    detail: summarize_hook_tool_detail(raw),
                     auto_type: Some(false),
                     sound: Some(explicit_sound.unwrap_or(true)),
                     ttl_ms: Some(explicit_ttl.unwrap_or(180_000)),
@@ -3084,7 +3151,7 @@ fn cat_skin_properties_schema() -> Value {
 
 fn tool_definitions() -> Value {
     let skin_props = cat_skin_properties_schema();
-    json!([
+    let defs = json!([
         {
             "name": "list_cats",
             "description": "List all available KuroCat skins (built-in cats, 'dafeiyu', 'naiwa', and custom cats) and show which skin is currently active on screen.",
@@ -3318,7 +3385,13 @@ fn tool_definitions() -> Value {
                 }
             }
         }
-    ])
+    ]);
+    let mut tools = match defs {
+        Value::Array(items) => items,
+        _ => Vec::new(),
+    };
+    tools.extend(crate::local::decision_mcp::extra_tool_definitions());
+    Value::Array(tools)
 }
 
 fn ok_text(payload: Value) -> Value {
@@ -3736,7 +3809,14 @@ fn execute_tool(
                 Err(e) => err_text(&e),
             }
         }
-        _ => err_text(&format!("Unknown tool: {}", name)),
+        _ => {
+            if let Some(res) =
+                crate::local::decision_mcp::try_execute_tool(name, args, on_agent_event)
+            {
+                return res;
+            }
+            err_text(&format!("Unknown tool: {}", name))
+        }
     }
 }
 
@@ -3969,16 +4049,22 @@ fn read_http_body<R: BufRead>(
 
 fn sanitize_direct_agent_event(mut ev: AgentCompanionEvent) -> Option<AgentCompanionEvent> {
     let kind_norm = ev.kind.trim().to_ascii_lowercase();
-    if !matches!(kind_norm.as_str(), "status" | "action" | "bubble") {
+    if !matches!(kind_norm.as_str(), "status" | "action" | "bubble" | "plate") {
         return None;
     }
     ev.kind = kind_norm;
     ev.status = ev.status.as_deref().and_then(normalize_status).map(str::to_string);
     ev.action = ev.action.as_deref().and_then(normalize_action).map(str::to_string);
     ev.source = ev.source.as_deref().and_then(|s| clean_short_text(s, 28));
-    ev.session = ev.session.as_deref().and_then(|s| clean_short_text(s, 48));
+    ev.session = ev.session.as_deref().and_then(|s| clean_short_text(s, 64));
     ev.text = ev.text.as_deref().and_then(|s| clean_short_text(s, 72));
     ev.tool = ev.tool.as_deref().and_then(|s| clean_short_text(s, 36));
+    ev.detail = ev.detail.as_deref().and_then(|s| clean_ask_text(s, 240));
+    ev.plate_text = crate::local::decision_mcp::sanitize_plate_text(ev.plate_text.as_deref());
+    ev.plate_tone = ev
+        .plate_tone
+        .as_deref()
+        .map(|s| crate::local::decision_mcp::normalize_plate_tone(Some(s)).to_string());
     ev.ttl_ms = ev.ttl_ms.map(|v| v.clamp(1_000, 300_000));
     sanitize_usage_fields(&mut ev);
     if ev.ts == 0 {

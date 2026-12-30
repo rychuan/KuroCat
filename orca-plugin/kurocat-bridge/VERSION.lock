@@ -3,5 +3,5 @@
 # fails when either field disagrees with the checkout. Do not hand-edit — the tool refuses a content
 # change that keeps the old version, which is the mistake this file exists to catch.
 # sha256 is the install stamp's own tree hash: manifest first, then src/*.ts by file name, one NUL byte between files.
-version=0.2.8
-sha256=26ef1a4df0abafdd134711f26377c531a23d07e4a8f718e7b18e863387acd926
+version=0.2.9
+sha256=5191c58ba12f96be1010a48fe7d3401d27dba53f1326d9656ab0a1e7893c1b9f

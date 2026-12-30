@@ -1,4 +1,5 @@
 import { attachAngerPlateSettings, type AngerPlateSettingsHandle } from './angerPlateWiring.ts';
+import { attachAskPlateBridge } from './askPlateWiring.ts';
 import { attachAliceLayoutMenu } from './aliceLayoutMenu.ts';
 import { attachOrbitControls, type OrbitControlsOptions } from './orbitControls.ts';
 import { createOrbitDeltaSync, sendOrbitDelta } from './orbitSync.ts';
@@ -9,11 +10,13 @@ export interface SceneServicesOptions {
 
 export async function attachSceneServices(options: SceneServicesOptions = {}): Promise<AngerPlateSettingsHandle> {
   const angerPlate = await attachAngerPlateSettings();
+  const askPlate = await attachAskPlateBridge();
   const aliceMenu = attachAliceLayoutMenu();
   if (!options.desktop) {
     return {
       dispose(): void {
         aliceMenu.dispose();
+        askPlate.dispose();
         angerPlate.dispose();
       },
     };
@@ -28,6 +31,7 @@ export async function attachSceneServices(options: SceneServicesOptions = {}): P
       aliceMenu.dispose();
       controls.dispose();
       sync.dispose();
+      askPlate.dispose();
       angerPlate.dispose();
     },
   };

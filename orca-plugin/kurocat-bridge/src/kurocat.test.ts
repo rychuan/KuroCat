@@ -22,6 +22,7 @@ import {
   normalizePaneTitle,
   resolveEndpoint,
   sessionKeyOf,
+  summarizeToolInput,
   surfaceOf,
   toolCallIdOf,
   wirePayloadOf,
@@ -1114,4 +1115,45 @@ test('the receipt says accepted rather than took', async () => {
   // `dispatched:true` only means KuroCat parsed the event: privacy mode, a hidden window or a full
   // set of slots all leave it undrawn, so the log must not promise a bubble (P2-10).
   assert.match(calls[0], /KuroCat accepted working\/thinking for claude · sockeye \(queued for the pet\)/)
+})
+
+test('summarizeToolInput extracts command/path previews and redacts secrets', () => {
+  assert.equal(
+    summarizeToolInput('Bash', { command: 'git push origin main' }),
+    'Bash: git push origin main'
+  )
+  assert.equal(
+    summarizeToolInput('Edit', { file_path: 'src/local/bubbleUi.ts' }),
+    'Edit: src/local/bubbleUi.ts'
+  )
+  assert.equal(
+    summarizeToolInput('Bash', { command: 'curl -H "Authorization: Bearer secret_token_123456" https://example.com' }),
+    'Bash: curl -H "Authorization: Bearer ***" https://example.com'
+  )
+  assert.equal(
+    summarizeToolInput('Bash', { command: 'FOO=1 token=supersecret123 npm test' }),
+    'Bash: FOO=1 token=*** npm test'
+  )
+  assert.equal(summarizeToolInput('Bash', {}), undefined)
+})
+
+test('a blocked or waiting status attaches the pending in-flight tool input preview on the wire', async () => {
+  const { bridge, calls, clock } = timerControlledBridge(400_000)
+  const key = terminalPayload.terminalId
+  bridge.noteToolStart(key, 'call-1', clock.now, 'Bash', { command: 'cargo test --lib' })
+
+  const waiting = buildStatusEvent({ ...terminalPayload, state: 'blocked', receivedAt: clock.now }, { workspace: 'sockeye' })
+  assert.ok(waiting)
+  assert.equal(await bridge.send(waiting), 'sent')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].body.tool, 'Bash')
+  assert.equal(calls[0].body.detail, 'Bash: cargo test --lib')
+
+  // Finishing the tool clears the pending detail for subsequent waiting turns.
+  bridge.noteToolEnd(key, 'call-1')
+  clock.now += 1_000
+  const next = buildStatusEvent({ ...terminalPayload, state: 'waiting', receivedAt: clock.now }, { workspace: 'sockeye' })
+  assert.ok(next)
+  assert.equal(await bridge.send(next), 'sent')
+  assert.equal(calls[1].body.detail, undefined)
 })

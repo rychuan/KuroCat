@@ -5,6 +5,7 @@ import {
   type BubblePill,
 } from './bubblePolicy'
 import { bubbleTooltipText } from './bubbleUi'
+import { decisionFeedback } from './decisionFeedback.ts'
 
 export interface CompanionBubble {
   key: string
@@ -91,9 +92,16 @@ export function bubblePillView(pill: BubblePill, now: number): BubblePillView {
   const formatted = hasLabel
     ? `${icon} ${pill.label}${pill.count > 1 ? ` ×${pill.count}` : ''} · ${shownText}`
     : `${icon} ${pill.count > 1 ? `×${pill.count} ` : ''}${shownText}`
+  const approval = pill.sessionKey ? decisionFeedback.detailOf(pill.sessionKey, now) : null
   return {
     formatted,
-    tooltip: bubbleTooltipText({ label: pill.label, text: shownText, meta: pill.meta, count: pill.count }),
+    tooltip: bubbleTooltipText({
+      label: pill.label,
+      text: shownText,
+      meta: pill.meta,
+      count: pill.count,
+      detail: approval?.detail,
+    }),
     jumpKey: pill.sessionKey,
   }
 }

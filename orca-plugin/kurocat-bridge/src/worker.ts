@@ -589,8 +589,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   const onTool = (kind: 'before' | 'after', payload: OrcaToolPayload): void => {
     const key = sessionKeyOf(payload)
     if (!key) return
-    if (kind === 'before') bridge.noteToolStart(key, toolCallIdOf(payload))
-    else bridge.noteToolEnd(key, toolCallIdOf(payload))
+    if (kind === 'before') {
+      bridge.noteToolStart(key, toolCallIdOf(payload), undefined, payload.tool, payload.input)
+    } else {
+      bridge.noteToolEnd(key, toolCallIdOf(payload))
+    }
     // Tool hooks only fire for terminal agents; a chat tab has nothing to add here.
     if (!payload?.terminalId) return
     const state: OrcaAgentState | undefined = bridge.stateOf(key)

@@ -1,11 +1,10 @@
 import { catAudio } from '../audio';
 import { decisionFeedback } from './decisionFeedback.ts';
 
-export function playDecisionSound(sessionKey: string, allowed: boolean, now = Date.now()): boolean {
+export function playDecisionTone(allowed = true): boolean {
   if (!allowed || (typeof document !== 'undefined' && document.hidden)) return false;
   const volume = catAudio.getExternalSfxVolume();
   if (!(volume > 0)) return false;
-  if (!decisionFeedback.claimSound(sessionKey, now)) return false;
   const AudioContextClass = globalThis.window?.AudioContext;
   if (!AudioContextClass) return false;
 
@@ -47,4 +46,12 @@ export function playDecisionSound(sessionKey: string, allowed: boolean, now = Da
     if (ctx) void ctx.close().catch(() => {});
     return false;
   }
+}
+
+export function playDecisionSound(sessionKey: string, allowed: boolean, now = Date.now()): boolean {
+  if (!allowed || (typeof document !== 'undefined' && document.hidden)) return false;
+  const volume = catAudio.getExternalSfxVolume();
+  if (!(volume > 0)) return false;
+  if (!decisionFeedback.claimSound(sessionKey, now)) return false;
+  return playDecisionTone(true);
 }
