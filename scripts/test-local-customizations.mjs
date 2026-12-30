@@ -186,6 +186,41 @@ test('the Orca adapter lives in orca.rs and mcp.rs keeps only the hookup', () =>
   assert.match(install, /fn in_orca_agent_environment\(/, lost('local/orca_bridge_install.rs 里没有 in_orca_agent_environment'));
 });
 
+test("mcp.rs keeps only hookups: the fork's own production lines stay under a cap", () => {
+  // The cap above counts Orca lines only. The decision tools added ~100 more lines of fork logic
+  // to this file without tripping it (found in the audit of local/5.3.1-2), and upstream rewrites
+  // this file every release. This counts every production line the fork adds, whatever it is about.
+  const git = (args) => execSync(`git ${args}`, { cwd: ROOT, encoding: 'utf8' });
+  const base = ['upstream/main', 'main', 'origin/main']
+    .map((ref) => {
+      try {
+        return git(`merge-base HEAD ${ref}`).trim();
+      } catch {
+        return '';
+      }
+    })
+    .find(Boolean);
+  assert.ok(base, lost('既没有 upstream/main 也没有 main/origin/main，无法确定 mcp.rs 的上游基线'));
+  const testModuleAt = read('src-tauri/src/mcp.rs').indexOf('#[cfg(test)]');
+  const testLine = read('src-tauri/src/mcp.rs').slice(0, testModuleAt).split('\n').length;
+  // Against the working tree, so a change that is not committed yet is checked too.
+  const added = git(`diff -U0 ${base} -- src-tauri/src/mcp.rs`)
+    .split('\n')
+    .reduce((count, line) => {
+      const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(line);
+      if (hunk) count.at = Number(hunk[1]) <= testLine;
+      else if (count.at && /^\+[^+]/.test(line)) count.lines += 1;
+      return count;
+    }, { at: false, lines: 0 });
+  assert.ok(
+    added.lines <= 80,
+    lost(
+      `mcp.rs 里本地的产品代码涨到 ${added.lines} 行（上限 80）：新逻辑该搬进 src-tauri/src/local/，` +
+        '这里只留调用点。`execute_ask_blocking` 就是这样搬走的',
+    ),
+  );
+});
+
 test('no Orca string sneaks back into the locale files', () => {
   const dir = path.join(ROOT, 'locales');
   const files = readdirSync(dir).filter((name) => name.endsWith('.json'));

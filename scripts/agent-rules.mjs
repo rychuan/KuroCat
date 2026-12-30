@@ -376,6 +376,14 @@ export const AGENT_RULES = [
     note: '状态机与曲线在 src/local/cursorPeek.ts；鼠标位置取引擎已有的窗口内坐标，不是屏幕坐标。同一脚本锁定引擎里每帧一次的计算与各处应用行。',
   },
   {
+    id: 'mcp-fork-line-cap',
+    requirement: 'mcp.rs 是上游每次发布都会重写的热文件：本地在其中的产品代码（不只是带 orca 字样的行）不得超过 80 行，新逻辑放 src-tauri/src/local/',
+    enforcedBy: 'test',
+    where: ['scripts/test-local-customizations.mjs'],
+    evidence: 'assert.ok(\n    added.lines <= 80,',
+    note: '按相对上游合并基点的 diff 统计新增行，与工作区比较，所以未提交的改动也会被检查。',
+  },
+  {
     id: 'merge-only-no-rebase',
     requirement: '同步上游只 merge 不 rebase；主线镜像先 git merge --ff-only upstream/main',
     enforcedBy: 'manual',

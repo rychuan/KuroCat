@@ -130,6 +130,9 @@ test('every upstream Rust interface our local code calls is still exported where
     ['src-tauri/src/config.rs', 'pub fn app_data_dir', 'src-tauri/src/local/orca_bridge_install.rs'],
     ['src-tauri/src/updater.rs', 'fn sha256_hex', 'src-tauri/src/local/orca_bridge_install.rs'],
     ['src-tauri/src/mcp.rs', 'pub(crate) fn post_loopback_json', 'src-tauri/src/local/orca_bridge_install.rs'],
+    ['src-tauri/src/mcp.rs', 'pub(crate) fn ask_broker', 'src-tauri/src/local/decision_mcp.rs'],
+    ['src-tauri/src/mcp.rs', 'pub(crate) fn parse_ask_request', 'src-tauri/src/local/decision_mcp.rs'],
+    ['src-tauri/src/mcp.rs', 'pub(crate) fn post_loopback_json_with_response', 'src-tauri/src/local/decision_mcp.rs'],
     ['src-tauri/src/i18n.rs', 'pub fn resolve_locale_tag', 'src-tauri/src/lib.rs'],
   ];
 

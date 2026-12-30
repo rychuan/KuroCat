@@ -56,7 +56,7 @@ pub struct AskCancelEvent {
 }
 
 #[derive(Debug, Clone)]
-enum AskResolution {
+pub(crate) enum AskResolution {
     Answered { index: usize, answer: String },
     Cancelled { reason: String },
 }
@@ -71,7 +71,7 @@ struct AskCallbacks {
     on_cancel: Arc<dyn Fn(AskCancelEvent) + Send + Sync>,
 }
 
-struct AskBroker {
+pub(crate) struct AskBroker {
     queue: Mutex<VecDeque<PendingAskEntry>>,
     callbacks: Mutex<Option<AskCallbacks>>,
 }
@@ -109,7 +109,7 @@ impl AskBroker {
         }
     }
 
-    fn has_frontend_handler(&self) -> bool {
+    pub(crate)     fn has_frontend_handler(&self) -> bool {
         self.callbacks
             .lock()
             .ok()
@@ -117,7 +117,7 @@ impl AskBroker {
             .unwrap_or(false)
     }
 
-    fn enqueue(
+    pub(crate)     fn enqueue(
         &self,
         mut prompt: AskPromptEvent,
     ) -> Result<(u64, mpsc::Receiver<AskResolution>), &'static str> {
@@ -184,7 +184,7 @@ impl AskBroker {
         true
     }
 
-    fn expire(&self, id: u64, reason: &str) -> bool {
+    pub(crate)     fn expire(&self, id: u64, reason: &str) -> bool {
         let (removed_front, next_prompt, tx_opt) = {
             let mut q = self.queue.lock().unwrap();
             let Some(pos) = q.iter().position(|e| e.prompt.id == id) else {
@@ -233,7 +233,7 @@ impl AskBroker {
     }
 }
 
-fn ask_broker() -> &'static AskBroker {
+pub(crate) fn ask_broker() -> &'static AskBroker {
     static BROKER: OnceLock<AskBroker> = OnceLock::new();
     BROKER.get_or_init(AskBroker::new)
 }
@@ -287,7 +287,7 @@ pub(crate) fn clean_ask_text(raw: &str, max_chars: usize) -> Option<String> {
     Some(out)
 }
 
-fn parse_ask_request(parsed: &Value) -> Result<AskPromptEvent, &'static str> {
+pub(crate) fn parse_ask_request(parsed: &Value) -> Result<AskPromptEvent, &'static str> {
     let question = parsed
         .get("question")
         .and_then(|v| v.as_str())
@@ -353,57 +353,6 @@ fn parse_ask_request(parsed: &Value) -> Result<AskPromptEvent, &'static str> {
         queue_remaining: 0,
         created_at: now_epoch_ms(),
     })
-}
-
-pub(crate) fn execute_ask_blocking(parsed: &Value) -> Result<Value, String> {
-    let prompt = parse_ask_request(parsed).map_err(str::to_string)?;
-    let timeout_ms = prompt.timeout_ms;
-    let broker = ask_broker();
-
-    if broker.has_frontend_handler() {
-        if !is_ask_enabled() {
-            return Ok(json!({
-                "ok": false,
-                "disabled": true,
-                "error": "Desktop confirmation bubble is disabled in KuroCat settings"
-            }));
-        }
-        let (ask_id, rx) = broker.enqueue(prompt).map_err(|code| match code {
-            "busy" => "Too many pending confirmation bubbles (max 3)".to_string(),
-            other => other.to_string(),
-        })?;
-        return Ok(match rx.recv_timeout(Duration::from_millis(timeout_ms)) {
-            Ok(AskResolution::Answered { index, answer }) => json!({
-                "ok": true,
-                "id": ask_id,
-                "index": index,
-                "answer": answer
-            }),
-            Ok(AskResolution::Cancelled { reason }) => {
-                if reason == "disabled" {
-                    json!({ "ok": false, "id": ask_id, "disabled": true })
-                } else {
-                    json!({ "ok": false, "id": ask_id, "cancelled": true, "reason": reason })
-                }
-            }
-            Err(_) => {
-                broker.expire(ask_id, "timeout");
-                json!({ "ok": false, "id": ask_id, "timeout": true })
-            }
-        });
-    }
-
-    let settings = load_settings();
-    if !settings.mcp_enabled || !settings.ask_bubble_enabled {
-        return Ok(json!({
-            "ok": false,
-            "disabled": true,
-            "error": "Desktop confirmation bubble is disabled in KuroCat settings"
-        }));
-    }
-    let port = if settings.mcp_port == 0 { 27420 } else { settings.mcp_port };
-    post_loopback_json_with_response(port, "/ask", parsed, timeout_ms.saturating_add(3_000))
-        .ok_or_else(|| "Could not reach running KuroCat desktop confirmation UI on loopback /ask".to_string())
 }
 
 struct McpConnGuard;
@@ -2739,7 +2688,7 @@ pub(crate) fn post_loopback_json(port: u16, path: &str, payload: &Value) -> bool
     true
 }
 
-fn post_loopback_json_with_response(
+pub(crate) fn post_loopback_json_with_response(
     port: u16,
     path: &str,
     payload: &Value,

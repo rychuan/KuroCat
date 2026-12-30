@@ -5,8 +5,10 @@
 
 use crate::config::load_settings;
 use crate::mcp::{
-    clean_short_text, execute_ask_blocking, now_epoch_ms, AgentCompanionEvent,
+    ask_broker, clean_short_text, is_ask_enabled, now_epoch_ms, parse_ask_request,
+    post_loopback_json_with_response, AgentCompanionEvent, AskResolution,
 };
+use std::time::Duration;
 use serde_json::{json, Value};
 
 const PLATE_TEXT_MAX_CHARS: usize = 16;
@@ -255,6 +257,63 @@ pub(crate) fn try_execute_tool(
         _ => None,
     }
 }
+
+/// Asks the person through the desktop confirmation bubble and waits for the answer.
+///
+/// This is the fork's `ask_user` tool running the same request the `/ask` HTTP endpoint accepts, in
+/// the process that has the bubble in front of it; otherwise it forwards to the one that does. It
+/// used to live in `mcp.rs`, which upstream rewrites every release.
+pub(crate) fn execute_ask_blocking(parsed: &Value) -> Result<Value, String> {
+    let prompt = parse_ask_request(parsed).map_err(str::to_string)?;
+    let timeout_ms = prompt.timeout_ms;
+    let broker = ask_broker();
+
+    if broker.has_frontend_handler() {
+        if !is_ask_enabled() {
+            return Ok(json!({
+                "ok": false,
+                "disabled": true,
+                "error": "Desktop confirmation bubble is disabled in KuroCat settings"
+            }));
+        }
+        let (ask_id, rx) = broker.enqueue(prompt).map_err(|code| match code {
+            "busy" => "Too many pending confirmation bubbles (max 3)".to_string(),
+            other => other.to_string(),
+        })?;
+        return Ok(match rx.recv_timeout(Duration::from_millis(timeout_ms)) {
+            Ok(AskResolution::Answered { index, answer }) => json!({
+                "ok": true,
+                "id": ask_id,
+                "index": index,
+                "answer": answer
+            }),
+            Ok(AskResolution::Cancelled { reason }) => {
+                if reason == "disabled" {
+                    json!({ "ok": false, "id": ask_id, "disabled": true })
+                } else {
+                    json!({ "ok": false, "id": ask_id, "cancelled": true, "reason": reason })
+                }
+            }
+            Err(_) => {
+                broker.expire(ask_id, "timeout");
+                json!({ "ok": false, "id": ask_id, "timeout": true })
+            }
+        });
+    }
+
+    let settings = load_settings();
+    if !settings.mcp_enabled || !settings.ask_bubble_enabled {
+        return Ok(json!({
+            "ok": false,
+            "disabled": true,
+            "error": "Desktop confirmation bubble is disabled in KuroCat settings"
+        }));
+    }
+    let port = if settings.mcp_port == 0 { 27420 } else { settings.mcp_port };
+    post_loopback_json_with_response(port, "/ask", parsed, timeout_ms.saturating_add(3_000))
+        .ok_or_else(|| "Could not reach running KuroCat desktop confirmation UI on loopback /ask".to_string())
+}
+
 
 #[cfg(test)]
 mod tests {

@@ -43,6 +43,7 @@
 | 32 | 「戴耳机晃脑」律动：auto 模式下因播放戴耳机且此刻在播放时，头部按 104 BPM 轻摆、耳朵跟随、闭眼享受、尾巴同拍；音乐暂停立刻停下，耳机仍保留到 6 秒后脱下；耳机模式直接读设置项并每秒复查 | `src/local/headBob.ts`；`mediaWiring.ts` 透传原始与去抖两路信号与耳机模式（`main.ts` 在既有媒体块里多传一项）；`catEngine3d.ts` 与击掌、惊吓共用一个标记块，另在盯屏思考的门禁里加一行 | 本地 ours；引擎手合 | `test-local-head-bob.mjs` |
 | 33 | 「叹气瘫软」休息动作：从首次到末次按键满 30 秒且至少 60 次按键，停手 0.9 秒时，身体下塌约 8%、半闭眼、低头，停顿 1.5 秒后回弹；45 秒冷却；与击掌同时满足时只播放击掌 | `src/local/sigh.ts`；`catEngine3d.ts` 按键块计数，与击掌、惊吓、晃脑共用一个标记块 | 本地 ours；引擎手合 | `test-local-sigh.mjs` |
 | 34 | 「追逐光标」探头：停手满 12 秒后，鼠标在宠物窗口边缘一带大幅移动时，身体前倾、抬头朝向鼠标、双耳前立、视线锁定并微调；鼠标停住 1.8 秒或开始打字时退出，6 秒冷却 | `src/local/cursorPeek.ts`；`catEngine3d.ts` 与击掌、惊吓、晃脑、叹气共用一个标记块，另在盯屏思考的门禁里加一行 | 本地 ours；引擎手合 | `test-local-cursor-peek.mjs` |
+| 35 | MCP 决策工具 `show_plate` 与 `ask_user`、审批详情浮层：逻辑在 `src-tauri/src/local/decision_mcp.rs`；钩子上报的审批详情经 `src-tauri/src/local/redact.rs` 脱敏 | `decision_mcp.rs`、`redact.rs`、`src/local/askPlateWiring.ts`；`mcp.rs` 只留调用点，本地新增的产品代码上限 80 行 | 本地 ours；`mcp.rs` 手合 | `test-local-decision-mcp-and-approval.mjs`、定制 #3 |
 | 27 | Alice 第五种 3D 键盘：68 键、14 形状实例组、2048×1024 字符图集、外壳玻璃无透射、8 秒超时；2D 回退 65，托盘/MCP 仍四布局 | `src/local/alice*.ts`、`pawReach.ts`、`scene*.ts`、`src/assets/alice/**`；`keyboardLayout.ts`、`keyboard3d.ts`、`config.rs`、`wardrobeTypes.ts`、`dafeiyuRenderer.ts`、`catEngine.ts` 最小分支 | 本地/素材 ours；上游文件手合 | `test-alice-*.mjs`、`test-local-paw-reach.mjs`、`test-local-scale-grip.mjs`、`test-key-bubbles.mjs`、Rust Alice 测试 |
 
 ## 二、同步上游的标准流程
