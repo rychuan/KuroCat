@@ -49,27 +49,30 @@ pub fn ensure_orca_bridge_plugin() -> Option<std::path::PathBuf> {
         .as_str()?
         .to_string();
 
-    let plugin_dir = crate::config::app_data_dir()
-        .join("orca-plugin")
-        .join("kurocat-bridge");
+    let plugin_dir = install_dir();
     std::fs::create_dir_all(&plugin_dir).ok()?;
 
     // Orca reloads a development folder whenever a file in it changes, so only rewrite a file whose
     // bytes actually differ: restarting the pet must not look like an edit in Orca's plugin log.
-    let write_if_changed = |path: &std::path::Path, content: &str| {
+    // A file that does change is written beside its target and renamed over it, so the watcher
+    // never reads a half-written file; and a failed write is reported, not swallowed.
+    let write_if_changed = |path: &std::path::Path, content: &str| -> std::io::Result<()> {
         let same = std::fs::read(path)
             .map(|current| current == content.as_bytes())
             .unwrap_or(false);
-        if !same {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(path, content);
+        if same {
+            return Ok(());
         }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let staging = path.with_extension("staging");
+        std::fs::write(&staging, content)?;
+        std::fs::rename(&staging, path)
     };
 
     for (name, body) in PAYLOADS {
-        write_if_changed(&plugin_dir.join(name), body);
+        write_if_changed(&plugin_dir.join(name), body).ok()?;
     }
 
     // One identity for the whole tree: the payload bytes in `PAYLOADS` order, joined by a NUL byte
@@ -92,9 +95,38 @@ pub fn ensure_orca_bridge_plugin() -> Option<std::path::PathBuf> {
         PAYLOADS.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", "),
         crate::updater::sha256_hex(&hashed)
     );
-    write_if_changed(&plugin_dir.join(STAMP_NAME), &stamp);
+    write_if_changed(&plugin_dir.join(STAMP_NAME), &stamp).ok()?;
 
     Some(plugin_dir)
+}
+
+/// Where the plugin copy lives: inside the app's own data directory, so an installed app can
+/// hand Orca a loadable folder. A test never writes there: Orca dev-loads that folder, and a
+/// checkout newer than the installed app would otherwise put sources in it that the app did not
+/// ship (found in the audit of local/5.3.1-2).
+#[cfg(not(test))]
+fn install_dir() -> std::path::PathBuf {
+    crate::config::app_data_dir()
+        .join("orca-plugin")
+        .join("kurocat-bridge")
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_INSTALL_DIR: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A scratch folder under the system temp directory; a test may point it somewhere else.
+#[cfg(test)]
+fn install_dir() -> std::path::PathBuf {
+    TEST_INSTALL_DIR
+        .with(|dir| dir.borrow().clone())
+        .unwrap_or_else(|| std::env::temp_dir().join("kurocat-orca-bridge-install-test"))
+}
+
+#[cfg(test)]
+fn point_install_dir_at(dir: std::path::PathBuf) {
+    TEST_INSTALL_DIR.with(|slot| *slot.borrow_mut() = Some(dir));
 }
 
 /// Environment variables Orca sets on an agent it launched: a terminal agent gets
@@ -173,6 +205,40 @@ mod tests {
             ("ORCA_PAIRING_CODE", ""),
             ("ORCA_USER_DATA_PATH", "/Users/me/Library/Application Support/orca")
         ])));
+    }
+
+    /// The plugin copy the tests write is a scratch folder, never the one Orca dev-loads.
+    #[test]
+    fn tests_never_write_into_the_folder_orca_loads() {
+        let dir = install_dir();
+        assert!(dir.starts_with(std::env::temp_dir()), "tests would write to {}", dir.display());
+    }
+
+    /// A folder that cannot be written to must be reported as a failure. The caller then logs
+    /// "copy unchanged" instead of handing out a folder that was never written.
+    #[test]
+    fn an_unwritable_folder_is_reported_not_feigned() {
+        let base = std::env::temp_dir().join(format!("kurocat-bridge-readonly-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("orca-plugin")).expect("scratch parent");
+        let dir = base.join("orca-plugin").join("kurocat-bridge");
+        std::fs::create_dir(&dir).expect("scratch folder");
+        let mut perms = std::fs::metadata(&dir).expect("metadata").permissions();
+        use std::os::unix::fs::PermissionsExt;
+        perms.set_mode(0o555);
+        std::fs::set_permissions(&dir, perms).expect("make read-only");
+        point_install_dir_at(dir.clone());
+        assert!(ensure_orca_bridge_plugin().is_none(), "a read-only folder was reported as written");
+        // Writable again, the same call succeeds and leaves nothing staged behind.
+        let mut perms = std::fs::metadata(&dir).expect("metadata").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&dir, perms).expect("make writable");
+        let written = ensure_orca_bridge_plugin().expect("now it can be written");
+        assert_eq!(written, dir);
+        for entry in std::fs::read_dir(&dir).expect("dir").flatten() {
+            assert!(!entry.file_name().to_string_lossy().ends_with("staging"), "a staged file was left behind");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
