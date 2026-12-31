@@ -375,13 +375,19 @@ pub async fn set_peek_edge(app: AppHandle, edge: String) {
         if let Ok(mut guard) = state.peek_preview_edge.lock() {
             *guard = "none".to_string();
         }
-        if let Ok(mut guard) = state.peek_edge.lock() {
-            *guard = clean.clone();
-        }
+        // Remember the edge only once the window has really moved there. Recorded first, a snap
+        // that failed left the pet behaving as "peeked" (the scale grip anchoring itself to the
+        // edge) while the window had stayed put (audit of local/5.3.1-2).
+        let mut remembered = false;
         if clean == "left" || clean == "right" {
             // The belly double-click and the menu both land here; snap immediately through the
             // same function the post-drag finalizer uses.
-            let _ = snap_window_to_peek_edge(&app, &clean);
+            remembered = snap_window_to_peek_edge(&app, &clean);
+        }
+        if let Ok(mut guard) = state.peek_edge.lock() {
+            *guard = if remembered { clean.clone() } else { "none".to_string() };
+        }
+        if remembered {
             if bubble_headroom::insets_phys(&app).is_active()
                 || bubble_headroom::insets_log(&app).is_active()
             {

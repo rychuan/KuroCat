@@ -2,6 +2,8 @@ use serde::Serialize;
 use serde_json::Value;
 use std::cmp::Ordering;
 use std::io::ErrorKind;
+use std::io::Read;
+use std::thread::JoinHandle;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -191,11 +193,12 @@ fn next_query_index(targets: &[QueryTarget], index: usize, value: &Value) -> Opt
     .then_some(1)
 }
 
-fn wait_with_deadline(mut child: Child, timeout: Duration) -> Option<Output> {
+/// Waits for the child to exit by itself, up to `timeout`; `None` means it was killed instead.
+fn wait_with_deadline(mut child: Child, timeout: Duration) -> Option<std::process::ExitStatus> {
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(Some(status)) => return Some(status),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(STATUS_POLL_STEP),
             Ok(None) => {
                 let _ = child.kill();
@@ -205,6 +208,35 @@ fn wait_with_deadline(mut child: Child, timeout: Duration) -> Option<Output> {
             Err(_) => return None,
         }
     }
+}
+
+/// Reads one pipe to its end on its own thread, so the child is never blocked on a full pipe.
+fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut out);
+        }
+        out
+    })
+}
+
+/// Runs a child to completion with both pipes drained while it runs.
+///
+/// The pipes have to be read while the child is alive. A child that writes more than a pipe holds
+/// (64 KiB on macOS) blocks on the full pipe as long as nobody reads; it never exits, is killed at
+/// the deadline, and was then reported as a timeout although it had finished its work (audit of
+/// local/5.3.1-2). The readers are always joined, so they end as soon as the child is gone.
+fn wait_draining(
+    mut child: Child,
+    timeout: Duration,
+    stdout: JoinHandle<Vec<u8>>,
+    stderr: JoinHandle<Vec<u8>>,
+) -> Option<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    let status = wait_with_deadline(child, timeout);
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    status.map(|status| (status, stdout, stderr))
 }
 
 fn classify_error(mut base: OrcaBridgeStatus, stdout: &str, stderr: &str) -> OrcaBridgeStatus {
@@ -345,16 +377,21 @@ fn run_cli(
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
             Err(_) => return Err(error_status(base, "spawn_failed")),
         };
-        let Some(output) = wait_with_deadline(child, timeout) else {
-            return Err(error_status(base, "timeout"));
-        };
-        return Ok(CliOutput {
-            code: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-        });
+        return collect_output(child, timeout).ok_or_else(|| error_status(base, "timeout"));
     }
     Err(cli_missing_status(base))
+}
+
+/// Runs a spawned CLI child to the end and returns what it printed, or `None` if it had to be
+/// killed at the deadline.
+fn collect_output(mut child: Child, timeout: Duration) -> Option<CliOutput> {
+    let (stdout, stderr) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let (status, stdout, stderr) = wait_draining(child, timeout, stdout, stderr)?;
+    Some(CliOutput {
+        code: status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&stdout).to_string(),
+        stderr: String::from_utf8_lossy(&stderr).to_string(),
+    })
 }
 
 fn request_with_runner(
@@ -583,6 +620,34 @@ mod tests {
 
     fn cli_text(code: i32, text: &str) -> CliOutput {
         CliOutput { code, stdout: text.to_string(), stderr: String::new() }
+    }
+
+    /// A child that writes far more than a pipe holds still gets to finish, and is not reported
+    /// as a timeout.
+    #[test]
+    fn a_talkative_child_is_not_mistaken_for_a_timeout() {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "yes | head -c 400000"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn a child that writes 400 KB");
+        let started = Instant::now();
+        let output = collect_output(child, Duration::from_secs(5)).expect("the child exits well inside the deadline");
+        assert_eq!(output.code, 0, "exit code {}", output.code);
+        assert_eq!(output.stdout.len(), 400_000, "the output was cut short");
+        assert!(output.stderr.is_empty());
+        assert!(started.elapsed() < Duration::from_secs(4), "took longer than the pipe problem explains");
+    }
+
+    /// A child that never exits is still killed at the deadline, and its readers end with it.
+    #[test]
+    fn a_stuck_child_is_still_killed_at_the_deadline() {
+        let child = Command::new("/bin/sleep").arg("30").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spawn");
+        let started = Instant::now();
+        let done = collect_output(child, Duration::from_millis(300));
+        assert!(done.is_none(), "a child that does not exit must not be waited on past the deadline");
+        assert!(started.elapsed() < Duration::from_secs(3), "the deadline is not honoured");
     }
 
     #[test]

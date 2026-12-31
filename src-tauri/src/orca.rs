@@ -25,6 +25,8 @@ const ORCA_TEXT_MAX_CHARS: usize = 32;
 
 /// A tool name sits mid-sentence ("Bash 中…"), so it gets less room than the sentence itself.
 const ORCA_TOOL_MAX_CHARS: usize = 18;
+/// `mainAgent.state` is a short word (`working`, `blocked`, ...); anything longer is not one.
+const ORCA_STATE_MAX_CHARS: usize = 24;
 
 /// True when `raw` is an Orca agent activity payload rather than a native agent hook payload.
 ///
@@ -99,6 +101,8 @@ fn orca_main_agent_state(payload: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_ascii_lowercase())
+        // The Orca path skips the length limits every other entry point applies, so cap it here.
+        .and_then(|s| clean_short_text(&s, ORCA_STATE_MAX_CHARS))
 }
 
 fn orca_decision_reason(payload: &Value, status: &str) -> Option<String> {
@@ -353,6 +357,15 @@ mod tests {
 
     use super::test_fixtures::chat_payload as orca_chat_payload;
     use super::*;
+
+    #[test]
+    fn main_agent_state_is_capped() {
+        let blocked = json!({ "mainAgent": { "state": "BLOCKED " } });
+        assert_eq!(orca_main_agent_state(&blocked), Some("blocked".to_string()));
+        let long = json!({ "mainAgent": { "state": "x".repeat(5_000) } });
+        let capped = orca_main_agent_state(&long).expect("still a state");
+        assert_eq!(capped.chars().count(), ORCA_STATE_MAX_CHARS, "an unbounded state reached the event");
+    }
 
     #[test]
     fn orca_state_mapping_follows_semantics() {

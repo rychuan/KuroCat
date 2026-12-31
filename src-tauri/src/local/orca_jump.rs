@@ -168,7 +168,15 @@ fn copy_to_clipboard(text: &str) -> bool {
         Some(mut stdin) => stdin.write_all(text.as_bytes()).is_ok(),
         None => false,
     };
-    child.wait().map(|status| status.success()).unwrap_or(false) && wrote
+    finish_copy(&mut child, wrote)
+}
+
+/// Waits for `pbcopy` to take the text, for at most a second. An unbounded wait used to pin a
+/// blocking-pool thread for as long as the clipboard helper cared to take (audit of local/5.3.1-2).
+const CLIPBOARD_WAIT: Duration = Duration::from_millis(1_000);
+
+fn finish_copy(child: &mut Child, wrote: bool) -> bool {
+    wait_with_deadline(child, CLIPBOARD_WAIT).unwrap_or(false) && wrote
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -211,6 +219,15 @@ fn jump_blocking(session_key: String, tip: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A clipboard helper that never exits is given up on, not waited on.
+    #[test]
+    fn a_stuck_clipboard_helper_is_not_waited_on_forever() {
+        let mut child = Command::new("/bin/sleep").arg("30").stdin(Stdio::piped()).spawn().expect("spawn");
+        let started = Instant::now();
+        assert!(!finish_copy(&mut child, true));
+        assert!(started.elapsed() < Duration::from_secs(4), "the wait was not bounded");
+    }
 
     #[test]
     fn only_orca_session_handles_are_jumpable() {
