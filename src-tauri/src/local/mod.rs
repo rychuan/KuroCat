@@ -17,3 +17,4 @@ pub mod peek_return;
 pub mod redact;
 pub mod scale_grip;
 pub mod plate_settings;
+pub mod process;

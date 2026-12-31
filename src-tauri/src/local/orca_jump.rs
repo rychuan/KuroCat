@@ -25,31 +25,23 @@ use std::time::{Duration, Instant};
 /// when it passes, the child is killed and reaped, so a hung `orca` cannot keep a thread alive.
 const JUMP_TIMEOUT_MS: u64 = 900;
 /// How often the deadline loop looks at the child. Small enough that a fast CLI still feels instant,
-/// large enough that a 900 ms budget is not 90 `try_wait` calls.
-const JUMP_POLL_STEP_MS: u64 = 10;
 /// Longest session key accepted; Orca's own pane keys are well under this.
 const SESSION_KEY_MAX_CHARS: usize = 200;
 /// Longest clipboard payload; a tooltip is a couple of lines at most.
 const CLIPBOARD_MAX_CHARS: usize = 600;
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum JumpKind {
-    /// `term_<uuid>` — an agent in a terminal pane, which the CLI can raise.
-    Terminal,
-    /// `structured-agent-session-…` — a chat tab, which it cannot (yet).
-    ChatPane,
-}
-
-/// Which kind of session this bubble names, or `None` for a key we will not hand to a CLI.
-pub(crate) fn jump_kind(session_key: &str) -> Option<JumpKind> {
-    let key = clean_session_key(session_key)?;
-    if key.starts_with("term_") {
-        return Some(JumpKind::Terminal);
+/// Whether this bubble names a session the CLI may be asked to raise: `term_<uuid>`, a terminal
+/// pane, or `structured-agent-session-…` / `structworker_…`, a chat tab. The two take the same
+/// route; a key of any other shape is not worth spawning a process for.
+pub(crate) fn is_jumpable_session(session_key: &str) -> bool {
+    match clean_session_key(session_key) {
+        Some(key) => {
+            key.starts_with("term_")
+                || key.starts_with("structured-agent-session")
+                || key.starts_with("structworker_")
+        }
+        None => false,
     }
-    if key.starts_with("structured-agent-session") || key.starts_with("structworker_") {
-        return Some(JumpKind::ChatPane);
-    }
-    None
 }
 
 /// Session keys are opaque handles, so the only thing to check is shape: no spaces, no shell
@@ -103,21 +95,12 @@ pub(crate) fn clipboard_text(tip: &str, session_key: &str) -> Option<String> {
 /// Polling `try_wait` is what lets "give up" also mean "stop it"; the `wait()` after `kill()` is what
 /// reaps it instead of leaving a zombie.
 fn wait_with_deadline(child: &mut Child, timeout: Duration) -> Option<bool> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status.success()),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(JUMP_POLL_STEP_MS));
-            }
-            // The handle is unusable (already reaped elsewhere); do not claim success.
-            Err(_) => return Some(false),
-        }
+    match crate::local::process::wait_with_deadline(child, timeout) {
+        crate::local::process::WaitOutcome::Exited(status) => Some(status.success()),
+        // Gave up, and the process is gone.
+        crate::local::process::WaitOutcome::TimedOut => None,
+        // The handle is unusable (already reaped elsewhere); do not claim success.
+        crate::local::process::WaitOutcome::HandleError => Some(false),
     }
 }
 
@@ -199,7 +182,7 @@ pub async fn local_orca_jump(session_key: String, tip: String) -> String {
 
 /// The blocking half: everything that may wait on a process or the clipboard.
 fn jump_blocking(session_key: String, tip: String) -> String {
-    if jump_kind(&session_key).is_none() {
+    if !is_jumpable_session(&session_key) {
         return "none".to_string();
     }
     let Some(key) = clean_session_key(&session_key) else {
@@ -231,20 +214,16 @@ mod tests {
 
     #[test]
     fn only_orca_session_handles_are_jumpable() {
-        assert_eq!(
-            jump_kind("term_0b040c89-46c3-47c3-ae09-2934e2d43a7d"),
-            Some(JumpKind::Terminal)
-        );
-        assert_eq!(
-            jump_kind("  structured-agent-session-d01966c0-fec6-4b9f-9656-dd08d4724f24:d47a2499  "),
-            Some(JumpKind::ChatPane)
-        );
-        assert_eq!(jump_kind("structworker_1234"), Some(JumpKind::ChatPane));
+        assert!(is_jumpable_session("term_0b040c89-46c3-47c3-ae09-2934e2d43a7d"));
+        assert!(is_jumpable_session(
+            "  structured-agent-session-d01966c0-fec6-4b9f-9656-dd08d4724f24:d47a2499  "
+        ));
+        assert!(is_jumpable_session("structworker_1234"));
         // A hook source ("claude", "codex") is a label, not a handle: nothing to jump to.
-        assert_eq!(jump_kind("claude"), None);
-        assert_eq!(jump_kind(""), None);
-        assert_eq!(jump_kind("term_abc; rm -rf /"), None, "no shell-shaped keys");
-        assert_eq!(jump_kind(&"t".repeat(SESSION_KEY_MAX_CHARS + 1)), None);
+        assert!(!is_jumpable_session("claude"));
+        assert!(!is_jumpable_session(""));
+        assert!(!is_jumpable_session("term_abc; rm -rf /"), "no shell-shaped keys");
+        assert!(!is_jumpable_session(&"t".repeat(SESSION_KEY_MAX_CHARS + 1)));
     }
 
     /// The deadline has to bound the **process**, not just the wait: a hung CLI used to keep its

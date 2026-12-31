@@ -5,12 +5,11 @@ use std::io::ErrorKind;
 use std::io::Read;
 use std::thread::JoinHandle;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const STATUS_TIMEOUT: Duration = Duration::from_millis(1_500);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(10);
-const STATUS_POLL_STEP: Duration = Duration::from_millis(10);
 const BUNDLED_ORCA_CLI: &str = "/Applications/Orca.app/Contents/Resources/bin/orca";
 const EMBEDDED_MANIFEST: &str = include_str!("../../../orca-plugin/kurocat-bridge/orca-plugin.json");
 
@@ -193,23 +192,6 @@ fn next_query_index(targets: &[QueryTarget], index: usize, value: &Value) -> Opt
     .then_some(1)
 }
 
-/// Waits for the child to exit by itself, up to `timeout`; `None` means it was killed instead.
-fn wait_with_deadline(mut child: Child, timeout: Duration) -> Option<std::process::ExitStatus> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(STATUS_POLL_STEP),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            Err(_) => return None,
-        }
-    }
-}
-
 /// Reads one pipe to its end on its own thread, so the child is never blocked on a full pipe.
 fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
@@ -233,7 +215,10 @@ fn wait_draining(
     stdout: JoinHandle<Vec<u8>>,
     stderr: JoinHandle<Vec<u8>>,
 ) -> Option<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
-    let status = wait_with_deadline(child, timeout);
+    let status = match crate::local::process::wait_with_deadline(&mut child, timeout) {
+        crate::local::process::WaitOutcome::Exited(status) => Some(status),
+        _ => None,
+    };
     let stdout = stdout.join().unwrap_or_default();
     let stderr = stderr.join().unwrap_or_default();
     status.map(|status| (status, stdout, stderr))
