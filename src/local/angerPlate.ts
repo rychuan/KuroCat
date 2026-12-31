@@ -2677,13 +2677,13 @@ interface PlateMount {
   dpr: number;
   draw: PlateDraw;
   /**
-   * Round 78: the run's locked manual cap and follow switch (a settings change mid-shout waits for
-   * the next one), plus the **live** effective level and its ramped shake tier. The level may rise or
-   * reset mid-shout (arcs ramp in / fade out, shake ramps over ~150 ms), while the fit is always
-   * measured against `runManualTier` — the highest level this run can ever reach.
+   * The run's **live** effective level and its ramped shake tier. The level may rise or reset
+   * mid-shout (arcs ramp in / fade out, shake ramps over ~150 ms), while the fit is always measured
+   * against the highest level any run can reach (`ANGER_LEVEL.max - 1`).
+   *
+   * (The run used to lock a manual tier cap and a follow switch here as well. Neither was read by
+   * anything after the strength tier stopped being a setting, so both are gone.)
    */
-  runManualTier: number;
-  runFollow: boolean;
   runLevel: number;
   /** Float tier 0…2, ramped toward the level's tier at one tier per 150 ms. */
   shakeTier: number;
@@ -3464,8 +3464,8 @@ function syncOverlay(mount: PlateMount, host: HTMLCanvasElement): CanvasRenderin
  * to do in camera space, done in the overlay's CSS px instead — same order, so the motion is the same
  * motion: centre, then the jitter offset, then the roll and the scale about that centre.
  *
- * Nothing here allocates: the numbers are written into `mount.draw`, which is also what the tests
- * read back.
+ * The numbers are written into `mount.draw`, which is also what the tests read back; the badge fit
+ * makes a few short-lived objects of its own while it runs.
  */
 /** Round 99: the painted alpha bounds of one bake, in bake pixels. */
 interface PaintBounds {
@@ -4057,8 +4057,6 @@ export function stepAngerPlate(
       draw: { x: 0, y: 0, rotDeg: 0, width: 0, height: 0, scale: 0, opacity: 0 },
       // Round 94: the strength tier is no longer a user setting — the fit always measures the highest
       // level's tier (高, index 2), and the live level ramps the shake itself.
-      runManualTier: ANGER_LEVEL.max - 1,
-      runFollow: true,
       runLevel: 0,
       shakeTier: 0,
       rawLevel: 0,
@@ -4130,14 +4128,10 @@ export function stepAngerPlate(
   // plate onto itself), and that frame must answer `0` — no plate is on screen and none is coming for
   // this outburst.
   const firstCall = !mount.clock.primed;
-  // Round 78: the manual cap and the follow switch lock at the shout start; the live level does not.
-  // The fit below always measures the run's highest possible level (`manual + 1`), which is exactly
-  // `runManualTier`'s shake tier, so a mid-shout level rise can never leave the frame.
+  // The live level does not lock at the shout start. The fit below always measures the run's
+  // highest possible level, so a mid-shout level rise can never leave the frame.
   const startsNow = !firstCall && crossSince !== mount.clock.seen;
   if (startsNow) {
-    // Round 94: no manual tier any more; the run reserves the highest level's clearance.
-    mount.runManualTier = ANGER_LEVEL.max - 1;
-    mount.runFollow = true;
     mount.runLevel = angerEffectiveLevel(level);
     mount.shakeTier = angerLevelShakeTier(mount.runLevel);
     mount.fadeShift = 0;

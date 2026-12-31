@@ -617,6 +617,31 @@ test('scale grip v6: right-click / blocked press start nothing; click and double
     await tick();
     assert.equal(previews.at(-1), 1);
     assert.deepEqual(commits, [1], 'double-click commits 100 % exactly once');
+    assert.equal(isScaleGripDragging(), false, 'the grip is still mid-drag after a double-click reset');
+
+    // A reset the host refuses: nothing is committed, the grip is not left mid-drag, and no
+    // rejection is left unhandled (found in the audit of local/5.3.1-2).
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const refused = gripOptions();
+      refused.options.preview = async () => {
+        throw new Error('resize refused');
+      };
+      const refusedHandle = attachScaleGrip(refused.options);
+      const refusedRoot = dom.created.filter((el) => el.attrs.role === 'slider').at(-1);
+      refusedRoot.dispatch('dblclick', {});
+      await tick();
+      await tick();
+      await tick();
+      assert.deepEqual(refused.commits, [], 'a refused reset must not commit');
+      assert.equal(isScaleGripDragging(), false, 'a refused reset left the grip mid-drag');
+      refusedHandle.dispose();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    assert.deepEqual(unhandled, [], 'a refused reset left an unhandled rejection');
 
     // drag then release inside: one commit with the final scale
     root.dispatch('pointerdown', { button: 0, pointerId: 6, clientX: 300, clientY: 300 });

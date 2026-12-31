@@ -870,7 +870,6 @@ test('anger level: live upgrades reuse the pool, ramp in, and the fit reserves t
     step(3.5, 1);
     const mount = angerPlateMount(camera);
     assert.ok(mount);
-    assert.equal(mount.runManualTier, 2);
     assert.equal(mount.runLevel, 1);
     assert.equal(
       mount.clock.timing.shakeFactor,

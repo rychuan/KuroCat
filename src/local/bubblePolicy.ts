@@ -239,8 +239,15 @@ export class PhaseClock {
       return prev.startedAt
     }
     if (!prev && this.phases.size >= PHASE_CLOCK_MAX_SESSIONS) {
-      const oldest = this.phases.keys().next().value
-      if (oldest !== undefined) this.phases.delete(oldest)
+      // Make room by forgetting the session seen longest ago. The first one inserted is not
+      // necessarily it: an early session that is still busy would lose its `2m` clock.
+      let stalest: string | undefined
+      for (const [key, entry] of this.phases) {
+        if (stalest === undefined || entry.lastSeen < (this.phases.get(stalest)?.lastSeen ?? Infinity)) {
+          stalest = key
+        }
+      }
+      if (stalest !== undefined) this.phases.delete(stalest)
     }
     this.phases.set(key, { phase, startedAt: now, lastSeen: now })
     return now

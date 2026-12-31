@@ -379,12 +379,14 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
 
   let refreshScheduled = false;
   const refresh = (): void => {
-    const point = position();
     const canShow = safeCanShow();
     if (!canShow && session.active()) {
       void session.cancel().then(() => scheduleRefresh());
     }
-    const visible = canShow && point !== null;
+    // While the grip cannot be shown there is nothing to position: skip the layout read and the
+    // four style writes. They used to run once a second for a grip that was not on screen.
+    const point = canShow ? position() : null;
+    const visible = point !== null;
     applyVisible(visible);
     if (visible) syncAria();
     pushHitRect(visible);
@@ -504,11 +506,18 @@ export function attachScaleGrip(options: ScaleGripOptions): ScaleGripHandle {
     e.stopPropagation();
     if (session.active()) return;
     void (async () => {
-      await options.preview(1);
-      await options.commit(1);
-      options.setSliderDragging(false);
-      syncAria(1);
-      scheduleRefresh();
+      try {
+        await options.preview(1);
+        await options.commit(1);
+        syncAria(1);
+      } catch {
+        // A resize the host refused must not leave the grip mid-drag or an unhandled rejection
+        // behind: put the state back and show the scale the pet really is at.
+        syncAria();
+      } finally {
+        options.setSliderDragging(false);
+        scheduleRefresh();
+      }
     })();
   };
 

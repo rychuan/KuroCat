@@ -319,6 +319,22 @@ test('the clock times the turn, not the event that just arrived', () => {
   );
 });
 
+test('a full clock forgets the session seen longest ago, not the first one it met', () => {
+  // Found in the audit of local/5.3.1-2: when the map was full the first-inserted session was
+  // dropped, however busy it was, so its `2m` clock restarted on the next report.
+  const clock = new PhaseClock();
+  const t0 = 9_000_000;
+  for (let i = 0; i < PHASE_CLOCK_MAX_SESSIONS; i += 1) clock.enter(`pane-${i}`, 'working', t0 + i);
+  // The first session in is the one still reporting; the second one in has reported least recently.
+  const busy = 'pane-0';
+  const quiet = 'pane-1';
+  clock.enter(busy, 'working', t0 + 10_000);
+  clock.enter('pane-new', 'working', t0 + 10_000);
+  assert.equal(clock.startedAt(busy), t0, 'the busy session lost its clock');
+  assert.equal(clock.startedAt(quiet), 0, 'the quiet session should be the one forgotten');
+  assert.equal(clock.startedAt('pane-new'), t0 + 10_000);
+});
+
 test('a two-minute turn shows its age on the pill', () => {
   const realNow = Date.now;
   let fake = 1_700_000_000_000;
