@@ -131,6 +131,21 @@ fn ok_text(payload: Value) -> Value {
     })
 }
 
+/// The tool result for an ask that came back: a success when it carries an answer, and a failed
+/// tool when it does not.
+fn ask_result(val: Value) -> Value {
+    // `ok: false` is an ask that did not get an answer: a timeout, a cancellation, or the bubble
+    // being switched off. It is reported as a failed tool, so an agent that only looks at
+    // `isError` does not read a timeout as an answer (audit of local/5.3.1-2). The payload is kept
+    // whole, since it says which of the three it was.
+    let answered = val.get("ok").and_then(Value::as_bool) != Some(false);
+    if answered {
+        ok_text(val)
+    } else {
+        err_text(&serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string()))
+    }
+}
+
 fn err_text(msg: &str) -> Value {
     json!({
         "content": [{ "type": "text", "text": msg }],
@@ -250,7 +265,7 @@ pub(crate) fn try_execute_tool(
                 Err(msg) => return Some(err_text(msg)),
             };
             match execute_ask_blocking(&req) {
-                Ok(val) => Some(ok_text(val)),
+                Ok(val) => Some(ask_result(val)),
                 Err(msg) => Some(err_text(&msg)),
             }
         }
@@ -319,6 +334,24 @@ pub(crate) fn execute_ask_blocking(parsed: &Value) -> Result<Value, String> {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    /// An ask that came back without an answer is a failed tool, not a success with a note.
+    #[test]
+    fn an_unanswered_ask_is_reported_as_a_failed_tool() {
+        for payload in [
+            json!({ "ok": false, "id": 1, "timeout": true }),
+            json!({ "ok": false, "id": 2, "cancelled": true, "reason": "user" }),
+            json!({ "ok": false, "id": 3, "disabled": true }),
+        ] {
+            let tool = ask_result(payload.clone());
+            assert_eq!(tool["isError"], json!(true), "{payload}");
+            let text = tool["content"][0]["text"].as_str().unwrap_or("");
+            let back: Value = serde_json::from_str(text).expect("the payload is kept whole");
+            assert_eq!(back, payload, "the reason must survive: {payload}");
+        }
+        let answered = ask_result(json!({ "ok": true, "id": 4, "index": 1, "answer": "yes" }));
+        assert_eq!(answered["isError"], json!(false));
+    }
 
     #[test]
     fn tool_definitions_expose_show_plate_and_ask_user() {

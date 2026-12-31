@@ -143,6 +143,11 @@ let hidePopoverTimer: ReturnType<typeof setTimeout> | null = null
  * Tells the native hit-test loop where the pills (and any open approval preview card) are.
  */
 export function reportBubbleHitRect(host: HTMLElement | null | undefined): void {
+  // The popover belongs to one session's pill. A re-render that dropped that pill (the agent's
+  // turn finished, the stack folded) produces no mouseout when the pointer did not move, so the
+  // popover stayed on screen, over a command that was no longer pending, and kept its rectangle in
+  // the window's click-through mask. It ends here, on the first report after the pill is gone.
+  if (activePopoverSession && host && !stackHasSession(host, activePopoverSession)) hideApprovalPopover()
   if (!host || !hasTauri()) return
   const raf = (globalThis as { requestAnimationFrame?: (cb: () => void) => number })
     .requestAnimationFrame
@@ -174,6 +179,16 @@ function pushBubbleHitRect(host: HTMLElement): void {
   if (same) return
   lastReportedRect = rect
   void callTauri('set_bubble_hit_rect', { rect: rect ? Array.from(rect) : null })
+}
+
+/** Whether the pill stack still shows a pill for `session` (a pill re-rendered for the same session counts). */
+function stackHasSession(host: HTMLElement, session: string): boolean {
+  const pills: unknown = (host as { children?: unknown }).children
+  if (!Array.isArray(pills)) return true
+  return pills.some(
+    (pill) =>
+      (pill as { dataset?: Record<string, string | undefined> } | null)?.dataset?.[JUMP_KEY_ATTR] === session,
+  )
 }
 
 function cancelPopoverHide(): void {

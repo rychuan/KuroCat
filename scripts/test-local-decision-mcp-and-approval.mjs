@@ -159,6 +159,7 @@ const {
 } = await vite.ssrLoadModule('/src/local/questionPlate.ts');
 const {
   showApprovalPopover,
+  reportBubbleHitRect,
   hideApprovalPopover,
   unionNormalizedRects,
 } = await vite.ssrLoadModule('/src/local/bubbleUi.ts');
@@ -332,6 +333,47 @@ test('waiting status with detail feeds tooltip and hover approval popover on doc
     ts: now + 500,
   });
   assert.equal(decisionFeedback.detailOf('term_abc123', now + 500), null);
+});
+
+test('an approval popover ends on its own once the pill it belongs to is gone', () => {
+  // Found in the audit of local/5.3.1-2: the popover only closed on mouse-out, Escape, another pill
+  // or its own buttons. When the pill disappeared under a pointer that did not move (the turn
+  // finished), it stayed on screen and kept its rectangle in the click-through mask.
+  decisionFeedback.clear();
+  hideApprovalPopover();
+  body.children = [];
+  const { host, controller } = makeController();
+  controller.handleEvent({
+    kind: 'status',
+    status: 'waiting',
+    source: 'sockeye',
+    session: 'term_gone456',
+    tool: 'Bash',
+    text: 'Bash · 等你确认操作',
+    detail: 'Bash: rm -rf build',
+    ttlMs: 180_000,
+    ts: now,
+  });
+  controller.flushBubbleRender();
+  const pill = host.children[0];
+  const detail = decisionFeedback.detailOf('term_gone456', now);
+  const popover = showApprovalPopover(host, pill, detail);
+  assert.equal(popover.parentNode, body, 'popover is up');
+
+  // The pill is still on screen: a report changes nothing.
+  reportBubbleHitRect(host);
+  assert.equal(popover.parentNode, body, 'closed while its pill was still there');
+
+  // The stack re-renders with a new element for the same session: still that session's pill.
+  host.children = [host.children[0]];
+  reportBubbleHitRect(host);
+  assert.equal(popover.parentNode, body, 'closed although the session still has a pill');
+
+  // The stack re-renders without any pill for that session; the pointer never leaves.
+  host.children = [];
+  reportBubbleHitRect(host);
+  assert.equal(popover.parentNode, null, 'the popover outlived the pill it belongs to');
+  reportBubbleHitRect(host);
 });
 
 test('unionNormalizedRects merges pill stack and open popover hit boxes cleanly', () => {
