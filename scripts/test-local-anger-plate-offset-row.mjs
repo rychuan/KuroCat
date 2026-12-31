@@ -115,26 +115,43 @@ ${bodyScript}
 });
 </script></body></html>`,
     );
-    const dom = execFileSync(
-      chrome,
-      [
-        '--headless=new',
-        '--disable-gpu',
-        '--no-sandbox',
-        '--allow-file-access-from-files',
-        `--user-data-dir=${path.join(dir, 'profile')}`,
-        '--virtual-time-budget=6000',
-        '--dump-dom',
-        `file://${page}`,
-      ],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 60000 },
-    );
+    const args = [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-sandbox',
+      '--allow-file-access-from-files',
+      `--user-data-dir=${path.join(dir, 'profile')}`,
+      '--virtual-time-budget=6000',
+      '--dump-dom',
+      `file://${page}`,
+    ];
+    // Launching Chrome now and then fails outright when many test files start one at the same
+    // time — the run flakes before it measures anything. Only a failed launch is retried; what the
+    // page measures is never retried, and a second failure is reported with Chrome's own words.
+    const dom = launchChrome(chrome, args);
     const m = /<pre id="out">([\s\S]*?)<\/pre>/.exec(dom);
     assert.ok(m && m[1] !== 'pending', 'Chrome 没有跑完位置行测量');
     return JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function launchChrome(chrome, args) {
+  const options = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 };
+  let lastError = null;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      return execFileSync(chrome, args, options);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  const why = String(lastError?.stderr ?? '').trim().split('\n').slice(-3).join(' | ');
+  const message = `Chrome 启动失败（已重试一次）：${lastError?.message ?? lastError}${why ? ` — ${why}` : ''}`;
+  const wrapped = new Error(message);
+  wrapped.cause = lastError;
+  throw wrapped;
 }
 
 function measureInChrome(blockMarkup) {
