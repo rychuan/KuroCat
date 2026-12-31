@@ -57,6 +57,8 @@ export const HIGH_FIVE = {
   tailSwingEnd: 0.78,
   tailSwings: 2,
   tailSwingRad: 0.42,
+  /** Sessions whose start is remembered while they may still be working; the oldest are dropped past this. */
+  maxTrackedSessions: 64,
 } as const;
 
 const mod1 = (x: number): number => ((x % 1) + 1) % 1;
@@ -172,6 +174,8 @@ export interface HighFiveStepper {
   step(inputs: HighFiveInputs): HighFivePose;
   /** How long the current stretch of typing has lasted, in seconds; 0 when there is none. */
   streakSeconds(): number;
+  /** How many sessions currently have their start remembered. */
+  trackedSessions(): number;
 }
 
 const IDLE_POSE: HighFivePose = { lift: 0, tap: 0, arc: 0, blush: 0, roll: 0, pitch: 0, tailSwing: 0, tailLift: 0, fade: 0, active: false, kick: false };
@@ -192,8 +196,9 @@ export function createHighFiveStepper(): HighFiveStepper {
   let streakSec = 0;
   let lastTypingAt = -Infinity;
 
-  const celebrate = (reason: 'agent' | 'streak', now: number): void => {
-    if (now - lastCelebratedAt < HIGH_FIVE.cooldownSec) return;
+  // The cooldown is enforced where the celebration starts (in `step`, on the engine's clock), not
+  // here: an event arrives with a wall-clock time, which is not comparable to it.
+  const celebrate = (reason: 'agent' | 'streak'): void => {
     pending = reason;
   };
 
@@ -202,11 +207,22 @@ export function createHighFiveStepper(): HighFiveStepper {
       return streakSec;
     },
 
+    trackedSessions(): number {
+      return startedAt.size;
+    },
+
     noteAgentEvent(ev: HighFiveAgentEvent, now: number): void {
       const key = ev.session ?? '';
       const status = ev.status ?? '';
       if (WORKING.has(status)) {
-        if (!startedAt.has(key)) startedAt.set(key, now);
+        if (!startedAt.has(key)) {
+          startedAt.set(key, now);
+          // A session that reports a start and never an end would otherwise be remembered for good.
+          if (startedAt.size > HIGH_FIVE.maxTrackedSessions) {
+            const oldest = startedAt.keys().next();
+            if (!oldest.done) startedAt.delete(oldest.value);
+          }
+        }
         return;
       }
       if (!OVER.has(status)) return;
@@ -214,7 +230,7 @@ export function createHighFiveStepper(): HighFiveStepper {
       startedAt.delete(key);
       // Only a finished task counts: a failed or abandoned one, or one too short to have been work, does not.
       if (status === 'done' && begin !== undefined && now - begin >= HIGH_FIVE.minTaskSec) {
-        celebrate('agent', now);
+        celebrate('agent');
       }
     },
 
@@ -228,7 +244,7 @@ export function createHighFiveStepper(): HighFiveStepper {
       } else if (streakSec > 0) {
         const idle = t - lastTypingAt;
         if (streakSec >= HIGH_FIVE.streakSec && idle >= HIGH_FIVE.pauseSec) {
-          celebrate('streak', t);
+          celebrate('streak');
           streakSec = 0;
         } else if (idle >= HIGH_FIVE.streakGapSec) {
           streakSec = 0;

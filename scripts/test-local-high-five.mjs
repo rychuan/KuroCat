@@ -56,6 +56,7 @@ test('the numbers are the ones the design promised', () => {
   assert.equal(HIGH_FIVE.rollRad, -0.14);
   assert.equal(HIGH_FIVE.blush, 0.55);
   assert.equal(HIGH_FIVE.tailSwings, 2);
+  assert.equal(HIGH_FIVE.maxTrackedSessions, 64);
 });
 
 test('a task that took real work is celebrated when it finishes', () => {
@@ -236,6 +237,17 @@ test('the tail swings exactly twice inside its window', () => {
   let peak = 0;
   for (let i = 0; i <= 2000; i += 1) peak = Math.max(peak, Math.abs(highFiveTailSwing(i / 2000)));
   assert.ok(peak > 0.2 && peak <= HIGH_FIVE.tailSwingRad + 1e-9, `the swing peaked at ${peak}`);
+});
+
+test('sessions that never report an end do not pile up', () => {
+  // Found in the audit of local/5.3.1-2: a start was remembered for every session that reported
+  // one, and a session that never reported an end stayed in the map for the life of the process.
+  const stepper = createHighFiveStepper();
+  for (let i = 0; i < 200; i += 1) stepper.noteAgentEvent({ status: 'working', session: `s${i}` }, 0);
+  assert.equal(stepper.trackedSessions(), HIGH_FIVE.maxTrackedSessions, 'the map grew past its cap');
+  // A finished task is dropped from the map as before.
+  stepper.noteAgentEvent({ status: 'done', session: 's199' }, 40_000);
+  assert.equal(stepper.trackedSessions(), HIGH_FIVE.maxTrackedSessions - 1, 'a finished session was not forgotten');
 });
 
 test('the paw lifts with a small overshoot, holds, and settles back', () => {

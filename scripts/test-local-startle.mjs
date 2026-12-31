@@ -198,8 +198,11 @@ test('the engine computes the startle in the shared marked block and applies it'
   assert.match(block, /highFiveState\.step\(\{[^\n]*blocked: t - this\.lastKey < 0\.65 \|\| outranked \}\)/, lost('打字不再打断完工击掌'));
   // The angry face yields to it, and the key handler counts backspaces.
   const cross = code.indexOf('public triggerCrossDemo(): void {');
-  const handover = code.indexOf('if (startleState.takeErrorHandover()) return;', cross);
+  const handover = code.indexOf('if (startleState.takeErrorHandover()) {', cross);
   assert.ok(handover >= 0 && handover - cross < 200, lost('报错时的生气没有被惊吓取代'));
+  // The early return must still wake the cat: the startle is about to move the body.
+  const handoverBlock = code.slice(handover, code.indexOf('return;', handover));
+  assert.ok(handoverBlock.includes('this.wake(\'gentle\')'), lost('报错走接管路径时没有唤醒猫'));
   assert.ok(code.includes('if (vk === 0x08) startleState.noteBackspace();'), lost('按键处理没有统计退格'));
 });
 

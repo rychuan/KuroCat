@@ -7234,7 +7234,11 @@ export class KuroCatEngine3D {
 
   public triggerCrossDemo(): void {
     // An agent's error startles instead (src/local/startle.ts): the startle took over this request.
-    if (startleState.takeErrorHandover()) return;
+    if (startleState.takeErrorHandover()) {
+      // The startle is about to move the body: wake for it exactly as the face below would have.
+      this.wake('gentle');
+      return;
+    }
     this.wake('gentle');
     this.wakeAt = -100;
     this.curiousUntil = -100;

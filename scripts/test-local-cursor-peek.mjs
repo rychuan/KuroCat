@@ -52,6 +52,7 @@ test('the numbers are the ones the design promised', () => {
   assert.equal(CURSOR_PEEK.edge, 0.14);
   assert.equal(CURSOR_PEEK.travelWindowSec, 1);
   assert.equal(CURSOR_PEEK.minTravel, 0.45);
+  assert.equal(CURSOR_PEEK.travelMaxStep, 0.3);
   assert.equal(CURSOR_PEEK.holdStillSec, 1.8);
   assert.equal(CURSOR_PEEK.cooldownSec, 6);
   assert.equal(CURSOR_PEEK.fadeInRate, 4.5);
@@ -81,6 +82,18 @@ test('it takes both the edge and the travel', () => {
   // On the edge, but travelling only 0.2 in a second.
   slowEdge.run(2, (t) => [0.95, 0.5 + 0.1 * Math.sin(t * Math.PI * 2)]);
   assert.equal(slowEdge.takeLocked(), false, lost('在边缘小幅移动也锁定了'));
+});
+
+test('a pointer that jumps across the window in one step does not count as travelling', () => {
+  // Found in the audit of local/5.3.1-2: the distance between two frames' positions was added up
+  // however large it was, so re-entering the window at the far corner locked the cat at once.
+  const step = createCursorPeekStepper();
+  let pose = null;
+  for (let i = 0; i < 30; i += 1) {
+    const corner = i % 2 === 0 ? 0.03 : 0.97;
+    pose = step({ t: i * DT, dt: DT, x: corner, y: corner, idleSec: 1_000, blocked: false });
+  }
+  assert.equal(pose.locked, false, lost('鼠标一次跳过窗口也锁定了'));
 });
 
 test('the edge band is the outer 14% on either axis', () => {

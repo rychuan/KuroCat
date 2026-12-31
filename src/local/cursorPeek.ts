@@ -26,6 +26,8 @@ export const CURSOR_PEEK = {
   /** The travel is measured over this long, and has to be at least this far. */
   travelWindowSec: 1,
   minTravel: 0.45,
+  /** A single step longer than this is a jump (the pointer re-entering the window elsewhere), not a sweep. */
+  travelMaxStep: 0.3,
   /** Once locked, the pose survives the pointer standing still this long. */
   holdStillSec: 1.8,
   /** After it ends, this long has to pass before it can start again. */
@@ -126,7 +128,7 @@ export function createCursorPeekStepper(): (inputs: CursorPeekInputs) => CursorP
     // The pointer's travel: every step it takes is kept for one second and then forgotten.
     if (Number.isFinite(lastX)) {
       const d = Math.hypot(x - lastX, y - lastY);
-      if (d > 0.0005) {
+      if (d > 0.0005 && d <= CURSOR_PEEK.travelMaxStep) {
         travel.push({ t, d });
         travelled += d;
         lastMoveAt = t;
