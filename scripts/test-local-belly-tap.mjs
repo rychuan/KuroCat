@@ -227,7 +227,7 @@ test('round 106: peek none restores the remembered origin once; drag-out clears 
 
   // The frontend gesture is untouched: the head double-click path is exactly the old one.
   const main = read('src/main.ts');
-  const dblStart = main.indexOf('const handleCanvasDblClick = () => {');
+  const dblStart = main.indexOf('const handleCanvasDblClick = (e: MouseEvent) => {');
   const dbl = main.slice(dblStart, main.indexOf('canvas3dDblClickListener = handleCanvasDblClick;', dblStart));
   assert.ok(dbl.includes("setAllPeekEdge('none')"), '双击头部没有恢复视觉');
   assert.ok(dbl.includes("invoke('set_peek_edge', { edge: 'none' })"), '双击头部没有调用 none');
@@ -318,7 +318,7 @@ test('round 109: a belly double-tap suppresses the browser dblclick; peek entrie
     '收边模块没有打开 350ms 抑制窗',
   );
   assert.ok(main.includes('bellyPeekSuppressUntil = until;'), 'main 没有接收抑制窗截止时间');
-  const dblStart = main.indexOf('const handleCanvasDblClick = () => {');
+  const dblStart = main.indexOf('const handleCanvasDblClick = (e: MouseEvent) => {');
   const dbl = main.slice(dblStart, main.indexOf('canvas3dDblClickListener = handleCanvasDblClick;', dblStart));
   assert.ok(
     dbl.includes('if (bellyDblclickSuppressed(performance.now(), bellyPeekSuppressUntil)) return;'),

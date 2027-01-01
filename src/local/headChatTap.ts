@@ -19,9 +19,16 @@ export class HeadTapTracker {
   private lastAt = Number.NaN;
   private lastX = 0;
   private lastY = 0;
+  private restoredAt = Number.NaN;
+  private restoredX = 0;
+  private restoredY = 0;
 
   /** True only on the second qualifying tap. */
   public tap(atMs: number, x: number, y: number, zone: HeadTapZone, eligible: boolean): boolean {
+    if (this.consumeRestoredEcho(atMs, x, y)) {
+      this.cancel();
+      return false;
+    }
     if (!eligible || zone === null || !(HEAD_CHAT_TAP.zones as readonly string[]).includes(zone)) {
       this.cancel();
       return false;
@@ -52,9 +59,25 @@ export class HeadTapTracker {
     return false;
   }
 
+  /** Consumes only a late echo of the double-click that restored an edge-docked cat. */
+  public suppressRestoredDoubleTap(atMs: number, x: number, y: number): void {
+    this.cancel();
+    this.restoredAt = atMs;
+    this.restoredX = x;
+    this.restoredY = y;
+  }
+
   public cancel(): void {
     this.firstAt = Number.NaN;
     this.lastAt = Number.NaN;
+  }
+
+  private consumeRestoredEcho(atMs: number, x: number, y: number): boolean {
+    if (Number.isNaN(this.restoredAt)) return false;
+    const echo = atMs >= this.restoredAt && atMs - this.restoredAt <= HEAD_CHAT_TAP.echoMs
+      && this.near(this.restoredX, this.restoredY, x, y, HEAD_CHAT_TAP.echoPx);
+    this.restoredAt = Number.NaN;
+    return echo;
   }
 
   private near(ax: number, ay: number, bx: number, by: number, limit: number): boolean {
@@ -67,4 +90,9 @@ const tracker = new HeadTapTracker();
 /** Feeds one reported tap; true when that tap completed a double-click on the head. */
 export function headChatDoubleTap(atMs: number, x: number, y: number, zone: HeadTapZone, eligible: boolean): boolean {
   return tracker.tap(atMs, x, y, zone, eligible);
+}
+
+/** Marks the restoring dblclick so a late native report of its second click cannot open chat. */
+export function headChatSuppressRestoredDoubleTap(atMs: number, x: number, y: number): void {
+  tracker.suppressRestoredDoubleTap(atMs, x, y);
 }

@@ -6,7 +6,7 @@ import './pet.css';
 // `.agent-bubble` rules back to upstream's pet.css. The menu window's rules live in
 // src/local/menu-overrides.css, imported by src/menuMain.ts.
 import './local/overrides.css';
-import { applyOrbitInteraction, attachBellyPeekRequest, attachBubbleStack, attachMediaHeadphones, attachScaleGrip, attachSceneServices, baseSizeForLayout, bellyDblclickSuppressed, copyOrcaBridgeSetup, headChatDoubleTap, headphoneAutoLabel, isScaleGripDragging, reportBubbleHitRect } from './local';
+import { applyOrbitInteraction, attachBellyPeekRequest, attachBubbleStack, attachMediaHeadphones, attachScaleGrip, attachSceneServices, baseSizeForLayout, bellyDblclickSuppressed, copyOrcaBridgeSetup, headChatDoubleTap, headChatSuppressRestoredDoubleTap, headphoneAutoLabel, isScaleGripDragging, reportBubbleHitRect } from './local';
 import { copyTextToClipboard as copyPlainTextToClipboard } from './clipboardText';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
@@ -433,7 +433,7 @@ let canvas3dMouseDownListener: ((e: MouseEvent) => void) | null = null;
 let canvas3dMouseMoveListener: ((e: MouseEvent) => void) | null = null;
 let canvas3dMouseLeaveListener: ((e: MouseEvent) => void) | null = null;
 let canvas3dContextMenuListener: ((e: MouseEvent) => void) | null = null;
-let canvas3dDblClickListener: (() => void) | null = null;
+let canvas3dDblClickListener: ((e: MouseEvent) => void) | null = null;
 let canvas3dDirty = false;
 let settingsPatchSeq = 0;
 let menuEl: HTMLDivElement | null = null;
@@ -2815,6 +2815,12 @@ function setAllPeekEdge(edge: PeekEdge): void {
   skillDock.setPeekEdge(edge);
   syncSkillDockState();
   syncTopInteractiveBannerState();
+}
+
+function headChatTapEligible(): boolean {
+  return !privacyActive && currentPeekEdge === 'none'
+    && (engine?.getPeekEdge() ?? 'none') === 'none'
+    && (engine3d?.getPeekEdge() ?? 'none') === 'none';
 }
 
 function setAllPeekPreview(edge: PeekEdge): void {
@@ -10365,7 +10371,7 @@ async function bootstrap(): Promise<void> {
           return;
         }
         const tapZone = engine3d.onCatTapAtClientPoint(e.clientX, e.clientY);
-        if (headChatDoubleTap(performance.now(), e.clientX, e.clientY, tapZone, !privacyActive)) {
+        if (headChatDoubleTap(performance.now(), e.clientX, e.clientY, tapZone, headChatTapEligible())) {
           void invoke('local_chat_toggle', { anchorX: e.clientX, anchorY: e.clientY }).catch(() => {});
         }
       });
@@ -11249,7 +11255,7 @@ async function bootstrap(): Promise<void> {
     if (zone && !privacyActive) {
       syncPetInteractionToLive({ kind: 'tap', zone });
     }
-    if (headChatDoubleTap(now, clientX, clientY, zone, !privacyActive)) {
+    if (headChatDoubleTap(now, clientX, clientY, zone, headChatTapEligible())) {
       void invoke('local_chat_toggle', { anchorX: clientX, anchorY: clientY }).catch(() => {});
     }
   };
@@ -12858,11 +12864,12 @@ async function bootstrap(): Promise<void> {
       e.preventDefault();
     });
   }
-  const handleCanvasDblClick = () => {
+  const handleCanvasDblClick = (e: MouseEvent) => {
     // Round 109: a belly double-tap also fires the browser's `dblclick`; do not let it cancel the
     // peek that tap just requested. Outside this window the old restore path is unchanged.
     if (bellyDblclickSuppressed(performance.now(), bellyPeekSuppressUntil)) return;
     if (currentPeekEdge !== 'none' || (engine?.getPeekEdge() ?? 'none') !== 'none' || (engine3d?.getPeekEdge() ?? 'none') !== 'none') {
+      headChatSuppressRestoredDoubleTap(performance.now(), e.clientX, e.clientY);
       setAllPeekEdge('none');
       scheduleAgentBubbleLayout();
       void invoke('set_peek_edge', { edge: 'none' }).catch((e) => console.error('[peek]', e));

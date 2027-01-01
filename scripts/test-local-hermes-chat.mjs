@@ -76,6 +76,126 @@ test('a tap that is not eligible cancels the pending first tap', () => {
   assert.equal(tracker.tap(1200, 100, 100, 'head', true), false, lost('隐私状态下的一次点击没有被作废'));
 });
 
+test('an edge-docked double-click only restores the desktop in either event order', () => {
+  for (const order of ['clicks-first', 'restore-first']) {
+    const tracker = new HeadTapTracker();
+    let docked = true;
+    let chatOpens = 0;
+    const results = [];
+    const tap = (at, x = 100, y = 100) => {
+      const opened = tracker.tap(at, x, y, 'head', !docked);
+      if (opened) chatOpens += 1;
+      results.push(opened);
+      return opened;
+    };
+    const restore = (at) => {
+      tracker.suppressRestoredDoubleTap(at, 100, 100);
+      docked = false;
+    };
+
+    tap(1000);
+    if (order === 'clicks-first') {
+      tap(1200);
+      restore(1210);
+      tap(1216); // The native echo of the second click may arrive after dblclick.
+    } else {
+      restore(1200);
+      // The restoring dblclick has already made docked false: the second click's late native
+      // report is consumed by the one-shot marker, and the report after it starts a fresh pair
+      // instead of completing one with the echo.
+      assert.equal(tap(1205), false, lost('restore-first 的迟到原生回声被算成了一次点击'));
+      assert.equal(tap(1265, 102, 101), false, lost('restore-first 的回声和下一路上报凑成了双击'));
+    }
+    assert.equal(docked, false, lost(`${order} 没有回桌面`));
+    assert.equal(chatOpens, 0, lost(`${order} 的还原本击触发了 Agent Chat`));
+    assert.deepEqual(results, [false, false, false], lost(`${order} 的某一下点击被算成了双击`));
+  }
+});
+
+test('an edge-docked double-click on the head never opens chat; the next one on the desktop does', () => {
+  // Item 189: while the cat is docked to an edge, both reports of each click are ineligible and
+  // the browser dblclick restores the desktop. Nothing in that gesture may open Agent Chat.
+  const tracker = new HeadTapTracker();
+  let docked = true;
+  let chatOpens = 0;
+  const tap = (at, x = 100, y = 100) => {
+    const opened = tracker.tap(at, x, y, 'head', !docked);
+    if (opened) chatOpens += 1;
+    return opened;
+  };
+  assert.equal(tap(1000), false, lost('收边状态下的第一下就算进了双击'));
+  assert.equal(tap(1004), false, lost('收边状态下第一下点击的第二路上报没有作废'));
+  assert.equal(tap(1200), false, lost('收边状态下的第二下就算进了双击'));
+  assert.equal(tap(1203), false, lost('收边状态下第二下点击的第二路上报没有作废'));
+  assert.equal(chatOpens, 0, lost('收边状态双击猫头弹出了 Agent Chat'));
+
+  tracker.suppressRestoredDoubleTap(1210, 100, 100); // handleCanvasDblClick, then setAllPeekEdge('none')
+  docked = false;
+  assert.equal(tap(1216), false, lost('还原本击的迟到原生回声被算成了一次点击'));
+  assert.equal(chatOpens, 0, lost('回桌面的双击触发了 Agent Chat'));
+  // A single click soon after restoring must not pair with the restoring gesture's echo.
+  assert.equal(tap(1300), false, lost('还原后紧接着的一次单击和回声凑成了双击'));
+  assert.equal(chatOpens, 0, lost('还原后紧接着的一次单击弹出了 Agent Chat'));
+
+  // Back on the desktop: a double-click at the very same spot opens the chat, once.
+  assert.equal(tap(2000), false, lost('回桌面后的第一下就算进了双击'));
+  assert.equal(tap(2200), true, lost('回桌面后再次双击猫头没有弹出 Agent Chat'));
+  assert.equal(tap(2300), false, lost('弹窗之后的第三下又算进了一对'));
+  assert.equal(chatOpens, 1, lost('回桌面后的双击弹窗次数不对'));
+
+  // Restoring while docked twice in a row stays silent both times.
+  for (const round of [1, 2]) {
+    docked = true;
+    assert.equal(tap(3000 * round), false);
+    assert.equal(tap(3000 * round + 200), false);
+    tracker.suppressRestoredDoubleTap(3000 * round + 210, 100, 100);
+    docked = false;
+    assert.equal(tap(3000 * round + 216), false, lost(`第 ${round} 次还原后的迟到回声被算成了一次点击`));
+    assert.equal(tap(3000 * round + 300), false, lost(`第 ${round} 次还原后的单击和回声凑成了双击`));
+  }
+  assert.equal(chatOpens, 1, lost('再次收边还原时弹出了 Agent Chat'));
+});
+
+test('a head tap is eligible only on the desktop and outside privacy mode', () => {
+  const main = stripJsComments(read('src/main.ts'));
+  const header = 'function headChatTapEligible(): boolean {';
+  const start = main.indexOf(header);
+  assert.ok(start >= 0, lost('main.ts 没有 headChatTapEligible'));
+  const body = main.slice(start + header.length, main.indexOf('\n}', start));
+  const flat = body.replace(/\s+/g, ' ');
+  assert.match(flat, /!privacyActive/, lost('头部双击判定丢了隐私模式条件'));
+  assert.match(flat, /currentPeekEdge === 'none'/, lost('头部双击判定丢了收边状态条件'));
+  assert.match(flat, /\(engine\?\.getPeekEdge\(\) \?\? 'none'\) === 'none'/, lost('头部双击判定丢了 2D 引擎的收边状态'));
+  assert.match(flat, /\(engine3d\?\.getPeekEdge\(\) \?\? 'none'\) === 'none'/, lost('头部双击判定丢了 3D 引擎的收边状态'));
+  assert.match(flat, /^ return !privacyActive && currentPeekEdge === 'none'/, lost('隐私与收边条件没有以 && 串联'));
+
+  // The same body, run against every state: any state other than the desktop keeps the chat closed.
+  const eligible = new Function('privacyActive', 'currentPeekEdge', 'engine', 'engine3d', body);
+  const dockedAt = (edge) => ({ getPeekEdge: () => edge });
+  assert.equal(eligible(false, 'none', dockedAt('none'), dockedAt('none')), true, lost('桌面状态下头部双击被拦下了'));
+  assert.equal(eligible(false, 'none', undefined, undefined), true, lost('引擎还没建好时头部双击被拦下了'));
+  assert.equal(eligible(true, 'none', dockedAt('none'), dockedAt('none')), false, lost('隐私模式下头部双击还能弹窗'));
+  for (const edge of ['left', 'right']) {
+    assert.equal(eligible(false, edge, dockedAt('none'), dockedAt('none')), false, lost(`前端收边（${edge}）时头部双击还能弹窗`));
+    assert.equal(eligible(false, 'none', dockedAt(edge), dockedAt('none')), false, lost(`2D 引擎收边（${edge}）时头部双击还能弹窗`));
+    assert.equal(eligible(false, 'none', dockedAt('none'), dockedAt(edge)), false, lost(`3D 引擎收边（${edge}）时头部双击还能弹窗`));
+  }
+});
+
+test('a normal desktop double-click and the next one after restoring still open chat', () => {
+  const normal = new HeadTapTracker();
+  assert.equal(normal.tap(1000, 100, 100, 'head', true), false);
+  assert.equal(normal.tap(1200, 100, 100, 'head', true), true, lost('正常桌面双击没有弹窗'));
+
+  const restored = new HeadTapTracker();
+  restored.tap(1000, 100, 100, 'head', false);
+  restored.tap(1200, 100, 100, 'head', false);
+  restored.suppressRestoredDoubleTap(1210, 100, 100);
+  // No delayed native echo: the one-shot marker must not leak into the next gesture.
+  assert.equal(restored.tap(1400, 100, 100, 'head', true), false);
+  assert.equal(restored.tap(1600, 100, 100, 'head', true), true, lost('回桌面后的下一次双击被锁死'));
+});
+
 test('markdown keeps every reply as text', () => {
   const hostile = '<script>alert(1)</script><img src=x onerror=alert(2)>';
   const nodes = parseMarkdown(hostile);
@@ -272,6 +392,16 @@ test('the window, its capability, its entry point and its commands are all wired
   const main = stripJsComments(read('src/main.ts'));
   assert.match(main, /import \{[^}]*headChatDoubleTap[^}]*\} from '\.\/local';/, lost('main.ts 没有从本地入口引入 headChatDoubleTap'));
   assert.equal([...main.matchAll(/headChatDoubleTap\(/g)].length, 2, lost('两条点击路径没有都经过双击判定'));
+  assert.equal([...main.matchAll(/headChatDoubleTap\([^\n]*headChatTapEligible\(\)\)/g)].length, 2, lost('两条点击路径没有同时检查收边状态'));
+  assert.equal([...main.matchAll(/headChatDoubleTap\([^,\n]+, [^,\n]+, [^,\n]+, [^,\n]+, headChatTapEligible\(\)\)/g)].length, 2, lost('两条点击路径的 eligibility 参数不是 headChatTapEligible()'));
+  assert.doesNotMatch(main, /headChatDoubleTap\([^\n]*!privacyActive/, lost('有点击路径退回了只检查隐私模式的旧判定'));
+  assert.equal([...main.matchAll(/local_chat_toggle/g)].length, 2, lost('弹窗入口不止两条点击路径'));
+  assert.match(main, /import \{[^}]*headChatSuppressRestoredDoubleTap[^}]*\} from '\.\/local';/, lost('还原本击没有接入本地抑制'));
+  const dblStart = main.indexOf('const handleCanvasDblClick = (e: MouseEvent) => {');
+  const dbl = main.slice(dblStart, main.indexOf('canvas3dDblClickListener = handleCanvasDblClick;', dblStart));
+  const suppressAt = dbl.indexOf('headChatSuppressRestoredDoubleTap(performance.now(), e.clientX, e.clientY)');
+  const restoreAt = dbl.indexOf("setAllPeekEdge('none')");
+  assert.ok(suppressAt >= 0 && restoreAt > suppressAt, lost('还原前没有消费本次双击的迟到原生回声'));
   assert.match(stripJsComments(read('src/menuMain.ts')), /syncOrcaBridgeMenu\(orcaHint\);\s*syncHermesChatMenu\(\);/, lost('设置页没有同步桌宠对话框卡片'));
   const css = stripJsComments(read('src/local/menu-overrides.css'));
   assert.match(css, /#hermes-chat-control \.hermes-chat-state \{/);
