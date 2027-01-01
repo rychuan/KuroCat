@@ -1,239 +1,27 @@
-/* ============================================================================
- * LOCAL FORK CUSTOMIZATIONS — PET / OBS WINDOWS ONLY. This file is OURS, not upstream's.
- *
- * Imported from exactly one place: `src/main.ts`, immediately after `import './pet.css';` — that is
- * the pet window (`index.html`). Nothing else may import it: not `src/menuMain.ts`, not
- * `src/obsMain.ts`. The menu window's rules live in the sibling `src/local/menu-overrides.css`.
- * (The OBS browser source `obs.html` carries upstream's own inline copy of the bubble CSS and boots
- * `obsMain.ts`, which imports no stylesheet at all — it never saw this file.)
- *
- * WHY ONE ENTRY POINT PER LOCAL STYLESHEET (round 30, do not merge the two back):
- *   While this file was also imported by `src/menuMain.ts`, Rollup hoisted it into a shared
- *   chunk and emitted `<link href="/assets/fishingTypes-<hash>.css">` BEFORE the window's own
- *   `/assets/main-<hash>.css`. Same selector specificity (`.agent-bubble`) ⇒ last file wins, so
- *   upstream pet.css's 11.5px / 4px 10px / 1.3 silently beat our 8.5px / 2px 6px / 1.18 and the
- *   owner saw the bubble grow a size. `scripts/test-local-customizations.mjs` now fails if any
- *   `src/local/*.css` is reached from two entry points.
- *
- * Never use @import here (an @import at the end of a stylesheet is invalid and is silently
- * dropped); the import must live in the entry file (`src/main.ts`), after `pet.css`, so that at
- * equal specificity our rules win by source order.
- *
- * What and why:
- *   Upstream Issue #150 "Plan A" deliberately keeps the AI task pill at a
- *   crisp 11.5px and lets it WRAP to 2-3 lines (with -webkit-line-clamp) so
- *   narrow desktop windows stay readable, expanding a transparent bubble
- *   apron around the cat. The owner of this fork wants the opposite: a
- *   SMALLER and SHORTER bubble that never grows tall — a stack of four
- *   wrapped 11.5px pills stood ~180px high and covered the cat.
- *
- *   So locally: 8.5px text, tighter padding, tighter stack gap, and a single
- *   nowrap line with an ellipsis at every breakpoint (including the <=340px
- *   and <=220px fallbacks upstream uses for wrapping). No line-clamp path
- *   may remain reachable.
- *
- * WHEN MERGING UPSTREAM: keep OUR numbers. The only upstream changes worth a
- * manual look are structural ones (new selectors, new stack mechanics). See
- * LOCAL_FORK.md for the per-file resolution table, and
- * scripts/test-local-customizations.mjs for the lock test that fails loudly
- * if upstream styling ever wins back.
- * ==========================================================================*/
-
-/* ---- base (every viewport width) ---------------------------------------- */
-
-.agent-bubble-stack {
-  gap: 3px;
-}
-
-.agent-bubble {
-  padding: 2px 6px;
-  font-size: 8.5px;
-  line-height: 1.18;
-  white-space: nowrap;
-}
-
-/* ---- narrow window: upstream wraps to 3 lines here, we stay on one ------ */
-
+.agent-bubble-stack { gap: 3px; }
+.agent-bubble { padding: 2px 6px; font-size: 8.5px; line-height: 1.18; white-space: nowrap; pointer-events: auto; }
 @media (max-width: 340px) {
-  .agent-bubble-stack {
-    gap: 3px;
-  }
-
-  .agent-bubble {
-    padding: 2px 6px;
-    border-radius: 999px;
-    font-size: 8.5px;
-    line-height: 1.18;
-    white-space: nowrap;
-    text-align: center;
-  }
-
-  .agent-bubble-text {
-    white-space: nowrap;
-    display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+  .agent-bubble-stack { gap: 3px; }
+  .agent-bubble { padding: 2px 6px; border-radius: 999px; font-size: 8.5px; line-height: 1.18; white-space: nowrap; text-align: center; }
+  .agent-bubble-text { white-space: nowrap; display: block; overflow: hidden; text-overflow: ellipsis; }
 }
-
-/* ---- ultra-tiny viewport (OBS source / clamped edge) -------------------- */
-
 @media (max-width: 220px) {
-  .agent-bubble-stack {
-    gap: 3px;
-  }
-
-  .agent-bubble {
-    padding: 2px 5px;
-    border-radius: 999px;
-    font-size: 8px;
-    line-height: 1.15;
-    white-space: nowrap;
-  }
+  .agent-bubble-stack { gap: 3px; }
+  .agent-bubble { padding: 2px 5px; border-radius: 999px; font-size: 8px; line-height: 1.15; white-space: nowrap; }
 }
+.agent-bubble[data-jump-key]:not([data-jump-key='']) { cursor: pointer; }
+.agent-bubble[data-jump-feedback='jumped'] { box-shadow: 0 0 0 2px rgba(110, 231, 154, 0.75); }
+.agent-bubble[data-jump-feedback='copied'] { box-shadow: 0 0 0 2px rgba(114, 196, 255, 0.75); }
 
-/* ---- clickable pill: hover reads the whole line, click jumps to the agent ------ */
+.local-scale-grip { position: fixed; z-index: 2147483000; width: 0; height: 0; padding: 0; border: 0; background: transparent; cursor: nwse-resize; opacity: 0; pointer-events: none; touch-action: none; user-select: none; left: 0; top: 0; }
+.local-scale-grip.is-visible { opacity: 1; pointer-events: auto; }
 
-/*
- * Upstream keeps `.agent-bubble-stack { pointer-events: none }` end to end, because a transparent
- * window should never eat a desktop click. We hand the mouse back to the PILL alone: the stack
- * still passes every click through the gaps between pills, and the native hit test only stops
- * click-through over the stack's own reported box (`src-tauri/src/local/bubble_hit.rs`), never over the cat.
- */
-.agent-bubble {
-  pointer-events: auto;
-}
-
-.agent-bubble[data-jump-key]:not([data-jump-key='']) {
-  cursor: pointer;
-}
-
-/* A click that found a session, or one that only managed to copy its label. */
-.agent-bubble[data-jump-feedback='jumped'] {
-  box-shadow: 0 0 0 2px rgba(110, 231, 154, 0.75);
-}
-
-.agent-bubble[data-jump-feedback='copied'] {
-  box-shadow: 0 0 0 2px rgba(114, 196, 255, 0.75);
-}
-
-/* ---- menu window rules do NOT live here ---------------------------------- */
-
-/*
- * The anger plate's menu rows (`#anger-plate-block .setting-label` / the row's slider and
- * `seg-control`) sit in `src/local/menu-overrides.css`, imported by `src/menuMain.ts` alone.
- * They used to be the last block of this file, and that import is exactly what made Rollup
- * hoist this stylesheet into a shared chunk ahead of `main.css` in both windows (round 30
- * regression: every bubble rule above went dead). If you are here to add a menu rule, add it
- * there — this file must stay reachable from `src/main.ts` only.
- */
-
-/* ---- transparent scale surface on the keyboard's front bezel ----------------- */
-
-.local-scale-grip {
-  position: fixed;
-  z-index: 2147483000;
-  width: 0;
-  height: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: nwse-resize;
-  opacity: 0;
-  pointer-events: none;
-  touch-action: none;
-  user-select: none;
-  left: 0;
-  top: 0;
-}
-
-.local-scale-grip.is-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* ---- approval detail hover popover (mounted on document.body) ---------------- */
-
-.local-approval-popover {
-  position: fixed;
-  z-index: 2147483100;
-  min-width: 176px;
-  max-width: 268px;
-  padding: 7px 9px;
-  border-radius: 10px;
-  background: rgba(18, 26, 40, 0.94);
-  border: 1px solid rgba(139, 233, 255, 0.45);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
-  color: #f3f7ff;
-  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif;
-  pointer-events: auto;
-  user-select: text;
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-}
-
-.local-approval-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin-bottom: 5px;
-}
-
-.local-approval-badge {
-  font-size: 10px;
-  font-weight: 600;
-  color: #8be9ff;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.local-approval-detail {
-  padding: 5px 7px;
-  border-radius: 6px;
-  background: rgba(9, 14, 24, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10px;
-  line-height: 1.38;
-  color: #e6f2ff;
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 88px;
-  overflow-y: auto;
-}
-
-.local-approval-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 5px;
-  margin-top: 6px;
-}
-
-.local-approval-btn {
-  appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.08);
-  color: #eaf2ff;
-  border-radius: 6px;
-  padding: 2px 7px;
-  font-size: 10px;
-  line-height: 1.4;
-  cursor: pointer;
-}
-
-.local-approval-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
-}
-
-.local-approval-btn.is-primary {
-  border-color: rgba(76, 201, 255, 0.65);
-  background: rgba(76, 201, 255, 0.22);
-  color: #ffffff;
-}
-
-.local-approval-btn.is-primary:hover {
-  background: rgba(76, 201, 255, 0.34);
-}
+.local-approval-popover { position: fixed; z-index: 2147483100; min-width: 176px; max-width: 268px; padding: 7px 9px; border-radius: 10px; background: rgba(18, 26, 40, 0.94); border: 1px solid rgba(139, 233, 255, 0.45); box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42); color: #f3f7ff; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif; pointer-events: auto; user-select: text; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+.local-approval-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
+.local-approval-badge { font-size: 10px; font-weight: 600; color: #8be9ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.local-approval-detail { padding: 5px 7px; border-radius: 6px; background: rgba(9, 14, 24, 0.85); border: 1px solid rgba(255, 255, 255, 0.08); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 10px; line-height: 1.38; color: #e6f2ff; white-space: pre-wrap; word-break: break-word; max-height: 88px; overflow-y: auto; }
+.local-approval-actions { display: flex; align-items: center; justify-content: flex-end; gap: 5px; margin-top: 6px; }
+.local-approval-btn { appearance: none; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.08); color: #eaf2ff; border-radius: 6px; padding: 2px 7px; font-size: 10px; line-height: 1.4; cursor: pointer; }
+.local-approval-btn:hover { background: rgba(255, 255, 255, 0.16); }
+.local-approval-btn.is-primary { border-color: rgba(76, 201, 255, 0.65); background: rgba(76, 201, 255, 0.22); color: #ffffff; }
+.local-approval-btn.is-primary:hover { background: rgba(76, 201, 255, 0.34); }

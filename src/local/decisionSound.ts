@@ -1,13 +1,12 @@
 import { catAudio } from '../audio';
 import { decisionFeedback } from './decisionFeedback.ts';
 
+const TONE_NOTES = [{ f: 523.25, d: 0, dur: 0.14 }, { f: 783.99, d: 0.105, dur: 0.24 }] as const;
+
 export function playDecisionTone(allowed = true): boolean {
   if (!allowed || (typeof document !== 'undefined' && document.hidden)) return false;
-  const volume = catAudio.getExternalSfxVolume();
-  if (!(volume > 0)) return false;
-  const AudioContextClass = globalThis.window?.AudioContext;
-  if (!AudioContextClass) return false;
-
+  const volume = catAudio.getExternalSfxVolume(), AudioContextClass = globalThis.window?.AudioContext;
+  if (!(volume > 0) || !AudioContextClass) return false;
   let ctx: AudioContext | null = null;
   try {
     ctx = new AudioContextClass();
@@ -18,29 +17,16 @@ export function playDecisionTone(allowed = true): boolean {
     master.gain.value = Math.min(1, volume) * 0.12;
     master.connect(ctx.destination);
     let last: OscillatorNode | null = null;
-    for (const note of [
-      { frequency: 523.25, delay: 0, duration: 0.14 },
-      { frequency: 783.99, delay: 0.105, duration: 0.24 },
-    ]) {
-      const oscillator = ctx.createOscillator();
-      const gain = ctx.createGain();
-      const at = start + note.delay;
-      oscillator.type = 'sine';
-      oscillator.frequency.setValueAtTime(note.frequency, at);
+    for (const n of TONE_NOTES) {
+      const osc = ctx.createOscillator(), gain = ctx.createGain(), at = start + n.d;
+      osc.type = 'sine'; osc.frequency.setValueAtTime(n.f, at);
       gain.gain.setValueAtTime(0.0001, at);
       gain.gain.linearRampToValueAtTime(1, at + 0.014);
-      gain.gain.exponentialRampToValueAtTime(0.0001, at + note.duration);
-      oscillator.connect(gain);
-      gain.connect(master);
-      oscillator.start(at);
-      oscillator.stop(at + note.duration);
-      last = oscillator;
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + n.dur);
+      osc.connect(gain); gain.connect(master); osc.start(at); osc.stop(at + n.dur);
+      last = osc;
     }
-    last!.onended = () => {
-      if (!ctx) return;
-      master.disconnect();
-      void ctx.close().catch(() => {});
-    };
+    last!.onended = () => { if (ctx) { master.disconnect(); void ctx.close().catch(() => {}); } };
     return true;
   } catch {
     if (ctx) void ctx.close().catch(() => {});
@@ -48,10 +34,5 @@ export function playDecisionTone(allowed = true): boolean {
   }
 }
 
-export function playDecisionSound(sessionKey: string, allowed: boolean, now = Date.now()): boolean {
-  if (!allowed || (typeof document !== 'undefined' && document.hidden)) return false;
-  const volume = catAudio.getExternalSfxVolume();
-  if (!(volume > 0)) return false;
-  if (!decisionFeedback.claimSound(sessionKey, now)) return false;
-  return playDecisionTone(true);
-}
+export const playDecisionSound = (sessionKey: string, allowed: boolean, now = Date.now()): boolean =>
+  allowed && !(typeof document !== 'undefined' && document.hidden) && catAudio.getExternalSfxVolume() > 0 && decisionFeedback.claimSound(sessionKey, now) && playDecisionTone(true);
