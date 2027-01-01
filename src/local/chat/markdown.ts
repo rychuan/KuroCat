@@ -1,46 +1,127 @@
 export type MdInline =
   | { type: 'text'; text: string }
-  | {type: 'code'; text: string }
-  | { type: 'strong'; text: string };
+  | { type: 'code'; text: string }
+  | { type: 'strong'; text: string }
+  | { type: 'em'; text: string }
+  | { type: 'del'; text: string }
+  | { type: 'link'; text: string; href: string };
 
 export type MdNode =
   | { type: 'p'; children: MdInline[] }
+  | { type: 'heading'; level: number; children: MdInline[] }
   | { type: 'ul'; items: MdInline[][] }
+  | { type: 'ol'; items: MdInline[][] }
+  | { type: 'quote'; children: MdInline[] }
+  | { type: 'table'; headers: MdInline[][]; rows: MdInline[][][] }
   | { type: 'code'; lang: string; text: string };
 
-const INLINE = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+const INLINE = /(`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\[[^\]\n]+\]\(([^)\s]+)\)|(?<!\*)\*[^*\n]+\*(?!\*))/g;
 const FENCE = /```([\w-]*)[^\n]*\n?/g;
+
+function safeHref(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
 
 export function parseInline(text: string): MdInline[] {
   const out: MdInline[] = [];
+  const pushText = (chunk: string): void => {
+    if (!chunk) return;
+    const prev = out[out.length - 1];
+    if (prev && prev.type === 'text') prev.text += chunk;
+    else out.push({ type: 'text', text: chunk });
+  };
   let last = 0;
   for (const match of text.matchAll(INLINE)) {
     const token = match[0];
     const at = match.index ?? 0;
-    if (at > last) out.push({ type: 'text', text: text.slice(last, at) });
+    if (at > last) pushText(text.slice(last, at));
     if (token.startsWith('`')) out.push({ type: 'code', text: token.slice(1, -1) });
-    else out.push({ type: 'strong', text: token.slice(2, -2) });
+    else if (token.startsWith('**')) out.push({ type: 'strong', text: token.slice(2, -2) });
+    else if (token.startsWith('~~')) out.push({ type: 'del', text: token.slice(2, -2) });
+    else if (token.startsWith('[')) {
+      const labelEnd = token.indexOf('](');
+      const label = labelEnd > 1 ? token.slice(1, labelEnd) : '';
+      const href = safeHref(match[2] ?? '');
+      if (href && label) out.push({ type: 'link', text: label, href });
+      else pushText(token);
+    } else out.push({ type: 'em', text: token.slice(1, -1) });
     last = at + token.length;
   }
-  if (last < text.length) out.push({ type: 'text', text: text.slice(last) });
+  if (last < text.length) pushText(text.slice(last));
   return out;
 }
 
+function splitTableRow(line: string): string[] {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
+}
+
+function isTableSeparator(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes('-')) return false;
+  return /^\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$/.test(trimmed) || /^\s*:?-{3,}:?\s*\|/.test(trimmed);
+}
+
 function parseText(block: string, out: MdNode[]): void {
-  let list: MdInline[][] | null = null;
+  const lines = block.split('\n');
+  let ul: MdInline[][] | null = null;
+  let ol: MdInline[][] | null = null;
   const flush = (): void => {
-    if (list) out.push({ type: 'ul', items: list });
-    list = null;
+    if (ul) out.push({ type: 'ul', items: ul });
+    if (ol) out.push({ type: 'ol', items: ol });
+    ul = null;
+    ol = null;
   };
-  for (const raw of block.split('\n')) {
-    const line = raw.trim();
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
     if (!line) {
       flush();
       continue;
     }
-    const item = /^[-*]\s+(.*)$/.exec(line);
-    if (item) {
-      (list ??= []).push(parseInline(item[1]));
+    if (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      flush();
+      const headers = splitTableRow(line).map(parseInline);
+      const rows: MdInline[][][] = [];
+      i += 1;
+      while (i + 1 < lines.length && lines[i + 1].trim().includes('|') && lines[i + 1].trim().length > 0) {
+        i += 1;
+        rows.push(splitTableRow(lines[i]).map(parseInline));
+      }
+      out.push({ type: 'table', headers, rows });
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (heading) {
+      flush();
+      out.push({ type: 'heading', level: heading[1].length, children: parseInline(heading[2]) });
+      continue;
+    }
+    const quote = /^>\s?(.*)$/.exec(line);
+    if (quote) {
+      flush();
+      out.push({ type: 'quote', children: parseInline(quote[1]) });
+      continue;
+    }
+    const bullet = /^[-*]\s+(.*)$/.exec(line);
+    if (bullet) {
+      if (ol) {
+        out.push({ type: 'ol', items: ol });
+        ol = null;
+      }
+      (ul ??= []).push(parseInline(bullet[1]));
+      continue;
+    }
+    const ordered = /^\d+\.\s+(.*)$/.exec(line);
+    if (ordered) {
+      if (ul) {
+        out.push({ type: 'ul', items: ul });
+        ul = null;
+      }
+      (ol ??= []).push(parseInline(ordered[1]));
       continue;
     }
     flush();
@@ -50,7 +131,8 @@ function parseText(block: string, out: MdNode[]): void {
 }
 
 /**
- * Paragraphs, `- ` lists, fenced code, inline code and `**bold**`. An unclosed fence (a reply
+ * Paragraphs, headings, `- ` / `1. ` lists, blockquotes, tables, fenced code, inline code,
+ * `**bold**`, `*italic*`, `~~strike~~`, and safe http(s) links. An unclosed fence (a reply
  * still streaming its code block) renders as code from the opening fence to the end.
  */
 export function parseMarkdown(source: string): MdNode[] {
@@ -70,9 +152,18 @@ export function parseMarkdown(source: string): MdNode[] {
 function inlineInto(parent: Node, children: MdInline[]): void {
   for (const child of children) {
     if (child.type === 'text') parent.appendChild(document.createTextNode(child.text));
-    else {
-      const el = document.createElement(child.type === 'code' ? 'code' : 'strong');
-      el.className = child.type === 'code' ? 'kc-inline-code' : '';
+    else if (child.type === 'link') {
+      const a = document.createElement('a');
+      a.className = 'kc-link';
+      a.href = child.href;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = child.text;
+      parent.appendChild(a);
+    } else {
+      const tag = child.type === 'code' ? 'code' : child.type === 'strong' ? 'strong' : child.type === 'em' ? 'em' : 'del';
+      const el = document.createElement(tag);
+      if (child.type === 'code') el.className = 'kc-inline-code';
       el.textContent = child.text;
       parent.appendChild(el);
     }
@@ -109,14 +200,56 @@ export function renderMarkdown(container: HTMLElement, nodes: MdNode[], options:
       container.appendChild(wrap);
       continue;
     }
-    if (node.type === 'ul') {
-      const list = document.createElement('ul');
+    if (node.type === 'ul' || node.type === 'ol') {
+      const list = document.createElement(node.type);
       for (const item of node.items) {
         const li = document.createElement('li');
         inlineInto(li, item);
         list.appendChild(li);
       }
       container.appendChild(list);
+      continue;
+    }
+    if (node.type === 'heading') {
+      const h = document.createElement(`h${Math.min(6, Math.max(1, node.level))}`);
+      h.className = 'kc-h';
+      inlineInto(h, node.children);
+      container.appendChild(h);
+      continue;
+    }
+    if (node.type === 'quote') {
+      const q = document.createElement('blockquote');
+      q.className = 'kc-quote';
+      inlineInto(q, node.children);
+      container.appendChild(q);
+      continue;
+    }
+    if (node.type === 'table') {
+      const wrap = document.createElement('div');
+      wrap.className = 'kc-table-wrap';
+      const table = document.createElement('table');
+      table.className = 'kc-table';
+      const thead = document.createElement('thead');
+      const hr = document.createElement('tr');
+      for (const cell of node.headers) {
+        const th = document.createElement('th');
+        inlineInto(th, cell);
+        hr.appendChild(th);
+      }
+      thead.appendChild(hr);
+      const tbody = document.createElement('tbody');
+      for (const row of node.rows) {
+        const tr = document.createElement('tr');
+        for (const cell of row) {
+          const td = document.createElement('td');
+          inlineInto(td, cell);
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      table.append(thead, tbody);
+      wrap.appendChild(table);
+      container.appendChild(wrap);
       continue;
     }
     const p = document.createElement('p');

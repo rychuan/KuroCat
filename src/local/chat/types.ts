@@ -1,5 +1,4 @@
 export type ConnState = 'offline' | 'connecting' | 'ready' | 'busy' | 'working' | 'waiting' | 'error';
-
 export type ToolStatus = 'running' | 'pending' | 'done' | 'error' | 'denied';
 
 export interface StoredTool {
@@ -9,29 +8,77 @@ export interface StoredTool {
   status: ToolStatus | string;
 }
 
+export interface StoredAttachment {
+  kind: 'image' | 'file';
+  name: string;
+  extension: string;
+  size: number;
+  path?: string | null;
+  width?: number | null;
+  height?: number | null;
+}
+
 export interface StoredMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   imageCount: number;
+  attachments: StoredAttachment[];
   thought: string | null;
   tools: StoredTool[];
   at: number;
 }
 
-export interface IdentityView {
-  botName: string;
-  cwd: string;
-  profile: string;
+export interface ChatChoice { id: string; name: string }
+export interface IdentityView { botName: string; cwd: string; profile: string }
+
+export interface HermesModelChoice {
+  id: string;
+  name: string;
+  provider: string;
+  description: string;
+}
+
+export interface HermesModeChoice { id: string; name: string; description: string }
+export interface HermesConfigOption {
+  id: string;
+  currentValue: string;
+  options: Array<{ value: string; name: string }>;
+}
+
+export interface HermesSessionControls {
+  currentModelId: string;
+  availableModels: HermesModelChoice[];
+  currentModeId: string;
+  availableModes: HermesModeChoice[];
+  configOptions: HermesConfigOption[];
+  source: 'cached' | 'live' | string;
+}
+
+export interface ChatWindowConfig {
+  width: number;
+  heightMode: 'auto' | 'manual' | string;
+  height?: number | null;
 }
 
 export interface HermesChatState {
   state: ConnState;
   busy: boolean;
+  streamingId?: string | null;
+  permission?: PermissionView | null;
   identity: IdentityView;
   messages: StoredMessage[];
   hideOnBlur: boolean;
   supported: boolean;
+  locale?: string;
+  bots?: ChatChoice[];
+  profiles?: ChatChoice[];
+  general?: boolean;
+  hotkey?: string;
+  controls: HermesSessionControls;
+  window: ChatWindowConfig;
+  recentModels: string[];
+  recentCwds: string[];
 }
 
 export type ChatEvent =
@@ -48,13 +95,33 @@ export type ChatEvent =
 export interface ImageAttachment {
   mimeType: string;
   data: string;
+  name?: string;
+  size?: number;
+  path?: string;
+  width?: number;
+  height?: number;
 }
+
+export interface FileDescriptor {
+  name: string;
+  extension: string;
+  size: number;
+  mimeType: string;
+  path: string;
+  uri: string;
+}
+
+export type PendingAttachment =
+  | ({ kind: 'image'; name: string; size: number; extension: string } & ImageAttachment)
+  | ({ kind: 'file' } & FileDescriptor);
 
 export const IMAGE_LIMITS = {
   maxImages: 4,
   maxBytes: 8 * 1024 * 1024,
   mimes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
 } as const;
+export const FILE_LIMIT = 8;
+export const INLINE_FILE_BYTES = 512 * 1024;
 
 export type ImageRejection = 'mime' | 'count' | 'size';
 
@@ -65,19 +132,35 @@ export function imageRejection(file: { type: string; size: number }, attached: n
   return null;
 }
 
-/** `data:image/png;base64,AAAA` → the pair the backend expects; anything else returns null. */
 export function attachmentFromDataUrl(dataUrl: string): ImageAttachment | null {
   const match = /^data:(image\/[a-z+.-]+);base64,(.*)$/s.exec(dataUrl);
   if (!match) return null;
   return { mimeType: match[1], data: match[2] };
 }
 
-export interface PermissionView {
-  title: string;
-  detail: string;
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** What the view has to redraw after one event. */
+export function isBinaryFile(file: { mimeType?: string; extension?: string }): boolean {
+  if (file.mimeType === 'image/svg+xml') return false;
+  if (file.mimeType && file.mimeType !== 'application/octet-stream') {
+    return !file.mimeType.startsWith('text/') && !/json|xml|typescript|javascript|yaml|toml|sql/.test(file.mimeType);
+  }
+  return !['txt', 'md', 'markdown', 'json', 'csv', 'log', 'rs', 'py', 'js', 'mjs', 'ts', 'tsx', 'css', 'html', 'xml', 'yaml', 'yml', 'toml', 'sh'].includes((file.extension ?? '').toLowerCase());
+}
+
+export function shortCwd(identity: IdentityView, general: boolean): string {
+  if (general) return '~';
+  if (identity.botName) return identity.botName;
+  const parts = identity.cwd.split('/').filter(Boolean);
+  if (parts.length < 2) return parts[0] ?? identity.cwd;
+  return `…/${parts.at(-2)}/${parts.at(-1)}`;
+}
+
+export interface PermissionView { title: string; detail: string }
 export type ChatDirty = 'none' | 'stream' | 'messages' | 'status' | 'permission' | 'info';
 
 export class ChatModel {
@@ -87,22 +170,19 @@ export class ChatModel {
   public lastError: string | null = null;
   public info: { title: string | null; used: number | null; size: number | null } = { title: null, used: null, size: null };
 
-  public load(messages: StoredMessage[]): ChatDirty {
-    this.messages = messages.map((message) => ({ ...message, tools: message.tools.map((tool) => ({ ...tool })) }));
-    this.streamingId = null;
-    this.permission = null;
+  public load(messages: StoredMessage[], streamingId: string | null = null, permission: PermissionView | null = null): ChatDirty {
+    this.messages = messages.map(normalize);
+    this.streamingId = streamingId;
+    this.permission = permission ? { ...permission } : null;
     this.lastError = null;
     return 'messages';
   }
 
-  public get busy(): boolean {
-    return this.streamingId !== null;
-  }
+  public get busy(): boolean { return this.streamingId !== null; }
 
   public apply(event: ChatEvent): ChatDirty {
     switch (event.type) {
-      case 'status':
-        return 'status';
+      case 'status': return 'status';
       case 'turn':
         this.lastError = null;
         this.permission = null;
@@ -152,7 +232,14 @@ export class ChatModel {
 }
 
 function normalize(message: StoredMessage): StoredMessage {
-  return { ...message, text: message.text ?? '', thought: message.thought ?? null, imageCount: message.imageCount ?? 0, tools: (message.tools ?? []).map((tool) => ({ ...tool })) };
+  return {
+    ...message,
+    text: message.text ?? '',
+    thought: message.thought ?? null,
+    imageCount: message.imageCount ?? 0,
+    attachments: (message.attachments ?? []).map((attachment) => ({ ...attachment })),
+    tools: (message.tools ?? []).map((tool) => ({ ...tool })),
+  };
 }
 
 export interface ChatCopy {
@@ -172,87 +259,84 @@ export interface ChatCopy {
   failed: string;
   imageRejected: Record<ImageRejection, string>;
   attachImage: string;
+  attachFiles: string;
   dropHere: string;
   removeImage: string;
+  removeAttachment: string;
   imagePlaceholder: (count: number) => string;
   enterSend: string;
   shiftEnterNewline: string;
   escHide: string;
   copy: string;
   copied: string;
+  copyFailed: string;
+  customIdentity: string;
+  botSelectLabel: string;
+  hotkeyToggle: string;
+  pin: string;
+  unpin: string;
+  dragHint: string;
   thought: string;
   toolStates: Record<string, string>;
   unsupported: string;
+  directory: string;
+  selectDirectory: string;
+  chooseModel: string;
+  searchModels: string;
+  currentModel: string;
+  recentModels: string;
+  recentDirectories: string;
+  noModels: string;
+  modelUnknown: string;
+  switching: string;
+  busySwitch: string;
+  approval: string;
+  modeNames: Record<string, string>;
+  modeDetails: Record<string, string>;
+  sensitiveNote: string;
+  largeFile: string;
+  binaryFile: string;
+  folderDrop: string;
+  duplicateAttachment: string;
+  fileCount: string;
+  resetSize: string;
+  cachedControls: string;
 }
 
 const ZH: ChatCopy = {
   generalIdentity: '通用助手',
   states: { offline: '未连接', connecting: '连接中…', ready: '就绪', busy: '思考中…', working: '执行工具…', waiting: '等待桌宠审批…', error: '出错了' },
-  placeholder: '问 Hermes，或 Cmd+V 贴图…',
-  send: '发送',
-  stop: '停止',
-  stopped: '（已停止生成）',
-  newChat: '＋ 新对话',
-  confirmClear: '确认清空？',
-  close: '收起',
-  offline: 'hermes acp 未连接 · 发送时自动重连',
-  reconnect: '立即重连',
-  waiting: '等待桌宠审批确认…',
-  permissionFor: (title) => `Hermes 请求执行「${title}」，在桌宠确认卡上选择允许或拒绝。`,
-  failed: '发送失败',
+  placeholder: '问 Hermes，或 Cmd+V 贴图…', send: '发送', stop: '停止', stopped: '（已停止生成）', newChat: '＋ 新对话', confirmClear: '确认清空？', close: '收起',
+  offline: 'hermes acp 未连接 · 发送时自动重连', reconnect: '立即重连', waiting: '等待桌宠审批确认…',
+  permissionFor: (title) => `Hermes 请求执行「${title}」，在桌宠确认卡上选择允许或拒绝。`, failed: '操作失败',
   imageRejected: { mime: '只支持 PNG、JPEG、WebP、GIF 图片', count: '最多附带 4 张图片', size: '单张图片不能超过 8 MB' },
-  attachImage: '添加图片（或直接 Cmd+V 粘贴、拖入）',
-  dropHere: '松开以附带图片发送给 Hermes',
-  removeImage: '移除图片',
-  imagePlaceholder: (count) => `［图片 ×${count}］`,
-  enterSend: '发送',
-  shiftEnterNewline: '换行',
-  escHide: '收起',
-  copy: '复制',
-  copied: '已复制',
-  thought: '思考过程',
-  toolStates: { running: '进行中', pending: '等待审批', done: '完成', error: '失败', denied: '已拒绝' },
-  unsupported: '这个功能目前只支持 macOS',
+  attachImage: '添加图片（或直接 Cmd+V 粘贴、拖入）', attachFiles: '添加文件', dropHere: '松开以附带文件发送给 Hermes', removeImage: '移除图片', removeAttachment: '移除附件',
+  imagePlaceholder: (count) => `［图片 ×${count}］`, enterSend: '发送', shiftEnterNewline: '换行', escHide: '收起', copy: '复制', copied: '已复制', copyFailed: '复制失败',
+  customIdentity: '自定义目录', botSelectLabel: '切换 Hermes 身份', hotkeyToggle: '唤起', pin: '钉住窗口（失焦不自动收起）', unpin: '取消钉住（失焦自动收起）', dragHint: '拖动移动窗口 · 双击空白恢复默认尺寸',
+  thought: '思考过程', toolStates: { running: '进行中', pending: '等待审批', done: '完成', error: '失败', denied: '已拒绝' }, unsupported: '这个功能目前只支持 macOS',
+  directory: '切换当前目录', selectDirectory: '选择本地目录…', chooseModel: '切换模型', searchModels: '搜索模型、provider 或完整 ID…', currentModel: '当前模型', recentModels: '最近使用', recentDirectories: '最近目录', noModels: '无匹配模型', modelUnknown: '未识别', switching: '切换中…', busySwitch: '本轮结束后可切换',
+  approval: '编辑审批', modeNames: { default: '询问', accept_edits: '自动同意编辑', dont_ask: '免询问' },
+  modeDetails: { default: '编辑前询问', accept_edits: '自动允许工作区/临时目录编辑', dont_ask: '本会话尽量不询问编辑' }, sensitiveNote: '敏感路径仍询问',
+  largeFile: '大文件：仅内联前 512 KiB 或按路径读取', binaryFile: '仅路径 / 不内联', folderDrop: '拖入文件夹请从左下角目录芯片切换工作目录', duplicateAttachment: '这个文件已经在附件里了', fileCount: '最多附带 8 个普通文件', resetSize: '已恢复 408px 默认宽度与自动长高', cachedControls: '连接后刷新',
 };
 
 const EN: ChatCopy = {
   generalIdentity: 'General assistant',
   states: { offline: 'Not connected', connecting: 'Connecting…', ready: 'Ready', busy: 'Thinking…', working: 'Running tools…', waiting: 'Waiting for approval…', error: 'Something went wrong' },
-  placeholder: 'Ask Hermes… (Cmd+V pastes an image)',
-  send: 'Send',
-  stop: 'Stop',
-  stopped: '(stopped)',
-  newChat: '＋ New chat',
-  confirmClear: 'Clear it?',
-  close: 'Hide',
-  offline: 'hermes acp is not connected · reconnects on send',
-  reconnect: 'Reconnect',
-  waiting: 'Waiting for the desktop approval card…',
-  permissionFor: (title) => `Hermes asks to run "${title}". Allow or deny it on the card above the cat.`,
-  failed: 'Could not send',
+  placeholder: 'Ask Hermes… (Cmd+V pastes an image)', send: 'Send', stop: 'Stop', stopped: '(stopped)', newChat: '＋ New chat', confirmClear: 'Clear it?', close: 'Hide',
+  offline: 'hermes acp is not connected · reconnects on send', reconnect: 'Reconnect', waiting: 'Waiting for the desktop approval card…',
+  permissionFor: (title) => `Hermes asks to run "${title}". Allow or deny it on the card above the cat.`, failed: 'Operation failed',
   imageRejected: { mime: 'Only PNG, JPEG, WebP and GIF images', count: 'At most 4 images', size: 'Each image must be under 8 MB' },
-  attachImage: 'Add an image (or Cmd+V / drop one here)',
-  dropHere: 'Drop the image to attach it',
-  removeImage: 'Remove image',
-  imagePlaceholder: (count) => `[image ×${count}]`,
-  enterSend: 'Send',
-  shiftEnterNewline: 'New line',
-  escHide: 'Hide',
-  copy: 'Copy',
-  copied: 'Copied',
-  thought: 'Thinking',
-  toolStates: { running: 'Running', pending: 'Awaiting approval', done: 'Done', error: 'Failed', denied: 'Denied' },
-  unsupported: 'This feature is macOS only for now',
+  attachImage: 'Add an image (or Cmd+V / drop one here)', attachFiles: 'Add files', dropHere: 'Drop files to attach them', removeImage: 'Remove image', removeAttachment: 'Remove attachment',
+  imagePlaceholder: (count) => `[image ×${count}]`, enterSend: 'Send', shiftEnterNewline: 'New line', escHide: 'Hide', copy: 'Copy', copied: 'Copied', copyFailed: 'Copy failed',
+  customIdentity: 'Custom folder', botSelectLabel: 'Switch Hermes identity', hotkeyToggle: 'Toggle', pin: 'Pin window (stay open on blur)', unpin: 'Unpin window (hide on blur)', dragHint: 'Drag to move · double-click empty space to reset size',
+  thought: 'Thinking', toolStates: { running: 'Running', pending: 'Awaiting approval', done: 'Done', error: 'Failed', denied: 'Denied' }, unsupported: 'This feature is macOS only for now',
+  directory: 'Switch working directory', selectDirectory: 'Choose local folder…', chooseModel: 'Switch model', searchModels: 'Search model, provider or full ID…', currentModel: 'Current model', recentModels: 'Recently used', recentDirectories: 'Recent folders', noModels: 'No matching models', modelUnknown: 'Not identified', switching: 'Switching…', busySwitch: 'Available after this turn',
+  approval: 'Edit approval', modeNames: { default: 'Ask', accept_edits: 'Accept edits', dont_ask: 'Do not ask' },
+  modeDetails: { default: 'Ask before edits', accept_edits: 'Allow workspace and temporary edits', dont_ask: 'Minimize edit questions this session' }, sensitiveNote: 'Sensitive paths still require approval',
+  largeFile: 'Large file: first 512 KiB inline or read by path', binaryFile: 'Path only / not inlined', folderDrop: 'To use a folder, switch the working directory from the directory chip', duplicateAttachment: 'This file is already attached', fileCount: 'At most 8 regular files', resetSize: 'Restored 408px width and automatic height', cachedControls: 'Refresh after connecting',
 };
 
-export function chatCopy(language: string): ChatCopy {
-  return language.toLowerCase().startsWith('zh') ? ZH : EN;
-}
-
-export function identityLabel(identity: IdentityView, copy: ChatCopy): string {
-  return identity.botName || copy.generalIdentity;
-}
-
-export function statusLabel(state: ConnState, identity: IdentityView, copy: ChatCopy): string {
-  return `${copy.states[state]} · ${identityLabel(identity, copy)}`;
-}
+export function chatCopy(language: string): ChatCopy { return language.toLowerCase().startsWith('zh') ? ZH : EN; }
+export function identityLabel(identity: IdentityView, copy: ChatCopy): string { return identity.botName || copy.generalIdentity; }
+export function statusLabel(state: ConnState, identity: IdentityView, copy: ChatCopy): string { return `${copy.states[state]} · ${identityLabel(identity, copy)}`; }

@@ -1980,6 +1980,21 @@ fn configure_menu_native_window(native: &NSWindow) {
     native.setLevel(NSModalPanelWindowLevel);
 }
 
+pub fn configure_chat_window(window: &WebviewWindow) {
+    let apply = |native: &NSWindow| {
+        native.setHidesOnDeactivate(false);
+        configure_menu_native_window(native);
+    };
+    if MainThreadMarker::new().is_some() {
+        let _ = with_native_window(window, |_, native| apply(native));
+        return;
+    }
+    let win_clone = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let _ = with_native_window(&win_clone, |_, native| apply(native));
+    });
+}
+
 fn activate_menu_native(app: &AppHandle, mtm: MainThreadMarker, native: &NSWindow) {
     sync_main_level_on_main(app, Some(true));
     configure_menu_native_window(native);

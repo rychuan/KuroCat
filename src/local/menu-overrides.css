@@ -66,6 +66,8 @@
 #orbit-control { margin-top: 8px; }
 #hermes-chat-control { margin-top: 10px; padding: 10px; border: 1px solid var(--line, rgba(255, 255, 255, 0.09)); border-radius: 10px; background: rgba(0, 0, 0, 0.12); }
 #hermes-chat-control .hermes-chat-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; margin-bottom: 8px; }
+#hermes-chat-control .hermes-chat-head-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+#hermes-chat-control .hermes-chat-refresh { flex: 0 0 auto; margin: 0; }
 #hermes-chat-control .hermes-chat-name { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
 #hermes-chat-control .hermes-chat-state { flex: 0 0 auto; margin-left: auto; padding: 2px 7px; border-radius: 999px; color: var(--accent, #c8f538); background: var(--accent-soft, rgba(200, 245, 56, 0.08)); }
 #hermes-chat-control .hermes-chat-state.is-warn { color: #f3bf62; background: rgba(243, 191, 98, 0.09); }
@@ -77,6 +79,8 @@
 #hermes-chat-control .hermes-chat-select:disabled { opacity: 0.5; cursor: not-allowed; }
 #hermes-chat-control .hermes-chat-custom { display: flex; gap: 6px; margin-top: 8px; }
 #hermes-chat-control .hermes-chat-custom[hidden] { display: none; }
+#hermes-chat-control .hermes-chat-hotkey { margin-top: 8px; padding: 7px 8px; border-radius: 7px; background: rgba(255, 255, 255, 0.03); }
+#hermes-chat-control .hermes-chat-hotkey-row { display: flex; gap: 6px; margin-top: 4px; }
 #hermes-chat-control .hermes-chat-path { flex: 1 1 auto; min-width: 0; margin: 0; }
 #hermes-chat-control .hermes-chat-apply { flex: 0 0 auto; margin: 0; }
 #hermes-chat-control .hermes-chat-toggle { margin: 8px 0 0; }

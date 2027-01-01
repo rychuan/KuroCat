@@ -1294,8 +1294,12 @@ pub fn start_global_hooks(app: AppHandle) {
         let mut pause_matcher = PauseHotkeyMatcher::new();
         #[cfg(not(windows))]
         let mut hud_matcher = PauseHotkeyMatcher::new();
+        #[cfg(not(windows))]
+        let mut chat_matcher = PauseHotkeyMatcher::new();
         let mut last_pause_hotkey_at = Instant::now() - Duration::from_secs(1);
         let mut last_hud_hotkey_at = Instant::now() - Duration::from_secs(1);
+        #[cfg(not(windows))]
+        let mut last_chat_hotkey_at = Instant::now() - Duration::from_secs(1);
         let mut was_paused = false;
         let mut last_mouse_emit = Instant::now() - Duration::from_secs(1);
         let mut last_mouse_xy: Option<(i32, i32)> = None;
@@ -1543,10 +1547,29 @@ pub fn start_global_hooks(app: AppHandle) {
                             }
                             continue;
                         }
+                        let chat_spec = crate::local::hermes_acp::current_hotkey();
+                        let chat_hit =
+                            chat_matcher.on_key_down(vk, &chat_spec, cfg!(target_os = "macos"));
+                        if chat_hit && !HOOKS_PAUSED.load(Ordering::Relaxed) {
+                            if (vk as usize) < suppressed_hotkey_vks.len() {
+                                suppressed_hotkey_vks[vk as usize] = true;
+                            }
+                            let now = Instant::now();
+                            if now.duration_since(last_chat_hotkey_at) >= Duration::from_millis(240)
+                            {
+                                last_chat_hotkey_at = now;
+                                let app_toggle = app.clone();
+                                std::thread::spawn(move || {
+                                    let _ = crate::local::chat_window::toggle(&app_toggle, None, None);
+                                });
+                            }
+                            continue;
+                        }
                     }
                     RawHookMsg::KeyUp { vk, .. } => {
                         pause_matcher.on_key_up(vk);
                         hud_matcher.on_key_up(vk);
+                        chat_matcher.on_key_up(vk);
                     }
                     _ => {}
                 }

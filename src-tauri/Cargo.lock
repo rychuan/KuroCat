@@ -1803,6 +1803,8 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
+ "tokio",
+ "url",
  "webkit2gtk",
  "webview2-com",
  "windows 0.58.0",

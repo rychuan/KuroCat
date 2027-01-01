@@ -14509,9 +14509,11 @@ pub fn run() {
             handle.listen("kuro-cats", |ev| {
                 obs::broadcast_raw("cats", ev.payload());
             });
-            handle.listen("kuro-privacy", |ev| {
+            let handle_for_privacy = handle.clone();
+            handle.listen("kuro-privacy", move |ev| {
                 let active = ev.payload().trim() == "true";
                 obs::set_privacy_active(active);
+                local::chat_window::set_privacy_active(&handle_for_privacy, active);
                 if active {
                     teaser_wand::clear_skill_overlay_prop();
                 }
@@ -14780,16 +14782,25 @@ pub fn run() {
             local::chat_window::local_chat_toggle,
             local::chat_window::local_chat_hide,
             local::chat_window::local_chat_resize,
+            local::chat_window::local_chat_popover_height,
+            local::chat_window::local_chat_reset_size,
+            local::native_picker::local_chat_pick_files,
+            local::native_picker::local_chat_pick_directory,
             local::hermes_acp::local_hermes_state,
+            local::hermes_acp::local_hermes_prepare,
             local::hermes_acp::local_hermes_send,
             local::hermes_acp::local_hermes_cancel,
             local::hermes_acp::local_hermes_new_session,
             local::hermes_acp::local_hermes_status,
             local::hermes_acp::local_hermes_connect,
             local::hermes_acp::local_hermes_read_image,
+            local::hermes_acp::local_hermes_describe_files,
+            local::hermes_acp::local_hermes_set_model,
+            local::hermes_acp::local_hermes_set_mode,
             local::hermes_acp::local_hermes_set_cwd,
             local::hermes_acp::local_hermes_set_profile,
             local::hermes_acp::local_hermes_set_hide_on_blur,
+            local::hermes_acp::local_hermes_set_hotkey,
             obs::load_local_whale_avatar,
             get_settings,
             trackpad_unavailable,

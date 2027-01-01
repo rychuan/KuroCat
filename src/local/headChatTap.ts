@@ -26,6 +26,15 @@ export class HeadTapTracker {
       this.cancel();
       return false;
     }
+    if (!Number.isNaN(this.firstAt) && atMs < this.firstAt) {
+      this.firstAt = atMs;
+      this.firstX = x;
+      this.firstY = y;
+      this.lastAt = atMs;
+      this.lastX = x;
+      this.lastY = y;
+      return false;
+    }
     if (!Number.isNaN(this.lastAt) && atMs - this.lastAt <= HEAD_CHAT_TAP.echoMs && this.near(this.lastX, this.lastY, x, y, HEAD_CHAT_TAP.echoPx)) {
       return false;
     }

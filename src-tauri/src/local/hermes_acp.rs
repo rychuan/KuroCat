@@ -47,6 +47,35 @@ pub struct StoredTool {
     pub status: String,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredAttachment {
+    pub kind: String,
+    pub name: String,
+    #[serde(default)]
+    pub extension: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDescriptor {
+    pub name: String,
+    #[serde(default)]
+    pub extension: String,
+    pub size: u64,
+    pub mime_type: String,
+    pub path: String,
+    pub uri: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredMessage {
@@ -56,6 +85,8 @@ pub struct StoredMessage {
     pub text: String,
     #[serde(default)]
     pub image_count: u32,
+    #[serde(default)]
+    pub attachments: Vec<StoredAttachment>,
     #[serde(default)]
     pub thought: Option<String>,
     #[serde(default)]
@@ -73,11 +104,44 @@ pub struct StoredSession {
     pub messages: Vec<StoredMessage>,
     #[serde(default)]
     pub updated_at: u64,
+    #[serde(default)]
+    pub current_model_id: String,
+    #[serde(default)]
+    pub current_model_name: String,
+    #[serde(default)]
+    pub current_mode_id: String,
 }
 
 impl Default for StoredSession {
     fn default() -> Self {
-        Self { id: String::new(), messages: Vec::new(), updated_at: 0 }
+        Self {
+            id: String::new(),
+            messages: Vec::new(),
+            updated_at: 0,
+            current_model_id: String::new(),
+            current_model_name: String::new(),
+            current_mode_id: String::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatWindowConfig {
+    #[serde(default = "default_chat_width")]
+    pub width: f64,
+    #[serde(default = "default_height_mode")]
+    pub height_mode: String,
+    #[serde(default)]
+    pub height: Option<f64>,
+}
+
+fn default_chat_width() -> f64 { 408.0 }
+fn default_height_mode() -> String { "auto".into() }
+
+impl Default for ChatWindowConfig {
+    fn default() -> Self {
+        Self { width: default_chat_width(), height_mode: default_height_mode(), height: None }
     }
 }
 
@@ -90,25 +154,115 @@ pub struct ChatConfig {
     pub profile: Option<String>,
     #[serde(default = "default_true")]
     pub hide_on_blur: bool,
+    #[serde(default = "default_hotkey")]
+    pub hotkey: String,
     #[serde(default)]
     pub sessions: BTreeMap<String, StoredSession>,
+    #[serde(default)]
+    pub window: ChatWindowConfig,
+    #[serde(default)]
+    pub recent_models: Vec<String>,
+    #[serde(default)]
+    pub recent_cwds: Vec<String>,
 }
 
 fn default_true() -> bool {
     true
 }
 
+fn default_hotkey() -> String {
+    "Alt+Shift+K".into()
+}
+
 impl Default for ChatConfig {
     fn default() -> Self {
-        Self { cwd: None, profile: None, hide_on_blur: true, sessions: BTreeMap::new() }
+        Self {
+            cwd: None,
+            profile: None,
+            hide_on_blur: true,
+            hotkey: default_hotkey(),
+            sessions: BTreeMap::new(),
+            window: ChatWindowConfig::default(),
+            recent_models: Vec::new(),
+            recent_cwds: Vec::new(),
+        }
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionBanner {
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageAttachment {
     pub mime_type: String,
     pub data: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesModelChoice {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesModeChoice {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesConfigValue {
+    pub value: String,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesConfigOption {
+    pub id: String,
+    pub current_value: String,
+    #[serde(default)]
+    pub options: Vec<HermesConfigValue>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesSessionControls {
+    #[serde(default)]
+    pub current_model_id: String,
+    #[serde(default)]
+    pub available_models: Vec<HermesModelChoice>,
+    #[serde(default)]
+    pub current_mode_id: String,
+    #[serde(default)]
+    pub available_modes: Vec<HermesModeChoice>,
+    #[serde(default)]
+    pub config_options: Vec<HermesConfigOption>,
+    #[serde(default)]
+    pub source: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -131,10 +285,21 @@ pub struct IdentityView {
 pub struct HermesChatState {
     pub state: String,
     pub busy: bool,
+    pub streaming_id: Option<String>,
+    pub permission: Option<PermissionBanner>,
     pub identity: IdentityView,
     pub messages: Vec<StoredMessage>,
     pub hide_on_blur: bool,
     pub supported: bool,
+    pub locale: String,
+    pub bots: Vec<Choice>,
+    pub profiles: Vec<Choice>,
+    pub general: bool,
+    pub hotkey: String,
+    pub controls: HermesSessionControls,
+    pub window: ChatWindowConfig,
+    pub recent_models: Vec<String>,
+    pub recent_cwds: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -150,6 +315,8 @@ pub struct HermesChatStatus {
     pub hide_on_blur: bool,
     pub general: bool,
     pub message_count: usize,
+    #[serde(default)]
+    pub hotkey: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -227,22 +394,132 @@ pub(crate) fn image_mime_for_path(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// A dropped or picked file, read as the pair the prompt needs. Tauri hands drops over as paths.
-#[tauri::command]
-pub fn local_hermes_read_image(path: String) -> Result<ImageAttachment, String> {
-    let path = PathBuf::from(path);
-    let mime = image_mime_for_path(&path).ok_or("unsupported image type")?;
-    let bytes = std::fs::read(&path).map_err(|e| format!("could not read image: {e}"))?;
-    if bytes.is_empty() {
-        return Err("image is empty".into());
+pub const MAX_FILES: usize = 8;
+
+pub(crate) fn file_mime_for_path(path: &Path) -> String {
+    if let Some(mime) = image_mime_for_path(path) {
+        return mime.into();
     }
-    if bytes.len() > MAX_IMAGE_BYTES {
-        return Err("image is larger than 8 MB".into());
+    match path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("txt" | "log" | "ini" | "conf" | "cfg" | "env") => "text/plain",
+        Some("md" | "markdown") => "text/markdown",
+        Some("json") => "application/json",
+        Some("yaml" | "yml") => "application/yaml",
+        Some("toml") => "application/toml",
+        Some("sql") => "application/sql",
+        Some("csv") => "text/csv",
+        Some("html" | "htm") => "text/html",
+        Some("css") => "text/css",
+        Some("js" | "mjs" | "cjs") => "text/javascript",
+        Some("ts" | "tsx") => "application/typescript",
+        Some("rs") => "text/x-rust",
+        Some("py") => "text/x-python",
+        Some("sh" | "zsh" | "bash") => "text/x-shellscript",
+        Some("go") => "text/x-go",
+        Some("swift") => "text/x-swift",
+        Some("c") => "text/x-c",
+        Some("cpp" | "h" | "hpp") => "text/x-c++",
+        Some("java") => "text/x-java",
+        Some("kt") => "text/x-kotlin",
+        Some("rb") => "text/x-ruby",
+        Some("php") => "text/x-php",
+        Some("vue") => "text/x-vue",
+        Some("svelte") => "text/x-svelte",
+        Some("svg") => "image/svg+xml",
+        Some("xml") => "application/xml",
+        Some("pdf") => "application/pdf",
+        Some("zip") => "application/zip",
+        _ => "application/octet-stream",
     }
-    Ok(ImageAttachment { mime_type: mime.into(), data: encode_base64(&bytes) })
+    .into()
 }
 
-pub(crate) fn prompt_blocks(text: &str, images: &[ImageAttachment]) -> Value {
+pub(crate) fn describe_file(raw: &str) -> Result<FileDescriptor, String> {
+    let original = PathBuf::from(raw);
+    if !original.is_absolute() {
+        return Err("file path must be absolute".into());
+    }
+    if original.is_dir() {
+        return Err("folder dropped; switch its working directory from the directory chip".into());
+    }
+    let path = original.canonicalize().map_err(|e| format!("could not resolve file: {e}"))?;
+    let metadata = path.metadata().map_err(|e| format!("could not inspect file: {e}"))?;
+    if !metadata.is_file() {
+        return Err("attachment is not a regular file".into());
+    }
+    std::fs::File::open(&path).map_err(|e| format!("file is not readable: {e}"))?;
+    let uri = url::Url::from_file_path(&path).map_err(|_| "could not encode file URI".to_string())?.to_string();
+    Ok(FileDescriptor {
+        name: path.file_name().and_then(|name| name.to_str()).unwrap_or("file").to_string(),
+        extension: path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_string(),
+        size: metadata.len(),
+        mime_type: file_mime_for_path(&path),
+        path: path.to_string_lossy().into_owned(),
+        uri,
+    })
+}
+
+#[tauri::command]
+pub async fn local_hermes_describe_files(paths: Vec<String>) -> Result<Vec<FileDescriptor>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut seen = std::collections::HashSet::new();
+        paths.into_iter().map(|path| {
+            let descriptor = describe_file(&path)?;
+            if !seen.insert(descriptor.path.clone()) {
+                return Err(format!("duplicate attachment: {}", descriptor.name));
+            }
+            Ok(descriptor)
+        }).collect()
+    })
+    .await
+    .map_err(|e| format!("file description task failed: {e}"))?
+}
+
+pub(crate) fn validate_files(files: &[FileDescriptor]) -> Result<Vec<FileDescriptor>, String> {
+    if files.len() > MAX_FILES {
+        return Err(format!("at most {MAX_FILES} files"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    files.iter().map(|file| {
+        let fresh = describe_file(&file.path)?;
+        if fresh.uri != file.uri || fresh.path != file.path {
+            return Err(format!("file URI does not match its path: {}", file.name));
+        }
+        if !seen.insert(fresh.path.clone()) {
+            return Err(format!("duplicate attachment: {}", fresh.name));
+        }
+        Ok(fresh)
+    }).collect()
+}
+
+/// A dropped or picked file, read as the pair the prompt needs. Tauri hands drops over as paths.
+#[tauri::command]
+pub async fn local_hermes_read_image(path: String) -> Result<ImageAttachment, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = PathBuf::from(path);
+        let mime = image_mime_for_path(&path).ok_or("unsupported image type")?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("could not read image: {e}"))?;
+        if bytes.is_empty() {
+            return Err("image is empty".into());
+        }
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return Err("image is larger than 8 MB".into());
+        }
+        Ok(ImageAttachment {
+            mime_type: mime.into(),
+            data: encode_base64(&bytes),
+            name: path.file_name().and_then(|name| name.to_str()).unwrap_or("image").to_string(),
+            size: bytes.len() as u64,
+            path: Some(path.to_string_lossy().into_owned()),
+            width: None,
+            height: None,
+        })
+    })
+    .await
+    .map_err(|e| format!("image read task failed: {e}"))?
+}
+
+pub(crate) fn prompt_blocks(text: &str, images: &[ImageAttachment], files: &[FileDescriptor]) -> Value {
     let mut blocks = Vec::new();
     if !text.trim().is_empty() {
         blocks.push(json!({ "type": "text", "text": text }));
@@ -250,7 +527,211 @@ pub(crate) fn prompt_blocks(text: &str, images: &[ImageAttachment]) -> Value {
     for image in images {
         blocks.push(json!({ "type": "image", "data": image.data, "mimeType": image.mime_type }));
     }
+    for file in files {
+        blocks.push(json!({ "type": "resource_link", "uri": file.uri, "name": file.name, "mimeType": file.mime_type }));
+    }
     Value::Array(blocks)
+}
+
+pub(crate) fn stored_attachments(images: &[ImageAttachment], files: &[FileDescriptor]) -> Vec<StoredAttachment> {
+    let mut out = Vec::with_capacity(images.len() + files.len());
+    for (index, image) in images.iter().enumerate() {
+        out.push(StoredAttachment {
+            kind: "image".into(),
+            name: if image.name.is_empty() { format!("image {}", index + 1) } else { image.name.clone() },
+            extension: image.mime_type.rsplit('/').next().unwrap_or("").to_string(),
+            size: image.size,
+            path: image.path.clone(),
+            width: image.width,
+            height: image.height,
+        });
+    }
+    out.extend(files.iter().map(|file| StoredAttachment {
+        kind: "file".into(),
+        name: file.name.clone(),
+        extension: file.extension.clone(),
+        size: file.size,
+        path: Some(file.path.clone()),
+        width: None,
+        height: None,
+    }));
+    out
+}
+
+fn acp_field<'a>(value: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
+    value.get(camel).or_else(|| value.get(snake))
+}
+
+pub(crate) fn model_provider(id: &str, description: &str) -> String {
+    if let Some(provider) = description.split("Provider:").nth(1).map(|part| part.split(['\n', '•', '·']).next().unwrap_or("").trim()).filter(|p| !p.is_empty()) {
+        return provider.to_string();
+    }
+    let parts: Vec<&str> = id.split(':').collect();
+    if parts.first() == Some(&"custom") && parts.len() > 2 {
+        return parts[1].to_string();
+    }
+    parts.first().filter(|part| !part.is_empty()).unwrap_or(&"other").to_string()
+}
+
+pub(crate) fn model_display_name(name: &str, provider: &str) -> String {
+    for separator in [" · ", " • "] {
+        if let Some(short) = name.strip_prefix(&format!("{provider}{separator}")) {
+            return short.to_string();
+        }
+    }
+    name.to_string()
+}
+
+pub(crate) fn parse_controls(reply: &Value) -> HermesSessionControls {
+    let mut controls = HermesSessionControls { source: "live".into(), ..Default::default() };
+    if let Some(models) = reply.get("models") {
+        controls.current_model_id = acp_field(models, "currentModelId", "current_model_id").and_then(Value::as_str).unwrap_or("").to_string();
+        controls.available_models = acp_field(models, "availableModels", "available_models").and_then(Value::as_array).map(|items| {
+            items.iter().filter_map(|item| {
+                let id = acp_field(item, "modelId", "model_id")?.as_str()?.to_string();
+                let description = item.get("description").and_then(Value::as_str).unwrap_or("").to_string();
+                let raw_name = item.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).unwrap_or(&id);
+                let provider = model_provider(&id, &description);
+                let name = model_display_name(raw_name, &provider);
+                Some(HermesModelChoice { id, name, provider, description })
+            }).collect()
+        }).unwrap_or_default();
+    }
+    if !controls.current_model_id.is_empty() && !controls.available_models.iter().any(|model| model.id == controls.current_model_id) {
+        let id = controls.current_model_id.clone();
+        controls.available_models.push(HermesModelChoice {
+            name: id.clone(),
+            provider: model_provider(&id, ""),
+            description: String::new(),
+            id,
+        });
+    }
+    if let Some(modes) = reply.get("modes") {
+        controls.current_mode_id = acp_field(modes, "currentModeId", "current_mode_id").and_then(Value::as_str).unwrap_or("").to_string();
+        controls.available_modes = acp_field(modes, "availableModes", "available_modes").and_then(Value::as_array).map(|items| {
+            items.iter().filter_map(|item| {
+                Some(HermesModeChoice {
+                    id: item.get("id")?.as_str()?.to_string(),
+                    name: item.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                    description: item.get("description").and_then(Value::as_str).unwrap_or("").to_string(),
+                })
+            }).collect()
+        }).unwrap_or_default();
+    }
+    controls.config_options = parse_config_options(reply.get("configOptions").or_else(|| reply.get("config_options")));
+    controls
+}
+
+fn parse_config_options(value: Option<&Value>) -> Vec<HermesConfigOption> {
+    value.and_then(Value::as_array).map(|items| items.iter().filter_map(|item| {
+        Some(HermesConfigOption {
+            id: item.get("id")?.as_str()?.to_string(),
+            current_value: acp_field(item, "currentValue", "current_value")?.as_str()?.to_string(),
+            options: item.get("options").and_then(Value::as_array).map(|options| options.iter().filter_map(|option| {
+                Some(HermesConfigValue {
+                    value: option.get("value")?.as_str()?.to_string(),
+                    name: option.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                })
+            }).collect()).unwrap_or_default(),
+        })
+    }).collect()).unwrap_or_default()
+}
+
+pub(crate) fn mode_to_policy(mode: &str) -> Option<&'static str> {
+    match mode {
+        "default" => Some("ask"),
+        "accept_edits" => Some("workspace_session"),
+        "dont_ask" => Some("session"),
+        _ => None,
+    }
+}
+
+pub(crate) fn policy_to_mode(policy: &str) -> Option<&'static str> {
+    match policy {
+        "ask" => Some("default"),
+        "workspace_session" => Some("accept_edits"),
+        "session" => Some("dont_ask"),
+        _ => None,
+    }
+}
+
+fn absorb_config_options(controls: &mut HermesSessionControls, options: Vec<HermesConfigOption>) {
+    controls.config_options = options;
+    if let Some(model) = controls.config_options.iter().find(|option| option.id == "model") {
+        controls.current_model_id = model.current_value.clone();
+    }
+    if let Some(mode) = controls.config_options.iter().find(|option| option.id == "edit_approval_policy").and_then(|option| policy_to_mode(&option.current_value)) {
+        controls.current_mode_id = mode.into();
+    }
+}
+
+pub(crate) enum SetterTarget {
+    Model(String),
+    Mode(String),
+}
+
+pub(crate) fn apply_setter_reply(controls: &mut HermesSessionControls, reply: &Value, target: SetterTarget) {
+    let options = parse_config_options(reply.get("configOptions").or_else(|| reply.get("config_options")));
+    let committed_model = options.iter().find(|option| option.id == "model").map(|option| option.current_value.clone());
+    let committed_mode = options.iter().find(|option| option.id == "edit_approval_policy").and_then(|option| policy_to_mode(&option.current_value));
+    if options.is_empty() {
+        match target {
+            SetterTarget::Model(model) => controls.current_model_id = model,
+            SetterTarget::Mode(mode) => controls.current_mode_id = mode,
+        }
+    } else {
+        absorb_config_options(controls, options);
+        match target {
+            SetterTarget::Model(model) => controls.current_model_id = committed_model.unwrap_or(model),
+            SetterTarget::Mode(mode) => controls.current_mode_id = committed_mode.map(str::to_string).unwrap_or(mode),
+        }
+    }
+    controls.source = "live".into();
+}
+
+pub(crate) fn apply_control_update(controls: &mut HermesSessionControls, update: &Value) -> bool {
+    match update.get("sessionUpdate").and_then(Value::as_str).unwrap_or("") {
+        "config_option_update" => {
+            let options = parse_config_options(update.get("configOptions").or_else(|| update.get("config_options")));
+            if options.is_empty() {
+                return false;
+            }
+            absorb_config_options(controls, options);
+            controls.source = "live".into();
+            true
+        }
+        "current_mode_update" => {
+            let Some(mode) = acp_field(update, "currentModeId", "current_mode_id").and_then(Value::as_str) else { return false };
+            controls.current_mode_id = mode.to_string();
+            if let Some(policy) = mode_to_policy(mode) {
+                if let Some(option) = controls.config_options.iter_mut().find(|option| option.id == "edit_approval_policy") {
+                    option.current_value = policy.into();
+                }
+            }
+            controls.source = "live".into();
+            true
+        }
+        _ => false,
+    }
+}
+
+fn cached_controls(session: &StoredSession) -> HermesSessionControls {
+    let mut controls = HermesSessionControls {
+        current_model_id: session.current_model_id.clone(),
+        current_mode_id: session.current_mode_id.clone(),
+        source: "cached".into(),
+        ..Default::default()
+    };
+    if !controls.current_model_id.is_empty() {
+        let name = if session.current_model_name.is_empty() { controls.current_model_id.clone() } else { session.current_model_name.clone() };
+        controls.available_models.push(HermesModelChoice {
+            provider: model_provider(&controls.current_model_id, ""),
+            name,
+            id: controls.current_model_id.clone(),
+            description: String::new(),
+        });
+    }
+    controls
 }
 
 fn first_text(content: &Value) -> Option<String> {
@@ -272,7 +753,8 @@ pub(crate) fn tool_detail(tool_call: &Value) -> String {
         .or_else(|| first_text(tool_call.get("content").unwrap_or(&Value::Null)))
         .or_else(|| tool_call.get("title").and_then(Value::as_str).map(str::to_string))
         .unwrap_or_default();
-    truncate_chars(detail.trim(), TOOL_DETAIL_MAX_CHARS)
+    let redacted = crate::local::redact::redact_secrets(detail.trim());
+    truncate_chars(&redacted, TOOL_DETAIL_MAX_CHARS)
 }
 
 pub(crate) fn tool_name(tool_call: &Value) -> String {
@@ -290,24 +772,48 @@ pub(crate) fn tool_name(tool_call: &Value) -> String {
     if title.is_empty() { name.to_string() } else { format!("{name} · {}", truncate_chars(title, 48)) }
 }
 
+fn map_tool_status(raw: &str) -> Option<&'static str> {
+    match raw {
+        "in_progress" => Some("running"),
+        "pending" => Some("pending"),
+        "completed" => Some("done"),
+        "failed" => Some("error"),
+        "cancelled" => Some("denied"),
+        _ => None,
+    }
+}
+
 impl StoredTool {
     pub(crate) fn from_tool_call(tool_call: &Value) -> Self {
+        let initial_status = tool_call
+            .get("status")
+            .and_then(Value::as_str)
+            .and_then(map_tool_status)
+            .unwrap_or("running");
         Self {
             id: tool_call.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string(),
             name: tool_name(tool_call),
             detail: tool_detail(tool_call),
-            status: "running".into(),
+            status: initial_status.into(),
         }
     }
 
     pub(crate) fn apply_status(&mut self, tool_call: &Value) {
-        self.status = match tool_call.get("status").and_then(Value::as_str).unwrap_or("") {
-            "completed" => "done",
-            "failed" => "error",
-            "cancelled" => "denied",
-            _ => return,
+        if let Some(status) = tool_call.get("status").and_then(Value::as_str).and_then(map_tool_status) {
+            self.status = status.into();
         }
-        .into();
+        let has_title = tool_call.get("title").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty());
+        let has_kind = tool_call.get("kind").and_then(Value::as_str).is_some_and(|k| !k.trim().is_empty());
+        if (has_title || has_kind) && (self.name.is_empty() || self.name == "other") {
+            let next_name = tool_name(tool_call);
+            if !next_name.is_empty() && next_name != "other" {
+                self.name = next_name;
+            }
+        }
+        let next_detail = tool_detail(tool_call);
+        if !next_detail.is_empty() && self.detail.is_empty() {
+            self.detail = next_detail;
+        }
     }
 }
 
@@ -326,12 +832,13 @@ pub(crate) fn apply_update(update: &Value, turn: &mut StoredMessage) -> UpdateEf
             UpdateEffect::Thought
         }
         "tool_call" => {
-            let tool = StoredTool::from_tool_call(update.get("toolCall").unwrap_or(&Value::Null));
+            let call = update.get("toolCall").unwrap_or(update);
+            let tool = StoredTool::from_tool_call(call);
             turn.tools.push(tool);
             UpdateEffect::Tool(turn.tools.len() - 1)
         }
         "tool_call_update" => {
-            let call = update.get("toolCall").unwrap_or(&Value::Null);
+            let call = update.get("toolCall").unwrap_or(update);
             let id = call.get("toolCallId").and_then(Value::as_str).unwrap_or("");
             match turn.tools.iter().position(|tool| tool.id == id && !id.is_empty()) {
                 Some(index) => {
@@ -373,7 +880,7 @@ pub(crate) fn permission_option_ids(options: &Value) -> (Option<String>, Option<
         ids.iter().find(|(_, kind)| accepted.contains(&kind.as_str())).map(|(id, _)| id.clone())
     };
     (
-        pick("allow_once", &["allow_always", "allow_session"]),
+        pick("allow_once", &["allow_once", "allow_always", "allow_session"]),
         pick("deny", &["reject_once", "reject_always", "deny_always"]),
     )
 }
@@ -479,8 +986,13 @@ struct State {
     config: ChatConfig,
     client: Option<Arc<Client>>,
     client_profile: Option<String>,
+    client_cwd: Option<String>,
+    controls: HashMap<String, HermesSessionControls>,
+    generation: u64,
     turn: Option<StoredMessage>,
     turn_key: Option<String>,
+    permission: Option<PermissionBanner>,
+    cancel_requested: bool,
     state: &'static str,
 }
 
@@ -494,10 +1006,19 @@ fn state() -> &'static Mutex<State> {
         config: load_config().unwrap_or_default(),
         client: None,
         client_profile: None,
+        client_cwd: None,
+        controls: HashMap::new(),
+        generation: 0,
         turn: None,
         turn_key: None,
+        permission: None,
+        cancel_requested: false,
         state: "offline",
     }))
+}
+
+pub fn current_hotkey() -> String {
+    with_state(|s| s.config.hotkey.clone())
 }
 
 fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> T {
@@ -529,6 +1050,37 @@ fn persist_locked(config: &ChatConfig) {
 
 fn persist() {
     with_state(|s| persist_locked(&s.config));
+}
+
+pub(crate) fn persist_chat_config() {
+    persist();
+}
+
+pub(crate) fn window_config() -> ChatWindowConfig {
+    with_state(|s| s.config.window.clone())
+}
+
+pub(crate) fn update_window_config(update: impl FnOnce(&mut ChatWindowConfig)) {
+    with_state(|s| update(&mut s.config.window));
+}
+
+fn remember_model(model_id: &str) {
+    if model_id.is_empty() {
+        return;
+    }
+    with_state(|s| {
+        s.config.recent_models.retain(|id| id != model_id);
+        s.config.recent_models.insert(0, model_id.to_string());
+        s.config.recent_models.truncate(3);
+    });
+}
+
+fn remember_cwd(cwd: &str) {
+    with_state(|s| {
+        s.config.recent_cwds.retain(|entry| entry != cwd);
+        s.config.recent_cwds.insert(0, cwd.to_string());
+        s.config.recent_cwds.truncate(5);
+    });
 }
 
 fn home_dir() -> PathBuf {
@@ -601,6 +1153,22 @@ fn emit_chat(app: &AppHandle, event: &ChatEvent) {
     let _ = app.emit_to(crate::local::chat_window::CHAT_WINDOW_LABEL, CHAT_EVENT, event);
 }
 
+fn is_trusted_hooks_cwd_in(cwd: &str, home: &Path, bots_root: &Path) -> bool {
+    let path = Path::new(cwd);
+    path == home || path.starts_with(bots_root)
+}
+
+fn is_trusted_hooks_cwd(cwd: &str) -> bool {
+    is_trusted_hooks_cwd_in(cwd, &home_dir(), &orca_bots_dir())
+}
+
+fn emit_state_sync(app: &AppHandle) {
+    let state = local_hermes_state(app.clone());
+    let _ = app.emit_to(crate::local::chat_window::CHAT_WINDOW_LABEL, "kuro-chat-state", &state);
+    let status = status_for(app, "");
+    let _ = app.emit_to("menu", "kuro-hermes-status", &status);
+}
+
 fn set_state(app: &AppHandle, new_state: &'static str) {
     let changed = with_state(|s| {
         if s.state == new_state {
@@ -637,11 +1205,22 @@ fn remember_app(app: &AppHandle) {
     });
 }
 
+struct ReplayGuard<'a>(&'a AtomicBool);
+
+impl Drop for ReplayGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 struct Client {
     child: Mutex<Child>,
     stdin: Mutex<Option<ChildStdin>>,
     pending: Mutex<HashMap<u64, SyncSender<Result<Value, String>>>>,
     prompt_id: AtomicU64,
+    generation: AtomicU64,
+    loaded_session: Mutex<Option<(String, String)>>,
+    replaying: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
     stderr_tail: Arc<Mutex<String>>,
 }
@@ -679,6 +1258,10 @@ impl Client {
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }))
     }
 
+    fn respond_error(&self, id: &Value, code: i64, message: &str) -> Result<(), String> {
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }))
+    }
+
     fn begin_prompt(&self, session_id: &str, prompt: Value) -> Result<(), String> {
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
         self.prompt_id.store(id, Ordering::SeqCst);
@@ -698,17 +1281,24 @@ fn stderr_note(tail: &Arc<Mutex<String>>) -> String {
     tail.lock().map(|t| t.lines().last().unwrap_or("").chars().take(160).collect()).unwrap_or_default()
 }
 
-fn start_client(app: &AppHandle, profile: Option<&str>, cwd: &str) -> Result<Arc<Client>, String> {
+fn start_client(app: &AppHandle, profile: Option<&str>, cwd: &str, generation: u64) -> Result<Arc<Client>, String> {
     set_state(app, "connecting");
-    launch(Some(app.clone()), profile, cwd)
+    let client = launch(Some(app.clone()), profile, cwd)?;
+    client.generation.store(generation, Ordering::SeqCst);
+    Ok(client)
 }
 
 /// Starts `hermes acp` and runs the handshake. Without an app the reader only answers requests.
 fn launch(app: Option<AppHandle>, profile: Option<&str>, cwd: &str) -> Result<Arc<Client>, String> {
     let bin = hermes_bin().ok_or_else(|| "hermes cli not found".to_string())?;
     let mut command = Command::new(bin);
+    let args: &[&str] = if is_trusted_hooks_cwd(cwd) {
+        &["acp", "--accept-hooks"]
+    } else {
+        &["acp"]
+    };
     command
-        .args(["acp", "--accept-hooks"])
+        .args(args)
         .current_dir(cwd)
         .env("PATH", child_path())
         .stdin(Stdio::piped())
@@ -726,6 +1316,9 @@ fn launch(app: Option<AppHandle>, profile: Option<&str>, cwd: &str) -> Result<Ar
         stdin: Mutex::new(Some(stdin)),
         pending: Mutex::new(HashMap::new()),
         prompt_id: AtomicU64::new(0),
+        generation: AtomicU64::new(0),
+        loaded_session: Mutex::new(None),
+        replaying: Arc::new(AtomicBool::new(false)),
         alive: Arc::new(AtomicBool::new(true)),
         stderr_tail: Arc::new(Mutex::new(String::new())),
     });
@@ -768,7 +1361,7 @@ fn spawn_reader(app: Option<AppHandle>, client: Arc<Client>, stdout: std::proces
                     Some(app) => handle_server_request(app, &client, &message),
                     None => {
                         if let Some(id) = message.get("id") {
-                            let _ = client.respond(id, json!({ "error": { "code": -32601, "message": "method not supported by kurocat" } }));
+                            let _ = client.respond_error(id, -32601, "method not supported by kurocat");
                         }
                     }
                 }
@@ -776,7 +1369,9 @@ fn spawn_reader(app: Option<AppHandle>, client: Arc<Client>, stdout: std::proces
                 dispatch_response(app.as_ref(), &client, id, message);
             } else if message.get("method").and_then(Value::as_str) == Some("session/update") {
                 if let Some(app) = &app {
-                    handle_update(app, message.get("params").unwrap_or(&Value::Null));
+                    if !client.replaying.load(Ordering::SeqCst) {
+                        handle_update(app, &client, message.get("params").unwrap_or(&Value::Null));
+                    }
                 }
             }
         }
@@ -786,6 +1381,7 @@ fn spawn_reader(app: Option<AppHandle>, client: Arc<Client>, stdout: std::proces
             if s.client.as_ref().is_some_and(|c| Arc::ptr_eq(c, &client)) {
                 s.client = None;
                 s.client_profile = None;
+                s.client_cwd = None;
                 true
             } else {
                 false
@@ -823,7 +1419,7 @@ fn result_of(message: Value) -> Result<Value, String> {
 fn handle_server_request(app: &AppHandle, client: &Arc<Client>, message: &Value) {
     let Some(id) = message.get("id").cloned() else { return };
     if message.get("method").and_then(Value::as_str) != Some("session/request_permission") {
-        let _ = client.respond(&id, json!({ "error": { "code": -32601, "message": "method not supported by kurocat" } }));
+        let _ = client.respond_error(&id, -32601, "method not supported by kurocat");
         return;
     }
     let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -832,32 +1428,41 @@ fn handle_server_request(app: &AppHandle, client: &Arc<Client>, message: &Value)
     std::thread::spawn(move || {
         let tool_call = params.get("toolCall").cloned().unwrap_or(Value::Null);
         let (allow, deny) = permission_option_ids(params.get("options").unwrap_or(&Value::Null));
+        if allow.is_none() || deny.is_none() {
+            let _ = client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
+            return;
+        }
         let detail = truncate_chars(&tool_detail(&tool_call), ASK_DETAIL_MAX_CHARS);
         let title = tool_name(&tool_call);
-        if allow.is_some() {
-            mark_waiting_tool(&app, &tool_call, true);
-            set_state(&app, "waiting");
-            emit_agent(&app, "waiting", Some(&title));
-            emit_chat(&app, &ChatEvent::Permission { waiting: true, title: title.clone(), detail: detail.clone() });
-        }
+        let banner = PermissionBanner { title: title.clone(), detail: detail.clone() };
+        with_state(|s| s.permission = Some(banner));
+        mark_waiting_tool(&app, &tool_call, "pending");
+        set_state(&app, "waiting");
+        emit_agent(&app, "waiting", Some(&title));
+        emit_chat(&app, &ChatEvent::Permission { waiting: true, title: title.clone(), detail: detail.clone() });
         let zh = crate::i18n::effective_locale(&crate::config::load_settings().language).to_ascii_lowercase().starts_with("zh");
         let reply = crate::local::decision_mcp::execute_ask_blocking(&ask_request(&tool_call, zh));
         let outcome = permission_outcome(&reply.unwrap_or(Value::Null), allow.as_deref(), deny.as_deref());
-        if allow.is_some() {
-            mark_waiting_tool(&app, &tool_call, false);
-            set_state(&app, "working");
-            emit_chat(&app, &ChatEvent::Permission { waiting: false, title, detail });
+        let allowed = outcome.pointer("/outcome/outcome").and_then(Value::as_str) == Some("selected")
+            && outcome.pointer("/outcome/optionId").and_then(Value::as_str) == allow.as_deref();
+        with_state(|s| s.permission = None);
+        emit_chat(&app, &ChatEvent::Permission { waiting: false, title, detail });
+        if with_state(|s| s.turn.is_some()) {
+            mark_waiting_tool(&app, &tool_call, if allowed { "running" } else { "denied" });
+            set_state(&app, if allowed { "working" } else { "busy" });
+        } else {
+            set_state(&app, "ready");
         }
         let _ = client.respond(&id, outcome);
     });
 }
 
-fn mark_waiting_tool(app: &AppHandle, tool_call: &Value, waiting: bool) {
+fn mark_waiting_tool(app: &AppHandle, tool_call: &Value, status: &str) {
     let id = tool_call.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
     let event = with_state(|s| {
         let turn = s.turn.as_mut()?;
         let index = turn.tools.iter().position(|t| t.id == id && !id.is_empty())?;
-        turn.tools[index].status = if waiting { "pending".into() } else { "running".into() };
+        turn.tools[index].status = status.into();
         Some(ChatEvent::Tool { id: turn.id.clone(), tool: turn.tools[index].clone() })
     });
     if let Some(event) = event {
@@ -865,21 +1470,64 @@ fn mark_waiting_tool(app: &AppHandle, tool_call: &Value, waiting: bool) {
     }
 }
 
-fn handle_update(app: &AppHandle, params: &Value) {
+fn event_key_locked(s: &State, client: &Arc<Client>, params: &Value) -> Option<String> {
+    if client.generation.load(Ordering::SeqCst) != s.generation
+        || !s.client.as_ref().is_some_and(|current| Arc::ptr_eq(current, client))
+    {
+        return None;
+    }
+    let cwd = resolve_cwd(&s.config.cwd);
+    let key = identity_key(s.config.profile.as_deref(), &cwd);
+    let session_id = params.get("sessionId").and_then(Value::as_str)?;
+    let expected = s.config.sessions.get(&key).map(|session| session.id.clone()).filter(|id| !id.is_empty()).or_else(|| {
+        client.loaded_session.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|(loaded_key, id)| (loaded_key == &key).then_some(id.clone()))
+    })?;
+    (session_id == expected).then_some(key)
+}
+
+fn handle_update(app: &AppHandle, client: &Arc<Client>, params: &Value) {
     let Some(update) = params.get("update") else { return };
+    let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or("");
+    if kind == "config_option_update" || kind == "current_mode_update" {
+        let changed = with_state(|s| {
+            let Some(key) = event_key_locked(s, client, params) else { return false };
+            let controls = s.controls.get(&key).cloned().unwrap_or_else(|| s.config.sessions.get(&key).map(cached_controls).unwrap_or_default());
+            let mut controls = controls;
+            if !apply_control_update(&mut controls, update) {
+                return false;
+            }
+            if let Some(session) = s.config.sessions.get_mut(&key) {
+                session.current_model_id = controls.current_model_id.clone();
+                session.current_model_name = controls.available_models.iter().find(|model| model.id == controls.current_model_id).map(|model| model.name.clone()).unwrap_or_default();
+                session.current_mode_id = controls.current_mode_id.clone();
+            }
+            s.controls.insert(key, controls);
+            true
+        });
+        if changed {
+            persist();
+            emit_state_sync(app);
+        }
+        return;
+    }
     let title = update.get("title").and_then(Value::as_str).map(str::to_string);
     let used = update.get("used").and_then(Value::as_u64);
     let size = update.get("size").and_then(Value::as_u64);
-    let (turn_id, effect, tool) = with_state(|s| match s.turn.as_mut() {
-        Some(turn) => {
-            let effect = apply_update(update, turn);
-            let tool = match effect {
-                UpdateEffect::Tool(index) => turn.tools.get(index).cloned(),
-                _ => None,
-            };
-            (turn.id.clone(), effect, tool)
+    let (turn_id, effect, tool) = with_state(|s| {
+        if event_key_locked(s, client, params).is_none() {
+            return (String::new(), UpdateEffect::None, None);
         }
-        None => (String::new(), UpdateEffect::None, None),
+        match s.turn.as_mut() {
+            Some(turn) => {
+                let effect = apply_update(update, turn);
+                let tool = match effect {
+                    UpdateEffect::Tool(index) => turn.tools.get(index).cloned(),
+                    _ => None,
+                };
+                (turn.id.clone(), effect, tool)
+            }
+            None => (String::new(), UpdateEffect::None, None),
+        }
     });
     if turn_id.is_empty() {
         return;
@@ -905,15 +1553,25 @@ fn handle_update(app: &AppHandle, params: &Value) {
     }
 }
 
+pub(crate) fn client_can_be_reused(alive: bool, client_profile: Option<&str>, profile: Option<&str>, client_cwd: Option<&str>, cwd: &str) -> bool {
+    alive && client_profile == profile && client_cwd == Some(cwd)
+}
+
 fn connect(app: &AppHandle) -> Result<(Arc<Client>, String), String> {
     let _guard = CONNECT_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner());
-    let (profile, configured_cwd) = with_state(|s| (s.config.profile.clone(), s.config.cwd.clone()));
+    let (profile, configured_cwd, generation) = with_state(|s| (s.config.profile.clone(), s.config.cwd.clone(), s.generation));
     let cwd = resolve_cwd(&configured_cwd);
     let key = identity_key(profile.as_deref(), &cwd);
     let existing = with_state(|s| {
         s.client
             .as_ref()
-            .filter(|c| c.alive.load(Ordering::SeqCst) && s.client_profile == profile)
+            .filter(|client| client_can_be_reused(
+                client.alive.load(Ordering::SeqCst),
+                s.client_profile.as_deref(),
+                profile.as_deref(),
+                s.client_cwd.as_deref(),
+                &cwd,
+            ))
             .cloned()
     });
     let client = match existing {
@@ -922,15 +1580,20 @@ fn connect(app: &AppHandle) -> Result<(Arc<Client>, String), String> {
             if let Some(old) = with_state(|s| s.client.take()) {
                 old.stop();
             }
-            let client = start_client(app, profile.as_deref(), &cwd)?;
+            let client = start_client(app, profile.as_deref(), &cwd, generation)?;
             with_state(|s| {
+                if s.generation != generation {
+                    return Err("session changed while connecting".to_string());
+                }
                 s.client = Some(client.clone());
                 s.client_profile = profile.clone();
-            });
+                s.client_cwd = Some(cwd.clone());
+                Ok(())
+            })?;
             client
         }
     };
-    let session_id = ensure_session(&client, &key, &cwd)?;
+    let session_id = ensure_session(&client, &key, &cwd, generation)?;
     let busy = with_state(|s| s.turn.is_some());
     if !busy {
         set_state(app, "ready");
@@ -938,31 +1601,126 @@ fn connect(app: &AppHandle) -> Result<(Arc<Client>, String), String> {
     Ok((client, session_id))
 }
 
-fn ensure_session(client: &Client, key: &str, cwd: &str) -> Result<String, String> {
+fn commit_controls(client: &Arc<Client>, key: &str, generation: u64, controls: HermesSessionControls) -> Result<(), String> {
+    with_state(|s| {
+        if s.generation != generation || !s.client.as_ref().is_some_and(|current| Arc::ptr_eq(current, client)) {
+            return Err("discarded stale session controls".to_string());
+        }
+        if let Some(session) = s.config.sessions.get_mut(key) {
+            session.current_model_id = controls.current_model_id.clone();
+            session.current_model_name = controls.available_models.iter().find(|model| model.id == controls.current_model_id).map(|model| model.name.clone()).unwrap_or_default();
+            session.current_mode_id = controls.current_mode_id.clone();
+        }
+        s.controls.insert(key.to_string(), controls);
+        Ok(())
+    })?;
+    persist();
+    Ok(())
+}
+
+fn ensure_session(client: &Arc<Client>, key: &str, cwd: &str, generation: u64) -> Result<String, String> {
     let stored = with_state(|s| s.config.sessions.get(key).filter(|x| !x.id.is_empty()).map(|x| x.id.clone()));
     if let Some(id) = stored {
-        let loaded = client.request("session/load", json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] }), SESSION_TIMEOUT);
-        if loaded.is_ok() {
+        let already_loaded = client
+            .loaded_session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|(loaded_key, session_id)| loaded_key == key && session_id == &id);
+        if already_loaded {
+            return Ok(id);
+        }
+        let loaded = {
+            client.replaying.store(true, Ordering::SeqCst);
+            let _guard = ReplayGuard(&client.replaying);
+            client.request("session/load", json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] }), SESSION_TIMEOUT)
+        };
+        if let Ok(reply) = loaded {
+            with_state(|s| {
+                if s.generation != generation {
+                    return Err("discarded stale session load".to_string());
+                }
+                Ok(())
+            })?;
+            *client.loaded_session.lock().unwrap_or_else(|e| e.into_inner()) = Some((key.to_string(), id.clone()));
+            commit_controls(client, key, generation, parse_controls(&reply))?;
             return Ok(id);
         }
         with_state(|s| {
-            s.config.sessions.insert(key.to_string(), StoredSession::default());
+            if let Some(session) = s.config.sessions.get_mut(key) {
+                session.id.clear();
+            }
         });
         persist();
     }
     let reply = client.request("session/new", json!({ "cwd": cwd, "mcpServers": [] }), SESSION_TIMEOUT)?;
     let id = reply.get("sessionId").and_then(Value::as_str).ok_or("hermes acp session/new returned no sessionId")?.to_string();
     with_state(|s| {
+        if s.generation != generation {
+            return Err("discarded stale new session".to_string());
+        }
         let session = s.config.sessions.entry(key.to_string()).or_default();
         session.id = id.clone();
         session.updated_at = crate::mcp::now_epoch_ms();
-    });
+        Ok(())
+    })?;
+    *client.loaded_session.lock().unwrap_or_else(|e| e.into_inner()) = Some((key.to_string(), id.clone()));
+    commit_controls(client, key, generation, parse_controls(&reply))?;
     persist();
     Ok(id)
 }
 
+pub(crate) fn prepare_shortcut(
+    alive: bool,
+    client_profile: Option<&str>,
+    profile: Option<&str>,
+    client_cwd: Option<&str>,
+    cwd: &str,
+    loaded: Option<&(String, String)>,
+    key: &str,
+    session_id: &str,
+    source: &str,
+) -> bool {
+    alive
+        && client_profile == profile
+        && client_cwd == Some(cwd)
+        && loaded.is_some_and(|(loaded_key, id)| loaded_key == key && id == session_id && !id.is_empty())
+        && source == "live"
+}
+
+fn prepare_blocking(app: &AppHandle) -> Result<HermesChatState, String> {
+    let shortcut = with_state(|s| {
+        let cwd = resolve_cwd(&s.config.cwd);
+        let key = identity_key(s.config.profile.as_deref(), &cwd);
+        let session_id = s.config.sessions.get(&key).map(|session| session.id.clone()).unwrap_or_default();
+        let loaded = s.client.as_ref().and_then(|client| client.loaded_session.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        let source = s.controls.get(&key).map(|controls| controls.source.as_str()).unwrap_or("");
+        s.client.as_ref().is_some_and(|client| prepare_shortcut(
+            client.alive.load(Ordering::SeqCst),
+            s.client_profile.as_deref(),
+            s.config.profile.as_deref(),
+            s.client_cwd.as_deref(),
+            &cwd,
+            loaded.as_ref(),
+            &key,
+            &session_id,
+            source,
+        ))
+    });
+    if shortcut {
+        return Ok(local_hermes_state(app.clone()));
+    }
+    connect(app)?;
+    emit_state_sync(app);
+    Ok(local_hermes_state(app.clone()))
+}
+
 fn fail_turn(app: &AppHandle, message: &str) {
-    let (turn, key) = with_state(|s| (s.turn.take(), s.turn_key.take()));
+    let (turn, key) = with_state(|s| {
+        s.permission = None;
+        s.cancel_requested = false;
+        (s.turn.take(), s.turn_key.take())
+    });
     let Some(turn) = turn else { return };
     if let Some(key) = key {
         with_state(|s| {
@@ -979,7 +1737,11 @@ fn fail_turn(app: &AppHandle, message: &str) {
 }
 
 fn finish_turn(app: &AppHandle, reply: Result<Value, String>) {
-    let (turn, key) = with_state(|s| (s.turn.take(), s.turn_key.take()));
+    let (turn, key) = with_state(|s| {
+        s.permission = None;
+        s.cancel_requested = false;
+        (s.turn.take(), s.turn_key.take())
+    });
     let Some(turn) = turn else { return };
     let stop_reason = reply.as_ref().ok().and_then(|r| r.get("stopReason")).and_then(Value::as_str).unwrap_or("error").to_string();
     with_state(|s| {
@@ -1001,45 +1763,14 @@ fn finish_turn(app: &AppHandle, reply: Result<Value, String>) {
     set_state(app, "ready");
 }
 
-fn send_flow(app: AppHandle, text: String, images: Vec<ImageAttachment>) {
-    let (user, assistant) = with_state(|s| {
-        let cwd = resolve_cwd(&s.config.cwd);
-        let key = identity_key(s.config.profile.as_deref(), &cwd);
-        let now = crate::mcp::now_epoch_ms();
-        let user = StoredMessage {
-            id: format!("u-{now}"),
-            role: "user".into(),
-            text: text.clone(),
-            image_count: images.len() as u32,
-            thought: None,
-            tools: Vec::new(),
-            at: now,
-        };
-        let assistant = StoredMessage {
-            id: format!("m-{now}"),
-            role: "assistant".into(),
-            text: String::new(),
-            image_count: 0,
-            thought: None,
-            tools: Vec::new(),
-            at: now + 1,
-        };
-        let session = s.config.sessions.entry(key.clone()).or_default();
-        session.messages.push(user.clone());
-        trim_messages(&mut session.messages);
-        session.updated_at = now;
-        s.turn = Some(assistant.clone());
-        s.turn_key = Some(key.clone());
-        s.state = "busy";
-        (user, assistant)
-    });
-    persist();
-    emit_chat(&app, &ChatEvent::Status { state: "busy".into() });
-    emit_chat(&app, &ChatEvent::Turn { user, assistant });
-    emit_agent(&app, "thinking", None);
+fn send_flow(app: AppHandle, text: String, images: Vec<ImageAttachment>, files: Vec<FileDescriptor>) {
     let connected = connect(&app);
+    if with_state(|s| s.cancel_requested) {
+        finish_turn(&app, Ok(json!({ "stopReason": "cancelled" })));
+        return;
+    }
     let sent = match &connected {
-        Ok((client, session_id)) => client.begin_prompt(session_id, prompt_blocks(&text, &images)),
+        Ok((client, session_id)) => client.begin_prompt(session_id, prompt_blocks(&text, &images, &files)),
         Err(error) => Err(error.clone()),
     };
     if let Err(error) = sent {
@@ -1058,47 +1789,160 @@ pub fn shutdown() {
 #[tauri::command]
 pub fn local_hermes_state(app: AppHandle) -> HermesChatState {
     remember_app(&app);
-    let cwd = resolve_cwd(&with_state(|s| s.config.cwd.clone()));
-    let profile = with_state(|s| s.config.profile.clone());
+    let (configured_cwd, profile, state, hide_on_blur, hotkey, live_turn, live_key, live_perm) = with_state(|s| {
+        (
+            s.config.cwd.clone(),
+            s.config.profile.clone(),
+            s.state,
+            s.config.hide_on_blur,
+            s.config.hotkey.clone(),
+            s.turn.clone(),
+            s.turn_key.clone(),
+            s.permission.clone(),
+        )
+    });
+    let cwd = resolve_cwd(&configured_cwd);
     let key = identity_key(profile.as_deref(), &cwd);
-    let (state, busy, hide_on_blur) = with_state(|s| (s.state, s.turn.is_some(), s.config.hide_on_blur));
+    let (controls, window, recent_models, recent_cwds) = with_state(|s| {
+        let controls = s.controls.get(&key).cloned().or_else(|| s.config.sessions.get(&key).map(cached_controls)).unwrap_or_else(|| HermesSessionControls { source: "cached".into(), ..Default::default() });
+        (controls, s.config.window.clone(), s.config.recent_models.clone(), s.config.recent_cwds.clone())
+    });
+    let mut messages = current_messages(&key);
+    let mut streaming_id = None;
+    let mut permission = None;
+    if let Some(turn) = live_turn {
+        if live_key.as_deref() == Some(key.as_str()) {
+            streaming_id = Some(turn.id.clone());
+            permission = live_perm;
+            messages.push(turn);
+        }
+    }
+    let bots = scan_bots(&orca_bots_dir());
+    let profiles = scan_profiles(&hermes_profiles_dir());
+    let identity = IdentityView {
+        bot_name: bot_name_for(&cwd, &bots).unwrap_or_default(),
+        cwd: cwd.clone(),
+        profile: profile.unwrap_or_else(|| "default".into()),
+    };
+    let general = cwd == home_dir().to_string_lossy().as_ref();
+    let locale = crate::i18n::effective_locale(&crate::config::load_settings().language).to_string();
     HermesChatState {
         state: state.into(),
-        busy,
-        identity: identity_view(&cwd),
-        messages: current_messages(&key),
+        busy: streaming_id.is_some(),
+        streaming_id,
+        permission,
+        identity,
+        messages,
         hide_on_blur,
         supported: cfg!(target_os = "macos"),
+        locale,
+        bots,
+        profiles,
+        general,
+        hotkey,
+        controls,
+        window,
+        recent_models,
+        recent_cwds,
     }
 }
 
 #[tauri::command]
-pub fn local_hermes_send(app: AppHandle, text: String, images: Vec<ImageAttachment>) -> Result<(), String> {
+pub async fn local_hermes_prepare(app: AppHandle) -> Result<HermesChatState, String> {
     remember_app(&app);
-    if with_state(|s| s.turn.is_some()) {
-        return Err("hermes is still answering the previous message".into());
-    }
+    tauri::async_runtime::spawn_blocking(move || prepare_blocking(&app))
+        .await
+        .map_err(|e| format!("prepare task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn local_hermes_send(app: AppHandle, text: String, images: Vec<ImageAttachment>, files: Vec<FileDescriptor>) -> Result<(), String> {
+    remember_app(&app);
     if images.len() > MAX_IMAGES {
         return Err(format!("at most {MAX_IMAGES} images"));
     }
     if let Some(bad) = images.iter().find(|image| !is_valid_image(&image.mime_type, &image.data)) {
         return Err(format!("unsupported image {}", bad.mime_type));
     }
-    if text.trim().is_empty() && images.is_empty() {
+    let files = validate_files(&files)?;
+    if text.trim().is_empty() && images.is_empty() && files.is_empty() {
         return Err("nothing to send".into());
     }
-    std::thread::spawn(move || send_flow(app, text, images));
+    let stored_attachments = stored_attachments(&images, &files);
+    let claimed = with_state(|s| {
+        if s.turn.is_some() {
+            return Err("hermes is still answering the previous message".to_string());
+        }
+        let cwd = resolve_cwd(&s.config.cwd);
+        let key = identity_key(s.config.profile.as_deref(), &cwd);
+        let now = crate::mcp::now_epoch_ms();
+        let user = StoredMessage {
+            id: format!("u-{now}"),
+            role: "user".into(),
+            text: text.clone(),
+            image_count: images.len() as u32,
+            attachments: stored_attachments,
+            thought: None,
+            tools: Vec::new(),
+            at: now,
+        };
+        let assistant = StoredMessage {
+            id: format!("m-{now}"),
+            role: "assistant".into(),
+            text: String::new(),
+            image_count: 0,
+            attachments: Vec::new(),
+            thought: None,
+            tools: Vec::new(),
+            at: now + 1,
+        };
+        let session = s.config.sessions.entry(key.clone()).or_default();
+        session.messages.push(user.clone());
+        trim_messages(&mut session.messages);
+        session.updated_at = now;
+        s.turn = Some(assistant.clone());
+        s.turn_key = Some(key);
+        s.permission = None;
+        s.cancel_requested = false;
+        s.state = "busy";
+        Ok((user, assistant))
+    })?;
+    let (user, assistant) = claimed;
+    persist();
+    emit_chat(&app, &ChatEvent::Status { state: "busy".into() });
+    emit_chat(&app, &ChatEvent::Turn { user, assistant });
+    emit_agent(&app, "thinking", None);
+    std::thread::spawn(move || send_flow(app, text, images, files));
     Ok(())
 }
 
 #[tauri::command]
-pub fn local_hermes_cancel() {
-    let (client, key, busy) = with_state(|s| (s.client.clone(), s.turn_key.clone(), s.turn.is_some()));
-    if let (Some(client), Some(key), true) = (client, key, busy) {
+pub fn local_hermes_cancel(app: AppHandle) {
+    let (client, key, turn_id) = with_state(|s| {
+        if s.turn.is_none() {
+            return (None, None, None);
+        }
+        s.cancel_requested = true;
+        (s.client.clone(), s.turn_key.clone(), s.turn.as_ref().map(|t| t.id.clone()))
+    });
+    let Some(turn_id) = turn_id else { return };
+    if let (Some(client), Some(key)) = (client, key) {
         let session_id = with_state(|s| s.config.sessions.get(&key).map(|x| x.id.clone())).unwrap_or_default();
         if !session_id.is_empty() {
             let _ = client.notify("session/cancel", json!({ "sessionId": session_id }));
         }
+        let app_for_wd = app.clone();
+        let client_for_wd = client.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            let stale = with_state(|s| {
+                s.cancel_requested && s.turn.as_ref().is_some_and(|t| t.id == turn_id)
+            });
+            if stale {
+                client_for_wd.prompt_id.store(0, Ordering::SeqCst);
+                finish_turn(&app_for_wd, Ok(json!({ "stopReason": "cancelled" })));
+            }
+        });
     }
 }
 
@@ -1107,7 +1951,7 @@ fn status_for(app: &AppHandle, message: &str) -> HermesChatStatus {
     let cwd = resolve_cwd(&with_state(|s| s.config.cwd.clone()));
     let profile = with_state(|s| s.config.profile.clone());
     let key = identity_key(profile.as_deref(), &cwd);
-    let (state, has_client, hide_on_blur) = with_state(|s| (s.state, s.client.is_some(), s.config.hide_on_blur));
+    let (state, has_client, hide_on_blur, hotkey) = with_state(|s| (s.state, s.client.is_some(), s.config.hide_on_blur, s.config.hotkey.clone()));
     let availability = if !cfg!(target_os = "macos") {
         "unsupported"
     } else if hermes_bin().is_none() {
@@ -1133,6 +1977,7 @@ fn status_for(app: &AppHandle, message: &str) -> HermesChatStatus {
         hide_on_blur,
         general: with_state(|s| resolve_cwd(&s.config.cwd) == home_dir().to_string_lossy().as_ref()),
         message_count: with_state(|s| s.config.sessions.get(&key).map(|x| x.messages.len()).unwrap_or(0)),
+        hotkey,
     }
 }
 
@@ -1152,86 +1997,224 @@ pub fn local_hermes_connect(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn local_hermes_set_cwd(app: AppHandle, cwd: Option<String>) -> Result<HermesChatStatus, String> {
-    if with_state(|s| s.turn.is_some()) {
-        return Err("wait for Hermes to finish before switching identity".into());
-    }
-    let resolved = cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(|c| {
-        let path = PathBuf::from(shellexpand(c));
+pub async fn local_hermes_set_cwd(app: AppHandle, cwd: Option<String>) -> Result<HermesChatStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = CONNECT_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner());
+        ensure_switch_idle(with_state(|s| s.turn.is_some()))?;
+        let requested = cwd.as_deref().map(str::trim).filter(|value| !value.is_empty()).map(shellexpand).unwrap_or_else(|| home_dir().to_string_lossy().into_owned());
+        let path = PathBuf::from(requested);
         if !path.is_dir() {
-            return Err(format!("{} is not a directory", truncate_chars(c, 80)));
+            return Err(format!("{} is not a directory", truncate_chars(&path.to_string_lossy(), 80)));
         }
-        Ok(path.to_string_lossy().into_owned())
-    }).transpose()?;
-    with_state(|s| {
-        s.config.cwd = resolved;
-        s.turn = None;
-        s.turn_key = None;
-    });
-    persist();
-    Ok(status_for(&app, ""))
+        let canonical = path.canonicalize().map_err(|e| format!("could not resolve directory: {e}"))?.to_string_lossy().into_owned();
+        let previous = resolve_cwd(&with_state(|s| s.config.cwd.clone()));
+        if canonical == previous {
+            return Ok(status_for(&app, ""));
+        }
+        let old = with_state(|s| {
+            s.generation += 1;
+            s.config.cwd = (canonical != home_dir().to_string_lossy().as_ref()).then_some(canonical.clone());
+            s.turn = None;
+            s.turn_key = None;
+            s.permission = None;
+            s.client_profile = None;
+            s.client_cwd = None;
+            s.client.take()
+        });
+        if let Some(old) = old {
+            old.stop();
+        }
+        remember_cwd(&canonical);
+        persist();
+        emit_state_sync(&app);
+        drop(guard);
+        if prepare_blocking(&app).is_err() {
+            set_state(&app, "offline");
+            emit_state_sync(&app);
+        }
+        Ok(status_for(&app, ""))
+    })
+    .await
+    .map_err(|e| format!("directory switch task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn local_hermes_set_profile(app: AppHandle, profile: Option<String>) -> Result<HermesChatStatus, String> {
-    if let Some(name) = profile.as_deref() {
-        if !is_valid_profile_name(name) || profile_dir(name).map_or(true, |p| !p.is_dir()) {
-            return Err(format!("unknown Hermes profile {name}"));
+pub async fn local_hermes_set_profile(app: AppHandle, profile: Option<String>) -> Result<HermesChatStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(name) = profile.as_deref() {
+            if !is_valid_profile_name(name) || profile_dir(name).map_or(true, |p| !p.is_dir()) {
+                return Err(format!("unknown Hermes profile {name}"));
+            }
         }
-    }
-    if with_state(|s| s.turn.is_some()) {
-        return Err("wait for Hermes to finish before switching profile".into());
-    }
+        ensure_switch_idle(with_state(|s| s.turn.is_some()))?;
+        with_state(|s| {
+            s.generation += 1;
+            s.config.profile = profile;
+            s.turn = None;
+            s.turn_key = None;
+            s.permission = None;
+        });
+        let old = with_state(|s| s.client.take());
+        if let Some(old) = old {
+            old.stop();
+        }
+        with_state(|s| {
+            s.client_profile = None;
+            s.client_cwd = None;
+        });
+        persist();
+        emit_state_sync(&app);
+        if prepare_blocking(&app).is_err() {
+            set_state(&app, "offline");
+            emit_state_sync(&app);
+        }
+        Ok(status_for(&app, ""))
+    })
+    .await
+    .map_err(|e| format!("profile switch task failed: {e}"))?
+}
+
+pub(crate) fn ensure_switch_idle(turn_active: bool) -> Result<(), String> {
+    if turn_active { Err("wait for this turn to finish before switching".into()) } else { Ok(()) }
+}
+
+fn setter_context() -> Result<(Arc<Client>, String, u64, HermesSessionControls), String> {
     with_state(|s| {
-        s.config.profile = profile;
-        s.turn = None;
-        s.turn_key = None;
-    });
-    let old = with_state(|s| s.client.take());
-    if let Some(old) = old {
-        old.stop();
-    }
-    with_state(|s| s.client_profile = None);
-    persist();
-    Ok(status_for(&app, ""))
+        ensure_switch_idle(s.turn.is_some())?;
+        let cwd = resolve_cwd(&s.config.cwd);
+        let key = identity_key(s.config.profile.as_deref(), &cwd);
+        let client = s.client.clone().filter(|client| client.alive.load(Ordering::SeqCst)).ok_or("Hermes is not connected")?;
+        let controls = s.controls.get(&key).cloned().filter(|controls| controls.source == "live").ok_or("session controls are not live")?;
+        Ok((client, key, s.generation, controls))
+    })
+}
+
+#[tauri::command]
+pub async fn local_hermes_set_model(app: AppHandle, model_id: String) -> Result<HermesChatState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (client, key, generation, controls) = setter_context()?;
+        if controls.current_model_id == model_id {
+            return Ok(local_hermes_state(app));
+        }
+        if !controls.available_models.iter().any(|model| model.id == model_id) {
+            return Err("unknown model".into());
+        }
+        let reply = if controls.config_options.iter().any(|option| option.id == "model") {
+            client.request("session/set_config_option", json!({ "sessionId": client.loaded_session.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, id)| id.clone()), "configId": "model", "value": model_id }), SESSION_TIMEOUT)?
+        } else {
+            client.request("session/set_model", json!({ "sessionId": client.loaded_session.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, id)| id.clone()), "modelId": model_id }), SESSION_TIMEOUT)?
+        };
+        if with_state(|s| s.turn.is_some()) {
+            return Err("model switch completed after a new turn started; refresh before sending".into());
+        }
+        let mut next = controls;
+        apply_setter_reply(&mut next, &reply, SetterTarget::Model(model_id));
+        commit_controls(&client, &key, generation, next.clone())?;
+        remember_model(&next.current_model_id);
+        persist();
+        emit_state_sync(&app);
+        Ok(local_hermes_state(app))
+    })
+    .await
+    .map_err(|e| format!("model switch task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn local_hermes_set_mode(app: AppHandle, mode_id: String) -> Result<HermesChatState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (client, key, generation, controls) = setter_context()?;
+        if controls.current_mode_id == mode_id {
+            return Ok(local_hermes_state(app));
+        }
+        if !controls.available_modes.iter().any(|mode| mode.id == mode_id) {
+            return Err("unknown mode".into());
+        }
+        let session_id = client.loaded_session.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, id)| id.clone());
+        let reply = if controls.config_options.iter().any(|option| option.id == "edit_approval_policy") {
+            let policy = mode_to_policy(&mode_id).ok_or("unknown approval mode")?;
+            client.request("session/set_config_option", json!({ "sessionId": session_id, "configId": "edit_approval_policy", "value": policy }), SESSION_TIMEOUT)?
+        } else {
+            client.request("session/set_mode", json!({ "sessionId": session_id, "modeId": mode_id }), SESSION_TIMEOUT)?
+        };
+        if with_state(|s| s.turn.is_some()) {
+            return Err("mode switch completed after a new turn started; refresh before sending".into());
+        }
+        let mut next = controls;
+        apply_setter_reply(&mut next, &reply, SetterTarget::Mode(mode_id));
+        commit_controls(&client, &key, generation, next)?;
+        emit_state_sync(&app);
+        Ok(local_hermes_state(app))
+    })
+    .await
+    .map_err(|e| format!("mode switch task failed: {e}"))?
 }
 
 #[tauri::command]
 pub fn local_hermes_set_hide_on_blur(app: AppHandle, enabled: bool) -> HermesChatStatus {
     with_state(|s| s.config.hide_on_blur = enabled);
     persist();
+    emit_state_sync(&app);
     status_for(&app, "")
 }
 
 #[tauri::command]
-pub fn local_hermes_new_session(app: AppHandle) -> Result<HermesChatState, String> {
-    if with_state(|s| s.turn.is_some()) {
-        return Err("wait for Hermes to finish before starting a new conversation".into());
-    }
-    let cwd = resolve_cwd(&with_state(|s| s.config.cwd.clone()));
-    let profile = with_state(|s| s.config.profile.clone());
-    let key = identity_key(profile.as_deref(), &cwd);
-    let connected = connect(&app).map(|(client, _)| client);
-    let fresh = match connected {
-        Ok(client) => match client.request("session/new", json!({ "cwd": cwd, "mcpServers": [] }), SESSION_TIMEOUT) {
-            Ok(reply) => reply.get("sessionId").and_then(Value::as_str).map(str::to_string),
-            Err(error) => return Err(error),
-        },
-        Err(error) => {
-            set_state(&app, "offline");
-            return Err(error);
+pub fn local_hermes_set_hotkey(app: AppHandle, hotkey: String) -> Result<HermesChatStatus, String> {
+    let trimmed = hotkey.trim();
+    let normalized = if trimmed.is_empty() {
+        String::new()
+    } else {
+        let norm = crate::config::normalize_pause_hotkey(trimmed);
+        if norm.is_empty() || crate::config::parse_pause_hotkey_vk(&norm).is_none() {
+            return Err(format!("invalid hotkey: {}", truncate_chars(trimmed, 40)));
         }
+        norm
     };
-    with_state(|s| {
-        let session = s.config.sessions.entry(key).or_default();
-        session.messages.clear();
-        if let Some(id) = fresh {
-            session.id = id;
-        }
-        session.updated_at = crate::mcp::now_epoch_ms();
-    });
+    with_state(|s| s.config.hotkey = normalized);
     persist();
-    Ok(local_hermes_state(app))
+    emit_state_sync(&app);
+    Ok(status_for(&app, ""))
+}
+
+#[tauri::command]
+pub async fn local_hermes_new_session(app: AppHandle) -> Result<HermesChatState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if with_state(|s| s.turn.is_some()) {
+            return Err("wait for Hermes to finish before starting a new conversation".into());
+        }
+        let cwd = resolve_cwd(&with_state(|s| s.config.cwd.clone()));
+        let profile = with_state(|s| s.config.profile.clone());
+        let key = identity_key(profile.as_deref(), &cwd);
+        let client = connect(&app).map(|(client, _)| client).map_err(|error| {
+            set_state(&app, "offline");
+            error
+        })?;
+        let generation = with_state(|s| {
+            s.generation += 1;
+            s.generation
+        });
+        client.generation.store(generation, Ordering::SeqCst);
+        *client.loaded_session.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let reply = client.request("session/new", json!({ "cwd": cwd, "mcpServers": [] }), SESSION_TIMEOUT)?;
+        let fresh = reply.get("sessionId").and_then(Value::as_str).map(str::to_string).ok_or("hermes acp session/new returned no sessionId")?;
+        with_state(|s| {
+            if s.generation != generation {
+                return Err("discarded stale new session".to_string());
+            }
+            let session = s.config.sessions.entry(key.clone()).or_default();
+            session.messages.clear();
+            session.id = fresh.clone();
+            session.updated_at = crate::mcp::now_epoch_ms();
+            s.permission = None;
+            Ok(())
+        })?;
+        *client.loaded_session.lock().unwrap_or_else(|e| e.into_inner()) = Some((key.clone(), fresh));
+        commit_controls(&client, &key, generation, parse_controls(&reply))?;
+        persist();
+        emit_state_sync(&app);
+        Ok(local_hermes_state(app))
+    })
+    .await
+    .map_err(|e| format!("new session task failed: {e}"))?
 }
 
 #[cfg(test)]
@@ -1259,24 +2242,38 @@ mod tests {
 
     #[test]
     fn prompt_carries_text_then_images() {
-        let blocks = prompt_blocks("hello", &[ImageAttachment { mime_type: "image/png".into(), data: "AAAA".into() }]);
+        let blocks = prompt_blocks("hello", &[ImageAttachment { mime_type: "image/png".into(), data: "AAAA".into(), ..Default::default() }], &[]);
         assert_eq!(blocks, json!([{ "type": "text", "text": "hello" }, { "type": "image", "data": "AAAA", "mimeType": "image/png" }]));
-        assert_eq!(prompt_blocks("  ", &[]), json!([]));
+        assert_eq!(prompt_blocks("  ", &[], &[]), json!([]));
     }
 
     #[test]
     fn updates_fold_into_the_turn_message() {
-        let mut turn = StoredMessage { id: "m1".into(), role: "assistant".into(), text: String::new(), image_count: 0, thought: None, tools: Vec::new(), at: 0 };
+        let mut turn = StoredMessage { id: "m1".into(), role: "assistant".into(), text: String::new(), image_count: 0, attachments: Vec::new(), thought: None, tools: Vec::new(), at: 0 };
         assert_eq!(apply_update(&json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "po" } }), &mut turn), UpdateEffect::Message);
         apply_update(&json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "ng" } }), &mut turn);
         apply_update(&json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "hmm" } }), &mut turn);
         assert_eq!((turn.text.as_str(), turn.thought.as_deref()), ("pong", Some("hmm")));
-        assert_eq!(apply_update(&json!({ "sessionUpdate": "tool_call", "toolCall": tool("t1", "in_progress", "execute", Some("ls -la")) }), &mut turn), UpdateEffect::Tool(0));
+        // Real flat ACP shape (ToolCallStart / ToolCallProgress)
+        assert_eq!(apply_update(&json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "run", "kind": "execute", "status": "in_progress", "rawInput": { "command": "ls -la" } }), &mut turn), UpdateEffect::Tool(0));
         assert_eq!((turn.tools[0].name.as_str(), turn.tools[0].detail.as_str(), turn.tools[0].status.as_str()), ("Bash · run", "ls -la", "running"));
-        assert_eq!(apply_update(&json!({ "sessionUpdate": "tool_call_update", "toolCall": tool("t1", "completed", "execute", None) }), &mut turn), UpdateEffect::Tool(0));
+        assert_eq!(apply_update(&json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed" }), &mut turn), UpdateEffect::Tool(0));
         assert_eq!(turn.tools[0].status, "done");
-        apply_update(&json!({ "sessionUpdate": "tool_call_update", "toolCall": tool("t2", "cancelled", "edit", None) }), &mut turn);
-        assert_eq!((turn.tools.len(), turn.tools[1].status.as_str()), (2, "denied"));
+        apply_update(&json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2", "title": "patch", "kind": "edit", "status": "cancelled" }), &mut turn);
+        assert_eq!((turn.tools.len(), turn.tools[1].status.as_str(), turn.tools[1].name.as_str()), (2, "denied", "Edit · patch"));
+        // Nested fallback shape still works
+        apply_update(&json!({ "sessionUpdate": "tool_call", "toolCall": tool("t3", "pending", "read", Some("a.rs")) }), &mut turn);
+        assert_eq!((turn.tools[2].name.as_str(), turn.tools[2].detail.as_str(), turn.tools[2].status.as_str()), ("Read · run", "a.rs", "pending"));
+        // Secret redaction in tool_detail and ask_request
+        let secret_call = tool("t4", "in_progress", "execute", Some("curl -H 'Authorization: Bearer sk-secret123456' https://example.com"));
+        let detail = tool_detail(&secret_call);
+        assert!(detail.contains("Bearer ***") && !detail.contains("sk-secret123456"), "secret leaked in {detail}");
+        let req = ask_request(&secret_call, true);
+        assert!(!req["detail"].as_str().unwrap_or("").contains("sk-secret123456"));
+        // Trusted hooks scoping
+        assert!(is_trusted_hooks_cwd_in("/Users/u", Path::new("/Users/u"), Path::new("/Users/u/.orca/bots")));
+        assert!(is_trusted_hooks_cwd_in("/Users/u/.orca/bots/bot-1", Path::new("/Users/u"), Path::new("/Users/u/.orca/bots")));
+        assert!(!is_trusted_hooks_cwd_in("/tmp/untrusted-repo", Path::new("/Users/u"), Path::new("/Users/u/.orca/bots")));
         assert_eq!(apply_update(&json!({ "sessionUpdate": "usage_update", "used": 5 }), &mut turn), UpdateEffect::Usage);
         assert_eq!(apply_update(&json!({ "sessionUpdate": "anything_else" }), &mut turn), UpdateEffect::None);
     }
@@ -1285,6 +2282,8 @@ mod tests {
     fn permission_options_and_outcomes_follow_acp_kinds() {
         let options = json!([{ "optionId": "allow_session", "kind": "allow_always", "name": "session" }, { "optionId": "allow_once", "kind": "allow_once", "name": "once" }, { "optionId": "nope", "kind": "reject_once", "name": "deny" }]);
         assert_eq!(permission_option_ids(&options), (Some("allow_once".into()), Some("nope".into())));
+        let renamed = json!([{ "optionId": "yes_once", "kind": "allow_once", "name": "once" }, { "optionId": "no_once", "kind": "reject_once", "name": "no" }]);
+        assert_eq!(permission_option_ids(&renamed), (Some("yes_once".into()), Some("no_once".into())));
         assert_eq!(permission_option_ids(&json!([])), (None, None));
         let (allow, deny): (Option<&str>, Option<&str>) = (Some("allow_once"), Some("deny"));
         assert_eq!(permission_outcome(&json!({ "ok": true, "index": 1 }), allow, deny), json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }));
@@ -1293,11 +2292,159 @@ mod tests {
             assert_eq!(permission_outcome(&reply, allow, deny), json!({ "outcome": { "outcome": "cancelled" } }));
         }
         assert_eq!(permission_outcome(&json!({ "ok": true, "index": 1 }), None, deny), json!({ "outcome": { "outcome": "cancelled" } }));
+        assert_eq!(permission_outcome(&json!({ "ok": true, "index": 1 }), allow, None), json!({ "outcome": { "outcome": "cancelled" } }));
         let call = json!({ "toolCallId": "t", "kind": "execute", "rawInput": { "command": "rm -rf dist" } });
         let request = ask_request(&call, true);
         assert_eq!((request["question"].as_str().is_some(), request["detail"].clone(), request["options"].clone(), request["plateText"].clone()), (true, json!("rm -rf dist"), json!(["拒绝", "允许"]), json!("Bash?")));
         assert_eq!(ask_request(&call, false)["options"], json!(["Deny", "Allow"]));
         assert_eq!(plate_text(&json!({ "kind": "edit" })), "Edit?");
+    }
+
+    #[test]
+    fn session_metadata_uses_acp_camel_case_and_inserts_current_model() {
+        let controls = parse_controls(&json!({
+            "sessionId": "s1",
+            "models": {
+                "currentModelId": "custom:ollama:qwen3-coder:30b",
+                "availableModels": [{ "modelId": "openrouter:moonshotai/kimi-k3.1-pro", "name": "OpenRouter · moonshotai/kimi-k3.1-pro", "description": "Provider: OpenRouter • current" }]
+            },
+            "modes": { "currentModeId": "accept_edits", "availableModes": [{ "id": "accept_edits", "name": "Accept", "description": "workspace" }] },
+            "configOptions": [{ "id": "edit_approval_policy", "currentValue": "workspace_session", "options": [{ "value": "ask", "name": "Ask" }] }]
+        }));
+        assert_eq!(controls.source, "live");
+        assert_eq!(controls.current_model_id, "custom:ollama:qwen3-coder:30b");
+        assert_eq!(controls.available_models.len(), 2);
+        assert_eq!(controls.available_models[0].provider, "OpenRouter");
+        assert_eq!(controls.available_models[0].name, "moonshotai/kimi-k3.1-pro");
+        assert_eq!(controls.available_models[1].provider, "ollama");
+        assert_eq!(model_display_name("OpenRouter • bullet", "OpenRouter"), "bullet");
+        assert_eq!(controls.current_mode_id, "accept_edits");
+        assert_eq!(controls.config_options[0].current_value, "workspace_session");
+        let empty = parse_controls(&json!({ "sessionId": "empty" }));
+        assert_eq!(empty, HermesSessionControls { source: "live".into(), ..Default::default() });
+    }
+
+    #[test]
+    fn control_updates_apply_without_a_turn_and_reject_unknown_policy_modes() {
+        let mut controls = HermesSessionControls {
+            config_options: vec![HermesConfigOption { id: "edit_approval_policy".into(), current_value: "ask".into(), options: Vec::new() }],
+            ..Default::default()
+        };
+        assert!(apply_control_update(&mut controls, &json!({ "sessionUpdate": "config_option_update", "configOptions": [
+            { "id": "model", "currentValue": "openai:gpt-5.3", "options": [] },
+            { "id": "edit_approval_policy", "currentValue": "workspace_session", "options": [] }
+        ] })));
+        assert_eq!(controls.current_model_id, "openai:gpt-5.3");
+        assert_eq!(controls.current_mode_id, "accept_edits");
+        assert!(apply_control_update(&mut controls, &json!({ "sessionUpdate": "current_mode_update", "currentModeId": "dont_ask" })));
+        assert_eq!(controls.current_mode_id, "dont_ask");
+        assert_eq!(controls.config_options.iter().find(|option| option.id == "edit_approval_policy").map(|option| option.current_value.as_str()), Some("session"));
+        assert_eq!(mode_to_policy("default"), Some("ask"));
+        assert_eq!(mode_to_policy("accept_edits"), Some("workspace_session"));
+        assert_eq!(mode_to_policy("dont_ask"), Some("session"));
+        assert_eq!(mode_to_policy("everything"), None);
+        assert_eq!(policy_to_mode("ask"), Some("default"));
+        assert_eq!(policy_to_mode("workspace_session"), Some("accept_edits"));
+        assert_eq!(policy_to_mode("session"), Some("dont_ask"));
+        assert_eq!(policy_to_mode("everything"), None);
+        assert!(!apply_control_update(&mut controls, &json!({ "sessionUpdate": "agent_message_chunk" })));
+        let committed = json!({ "configOptions": [
+            { "id": "model", "currentValue": "openai:committed", "options": [] },
+            { "id": "edit_approval_policy", "currentValue": "session", "options": [] }
+        ] });
+        apply_setter_reply(&mut controls, &committed, SetterTarget::Model("openai:requested".into()));
+        assert_eq!(controls.current_model_id, "openai:committed");
+        assert_eq!(controls.current_mode_id, "dont_ask");
+        apply_setter_reply(&mut controls, &committed, SetterTarget::Mode("default".into()));
+        assert_eq!(controls.current_mode_id, "dont_ask");
+        apply_setter_reply(&mut controls, &json!({}), SetterTarget::Model("openai:fallback".into()));
+        assert_eq!(controls.current_model_id, "openai:fallback");
+        apply_setter_reply(&mut controls, &json!({}), SetterTarget::Mode("default".into()));
+        assert_eq!(controls.current_mode_id, "default");
+        assert!(ensure_switch_idle(true).is_err());
+        assert!(ensure_switch_idle(false).is_ok());
+    }
+
+    #[test]
+    fn descriptors_recognize_bitmap_and_common_text_mimes() {
+        let root = std::env::temp_dir().join(format!("kurocat-item188-mimes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, mime) in [
+            ("pixel.png", "image/png"),
+            ("photo.jpg", "image/jpeg"),
+            ("config.yaml", "application/yaml"),
+            ("task.sh", "text/x-shellscript"),
+            ("settings.toml", "application/toml"),
+            ("icon.svg", "image/svg+xml"),
+        ] {
+            let path = root.join(name);
+            std::fs::write(&path, "").unwrap();
+            assert_eq!(describe_file(path.to_str().unwrap()).unwrap().mime_type, mime, "{name}");
+        }
+        assert_eq!(file_mime_for_path(Path::new("/tmp/query.sql")), "application/sql");
+        assert_eq!(file_mime_for_path(Path::new("/tmp/main.go")), "text/x-go");
+        assert_eq!(file_mime_for_path(Path::new("/tmp/app.vue")), "text/x-vue");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resource_links_follow_images_and_file_uris_round_trip() {
+        let root = std::env::temp_dir().join(format!("kurocat-item188-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["a b#%.ts", "中文 文件.rs"] {
+            let path = root.join(name);
+            std::fs::write(&path, "fn main() {}").unwrap();
+            let descriptor = describe_file(path.to_str().unwrap()).unwrap();
+            assert!(descriptor.uri.starts_with("file:///"));
+            let url = url::Url::parse(&descriptor.uri).unwrap();
+            assert_eq!(url.to_file_path().unwrap(), path.canonicalize().unwrap());
+            assert_eq!(validate_files(&[descriptor.clone()]).unwrap(), vec![descriptor.clone()]);
+            let image = ImageAttachment { mime_type: "image/png".into(), data: "AAAA".into(), ..Default::default() };
+            let blocks = prompt_blocks("hello", &[image], &[descriptor.clone()]);
+            assert_eq!(blocks[0]["type"], "text");
+            assert_eq!(blocks[1]["type"], "image");
+            assert_eq!(blocks[2], json!({ "type": "resource_link", "uri": descriptor.uri, "name": descriptor.name, "mimeType": descriptor.mime_type }));
+        }
+        assert!(describe_file("relative.ts").is_err());
+        assert!(describe_file(root.to_str().unwrap()).is_err());
+        assert!(describe_file(root.join("missing").to_str().unwrap()).is_err());
+        let path = root.join("a b#%.ts");
+        let descriptor = describe_file(path.to_str().unwrap()).unwrap();
+        assert!(validate_files(&[descriptor.clone(), descriptor]).is_err());
+        let large = root.join("large.log");
+        std::fs::File::create(&large).unwrap().set_len(600 * 1024).unwrap();
+        assert_eq!(describe_file(large.to_str().unwrap()).unwrap().size, 600 * 1024);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stored_attachments_keep_metadata_but_never_image_data() {
+        let image = ImageAttachment {
+            mime_type: "image/png".into(), data: "AAAA-secret-image-data".into(), name: "截图.png".into(), size: 7,
+            path: Some("/tmp/截图.png".into()), width: Some(20), height: Some(10),
+        };
+        let file = FileDescriptor { name: "a.ts".into(), extension: "ts".into(), size: 12, mime_type: "application/typescript".into(), path: "/tmp/a.ts".into(), uri: "file:///tmp/a.ts".into() };
+        let attachments = stored_attachments(&[image], &[file]);
+        let body = serde_json::to_string(&attachments).unwrap();
+        assert!(body.contains("截图.png") && body.contains("a.ts"));
+        assert!(!body.contains("AAAA-secret-image-data") && !body.contains("fn main"));
+        let old: StoredMessage = serde_json::from_value(json!({ "id": "u", "role": "user", "imageCount": 2, "tools": [] })).unwrap();
+        assert_eq!(old.image_count, 2);
+        assert!(old.attachments.is_empty());
+    }
+
+    #[test]
+    fn prepare_and_client_reuse_require_live_identity_and_exact_cwd() {
+        let loaded = ("default|/a".to_string(), "s1".to_string());
+        assert!(prepare_shortcut(true, None, None, Some("/a"), "/a", Some(&loaded), "default|/a", "s1", "live"));
+        assert!(!prepare_shortcut(true, None, None, Some("/a"), "/a", Some(&loaded), "default|/a", "s1", "cached"));
+        assert!(!prepare_shortcut(true, None, None, Some("/a"), "/a", Some(&loaded), "default|/a", "other", "live"));
+        assert!(client_can_be_reused(true, None, None, Some("/trusted"), "/trusted"));
+        assert!(!client_can_be_reused(true, None, None, Some("/trusted"), "/untrusted"));
+        assert!(!client_can_be_reused(false, None, None, Some("/trusted"), "/trusted"));
+        assert!(!client_can_be_reused(true, Some("a"), None, Some("/trusted"), "/trusted"));
     }
 
     /// Talks to the real `hermes acp` on this machine. Handshake only: no prompt, no model call.
@@ -1336,7 +2483,7 @@ mod tests {
         assert!(is_valid_profile_name("feishuwork-2"));
         assert!(!is_valid_profile_name("../x") && !is_valid_profile_name(""));
         let mut messages: Vec<StoredMessage> = (0..MAX_STORED_MESSAGES + 3)
-            .map(|i| StoredMessage { id: i.to_string(), role: "user".into(), text: String::new(), image_count: 0, thought: None, tools: Vec::new(), at: i as u64 })
+            .map(|i| StoredMessage { id: i.to_string(), role: "user".into(), text: String::new(), image_count: 0, attachments: Vec::new(), thought: None, tools: Vec::new(), at: i as u64 })
             .collect();
         trim_messages(&mut messages);
         assert_eq!((messages.len(), messages[0].id.as_str()), (MAX_STORED_MESSAGES, "3"));

@@ -3,6 +3,7 @@ pub mod chat_window;
 pub mod decision_mcp;
 pub mod hermes_acp;
 pub mod media_activity;
+pub mod native_picker;
 pub mod obs_gate;
 pub mod orca_bridge;
 pub mod orca_bridge_install;

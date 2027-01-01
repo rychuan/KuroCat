@@ -265,38 +265,42 @@ export function orcaBridgeMenuCopy(locale: string = getActiveLocale()): OrcaBrid
 }
 
 export interface HermesChatMenuCopy {
-  title: string; open: string; tip: string;
+  title: string; open: string; refresh: string; tip: string;
   states: { unsupported: string; cliMissing: string; idle: string; connecting: string; ready: string; busy: string; offline: string };
   identityLabel: string; generalIdentity: string; customIdentity: string; customPlaceholder: string; apply: string;
   profileLabel: string; profileDefault: string; hideOnBlur: string;
+  hotkeyLabel: string; hotkeyPlaceholder: string; hotkeyApply: string;
   cliMissingBody: string; askOffBody: string; unsupportedBody: string; busyBody: string;
   failedTitle: string;
 }
 
 const HERMES_CHAT_MENU_COPY: Record<string, HermesChatMenuCopy> = {
   'zh-CN': {
-    title: '桌宠总管对话框', open: '打开对话框', tip: '双击小猫头部也能打开；收起后再打开会保留对话。',
+    title: '桌宠总管对话框', open: '打开对话框', refresh: '刷新', tip: '支持全局快捷键或双击小猫头部唤起/收起；对话历史会自动保留。',
     states: { unsupported: '仅 macOS', cliMissing: '未找到 hermes', idle: '待机', connecting: '连接中…', ready: '已就绪', busy: '回复中…', offline: '未连接' },
     identityLabel: '身份', generalIdentity: '通用助手', customIdentity: '自定义目录…', customPlaceholder: '~/orca/workspaces/某项目', apply: '应用',
     profileLabel: 'Hermes Profile', profileDefault: 'default', hideOnBlur: '失焦时自动收起',
+    hotkeyLabel: '全局快捷键', hotkeyPlaceholder: 'Alt+Shift+K（留空禁用）', hotkeyApply: '保存',
     cliMissingBody: '没有找到 hermes 命令，请先安装 Hermes Agent。', askOffBody: '桌宠确认气泡已关闭：Hermes 的高危操作会被一律拒绝。',
     unsupportedBody: '这个对话框目前只在 macOS 上提供。', busyBody: 'Hermes 正在回复，结束后才能切换身份或 Profile。',
     failedTitle: '设置没有保存',
   },
   'zh-TW': {
-    title: '桌寵總管對話框', open: '開啟對話框', tip: '雙擊小貓頭部也能開啟；收起後再開啟會保留對話。',
+    title: '桌寵總管對話框', open: '開啟對話框', refresh: '重新整理', tip: '支援全域快捷鍵或雙擊小貓頭部喚起/收起；對話歷史會自動保留。',
     states: { unsupported: '僅 macOS', cliMissing: '找不到 hermes', idle: '待機', connecting: '連線中…', ready: '已就緒', busy: '回覆中…', offline: '未連線' },
     identityLabel: '身份', generalIdentity: '通用助手', customIdentity: '自訂目錄…', customPlaceholder: '~/orca/workspaces/某專案', apply: '套用',
     profileLabel: 'Hermes Profile', profileDefault: 'default', hideOnBlur: '失去焦點時自動收起',
+    hotkeyLabel: '全域快捷鍵', hotkeyPlaceholder: 'Alt+Shift+K（留空停用）', hotkeyApply: '儲存',
     cliMissingBody: '沒有找到 hermes 命令，請先安裝 Hermes Agent。', askOffBody: '桌寵確認氣泡已關閉：Hermes 的高危操作會被一律拒絕。',
     unsupportedBody: '這個對話框目前只在 macOS 上提供。', busyBody: 'Hermes 正在回覆，結束後才能切換身份或 Profile。',
     failedTitle: '設定沒有儲存',
   },
   'en-US': {
-    title: 'Desktop manager chat', open: 'Open the chat', tip: 'Double-clicking the cat\'s head opens it too; the conversation survives hiding it.',
+    title: 'Desktop manager chat', open: 'Open the chat', refresh: 'Refresh', tip: 'Use the global hotkey or double-click the cat\'s head to toggle; conversations survive hiding.',
     states: { unsupported: 'macOS only', cliMissing: 'hermes not found', idle: 'Idle', connecting: 'Connecting…', ready: 'Ready', busy: 'Replying…', offline: 'Not connected' },
     identityLabel: 'Identity', generalIdentity: 'General assistant', customIdentity: 'Custom folder…', customPlaceholder: '~/orca/workspaces/project', apply: 'Apply',
     profileLabel: 'Hermes profile', profileDefault: 'default', hideOnBlur: 'Hide when focus leaves',
+    hotkeyLabel: 'Global hotkey', hotkeyPlaceholder: 'Alt+Shift+K (blank disables)', hotkeyApply: 'Save',
     cliMissingBody: 'The hermes command was not found. Install Hermes Agent first.', askOffBody: 'The desktop confirmation bubble is off, so every risky Hermes step is denied.',
     unsupportedBody: 'This chat window is available on macOS only.', busyBody: 'Hermes is replying. Identity and profile can be switched once it finishes.',
     failedTitle: 'The setting was not saved',

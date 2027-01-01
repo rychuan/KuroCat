@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { stripJsComments } from './strip-js-comments.mjs';
 import { HEAD_CHAT_TAP, HeadTapTracker } from '../src/local/headChatTap.ts';
 import { parseInline, parseMarkdown } from '../src/local/chat/markdown.ts';
-import { ChatModel, attachmentFromDataUrl, chatCopy, identityLabel, imageRejection, statusLabel } from '../src/local/chat/types.ts';
+import { ChatModel, FILE_LIMIT, IMAGE_LIMITS, INLINE_FILE_BYTES, attachmentFromDataUrl, chatCopy, formatBytes, identityLabel, imageRejection, isBinaryFile, shortCwd, statusLabel } from '../src/local/chat/types.ts';
 
 // The Hermes chat window: a double-click on the cat's head opens it, a resident `hermes acp`
 // answers, and every reply is rendered as text. The rules that can be checked without a window
@@ -22,7 +22,7 @@ const STATUS = {
 };
 
 function assistant(id) {
-  return { id, role: 'assistant', text: '', imageCount: 0, thought: null, tools: [], at: 2 };
+  return { id, role: 'assistant', text: '', imageCount: 0, attachments: [], thought: null, tools: [], at: 2 };
 }
 
 test('two taps on the head open the chat; other zones never pair', () => {
@@ -110,24 +110,60 @@ test('markdown renders lists, fenced code, and an open fence while streaming', (
     { type: 'code', lang: 'py', text: 'B' },
     { type: 'p', children: [{ type: 'text', text: 'c' }] },
   ], lost('连续两个代码块的解析变了'));
+  assert.deepEqual(parseMarkdown('# Title\n1. first\n2. second\n> note\n| A | B |\n| --- | --- |\n| 1 | 2 |'), [
+    { type: 'heading', level: 1, children: [{ type: 'text', text: 'Title' }] },
+    { type: 'ol', items: [[{ type: 'text', text: 'first' }], [{ type: 'text', text: 'second' }]] },
+    { type: 'quote', children: [{ type: 'text', text: 'note' }] },
+    { type: 'table', headers: [[{ type: 'text', text: 'A' }], [{ type: 'text', text: 'B' }]], rows: [[[{ type: 'text', text: '1' }], [{ type: 'text', text: '2' }]]] },
+  ], lost('标题/有序列表/引用/表格解析变了'));
+  assert.deepEqual(parseInline('*em* ~~old~~ [ok](https://example.com) [bad](javascript:alert(1))'), [
+    { type: 'em', text: 'em' },
+    { type: 'text', text: ' ' },
+    { type: 'del', text: 'old' },
+    { type: 'text', text: ' ' },
+    { type: 'link', text: 'ok', href: 'https://example.com/' },
+    { type: 'text', text: ' ' },
+    { type: 'text', text: '[bad](javascript:alert(1' },
+    { type: 'text', text: '))' },
+  ].reduce((acc, cur) => {
+    const prev = acc[acc.length - 1];
+    if (prev && prev.type === 'text' && cur.type === 'text') prev.text += cur.text;
+    else acc.push({ ...cur });
+    return acc;
+  }, []), lost('行内样式或安全链接校验变了'));
 });
 
 test('the chat window builds its content from text nodes only', () => {
-  for (const rel of ['src/local/chat/agentChatMain.ts', 'src/local/chat/markdown.ts']) {
-    assert.doesNotMatch(stripJsComments(read(rel)), /innerHTML|insertAdjacentHTML|outerHTML|document\.write/, lost(`${rel} 开始拼 HTML 了`));
+  for (const rel of ['src/local/chat/agentChatMain.ts', 'src/local/chat/markdown.ts', 'src/local/chat/types.ts', 'src/local/headChatTap.ts', 'src/local/hermesChatMenu.ts', 'src/local/strings.ts']) {
+    const code = stripJsComments(read(rel));
+    assert.doesNotMatch(code, /innerHTML|insertAdjacentHTML|outerHTML|document\.write/, lost(`${rel} 开始拼 HTML 了`));
+    assert.doesNotMatch(code, /window\.confirm\(|window\.alert\(|(?<![.\w])(?:confirm|alert)\s*\(/, lost(`${rel} 用了 WKWebView 会静默吞掉的 confirm/alert`));
   }
   const html = read('agent-chat.html');
   assert.doesNotMatch(html, /\son[a-z]+\s*=/i, lost('agent-chat.html 里出现了内联事件'));
+  assert.doesNotMatch(html, /kc-meta-hints|class="kc-meta"/, lost('底部快捷键提示区没有去掉'));
+  assert.match(html, /class="kc-btn is-icon kc-pin"/, lost('头部缺少钉住按钮'));
   assert.match(html, /<script type="module" src="\/src\/local\/chat\/agentChatMain\.ts"><\/script>/, lost('浮窗入口没有加载 agentChatMain.ts'));
   assert.match(html, /id="agent-chat-root"/);
+  assert.doesNotMatch(html, /kc-bot-select|type="file"|🎤|microphone/i, lost('顶部重复 Bot 选择器、旧文件输入或麦克风还在'));
+  assert.match(html, /class="kc-composer-box"[\s\S]*class="kc-input"[\s\S]*class="kc-toolbar"/, lost('多行输入与操作栏不在同一个圆角盒里'));
+  assert.match(html, /class="kc-toolbar-left"[\s\S]*kc-attach[\s\S]*kc-mode[\s\S]*kc-cwd[\s\S]*class="kc-toolbar-right"[\s\S]*kc-model[\s\S]*kc-send/, lost('底部操作栏左右分区或顺序变了'));
+  assert.match(html, /class="kc-btn is-icon kc-pin"[\s\S]*<svg[\s\S]*<path d="M8 9\.5v4"/, lost('现网 SVG 图钉被替换成了字符'));
+  assert.match(html, /class="kc-cwd-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13"/, lost('目录芯片没有使用内联 SVG 文件夹图标'));
+  assert.doesNotMatch(html, /kc-cwd-icon[^>]*>⌁/, lost('目录芯片仍在使用字符图标'));
+  const directions = [...html.matchAll(/class="kc-resize" data-direction="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(directions, ['North', 'South', 'East', 'West', 'NorthEast', 'NorthWest', 'SouthEast', 'SouthWest'], lost('八向缩放热区不完整'));
+  const chatMain = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  assert.match(chatMain, /startDragging\(/, lost('浮窗没有接入窗口拖动'));
+  assert.match(chatMain, /local_hermes_set_hide_on_blur/, lost('钉住按钮没有持久化失焦行为'));
 });
 
 test('streamed updates fold into the message that is streaming', () => {
   const model = new ChatModel();
   assert.equal(model.load([{ ...assistant('old'), text: 'earlier', thought: 'kept', tools: [{ id: 't', name: 'Bash', detail: '', status: 'done' }] }]), 'messages');
-  assert.deepEqual((model.messages.length, model.busy), (1, false));
-  assert.equal(model.apply({ type: 'turn', user: { id: 'u1', role: 'user', text: 'hi', imageCount: 2, thought: null, tools: [], at: 1 }, assistant: assistant('m1') }), 'messages');
-  assert.deepEqual((model.messages.length, model.busy, model.streamingId), (3, true, 'm1'));
+  assert.deepEqual([model.messages.length, model.busy], [1, false]);
+  assert.equal(model.apply({ type: 'turn', user: { id: 'u1', role: 'user', text: 'hi', imageCount: 2, attachments: [], thought: null, tools: [], at: 1 }, assistant: assistant('m1') }), 'messages');
+  assert.deepEqual([model.messages.length, model.busy, model.streamingId], [3, true, 'm1']);
   assert.equal(model.apply({ type: 'delta', id: 'm1', text: 'po' }), 'stream');
   model.apply({ type: 'thought', id: 'm1', text: 'thinking' });
   model.apply({ type: 'delta', id: 'm1', text: 'ng' });
@@ -151,7 +187,7 @@ test('streamed updates fold into the message that is streaming', () => {
 
   const final = { ...assistant('m1'), text: 'pong', thought: 'thinking', tools: model.messages[2].tools, at: 9 };
   assert.equal(model.apply({ type: 'done', message: final, stopReason: 'end_turn' }), 'messages');
-  assert.deepEqual((model.busy, model.streamingId, model.messages.length, model.messages[2]), (false, null, 3, final));
+  assert.deepEqual([model.busy, model.streamingId, model.messages.length, model.messages[2]], [false, null, 3, final]);
   assert.equal(model.apply({ type: 'done', message: { ...assistant('m9'), text: 'late' }, stopReason: 'cancelled' }), 'messages');
   assert.equal(model.messages[3].text, 'late', lost('收尾时还没入列的消息丢了'));
   assert.equal(model.apply({ type: 'error', message: 'hermes acp exited' }), 'messages');
@@ -159,8 +195,12 @@ test('streamed updates fold into the message that is streaming', () => {
   assert.equal(model.apply({ type: 'info', title: 'T', used: 5, size: 9 }), 'info');
   assert.deepEqual(model.info, { title: 'T', used: 5, size: 9 });
   assert.equal(model.apply({ type: 'status', state: 'working' }), 'status');
+  model.load([{ ...assistant('m-live'), text: 'hel' }], 'm-live', { title: 'Bash', detail: 'ls' });
+  assert.deepEqual([model.busy, model.streamingId, model.permission], [true, 'm-live', { title: 'Bash', detail: 'ls' }]);
+  assert.equal(model.apply({ type: 'delta', id: 'm-live', text: 'lo' }), 'stream');
+  assert.equal(model.messages[0].text, 'hello', lost('重开恢复流式状态后增量丢失'));
   model.load([]);
-  assert.deepEqual((model.messages.length, model.lastError, model.permission), (0, null, null));
+  assert.deepEqual([model.messages.length, model.lastError, model.permission, model.streamingId], [0, null, null, null]);
 });
 
 test('images are limited by type, count and size', () => {
@@ -198,6 +238,7 @@ test('the settings card maps the stored folder to an option and shows the most u
     assert.equal(menu.identitySelection({ ...STATUS, general: false, bots, identity: { ...STATUS.identity, cwd: '/tmp/x' } }), menu.CUSTOM_IDENTITY, lost('其它目录没有落到自定义'));
     assert.equal(menu.menuMessage({ ...STATUS }), '', lost('一切正常时也显示了提示'));
     assert.equal(menu.menuMessage({ ...STATUS, askEnabled: false }), copy.askOffBody);
+    assert.equal(menu.menuMessage({ ...STATUS, askEnabled: false, message: 'save failed' }), 'save failed', lost('审批关闭时把报错消息盖住了'));
     assert.equal(menu.menuMessage({ ...STATUS, askEnabled: false, availability: 'busy' }), copy.busyBody, lost('回复中的提示没有盖过审批提示'));
     assert.equal(menu.menuMessage({ ...STATUS, availability: 'cli_missing' }), copy.cliMissingBody);
     assert.equal(menu.menuMessage({ ...STATUS, supported: false }), copy.unsupportedBody);
@@ -216,8 +257,8 @@ test('the window, its capability, its entry point and its commands are all wired
   assert.ok(JSON.parse(read('src-tauri/capabilities/default.json')).windows.includes('agent-chat'), lost('capabilities 里没有 agent-chat 窗口'));
   assert.match(read('vite.config.ts'), /agentChat:\s*path\.resolve\(__dirname,\s*'agent-chat\.html'\)/, lost('vite 没有 agentChat 入口'));
   const lib = stripJsComments(read('src-tauri/src/lib.rs'));
-  for (const command of ['local_chat_toggle', 'local_chat_hide', 'local_chat_resize', 'local_hermes_state', 'local_hermes_send', 'local_hermes_cancel', 'local_hermes_new_session', 'local_hermes_status', 'local_hermes_connect', 'local_hermes_set_cwd', 'local_hermes_set_profile', 'local_hermes_set_hide_on_blur']) {
-    const owner = command.startsWith('local_chat_') ? 'chat_window' : 'hermes_acp';
+  for (const command of ['local_chat_toggle', 'local_chat_hide', 'local_chat_resize', 'local_chat_popover_height', 'local_chat_reset_size', 'local_chat_pick_files', 'local_chat_pick_directory', 'local_hermes_state', 'local_hermes_prepare', 'local_hermes_send', 'local_hermes_cancel', 'local_hermes_new_session', 'local_hermes_status', 'local_hermes_connect', 'local_hermes_describe_files', 'local_hermes_set_model', 'local_hermes_set_mode', 'local_hermes_set_cwd', 'local_hermes_set_profile', 'local_hermes_set_hide_on_blur', 'local_hermes_set_hotkey']) {
+    const owner = command.startsWith('local_chat_pick_') ? 'native_picker' : command.startsWith('local_chat_') ? 'chat_window' : 'hermes_acp';
     assert.ok(lib.includes(`local::${owner}::${command},`), lost(`lib.rs 没有注册 ${command}`));
   }
   const exitBlock = lib.indexOf('tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }');
@@ -225,6 +266,9 @@ test('the window, its capability, its entry point and its commands are all wired
   const modules = stripJsComments(read('src-tauri/src/local/mod.rs'));
   assert.match(modules, /pub mod hermes_acp;/);
   assert.match(modules, /pub mod chat_window;/);
+  assert.match(modules, /pub mod native_picker;/);
+  const capabilities = JSON.parse(read('src-tauri/capabilities/default.json'));
+  assert.ok(capabilities.permissions.includes('core:window:allow-start-resize-dragging'), lost('缺少八向原生缩放权限'));
   const main = stripJsComments(read('src/main.ts'));
   assert.match(main, /import \{[^}]*headChatDoubleTap[^}]*\} from '\.\/local';/, lost('main.ts 没有从本地入口引入 headChatDoubleTap'));
   assert.equal([...main.matchAll(/headChatDoubleTap\(/g)].length, 2, lost('两条点击路径没有都经过双击判定'));
@@ -234,6 +278,170 @@ test('the window, its capability, its entry point and its commands are all wired
   assert.doesNotMatch(css, /(?:^|[}])[^{}]*#hermes-chat-control[^{]*\{[^}]*font-size:/, lost('设置卡片自己设了字号（菜单那份不许设）'));
 });
 
+test('native file and directory panels are asynchronous, exclusive and focus safe', () => {
+  const picker = stripJsComments(read('src-tauri/src/local/native_picker.rs'));
+  assert.match(picker, /static PICKER_OPEN: AtomicBool = AtomicBool::new\(false\);/, lost('picker 互斥不是 AtomicBool 守卫'));
+  assert.match(picker, /beginWithCompletionHandler/, lost('原生面板没有使用异步完成回调'));
+  assert.doesNotMatch(picker, /runModal/, lost('原生面板阻塞了主线程'));
+  assert.match(picker, /activateIgnoringOtherApps\(true\)/);
+  assert.match(picker, /setLevel\(NSModalPanelWindowLevel \+ 1\)/);
+  assert.match(picker, /orderFrontRegardless\(\)/);
+  assert.match(picker, /compare_exchange\(false, true/, lost('原生面板没有连点互斥'));
+  assert.match(picker, /CHAT_WINDOW_LABEL\)[\s\S]*set_focus\(\)/, lost('面板关闭后没有归还聊天窗焦点'));
+  const cargo = read('src-tauri/Cargo.toml');
+  assert.match(cargo, /url = "2"/);
+  assert.match(cargo, /"NSOpenPanel"/);
+  assert.match(cargo, /"NSURL"/);
+  const begin = picker.indexOf('panel.beginWithCompletionHandler(&handler);');
+  assert.ok(begin >= 0 && picker.indexOf('panel.setLevel(NSModalPanelWindowLevel + 1);', begin) > begin, lost('begin 后没有再次提升面板层级'));
+  assert.ok(picker.indexOf('panel.orderFrontRegardless();', begin) > begin, lost('begin 后没有再次置前面板'));
+  const focus = picker.indexOf('window.set_focus()');
+  assert.ok(focus >= 0 && picker.indexOf('PICKER_OPEN.store(false, Ordering::Release)', focus) > focus, lost('焦点归还不早于 picker guard 释放'));
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  const blurGuard = view.slice(view.indexOf('function maybeHideOnBlur('));
+  assert.match(blurGuard.slice(0, blurGuard.indexOf('\n}')), /!view\.nativePickerOpen/, lost('失焦收起没有让位给原生面板'));
+  const rustWindow = stripJsComments(read('src-tauri/src/local/chat_window.rs'));
+  assert.match(rustWindow, /if !focused && crate::local::native_picker::is_open\(\) \{\s*return;/, lost('后端 blur-hide 没有让位给原生面板'));
+});
+
+test('file descriptors keep bitmap and common text attachments out of the binary fallback', () => {
+  const rust = stripJsComments(read('src-tauri/src/local/hermes_acp.rs'));
+  assert.match(rust, /fn file_mime_for_path[\s\S]{0,180}if let Some\(mime\) = image_mime_for_path\(path\)/, lost('图片没有优先走位图 MIME'));
+  for (const mime of ['application/yaml', 'application/toml', 'application/sql', 'text/x-shellscript', 'image/svg+xml']) assert.ok(rust.includes(mime), lost(`缺少 ${mime}`));
+  assert.equal(isBinaryFile({ mimeType: 'application/yaml', extension: 'yaml' }), false);
+  assert.equal(isBinaryFile({ mimeType: 'application/toml', extension: 'toml' }), false);
+  assert.equal(isBinaryFile({ mimeType: 'text/x-shellscript', extension: 'sh' }), false);
+  assert.equal(isBinaryFile({ mimeType: 'image/svg+xml', extension: 'svg' }), false);
+});
+
+test('provider labels and setter replies preserve Hermes committed values', () => {
+  const rust = stripJsComments(read('src-tauri/src/local/hermes_acp.rs'));
+  assert.match(rust, /split\(\['\\n', '•', '·'\]\)/, lost('Provider 没有按真实 U+2022 分割'));
+  assert.match(rust, /for separator in \[" · ", " • "\]/, lost('模型名没有剥离 Provider 前缀'));
+  assert.match(rust, /fn policy_to_mode[\s\S]*"ask" => Some\("default"\)[\s\S]*"workspace_session" => Some\("accept_edits"\)[\s\S]*"session" => Some\("dont_ask"\)/);
+  assert.match(rust, /fn apply_setter_reply[\s\S]*committed_model[\s\S]*committed_mode/);
+  assert.match(rust, /apply_setter_reply\(&mut next, &reply, SetterTarget::Model\(model_id\)\)/);
+  assert.match(rust, /apply_setter_reply\(&mut next, &reply, SetterTarget::Mode\(mode_id\)\)/);
+  const setModel = rust.slice(rust.indexOf('pub async fn local_hermes_set_model('), rust.indexOf('pub async fn local_hermes_set_mode('));
+  assert.match(setModel, /config_options\.iter\(\)\.any\(\|option\| option\.id == "model"\)[\s\S]*"session\/set_config_option"[\s\S]*"configId": "model"[\s\S]*"session\/set_model"/, lost('模型 setter 没有 stable config 优先 + legacy fallback'));
+  const setMode = rust.slice(rust.indexOf('pub async fn local_hermes_set_mode('), rust.indexOf('pub fn local_hermes_set_hide_on_blur('));
+  assert.match(setMode, /option\.id == "edit_approval_policy"[\s\S]*mode_to_policy\(&mode_id\)\.ok_or[\s\S]*"configId": "edit_approval_policy", "value": policy[\s\S]*"session\/set_mode"/, lost('盾牌 setter 没有把 mode 映射成 policy 再走 config'));
+});
+
+test('prepare is idempotent and session control updates bypass the empty-turn return', () => {
+  const rust = stripJsComments(read('src-tauri/src/local/hermes_acp.rs'));
+  assert.match(rust, /generation: u64/);
+  assert.match(rust, /client_cwd: Option<String>/);
+  assert.match(rust, /prepare_shortcut\(/);
+  assert.match(rust, /client_can_be_reused\(/);
+  const reuse = rust.slice(rust.indexOf('fn client_can_be_reused('), rust.indexOf('fn connect('));
+  assert.match(reuse, /alive && client_profile == profile && client_cwd == Some\(cwd\)/, lost('client 复用没有同时校验 profile 与 cwd'));
+  const shortcut = rust.slice(rust.indexOf('fn prepare_shortcut('), rust.indexOf('fn prepare_blocking('));
+  assert.match(shortcut, /client_cwd == Some\(cwd\)[\s\S]*source == "live"/, lost('prepare 短路没有校验 cwd 与 live'));
+  const setCwd = rust.slice(rust.indexOf('pub async fn local_hermes_set_cwd('), rust.indexOf('pub async fn local_hermes_set_profile('));
+  assert.match(setCwd, /if canonical == previous \{\s*return Ok\(status_for\(&app, ""\)\);/, lost('相同 cwd 不该重启进程'));
+  assert.match(setCwd, /s\.generation \+= 1;[\s\S]*s\.client_cwd = None;[\s\S]*s\.client\.take\(\)[\s\S]*old\.stop\(\);[\s\S]*prepare_blocking\(&app\)/, lost('cwd 变化没有停旧进程并重新 prepare'));
+  assert.match(rust, /s\.generation \+= 1;/, lost('身份或新会话没有推进代际'));
+  const update = rust.indexOf('fn handle_update(');
+  const controls = rust.indexOf('kind == "config_option_update"', update);
+  const emptyTurn = rust.indexOf('if turn_id.is_empty()', update);
+  assert.ok(update >= 0 && controls > update && emptyTurn > controls, lost('控制更新仍被空 turn 早退吞掉'));
+  assert.match(rust, /"currentModelId", "current_model_id"/);
+  assert.match(rust, /"availableModels", "available_models"/);
+  assert.match(rust, /"currentValue", "current_value"/);
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  const shown = view.indexOf("'kuro-chat-shown'");
+  const shownFlow = view.slice(shown);
+  assert.ok(shownFlow.indexOf("'local_hermes_state'") >= 0 && shownFlow.indexOf("'local_hermes_state'") < shownFlow.indexOf('void prepare()'), lost('开窗没有先画缓存再 prepare'));
+});
+
+test('model popover supports recent items, groups, search and keyboard without optimistic switching', () => {
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  assert.match(view, /document\.body\.appendChild\(node\)/, lost('模型浮层没有挂到 body'));
+  assert.match(view, /recentModels[\s\S]*slice\(0, 3\)/, lost('最近模型没有限制为三个'));
+  assert.match(view, /collapsed\.has\(provider\)/, lost('provider 组头不能折叠'));
+  assert.match(view, /`\$\{item\.name\} \$\{item\.provider\} \$\{item\.id\}`\.toLowerCase\(\)\.includes\(query\)/, lost('搜索没有同时匹配名称、provider 与 ID'));
+  for (const key of ['ArrowDown', 'ArrowUp', 'Enter']) assert.ok(view.includes(`'${key}'`), lost(`模型键盘导航缺少 ${key}`));
+  assert.match(view, /view\.switching = 'model'[\s\S]*local_hermes_set_model[\s\S]*applySnapshot/, lost('模型切换没有等待 committed 快照'));
+  assert.doesNotMatch(view, /view\.controls\.currentModelId\s*=/, lost('前端仍在乐观改当前模型'));
+  assert.match(view, /document\.addEventListener\('scroll', queuePopoverPosition, true\)/, lost('捕获 scroll 没有只重定位'));
+  assert.match(view, /'local_chat_popover_height', \{ height: POPOVER_HEIGHT \}/, lost('矮窗开浮层没有临时撑高'));
+  assert.match(view, /closePopover\(popoverExpanded && !needsExpansion\)/, lost('模型切到盾牌时没有恢复临时高度'));
+  assert.match(view, /path === null \? view\.general : \(!view\.general && path === view\.identity\.cwd\)/, lost('通用助手 ~ 没有当前打勾'));
+});
+
+test('attachments unify native picks, drops and paste while preserving failure drafts', () => {
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  for (const entry of ['local_chat_pick_files', "'tauri://drag-drop'", "document.addEventListener('paste', onPaste)"]) assert.ok(view.includes(entry), lost(`附件入口缺少 ${entry}`));
+  assert.match(view, /local_hermes_describe_files/);
+  assert.match(view, /const draftText = input\.value/);
+  assert.match(view, /const draftAttachments = view\.pending\.map/);
+  assert.match(view, /view\.pending = draftAttachments/, lost('发送失败没有恢复全部附件'));
+  assert.equal(FILE_LIMIT, 8);
+  assert.equal(INLINE_FILE_BYTES, 512 * 1024);
+  assert.equal(isBinaryFile({ mimeType: 'application/octet-stream', extension: 'bin' }), true);
+  assert.equal(isBinaryFile({ mimeType: 'text/plain', extension: 'log' }), false);
+  assert.equal(formatBytes(1024), '1 KB');
+  assert.equal(shortCwd({ botName: '小马哥', cwd: '/Users/u/.orca/bots/pony', profile: '' }, false), '小马哥');
+  assert.equal(shortCwd({ botName: '', cwd: '/a/project/repo', profile: '' }, false), '…/project/repo');
+  assert.equal(shortCwd({ botName: '', cwd: '/Users/u', profile: '' }, true), '~');
+  assert.match(view, /copy\.folderDrop/);
+  assert.doesNotMatch(view, /fileInput|type="file"/);
+});
+
+test('composer, popovers and manual conversation geometry stay usable at all widths', () => {
+  const css = stripJsComments(read('src/local/chat/agentChat.css'));
+  assert.match(css, /\.kc-composer-box:focus-within[\s\S]*var\(--kc-lime-ring\)/);
+  assert.match(css, /\.kc-toolbar-right \{ flex: 1; margin-left: auto;/);
+  assert.match(css, /\.kc-icon-action \{ flex: 0 0 28px;/);
+  assert.match(css, /\.kc-send \{ flex: 0 0 32px;/);
+  assert.match(css, /\.kc-model \{ flex: 0 1 auto; min-width: 0;/);
+  assert.match(css, /\.kc-cwd \{ flex: 0 1 auto; max-width: var\(--cwd-width,120px\)/);
+  assert.match(css, /\.kc-mode-mark:empty \{ display: none; \}/, lost('默认盾牌仍露出黑色圆点'));
+  assert.match(css, /\.kc-popover \{ position: fixed;[\s\S]*max-height: calc\(100vh - 16px\)/);
+  assert.match(css, /\.kc-popover-list \{ flex: 1; min-height: 0; overflow-y: auto;/);
+  assert.match(css, /data-height-mode="manual"\] \.kc-drawer\.is-open \{ display: flex; flex: 1; min-height: 0;/);
+  assert.match(css, /data-height-mode="manual"\] \.kc-scroll \{ flex: 1; min-height: 0; max-height: none;/);
+  assert.match(css, /\.kc-scroll \{ max-height: 360px; overflow-y: auto; margin-right: 6px;/);
+  assert.match(css, /\.kc-resize \{ position: absolute; z-index: 40; touch-action: none; \}/, lost('热区层级或 touch-action 变了'));
+  assert.match(css, /\.kc-resize\[data-direction="North"\], #agent-chat-root \.kc-resize\[data-direction="South"\] \{ left: 12px; right: 12px; height: 6px; \}/, lost('上下热区不是 6px'));
+  assert.match(css, /\.kc-resize\[data-direction="East"\], #agent-chat-root \.kc-resize\[data-direction="West"\] \{ top: 12px; bottom: 12px; width: 6px; \}/, lost('左右热区不是 6px'));
+  assert.match(css, /"NorthEast"\], #agent-chat-root \.kc-resize\[data-direction="NorthWest"\], #agent-chat-root \.kc-resize\[data-direction="SouthEast"\], #agent-chat-root \.kc-resize\[data-direction="SouthWest"\] \{ width: 14px; height: 14px; \}/, lost('四角热区不是 14×14'));
+  for (const [dir, cursor] of [['North', 'n'], ['South', 's'], ['East', 'e'], ['West', 'w'], ['NorthEast', 'ne'], ['NorthWest', 'nw'], ['SouthEast', 'se'], ['SouthWest', 'sw']]) {
+    assert.match(css, new RegExp(`\\.kc-resize\\[data-direction="${dir}"\\] \\{[^}]*cursor: ${cursor}-resize;`), lost(`${dir} 热区光标不对`));
+  }
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  assert.match(view, /const top = Math\.max\(8, Math\.min\(window\.innerHeight - height - 8, rect\.top - height - 8\)\);/, lost('浮层允许负 top 或超出底部了'));
+  assert.match(view, /width <= 340 \? '72px' : width <= 450 \? '96px' : '120px'/);
+  assert.match(view, /direction !== 'East' && direction !== 'West'[\s\S]*heightMode = 'manual'/, lost('改高没有切手动模式'));
+});
+
+test('window events consume expected values once and reset only size', () => {
+  const rust = stripJsComments(read('src-tauri/src/local/chat_window.rs'));
+  assert.equal([...rust.matchAll(/expected\.take\(\)\.is_some_and/g)].length, 2, lost('程序化位置/尺寸事件没有都单次消费'));
+  assert.match(rust, /\.resizable\(true\)/);
+  assert.match(rust, /if anchor\.is_some\(\)[\s\S]{0,180}custom_pos_store[\s\S]{0,100}= None;/, lost('双击猫头没有清空自定义位置'));
+  const show = rust.slice(rust.indexOf('fn show('), rust.indexOf('pub fn toggle('));
+  assert.doesNotMatch(show, /reset_config|height_mode = "auto"|config\.width = CHAT_WIDTH/, lost('双击猫头唤起不该重置持久化尺寸配置'));
+  assert.match(show, /if config\.height_mode == "manual" \{ config\.height\.unwrap_or\(current\) \} else \{ current \}/, lost('唤起没有保留手动高度'));
+  const reset = rust.indexOf('fn reset_config(');
+  const resetBody = rust.slice(reset, rust.indexOf('#[tauri::command]', reset));
+  assert.match(resetBody, /config\.width = CHAT_WIDTH/);
+  assert.match(resetBody, /config\.height_mode = "auto"\.into\(\)/);
+  assert.doesNotMatch(resetBody, /custom_pos/, lost('重置尺寸不该重置位置'));
+});
+
+test('native resize has multi-path cleanup and synchronizes height mode back to the view', () => {
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  assert.match(view, /for \(const type of \['mouseup', 'pointerup', 'mousemove', 'blur'\] as const\) window\.removeEventListener/);
+  assert.match(view, /for \(const type of \['mouseup', 'pointerup', 'mousemove', 'blur'\] as const\) window\.addEventListener/, lost('缺少 mouseup/pointerup/mousemove/blur 多路收尾'));
+  assert.match(view, /window\.setTimeout\(finish, 180\)/, lost('缺少 resize 180ms 空闲收尾'));
+  assert.match(view, /activeResizeFinish\?\.\(\);[\s\S]{0,120}view\.resizing = false/, lost('resetSize 没有强制清理缩放态'));
+  assert.match(view, /listenQuiet<ChatWindowConfig>\('kuro-chat-window'/, lost('前端没有监听窗口配置同步'));
+  const rust = stripJsComments(read('src-tauri/src/local/chat_window.rs'));
+  assert.match(rust, /emit_to\(CHAT_WINDOW_LABEL, "kuro-chat-window", crate::local::hermes_acp::window_config\(\)\)/);
+});
+
 test('the window height follows the conversation, not the space the window has left', () => {
   const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
   const window = stripJsComments(read('src-tauri/src/local/chat_window.rs'));
@@ -241,8 +449,36 @@ test('the window height follows the conversation, not the space the window has l
   // would otherwise report zero and the window could never grow.
   assert.match(view, /scroll\.scrollHeight/, lost('对话区的高度不再按内容量取'));
   assert.doesNotMatch(view, /card\.scrollHeight/, lost('又改回量整个卡片的高度了'));
-  const tsCap = Number(/const MAX_HEIGHT = (\d+);/.exec(view)?.[1]);
-  const rustCap = Number(/MAX_HEIGHT: f64 = ([\d.]+);/.exec(window)?.[1]);
-  assert.ok(tsCap > 0, lost('前端没有窗口高度上限'));
-  assert.equal(tsCap, rustCap, lost('前端与后端的窗口高度上限不一致'));
+  const tsCap = Number(/const AUTO_MAX_HEIGHT = (\d+);/.exec(view)?.[1]);
+  const rustCap = Number(/AUTO_MAX_HEIGHT: f64 = ([\d.]+);/.exec(window)?.[1]);
+  assert.equal(tsCap, 520, lost('自动高度上限不再是 520'));
+  assert.equal(tsCap, rustCap, lost('前端与后端的自动窗口高度上限不一致'));
+  assert.match(view, /const COMPACT_HEIGHT = 132;/, lost('空窗紧凑下限没有贴合内容'));
+  assert.equal(Number(/COMPACT_HEIGHT: f64 = ([\d.]+);/.exec(window)?.[1]), 132, lost('后端紧凑下限不是 132'));
+  assert.equal(Number(/const POPOVER_HEIGHT = (\d+);/.exec(view)?.[1]), 340, lost('浮层临时撑高不是 340'));
+  assert.equal(Number(/POPOVER_HEIGHT: f64 = ([\d.]+);/.exec(window)?.[1]), 340, lost('后端浮层撑高常量不是 340'));
+  assert.match(window, /MIN_MANUAL_HEIGHT: f64 = 160\.0;/, lost('手动最小高度不是 160'));
+  assert.match(window, /if config\.height_mode != "auto"[\s\S]{0,80}return Ok\(\(\)\)/, lost('手动高度仍会被自动 resize 覆盖'));
+});
+
+test('busy turns lock model, shield and cwd, and the shield speaks three distinct modes', () => {
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  assert.match(view, /modelButton\.disabled = busy \|\| switching \|\| !view\.supported;/, lost('生成中模型按钮没有禁用'));
+  assert.match(view, /modeButton\.disabled = busy \|\| switching \|\| !view\.supported \|\| view\.controls\.source !== 'live';/, lost('生成中或非 live 盾牌没有禁用'));
+  assert.match(view, /cwdButton\.disabled = busy \|\| switching \|\| !view\.supported;/, lost('生成中目录芯片没有禁用'));
+  assert.match(view, /modeId === 'accept_edits' \? '✓' : modeId === 'dont_ask' \? '↯' : ''/, lost('盾牌三档标记变了'));
+  assert.match(view, /const direction = handle\.dataset\.direction as ChatResizeDirection;[\s\S]*startResizeDragging\(direction\)/, lost('热区方向没有原样传给原生 API'));
+  const css = stripJsComments(read('src/local/chat/agentChat.css'));
+  assert.match(css, /\.kc-mode\[data-mode="accept_edits"\] \{ color: var\(--kc-lime\);/, lost('自动同意编辑没有青柠绿'));
+  assert.match(css, /\.kc-mode\[data-mode="dont_ask"\] \{ color: var\(--kc-amber\);/, lost('免询问没有琥珀色'));
+  assert.doesNotMatch(css, /\.kc-model \{[^}]*flex: 1/, lost('模型按钮又被拉宽了'));
+  const zh = chatCopy('zh-CN');
+  const en = chatCopy('en-US');
+  for (const mode of ['default', 'accept_edits', 'dont_ask']) {
+    assert.ok(zh.modeNames[mode] && zh.modeDetails[mode] && en.modeNames[mode] && en.modeDetails[mode], lost(`${mode} 缺文案`));
+  }
+  assert.equal(new Set(Object.values(zh.modeNames)).size, 3, lost('三档盾牌文案重复'));
+  assert.match(zh.sensitiveNote, /敏感路径仍询问/);
+  assert.equal(IMAGE_LIMITS.maxImages, 4);
+  assert.equal(IMAGE_LIMITS.maxBytes, 8 * 1024 * 1024);
 });

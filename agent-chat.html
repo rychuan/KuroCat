@@ -6,21 +6,26 @@
     <title>KuroCat Chat</title>
   </head>
   <body>
-    <div id="agent-chat-root" data-state="connecting">
+    <div id="agent-chat-root" data-state="connecting" data-height-mode="auto">
       <div class="kc-card">
         <div class="kc-drag-overlay"></div>
-        <div class="kc-header">
+        <header class="kc-header">
           <div class="kc-status" role="status" aria-live="polite">
             <span class="kc-status-dot" aria-hidden="true"></span>
-            <span class="kc-status-brand">☤ Hermes</span>
-            <span class="kc-status-sep">·</span>
+            <span class="kc-status-brand" aria-hidden="true">☤</span>
             <span class="kc-status-label">…</span>
           </div>
           <div class="kc-actions">
             <button type="button" class="kc-btn kc-new"></button>
+            <button type="button" class="kc-btn is-icon kc-pin" aria-pressed="false">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5.5 2.5h5l-.6 4 2.1 2v1H4v-1l2.1-2-.6-4z" />
+                <path d="M8 9.5v4" />
+              </svg>
+            </button>
             <button type="button" class="kc-btn is-icon kc-close" aria-label="×">×</button>
           </div>
-        </div>
+        </header>
         <div class="kc-banner is-hidden" role="status">
           <span class="kc-banner-text"></span>
           <button type="button" class="kc-btn kc-reconnect"></button>
@@ -29,17 +34,42 @@
           <div class="kc-scroll" aria-live="polite"></div>
         </div>
         <p class="kc-note kc-permission is-hidden"></p>
-        <p class="kc-note kc-flash"></p>
-        <div class="kc-attachments"></div>
-        <div class="kc-composer">
-          <div class="kc-row">
-            <button type="button" class="kc-attach">📎</button>
-            <input class="kc-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
+        <p class="kc-note kc-flash" role="status"></p>
+        <section class="kc-composer" aria-label="消息输入区">
+          <div class="kc-attachments"></div>
+          <div class="kc-composer-box">
             <textarea class="kc-input" rows="1"></textarea>
-            <button type="button" class="kc-send" disabled></button>
+            <div class="kc-toolbar">
+              <div class="kc-toolbar-left">
+                <button type="button" class="kc-tool-btn kc-icon-action kc-attach" aria-expanded="false">+</button>
+                <button type="button" class="kc-tool-btn kc-icon-action kc-mode" data-mode="default" aria-expanded="false">
+                  <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.4 16 4.8v4.5c0 4-2.4 6.8-6 8.3-3.6-1.5-6-4.3-6-8.3V4.8l6-2.4Z"/></svg>
+                  <span class="kc-mode-mark" aria-hidden="true"></span>
+                </button>
+                <button type="button" class="kc-tool-btn kc-cwd" aria-expanded="false">
+                  <span class="kc-cwd-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5h4l1.4 1.6H14v6.4H2z"/><path d="M2 4.5V3h4l1.4 1.5"/></svg></span>
+                  <span class="kc-cwd-label">~</span>
+                </button>
+              </div>
+              <div class="kc-toolbar-right">
+                <button type="button" class="kc-tool-btn kc-model" aria-expanded="false">
+                  <span class="kc-model-icon" aria-hidden="true">◇</span>
+                  <span class="kc-model-name"></span>
+                  <span class="kc-chevron" aria-hidden="true">▾</span>
+                </button>
+                <button type="button" class="kc-send" disabled>↑</button>
+              </div>
+            </div>
           </div>
-          <div class="kc-meta"><span class="kc-meta-hints"></span></div>
-        </div>
+        </section>
+        <div class="kc-resize" data-direction="North" aria-hidden="true"></div>
+        <div class="kc-resize" data-direction="South" aria-hidden="true"></div>
+        <div class="kc-resize" data-direction="East" aria-hidden="true"></div>
+        <div class="kc-resize" data-direction="West" aria-hidden="true"></div>
+        <div class="kc-resize" data-direction="NorthEast" aria-hidden="true"></div>
+        <div class="kc-resize" data-direction="NorthWest" aria-hidden="true"></div>
+        <div class="kc-resize" data-direction="SouthEast" aria-hidden="true"></div>
+        <div class="kc-resize" data-direction="SouthWest" aria-hidden="true"></div>
       </div>
     </div>
     <script type="module" src="/src/local/chat/agentChatMain.ts"></script>
