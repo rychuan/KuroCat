@@ -1,4 +1,4 @@
-import type { ChatBackend, ChatState, StoredMessage } from './types.ts';
+import type { ChatBackend, ChatState, ConnState, StoredMessage } from './types.ts';
 
 export type DraftTarget = Pick<ChatState, 'backend' | 'selectedBotId' | 'selectedSessionId' | 'identity'>;
 
@@ -10,6 +10,10 @@ export function targetKey(target: DraftTarget): string {
 export function shouldAcceptSnapshot(current: Pick<ChatState, 'generation' | 'revision'>, next: Pick<ChatState, 'generation' | 'revision'>): boolean {
   if (next.generation < current.generation) return false;
   return next.generation !== current.generation || next.revision >= current.revision;
+}
+
+export function isActiveConn(conn: ConnState): boolean {
+  return conn === 'busy' || conn === 'working' || conn === 'waiting';
 }
 
 export function isLocalBusy(backend: ChatBackend, busy: boolean, canCancel: boolean): boolean {
@@ -25,4 +29,31 @@ export function sameMessages(left: readonly StoredMessage[], right: readonly Sto
       && JSON.stringify(message.tools) === JSON.stringify(other.tools)
       && JSON.stringify(message.attachments) === JSON.stringify(other.attachments);
   });
+}
+
+export type TaskActivityStatus = 'running' | 'pending' | null;
+export interface TaskActivityOptions {
+  live: boolean;
+  isLatestAssistant: boolean;
+  conn: ConnState;
+  backend?: ChatBackend;
+}
+
+export function assistantTaskStatus(message: Pick<StoredMessage, 'role' | 'text' | 'tools'>, options: TaskActivityOptions): TaskActivityStatus {
+  if (message.role !== 'assistant') return null;
+  if (message.tools.some((tool) => tool.status === 'pending')) return 'pending';
+  if (message.tools.some((tool) => tool.status === 'running')) return 'running';
+  if (!message.text.trim()) {
+    const liveGap = options.live && (message.tools.length > 0 || options.backend === 'orca');
+    const latestGap = options.isLatestAssistant && message.tools.length > 0 && (options.conn === 'working' || options.conn === 'busy');
+    if (liveGap || latestGap) return 'running';
+  }
+  return null;
+}
+
+export function hasVisibleMessageContent(message: StoredMessage, options: TaskActivityOptions): boolean {
+  if (message.role === 'user') return true;
+  if (message.text.trim().length > 0 || Boolean(message.thought)) return true;
+  if (options.live) return true;
+  return assistantTaskStatus(message, options) !== null;
 }

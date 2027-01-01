@@ -67,6 +67,31 @@ fn orca_phase_of(payload: &Value) -> Option<&'static str> {
     }
 }
 
+fn opaque_workspace_segment(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    let is_uuid = |raw: &str| raw.len() == 36 && raw.bytes().enumerate().all(|(index, byte)| match index {
+        8 | 13 | 18 | 23 => byte == b'-',
+        _ => byte.is_ascii_hexdigit(),
+    });
+    if ["folder:", "identity:", "bot:", "chat:", "session:", "orca-bot-chat:", "structured-agent-session"]
+        .iter().any(|prefix| lower.starts_with(prefix))
+    {
+        return true;
+    }
+    for prefix in ["term_", "structworker_"] {
+        if let Some(suffix) = lower.strip_prefix(prefix) {
+            let machine_suffix = is_uuid(suffix) || (suffix.len() >= 8 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'_' || byte == b'-'));
+            if machine_suffix {
+                return true;
+            }
+        }
+    }
+    is_uuid(&lower) || (lower.len() >= 14 && lower.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'_' || byte == b'-'))
+}
+
 fn orca_source_label(payload: &Value) -> String {
     clean_field(payload, "workspace", ORCA_SOURCE_MAX_CHARS)
         .or_else(|| clean_field(payload, "workspaceName", ORCA_SOURCE_MAX_CHARS))
@@ -74,6 +99,7 @@ fn orca_source_label(payload: &Value) -> String {
             payload.get("workspaceId").or_else(|| payload.get("worktreeId"))
                 .and_then(Value::as_str)
                 .and_then(|id| id.rsplit('/').find(|seg| !seg.is_empty()))
+                .filter(|seg| !opaque_workspace_segment(seg))
                 .and_then(|seg| clean_short_text(seg, ORCA_SOURCE_MAX_CHARS))
         })
         .unwrap_or_else(|| "Orca".into())
@@ -238,6 +264,21 @@ mod tests {
 
         let ws = parse_orca_agent_event(&json!({ "adapter": "orca", "paneKey": "p", "state": "working", "workspaceId": "id::/Users/me/orca/workspaces/KuroCat/sockeye" })).unwrap();
         assert_eq!(ws.source.as_deref(), Some("sockeye"));
+        for workspace_id in [
+            "folder:fa32270e-7a51-4e63-aa3e-01f5787d34ba",
+            "identity:wt2:local:66917128-a0b6-4c15-ac41-c1643faf799a",
+            "fa32270e-7a51-4e63-aa3e-01f5787d34ba",
+            "orca-bot-chat:fa32270e-7a51-4e63-aa3e-01f5787d34ba",
+        ] {
+            let event = parse_orca_agent_event(&json!({ "adapter": "orca", "paneKey": "p", "state": "working", "workspaceId": workspace_id })).unwrap();
+            assert_eq!(event.source.as_deref(), Some("Orca"), "{workspace_id} 泄漏为机器 ID");
+        }
+        let nested = parse_orca_agent_event(&json!({ "adapter": "orca", "paneKey": "p", "state": "working", "workspaceId": "/Users/me/orca/workspaces/KuroCat/fa32270e-7a51-4e63-aa3e-01f5787d34ba" })).unwrap();
+        assert_eq!(nested.source.as_deref(), Some("Orca"), "末段 UUID 不应回退成父目录名");
+        let ordinary = parse_orca_agent_event(&json!({ "adapter": "orca", "paneKey": "p", "state": "working", "workspaceId": "/Users/me/orca/workspaces/KuroCat/term_demo" })).unwrap();
+        assert_eq!(ordinary.source.as_deref(), Some("term_demo"));
+        let terminal = parse_orca_agent_event(&json!({ "adapter": "orca", "paneKey": "p", "state": "working", "workspaceId": "term_0b040c89-46c3-47c3-ae09-2934e2d43a7d" })).unwrap();
+        assert_eq!(terminal.source.as_deref(), Some("Orca"));
 
         for r in ["decision", "  DeCiSiOn  "] {
             let ev = parse_orca_agent_event(&json!({ "adapter": "orca", "state": "waiting", "reason": r, "paneKey": "p" })).unwrap();

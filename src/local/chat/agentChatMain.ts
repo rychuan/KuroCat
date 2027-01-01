@@ -9,7 +9,7 @@ import {
   type HermesChatState, type HermesModeChoice, type HermesModelChoice, type HermesSessionControls,
   type IdentityView, type ImageAttachment, type OrcaBot, type PendingAttachment, type StoredAttachment, type StoredMessage,
 } from './types.ts';
-import { isLocalBusy, sameMessages, shouldAcceptSnapshot, targetKey } from './chatTarget.ts';
+import { assistantTaskStatus, hasVisibleMessageContent, isActiveConn, isLocalBusy, sameMessages, shouldAcceptSnapshot, targetKey } from './chatTarget.ts';
 import './agentChat.css';
 
 type ChatResizeDirection = 'North' | 'South' | 'East' | 'West' | 'NorthEast' | 'NorthWest' | 'SouthEast' | 'SouthWest';
@@ -270,6 +270,13 @@ function copyCode(text: string, button: HTMLButtonElement): void {
   else flash(copy.copyFailed);
 }
 
+function latestAssistantId(): string | null {
+  for (let index = model.messages.length - 1; index >= 0; index -= 1) {
+    if (model.messages[index].role === 'assistant') return model.messages[index].id;
+  }
+  return null;
+}
+
 function renderAssistant(row: HTMLElement, message: StoredMessage): void {
   const live = model.streamingId === message.id;
   if (message.thought) {
@@ -285,18 +292,14 @@ function renderAssistant(row: HTMLElement, message: StoredMessage): void {
     block.append(toggle, el('div', 'kc-thought-body', message.thought));
     row.appendChild(block);
   }
-  if (message.tools.length) {
-    const list = el('div', 'kc-tools');
-    for (const tool of message.tools) {
-      const pill = el('div', 'kc-tool');
-      pill.dataset.status = tool.status;
-      pill.title = tool.detail;
-      pill.append(el('span', 'kc-tool-label', tool.detail ? `${tool.name} · ${tool.detail}` : tool.name), el('span', 'kc-tool-state', copy.toolStates[tool.status] ?? tool.status));
-      list.appendChild(pill);
-    }
-    row.appendChild(list);
+  const taskStatus = assistantTaskStatus(message, { live, isLatestAssistant: message.id === latestAssistantId(), conn: view.conn, backend: view.backend });
+  if (taskStatus) {
+    const status = el('div', 'kc-task-status');
+    status.dataset.status = taskStatus;
+    status.append(el('span', 'kc-task-dot'), el('span', 'kc-task-text', copy.taskStatuses[taskStatus]));
+    row.appendChild(status);
   }
-  if (message.text || live) {
+  if (message.text || (live && !taskStatus)) {
     const body = el('div', 'kc-body');
     renderMarkdown(body, parseMarkdown(message.text), { caret: live, copyLabel: copy.copy, onCopy: copyCode });
     row.appendChild(body);
@@ -335,9 +338,16 @@ function renderPermission(): void {
   scheduleHeight();
 }
 function renderMessages(): void {
-  scroll.replaceChildren(...model.messages.map(renderRow));
+  const latestId = latestAssistantId();
+  const visible = model.messages.filter((message) => hasVisibleMessageContent(message, {
+    live: model.streamingId === message.id,
+    isLatestAssistant: message.id === latestId,
+    conn: view.conn,
+    backend: view.backend,
+  }));
+  scroll.replaceChildren(...visible.map(renderRow));
   if (model.lastError) scroll.appendChild(el('p', 'kc-error', model.lastError));
-  drawer.classList.toggle('is-open', model.messages.length > 0);
+  drawer.classList.toggle('is-open', visible.length > 0 || Boolean(model.lastError));
   renderPermission();
   scrollToBottom();
   scheduleHeight();
@@ -406,6 +416,8 @@ function applySnapshot(snapshot: HermesChatState): void {
     drafts.set(previousTarget, { text: input.value, pending: view.pending.map((item) => ({ ...item })) });
   }
   const messagesChanged = !sameMessages(model.messages, snapshot.messages);
+  const streamingChanged = model.streamingId !== (snapshot.streamingId ?? null);
+  const activityChanged = isActiveConn(view.conn) !== isActiveConn(snapshot.state);
   if (snapshot.locale) copy = chatCopy(snapshot.locale);
   view.backend = snapshot.backend;
   view.generation = snapshot.generation;
@@ -435,11 +447,11 @@ function applySnapshot(snapshot: HermesChatState): void {
   model.load(snapshot.messages, snapshot.streamingId ?? null, snapshot.permission ?? null);
   input.disabled = !view.supported;
   if (!view.supported) input.placeholder = copy.unsupported;
-  if (targetChanged || messagesChanged) view.lastHeight = 0;
+  if (targetChanged || messagesChanged || streamingChanged || activityChanged) view.lastHeight = 0;
   renderPinState();
   applyState(snapshot.state);
   // Polling Replace snapshots must not destroy a text selection or reset scroll without new content.
-  if (targetChanged || messagesChanged) renderMessages();
+  if (targetChanged || messagesChanged || streamingChanged || activityChanged) renderMessages();
   else renderPermission();
   if (targetChanged) renderAttachments();
   else updateComposer();
@@ -615,12 +627,14 @@ function handleEvent(event: ChatEvent): void {
     return;
   }
   const dirty = model.apply(event);
+  const wasActive = isActiveConn(view.conn);
   if (event.type === 'status') applyState(event.state);
+  const statusActivityChanged = event.type === 'status' && wasActive !== isActiveConn(view.conn);
   if (event.type === 'done' && (event.stopReason === 'cancelled' || event.stopReason === 'detached')) {
     const message = model.messages.find((candidate) => candidate.id === event.message.id);
     if (message && !message.text) message.text = event.stopReason === 'detached' ? copy.stoppedWaiting : copy.stopped;
   }
-  if (dirty === 'messages') renderMessages();
+  if (dirty === 'messages' || statusActivityChanged) renderMessages();
   else if (dirty === 'stream') renderStream();
   else if (dirty === 'permission') renderPermission();
   updateComposer();

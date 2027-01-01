@@ -302,6 +302,7 @@ export interface ChatCopy {
   dragHint: string;
   thought: string;
   toolStates: Record<string, string>;
+  taskStatuses: { running: string; pending: string };
   unsupported: string;
   directory: string;
   selectDirectory: string;
@@ -351,7 +352,7 @@ const ZH: ChatCopy = {
   attachImage: '添加图片（或直接 Cmd+V 粘贴、拖入）', attachFiles: '添加文件', dropHere: '松开以附带文件发送给 Hermes', removeImage: '移除图片', removeAttachment: '移除附件',
   imagePlaceholder: (count) => `［图片 ×${count}］`, enterSend: '发送', shiftEnterNewline: '换行', escHide: '收起', copy: '复制', copied: '已复制', copyFailed: '复制失败',
   customIdentity: '自定义目录', botSelectLabel: '切换 Hermes 身份', hotkeyToggle: '唤起', pin: '钉住窗口（失焦不自动收起）', unpin: '取消钉住（失焦自动收起）', dragHint: '拖动移动窗口 · 双击空白恢复默认尺寸',
-  thought: '思考过程', toolStates: { running: '进行中', pending: '等待审批', done: '完成', error: '失败', denied: '已拒绝' }, unsupported: '这个功能目前只支持 macOS',
+  thought: '思考过程', toolStates: { running: '进行中', pending: '等待审批', done: '完成', error: '失败', denied: '已拒绝' }, taskStatuses: { running: '任务执行中…', pending: '等待审批中…' }, unsupported: '这个功能目前只支持 macOS',
   directory: '切换当前目录', selectDirectory: '选择本地目录…', chooseModel: '切换模型', searchModels: '搜索模型、provider 或完整 ID…', currentModel: '当前模型', recentModels: '最近使用', recentDirectories: '最近目录', noModels: '无匹配模型', modelUnknown: '未识别', switching: '切换中…', busySwitch: '本轮结束后可切换',
   approval: '编辑审批', modeNames: { default: '询问', accept_edits: '自动同意编辑', dont_ask: '免询问' },
   modeDetails: { default: '编辑前询问', accept_edits: '自动允许工作区/临时目录编辑', dont_ask: '本会话尽量不询问编辑' }, sensitiveNote: '敏感路径仍询问',
@@ -369,7 +370,7 @@ const EN: ChatCopy = {
   attachImage: 'Add an image (or Cmd+V / drop one here)', attachFiles: 'Add files', dropHere: 'Drop files to attach them', removeImage: 'Remove image', removeAttachment: 'Remove attachment',
   imagePlaceholder: (count) => `[image ×${count}]`, enterSend: 'Send', shiftEnterNewline: 'New line', escHide: 'Hide', copy: 'Copy', copied: 'Copied', copyFailed: 'Copy failed',
   customIdentity: 'Custom folder', botSelectLabel: 'Switch Hermes identity', hotkeyToggle: 'Toggle', pin: 'Pin window (stay open on blur)', unpin: 'Unpin window (hide on blur)', dragHint: 'Drag to move · double-click empty space to reset size',
-  thought: 'Thinking', toolStates: { running: 'Running', pending: 'Awaiting approval', done: 'Done', error: 'Failed', denied: 'Denied' }, unsupported: 'This feature is macOS only for now',
+  thought: 'Thinking', toolStates: { running: 'Running', pending: 'Awaiting approval', done: 'Done', error: 'Failed', denied: 'Denied' }, taskStatuses: { running: 'Running task…', pending: 'Awaiting approval…' }, unsupported: 'This feature is macOS only for now',
   directory: 'Switch working directory', selectDirectory: 'Choose local folder…', chooseModel: 'Switch model', searchModels: 'Search model, provider or full ID…', currentModel: 'Current model', recentModels: 'Recently used', recentDirectories: 'Recent folders', noModels: 'No matching models', modelUnknown: 'Not identified', switching: 'Switching…', busySwitch: 'Available after this turn',
   approval: 'Edit approval', modeNames: { default: 'Ask', accept_edits: 'Accept edits', dont_ask: 'Do not ask' },
   modeDetails: { default: 'Ask before edits', accept_edits: 'Allow workspace and temporary edits', dont_ask: 'Minimize edit questions this session' }, sensitiveNote: 'Sensitive paths still require approval',

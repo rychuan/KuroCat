@@ -4,7 +4,7 @@ import { readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isLocalBusy, sameMessages, shouldAcceptSnapshot, targetKey } from '../src/local/chat/chatTarget.ts';
+import { assistantTaskStatus, hasVisibleMessageContent, isLocalBusy, sameMessages, shouldAcceptSnapshot, targetKey } from '../src/local/chat/chatTarget.ts';
 import { stripJsComments } from './strip-js-comments.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -67,7 +67,7 @@ test('Replace polling has a real no-redraw guard and target-scoped drafts', () =
   const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
   assert.match(view, /if \(event\.type === 'replace'\) \{ applySnapshot\(event\.snapshot\); return; \}/);
   assert.match(view, /const messagesChanged = !sameMessages\(model\.messages, snapshot\.messages\)/);
-  assert.match(view, /if \(targetChanged \|\| messagesChanged\) renderMessages\(\);\s*else renderPermission\(\)/, '无变化 Replace 仍整块重建消息 DOM');
+  assert.match(view, /if \(targetChanged \|\| messagesChanged \|\| streamingChanged \|\| activityChanged\) renderMessages\(\);\s*else renderPermission\(\)/, '无变化 Replace 仍整块重建消息 DOM');
   assert.match(view, /drafts\.set\(previousTarget/);
   assert.match(view, /const draft = drafts\.get\(nextTarget\)/);
   assert.match(view, /const targetChanged = previousTarget !== nextTarget/);
@@ -140,7 +140,7 @@ test('header exposes direct selection and Orca never uses new-chat', () => {
 });
 
 // The view functions themselves, lifted out of agentChatMain.ts and run against stub DOM nodes.
-const VIEW_FUNCTIONS = ['isBusy', 'isLocallyBusy', 'currentModel', 'currentMode', 'selectedBot', 'fillTargetSelect', 'updateComposer', 'applySnapshot', 'isHeaderInteractive'];
+const VIEW_FUNCTIONS = ['isBusy', 'isLocallyBusy', 'currentModel', 'currentMode', 'selectedBot', 'fillTargetSelect', 'updateComposer', 'applySnapshot', 'isHeaderInteractive', 'handleEvent'];
 
 function functionSource(source, name) {
   const start = source.indexOf(`\nfunction ${name}(`);
@@ -169,13 +169,13 @@ async function loadView() {
   const modules = ['chatTarget.ts', 'types.ts'].map((rel) => pathToFileURL(path.join(ROOT, 'src/local/chat', rel)).href);
   const file = path.join(os.tmpdir(), `kc-view-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.mts`);
   writeFileSync(file, `
-import { isLocalBusy, sameMessages, shouldAcceptSnapshot, targetKey } from '${modules[0]}';
+import { isActiveConn, isLocalBusy, sameMessages, shouldAcceptSnapshot, targetKey } from '${modules[0]}';
 import { ChatModel, chatCopy, shortCwd } from '${modules[1]}';
 export ${functions.join('\nexport ')}
 const elementStub = ${elementStub.toString()};
 export const model = new ChatModel();
 export const drafts = new Map();
-export const calls = { renderMessages: 0, renderPermission: 0, renderAttachments: 0, applyStaticCopy: 0, autoResizeInput: 0, applyState: [] };
+export const calls = { renderMessages: 0, renderPermission: 0, renderAttachments: 0, renderStream: 0, flash: 0, applyStaticCopy: 0, autoResizeInput: 0, applyState: [] };
 const elements = {};
 const named = (selector) => (elements[selector] ??= elementStub());
 const document = { createElement: () => ({ value: '', textContent: '' }) };
@@ -198,7 +198,9 @@ const applyStaticCopy = () => { calls.applyStaticCopy += 1; };
 const renderPinState = () => {};
 const renderMessages = () => { calls.renderMessages += 1; };
 const renderPermission = () => { calls.renderPermission += 1; };
+const renderStream = () => { calls.renderStream += 1; };
 const renderAttachments = () => { calls.renderAttachments += 1; };
+const flash = () => { calls.flash += 1; };
 const applyState = (next) => { calls.applyState.push(next); view.conn = next; };
 `);
   try {
@@ -412,4 +414,69 @@ test('stale reads, missing requestId and CLI envelopes are handled on the guarde
   assert.match(flow, /finish_accepted_untracked\(&app, id, generation\)/, lost('accepted 缺 requestId 被误当发送失败'));
   assert.match(flow, /evaluate_wait_result\(&value\)/, lost('wait 没有使用结构化结果判定'));
   assert.doesNotMatch(flow, /accepted_without_request_id[\s\S]{0,240}restore_failed_draft/, lost('accepted 缺 requestId 仍恢复草稿，可能诱发重复发送'));
+});
+
+test('bubble session key is opaque across the real companion label resolver', async () => {
+  const rust = read('src-tauri/src/local/orca_bot_chat.rs');
+  const session = /ORCA_AGENT_SESSION: &str = "([^"]+)"/.exec(rust)?.[1];
+  assert.equal(session, 'sess_0c0ab07c4a70');
+  assert.doesNotMatch(rust, /format!\("orca-bot-chat:/);
+  const labels = await import('../src/agentCompanionLabel.ts');
+  assert.equal(labels.isOpaqueSessionId(session), true);
+  assert.equal(labels.resolveDisplayLabel(session, 'KuroCat 改造人 · 飞书私聊', session), 'KuroCat 改造人 · 飞书私聊');
+});
+
+test('completed tool history collapses to content while active work gets one compact status', () => {
+  const tools = Array.from({ length: 10 }, (_, index) => ({ id: `t${index}`, name: 'bash', detail: '', status: 'completed' }));
+  const completed = { ...message('m1', '正文'), tools };
+  assert.equal(assistantTaskStatus(completed, { live: false, isLatestAssistant: true, conn: 'ready', backend: 'orca' }), null);
+  assert.equal(hasVisibleMessageContent(completed, { live: false, isLatestAssistant: true, conn: 'ready', backend: 'orca' }), true);
+  const history = { ...message('tools-only', ''), tools };
+  assert.equal(assistantTaskStatus(history, { live: false, isLatestAssistant: true, conn: 'ready', backend: 'orca' }), null);
+  assert.equal(hasVisibleMessageContent(history, { live: false, isLatestAssistant: true, conn: 'ready', backend: 'orca' }), false);
+  const running = { ...history, tools: [{ id: 'r', name: 'bash', detail: '', status: 'running' }] };
+  assert.equal(assistantTaskStatus(running, { live: false, isLatestAssistant: true, conn: 'working', backend: 'orca' }), 'running');
+  const pending = { ...history, tools: [{ id: 'p', name: 'bash', detail: '', status: 'pending' }] };
+  assert.equal(assistantTaskStatus(pending, { live: false, isLatestAssistant: true, conn: 'waiting', backend: 'hermes' }), 'pending');
+  assert.equal(assistantTaskStatus(completed, { live: true, isLatestAssistant: true, conn: 'working', backend: 'hermes' }), null);
+  assert.equal(assistantTaskStatus(message('new', ''), { live: true, isLatestAssistant: true, conn: 'busy', backend: 'orca' }), 'running');
+  assert.equal(hasVisibleMessageContent({ ...message('user', ''), role: 'user' }, { live: false, isLatestAssistant: false, conn: 'ready' }), true);
+});
+
+test('message activity changes repaint once, while unchanged ready polling still preserves the DOM', async () => {
+  const ui = await loadView();
+  const messages = [message('m1', '')];
+  ui.applySnapshot(snapshot({ generation: 1, state: 'working', streamingId: 'm1', messages }));
+  const initial = ui.calls.renderMessages;
+  ui.applySnapshot(snapshot({ generation: 1, revision: 2, state: 'ready', streamingId: null, messages }));
+  assert.equal(ui.calls.renderMessages, initial + 1, lost('working→ready 没有清理任务状态'));
+  ui.applySnapshot(snapshot({ generation: 1, revision: 3, state: 'ready', streamingId: null, messages }));
+  assert.equal(ui.calls.renderMessages, initial + 1, lost('ready→ready 无变化轮询仍重建 DOM'));
+  ui.applySnapshot(snapshot({ generation: 1, revision: 4, state: 'working', streamingId: 'm1', messages }));
+  assert.equal(ui.calls.renderMessages, initial + 2, lost('streamingId 变化没有触发重绘'));
+});
+
+test('Hermes Done followed by Status(ready) clears task activity without redrawing duplicate ready states', async () => {
+  const ui = await loadView();
+  ui.view.conn = 'working';
+  ui.model.load([{ ...message('m1', ''), tools: [{ id: 't1', name: 'bash', detail: '', status: 'completed' }] }], 'm1');
+  ui.handleEvent({ type: 'done', message: ui.model.messages[0], stopReason: 'error' });
+  const afterDone = ui.calls.renderMessages;
+  ui.handleEvent({ type: 'status', state: 'ready' });
+  assert.equal(ui.calls.renderMessages, afterDone + 1, lost('Status(ready) 没有重绘清理任务状态'));
+  ui.handleEvent({ type: 'status', state: 'ready' });
+  assert.equal(ui.calls.renderMessages, afterDone + 1, lost('重复 ready 状态仍触发消息重绘'));
+});
+
+test('chat renderer uses one task status and no static tool list', () => {
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  assert.doesNotMatch(view, /for \(const tool of message\.tools\)/);
+  assert.match(view, /assistantTaskStatus\(message, \{ live, isLatestAssistant:/);
+  assert.match(view, /hasVisibleMessageContent\(message, \{/);
+  assert.match(view, /el\('div', 'kc-task-status'\)/);
+  assert.match(view, /targetChanged \|\| messagesChanged \|\| streamingChanged \|\| activityChanged/);
+  const css = read('src/local/chat/agentChat.css');
+  assert.doesNotMatch(css, /\.kc-tools\b|\.kc-tool-label|\.kc-tool-state|\.kc-tool\[/);
+  assert.match(css, /\.kc-task-status/);
+  assert.match(css, /\.kc-task-dot/);
 });

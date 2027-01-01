@@ -17,6 +17,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 use tauri::AppHandle;
 
+pub(crate) const ORCA_AGENT_SESSION: &str = "sess_0c0ab07c4a70";
 const READ_LIMIT: &str = "100";
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const FIRST_POLL_DELAY: Duration = Duration::from_millis(800);
@@ -710,13 +711,42 @@ fn emit(app: &AppHandle) {
     }
 }
 
+fn compact_label(raw: &str, max_chars: usize) -> String {
+    let clean = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = clean.chars().count();
+    if count <= max_chars {
+        return clean;
+    }
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut out = clean.chars().take(max_chars.saturating_sub(1)).collect::<String>();
+    out.push('…');
+    out
+}
+
+pub(crate) fn format_bubble_source(bot_name: Option<&str>, chat: Option<&OrcaChat>) -> String {
+    let raw_bot = bot_name.unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+    let bot = if raw_bot.is_empty() { "Orca".into() } else { compact_label(&raw_bot, 14) };
+    let Some(chat) = chat else {
+        return bot;
+    };
+    let title = chat.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let default_home = chat.home && title.eq_ignore_ascii_case("home");
+    if title.is_empty() || title.eq_ignore_ascii_case("chat") || title == raw_bot || title == bot || default_home {
+        return bot;
+    }
+    let remaining = 24usize.saturating_sub(bot.chars().count() + 3).clamp(8, 14);
+    let chat_short = compact_label(&title, remaining);
+    if chat_short.is_empty() { bot } else { format!("{bot} · {chat_short}") }
+}
+
 fn emit_agent(app: &AppHandle, status: &str, tool: Option<&str>) {
-    let (source, session) = hermes_acp::with_state(|state| {
-        let name = state.config.orca_bot_name.clone().unwrap_or_else(|| "Bot".into());
-        let id = state.config.orca_bot_id.clone().unwrap_or_else(|| "none".into());
-        (format!("Orca:{name}"), format!("orca-bot-chat:{id}"))
+    let source = hermes_acp::with_state(|state| {
+        let chat = state.config.orca_session_id.as_ref().and_then(|id| state.orca.chats.iter().find(|chat| &chat.id == id));
+        format_bubble_source(state.config.orca_bot_name.as_deref(), chat)
     });
-    hermes_acp::emit_agent_for(app, &source, &session, status, tool);
+    hermes_acp::emit_agent_for(app, &source, ORCA_AGENT_SESSION, status, tool);
 }
 
 fn begin_target(backend: &str) -> Result<u64, String> {
@@ -741,6 +771,7 @@ pub(crate) fn select_backend(app: &AppHandle, backend: String) -> Result<HermesC
     hermes_acp::persist();
     set_ready(app);
     if backend == "hermes" {
+        emit_agent(app, "ready", None);
         hermes_acp::emit_agent_for(app, "Hermes", "hermes-chat", "ready", None);
         hermes_acp::emit_state_sync(app);
         return Ok(hermes_acp::local_hermes_state(app.clone()));
@@ -1186,14 +1217,14 @@ fn finish_turn(app: &AppHandle, id: u64, generation: u64, result: Result<(), Cli
         state.orca.active = None;
         state.orca.history_state.clear();
         let outcome = match result {
-            Ok(()) => (None, "ready"),
+            Ok(()) => (None, "done"),
             Err(error) if error.code == "cancelled" => {
                 (notice("detached", "已停止等待；Orca 侧可能仍在运行，可点在 Orca 打开查看。", true), "ready")
             }
             Err(error) => (error_notice(&error), "error"),
         };
         state.orca.notice = outcome.0;
-        state.state = outcome.1;
+        state.state = if outcome.1 == "error" { "error" } else { "ready" };
         Some(outcome.1)
     });
     if let Some(status) = finish {
@@ -1419,6 +1450,25 @@ mod tests {
         applied = refresh_2;
         assert!(!can_apply_read(b, b, refresh_1, applied), "旧 refresh 覆盖了新 refresh");
         assert!(can_apply_read(b, b, begin_read(&mut read), applied), "refresh 不该取消同目标后续读取");
+    }
+
+    #[test]
+    fn bubble_source_uses_unicode_safe_bot_and_chat_names() {
+        let chat = |title: &str, home: bool| OrcaChat { title: title.into(), home, ..Default::default() };
+        assert_eq!(format_bubble_source(Some("KuroCat 改造人"), Some(&chat("飞书私聊", false))), "KuroCat 改造人 · 飞书私聊");
+        assert_eq!(format_bubble_source(Some("小马哥"), Some(&chat("Home", true))), "小马哥");
+        assert_eq!(format_bubble_source(Some("小马哥"), Some(&chat("小马哥", false))), "小马哥");
+        assert_eq!(format_bubble_source(Some("小马哥"), Some(&chat("cHaT", false))), "小马哥");
+        assert_eq!(format_bubble_source(None, None), "Orca");
+        assert_eq!(format_bubble_source(Some("  \n\t"), Some(&chat("named", false))), "Orca · named");
+        let long = format_bubble_source(Some("一个名字特别特别特别长的🤖机器人"), Some(&chat("🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀", false)));
+        assert!(long.contains('…'));
+        assert!(long.ends_with('…'));
+        assert!(!long.contains('\u{fffd}'));
+        assert!(!long.starts_with("一个名字特别特别特别长的🤖机器人 · "));
+        assert_eq!(ORCA_AGENT_SESSION, "sess_0c0ab07c4a70");
+        assert_eq!(ORCA_AGENT_SESSION.len(), 17);
+        assert!(ORCA_AGENT_SESSION.strip_prefix("sess_").unwrap().chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
 
     const ORCA_14329_SEND: &str = r#"{
