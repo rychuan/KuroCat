@@ -1,15 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { BELLY_TAP, resolveBellyPeekEdge } from './bellyTap';
 
-export interface BellyPeekTarget {
-  onBellyPeekRequest: ((clientX: number) => void) | null;
-}
-
+export interface BellyPeekTarget { onBellyPeekRequest: ((clientX: number) => void) | null; }
 export interface BellyPeekWiringOptions {
-  now: () => number;
-  windowWidth: () => number;
-  suppress: (until: number) => void;
-  setEdge: (edge: 'left' | 'right') => void;
+  now: () => number; windowWidth: () => number; suppress: (until: number) => void; setEdge: (edge: 'left' | 'right') => void;
 }
 
 export function attachBellyPeekRequest(target: BellyPeekTarget, options: BellyPeekWiringOptions): void {

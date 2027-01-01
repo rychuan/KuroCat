@@ -1,98 +1,49 @@
 import { ORBIT_INPUT, resetOrbitView, type OrbitEngine } from './orbitControls.ts';
 
-export type OrbitInteractionEvent =
-  | { kind: 'orbitDelta'; dAzDeg: number; dElDeg: number }
-  | { kind: 'orbitReset' };
-
-export interface OrbitDeltaSync {
-  push(dAzDeg: number, dElDeg: number): void;
-  finish(): void;
-  dispose(): void;
-}
-
-interface OrbitScheduler {
-  setTimeout(callback: () => void, delayMs: number): ReturnType<typeof setTimeout>;
-  clearTimeout(timer: ReturnType<typeof setTimeout>): void;
-}
+export type OrbitInteractionEvent = { kind: 'orbitDelta'; dAzDeg: number; dElDeg: number } | { kind: 'orbitReset' };
+export interface OrbitDeltaSync { push(dAzDeg: number, dElDeg: number): void; finish(): void; dispose(): void; }
+interface OrbitScheduler { setTimeout(cb: () => void, delayMs: number): ReturnType<typeof setTimeout>; clearTimeout(timer: ReturnType<typeof setTimeout>): void; }
 
 export function createOrbitDeltaSync(
   send: (dAzDeg: number, dElDeg: number) => void,
   intervalMs = ORBIT_INPUT.obsSyncIntervalMs,
   scheduler: OrbitScheduler = globalThis,
 ): OrbitDeltaSync {
-  let pendingAz = 0;
-  let pendingEl = 0;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-
+  let pendingAz = 0, pendingEl = 0, timer: ReturnType<typeof setTimeout> | null = null;
+  const clear = (): void => { if (timer !== null) { scheduler.clearTimeout(timer); timer = null; } };
   const flush = (): void => {
-    if (timer !== null) {
-      scheduler.clearTimeout(timer);
-      timer = null;
-    }
+    clear();
     if (pendingAz === 0 && pendingEl === 0) return;
-    const dAzDeg = pendingAz;
-    const dElDeg = pendingEl;
-    pendingAz = 0;
-    pendingEl = 0;
-    send(dAzDeg, dElDeg);
+    const az = pendingAz, el = pendingEl; pendingAz = 0; pendingEl = 0;
+    send(az, el);
   };
-
   return {
-    push(dAzDeg, dElDeg): void {
-      pendingAz += dAzDeg;
-      pendingEl += dElDeg;
-      if (timer === null) timer = scheduler.setTimeout(flush, intervalMs);
-    },
-    finish(): void {
-      flush();
-    },
-    dispose(): void {
-      if (timer !== null) scheduler.clearTimeout(timer);
-      timer = null;
-      pendingAz = 0;
-      pendingEl = 0;
-    },
+    push(dAzDeg, dElDeg) { pendingAz += dAzDeg; pendingEl += dElDeg; if (timer === null) timer = scheduler.setTimeout(flush, intervalMs); },
+    finish: flush,
+    dispose() { clear(); pendingAz = 0; pendingEl = 0; },
   };
 }
 
 export async function sendOrbitDelta(dAzDeg: number, dElDeg: number): Promise<void> {
   try {
     const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('broadcast_pet_interaction', {
-      payload: { kind: 'orbitDelta', dAzDeg, dElDeg } satisfies OrbitInteractionEvent,
-      excludeMain: true,
-    });
-  } catch {
-    // Browser preview and an OBS-less desktop both accept a dropped transient update.
-  }
+    await invoke('broadcast_pet_interaction', { payload: { kind: 'orbitDelta', dAzDeg, dElDeg } satisfies OrbitInteractionEvent, excludeMain: true });
+  } catch { /* ignore outside Tauri */ }
 }
 
 export async function broadcastOrbitReset(): Promise<void> {
   try {
     const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('broadcast_pet_interaction', {
-      payload: { kind: 'orbitReset' } satisfies OrbitInteractionEvent,
-      excludeMain: false,
-    });
-  } catch {
-    // The reset button is inert outside Tauri, just like the other desktop-only menu actions.
-  }
+    await invoke('broadcast_pet_interaction', { payload: { kind: 'orbitReset' } satisfies OrbitInteractionEvent, excludeMain: false });
+  } catch { /* ignore outside Tauri */ }
 }
 
-export function applyOrbitInteraction(
-  target: OrbitEngine | null,
-  is3d: boolean,
-  raw: unknown,
-): boolean {
+export function applyOrbitInteraction(target: OrbitEngine | null, is3d: boolean, raw: unknown): boolean {
   if (!raw || typeof raw !== 'object') return false;
-  const event = raw as { kind?: unknown; dAzDeg?: unknown; dElDeg?: unknown };
-  if (event.kind !== 'orbitDelta' && event.kind !== 'orbitReset') return false;
+  const ev = raw as { kind?: unknown; dAzDeg?: unknown; dElDeg?: unknown };
+  if (ev.kind !== 'orbitDelta' && ev.kind !== 'orbitReset') return false;
   if (!target || !is3d) return true;
-  if (event.kind === 'orbitReset') {
-    resetOrbitView(target);
-    return true;
-  }
-  if (Number.isFinite(event.dAzDeg) && Number.isFinite(event.dElDeg)) {
-    target.addOrbitDelta(event.dAzDeg as number, event.dElDeg as number);  }
+  if (ev.kind === 'orbitReset') resetOrbitView(target);
+  else if (Number.isFinite(ev.dAzDeg) && Number.isFinite(ev.dElDeg)) target.addOrbitDelta(ev.dAzDeg as number, ev.dElDeg as number);
   return true;
 }
