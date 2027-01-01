@@ -1304,7 +1304,8 @@ test('every anger plate editor style is scoped to #anger-plate-block', () => {
     // class-prefixed selectors are the allowed second scope.
     const orcaScoped = selector === '#orca-bridge-control' || selector.startsWith('#orca-bridge-control ');
     const orbitScoped = selector === '#orbit-control' || selector.startsWith('#orbit-control ');
-    const scoped = selector.includes('#anger-plate-block') || /^\.anger-plate-preset-(list|option|dot|text)\b/.test(selector) || orcaScoped || orbitScoped;
+    const chatScoped = selector === '#hermes-chat-control' || selector.startsWith('#hermes-chat-control ');
+    const scoped = selector.includes('#anger-plate-block') || /^\.anger-plate-preset-(list|option|dot|text)\b/.test(selector) || orcaScoped || orbitScoped || chatScoped;
     assert.ok(
       scoped,
       lost(`menu-overrides.css 的选择器没有限定在本地功能作用域下：${selector}`),

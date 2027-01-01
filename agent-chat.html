@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>KuroCat Chat</title>
+  </head>
+  <body>
+    <div id="agent-chat-root" data-state="connecting">
+      <div class="kc-card">
+        <div class="kc-drag-overlay"></div>
+        <div class="kc-header">
+          <div class="kc-status" role="status" aria-live="polite">
+            <span class="kc-status-dot" aria-hidden="true"></span>
+            <span class="kc-status-brand">☤ Hermes</span>
+            <span class="kc-status-sep">·</span>
+            <span class="kc-status-label">…</span>
+          </div>
+          <div class="kc-actions">
+            <button type="button" class="kc-btn kc-new"></button>
+            <button type="button" class="kc-btn is-icon kc-close" aria-label="×">×</button>
+          </div>
+        </div>
+        <div class="kc-banner is-hidden" role="status">
+          <span class="kc-banner-text"></span>
+          <button type="button" class="kc-btn kc-reconnect"></button>
+        </div>
+        <div class="kc-drawer">
+          <div class="kc-scroll" aria-live="polite"></div>
+        </div>
+        <p class="kc-note kc-permission is-hidden"></p>
+        <p class="kc-note kc-flash"></p>
+        <div class="kc-attachments"></div>
+        <div class="kc-composer">
+          <div class="kc-row">
+            <button type="button" class="kc-attach">📎</button>
+            <input class="kc-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
+            <textarea class="kc-input" rows="1"></textarea>
+            <button type="button" class="kc-send" disabled></button>
+          </div>
+          <div class="kc-meta"><span class="kc-meta-hints"></span></div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/local/chat/agentChatMain.ts"></script>
+  </body>
+</html>

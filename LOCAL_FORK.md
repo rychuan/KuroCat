@@ -45,6 +45,7 @@
 | 34 | 「追逐光标」探头：停手满 12 秒后，鼠标在宠物窗口边缘一带大幅移动时，身体前倾、抬头朝向鼠标、双耳前立、视线锁定并微调；鼠标停住 1.8 秒或开始打字时退出，6 秒冷却 | `src/local/cursorPeek.ts`；`catEngine3d.ts` 与击掌、惊吓、晃脑、叹气共用一个标记块，另在盯屏思考的门禁里加一行 | 本地 ours；引擎手合 | `test-local-cursor-peek.mjs` |
 | 35 | MCP 决策工具 `show_plate` 与 `ask_user`、审批详情浮层：逻辑在 `src-tauri/src/local/decision_mcp.rs`；钩子上报的审批详情经 `src-tauri/src/local/redact.rs` 脱敏 | `decision_mcp.rs`、`redact.rs`、`src/local/askPlateWiring.ts`；`mcp.rs` 只留调用点，本地新增的产品代码上限 80 行 | 本地 ours；`mcp.rs` 手合 | `test-local-decision-mcp-and-approval.mjs`、定制 #3 |
 | 27 | Alice 第五种 3D 键盘：68 键、14 形状实例组、2048×1024 字符图集、外壳玻璃无透射、8 秒超时；2D 回退 65，托盘/MCP 仍四布局 | `src/local/alice*.ts`、`pawReach.ts`、`scene*.ts`、`src/assets/alice/**`；`keyboardLayout.ts`、`keyboard3d.ts`、`config.rs`、`wardrobeTypes.ts`、`dafeiyuRenderer.ts`、`catEngine.ts` 最小分支 | 本地/素材 ours；上游文件手合 | `test-alice-*.mjs`、`test-local-paw-reach.mjs`、`test-local-scale-grip.mjs`、`test-key-bubbles.mjs`、Rust Alice 测试 |
+| 36 | Hermes 桌宠总管对话框（仅 macOS）：双击小猫头部唤起 Spotlight 浮窗；常驻 `hermes acp` 子进程，按「Profile + 工作目录」各存会话 ID 与文字记录（`hermes-chat.json`，不存图片）；ACP 权限请求经 `decision_mcp::execute_ask_blocking` 走桌宠确认气泡，关闭气泡时一律拒绝；状态经 `kuro-agent-event` 同步 3D 动作 | `src-tauri/src/local/hermes_acp.rs`、`chat_window.rs`；`src/local/chat/**`、`headChatTap.ts`、`hermesChatMenu.ts`、`strings.ts`、`menu-overrides.css`；`agent-chat.html`、`vite.config.ts` 一个入口、`capabilities/default.json` 一个窗口名；`main.ts` 两处点击判定、`menuMain.ts` 一处同步、`lib.rs` 既有本地区块内的命令注册与 Exit 一行 | 本地 ours；入口/能力/热文件手合 | `test-local-hermes-chat.mjs`、Rust 单测 |
 
 ## 二、同步上游的标准流程
 

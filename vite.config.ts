@@ -19,6 +19,7 @@ export default defineConfig({
         aquarium: path.resolve(__dirname, 'aquarium.html'),
         pianoMenu: path.resolve(__dirname, 'piano-menu.html'),
         visitGuest: path.resolve(__dirname, 'visit-guest.html'),
+        agentChat: path.resolve(__dirname, 'agent-chat.html'),
       },
     },
   },

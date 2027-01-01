@@ -6,7 +6,7 @@ import './pet.css';
 // `.agent-bubble` rules back to upstream's pet.css. The menu window's rules live in
 // src/local/menu-overrides.css, imported by src/menuMain.ts.
 import './local/overrides.css';
-import { applyOrbitInteraction, attachBellyPeekRequest, attachBubbleStack, attachMediaHeadphones, attachScaleGrip, attachSceneServices, baseSizeForLayout, bellyDblclickSuppressed, copyOrcaBridgeSetup, headphoneAutoLabel, isScaleGripDragging, reportBubbleHitRect } from './local';
+import { applyOrbitInteraction, attachBellyPeekRequest, attachBubbleStack, attachMediaHeadphones, attachScaleGrip, attachSceneServices, baseSizeForLayout, bellyDblclickSuppressed, copyOrcaBridgeSetup, headChatDoubleTap, headphoneAutoLabel, isScaleGripDragging, reportBubbleHitRect } from './local';
 import { copyTextToClipboard as copyPlainTextToClipboard } from './clipboardText';
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
@@ -10364,7 +10364,10 @@ async function bootstrap(): Promise<void> {
           dismissNightLampInteractive();
           return;
         }
-        engine3d.onCatTapAtClientPoint(e.clientX, e.clientY);
+        const tapZone = engine3d.onCatTapAtClientPoint(e.clientX, e.clientY);
+        if (headChatDoubleTap(performance.now(), e.clientX, e.clientY, tapZone, !privacyActive)) {
+          void invoke('local_chat_toggle', { anchorX: e.clientX, anchorY: e.clientY }).catch(() => {});
+        }
       });
       if (q.get('cafe') === '1') {
         void startCafeDesktop();
@@ -11245,6 +11248,9 @@ async function bootstrap(): Promise<void> {
         : engine?.onCatTapAtClientPoint(clientX, clientY) ?? null;
     if (zone && !privacyActive) {
       syncPetInteractionToLive({ kind: 'tap', zone });
+    }
+    if (headChatDoubleTap(now, clientX, clientY, zone, !privacyActive)) {
+      void invoke('local_chat_toggle', { anchorX: clientX, anchorY: clientY }).catch(() => {});
     }
   };
 

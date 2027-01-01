@@ -92,3 +92,7 @@ export { SIGH, sigh, sighLid, sighSlump } from './sigh';
 export type { SighInputs, SighPose, SighStepper } from './sigh';
 export { CURSOR_PEEK, createCursorPeekStepper, cursorPeek, cursorPeekAtEdge, cursorPeekGaze, cursorPeekSaccade } from './cursorPeek';
 export type { CursorPeekInputs, CursorPeekPose } from './cursorPeek';
+export { HEAD_CHAT_TAP, HeadTapTracker, headChatDoubleTap } from './headChatTap';
+export type { HeadTapZone } from './headChatTap';
+export { CUSTOM_IDENTITY, createHermesChatMenu, identitySelection, menuMessage, renderHermesChatMenu, syncHermesChatMenu } from './hermesChatMenu';
+export type { HermesChatAvailability, HermesChatChoice, HermesChatIdentity, HermesChatStatus } from './hermesChatMenu';

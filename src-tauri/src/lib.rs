@@ -14777,6 +14777,19 @@ pub fn run() {
             local::orca_bridge::local_orca_bridge_set_scope,
             local::orca_bridge::local_orca_bridge_install,
             local::scale_grip::set_scale_grip_hit_rect,
+            local::chat_window::local_chat_toggle,
+            local::chat_window::local_chat_hide,
+            local::chat_window::local_chat_resize,
+            local::hermes_acp::local_hermes_state,
+            local::hermes_acp::local_hermes_send,
+            local::hermes_acp::local_hermes_cancel,
+            local::hermes_acp::local_hermes_new_session,
+            local::hermes_acp::local_hermes_status,
+            local::hermes_acp::local_hermes_connect,
+            local::hermes_acp::local_hermes_read_image,
+            local::hermes_acp::local_hermes_set_cwd,
+            local::hermes_acp::local_hermes_set_profile,
+            local::hermes_acp::local_hermes_set_hide_on_blur,
             obs::load_local_whale_avatar,
             get_settings,
             trackpad_unavailable,
@@ -14997,6 +15010,7 @@ pub fn run() {
                     teaser_wand::restore_system_cursor_if_active();
                     activity_stats::flush_if_dirty(true);
                     companion_memory::touch_last_active(true);
+                    local::hermes_acp::shutdown();
                 }
                 #[cfg(target_os = "macos")]
                 if let tauri::RunEvent::Reopen { .. } = event {
