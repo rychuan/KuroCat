@@ -5,10 +5,11 @@ import { parseMarkdown, renderMarkdown } from './markdown.ts';
 import {
   ChatModel, FILE_LIMIT, IMAGE_LIMITS, INLINE_FILE_BYTES, attachmentFromDataUrl, chatCopy, formatBytes,
   imageRejection, isBinaryFile, shortCwd, statusLabel,
-  type ChatChoice, type ChatEvent, type ChatWindowConfig, type ConnState, type FileDescriptor,
+  type ChatEvent, type ChatWindowConfig, type ConnState, type FileDescriptor,
   type HermesChatState, type HermesModeChoice, type HermesModelChoice, type HermesSessionControls,
-  type IdentityView, type ImageAttachment, type PendingAttachment, type StoredAttachment, type StoredMessage,
+  type IdentityView, type ImageAttachment, type OrcaBot, type PendingAttachment, type StoredAttachment, type StoredMessage,
 } from './types.ts';
+import { isLocalBusy, sameMessages, shouldAcceptSnapshot, targetKey } from './chatTarget.ts';
 import './agentChat.css';
 
 type ChatResizeDirection = 'North' | 'South' | 'East' | 'West' | 'NorthEast' | 'NorthWest' | 'SouthEast' | 'SouthWest';
@@ -25,9 +26,17 @@ let copy = chatCopy(navigator.language || 'zh-CN');
 const model = new ChatModel();
 const emptyControls = (): HermesSessionControls => ({ currentModelId: '', availableModels: [], currentModeId: '', availableModes: [], configOptions: [], source: 'cached' });
 const view = {
+  backend: 'hermes' as 'hermes' | 'orca',
+  generation: 0,
+  revision: 0,
   conn: 'connecting' as ConnState,
   identity: { botName: '', cwd: '', profile: '' } as IdentityView,
-  bots: [] as ChatChoice[],
+  bots: [] as OrcaBot[],
+  chats: [] as HermesChatState['chats'],
+  selectedBotId: null as string | null,
+  selectedSessionId: null as string | null,
+  canCancel: false,
+  notice: null as HermesChatState['notice'],
   general: true,
   hotkey: '',
   hideOnBlur: true,
@@ -45,8 +54,9 @@ const view = {
   lastHeight: 0,
   heightQueued: false,
   resizing: false,
-  switching: '' as '' | 'model' | 'mode' | 'cwd',
+  switching: '' as '' | 'model' | 'mode' | 'cwd' | 'backend' | 'bot' | 'chat' | 'refresh',
 };
+const drafts = new Map<string, { text: string; pending: PendingAttachment[] }>();
 const openThoughts = new Set<string>();
 let popover: HTMLElement | null = null;
 let popoverTrigger: HTMLButtonElement | null = null;
@@ -59,6 +69,11 @@ const root = must<HTMLElement>('#agent-chat-root');
 const card = must<HTMLElement>('.kc-card');
 const header = must<HTMLElement>('.kc-header');
 const statusNode = must<HTMLElement>('.kc-status-label');
+const toolSelect = must<HTMLSelectElement>('.kc-tool-select');
+const orcaTargets = must<HTMLElement>('.kc-orca-targets');
+const botSelect = must<HTMLSelectElement>('.kc-bot-select');
+const chatSelect = must<HTMLSelectElement>('.kc-chat-select');
+const openOrcaButton = must<HTMLButtonElement>('.kc-open-orca');
 const newButton = must<HTMLButtonElement>('.kc-new');
 const pinButton = must<HTMLButtonElement>('.kc-pin');
 const closeButton = must<HTMLButtonElement>('.kc-close');
@@ -84,6 +99,7 @@ function el(tag: string, className: string, text = ''): HTMLElement {
 }
 
 function isBusy(): boolean { return model.busy || ['busy', 'working', 'waiting'].includes(view.conn); }
+function isLocallyBusy(): boolean { return isLocalBusy(view.backend, isBusy(), view.canCancel); }
 function currentModel(): HermesModelChoice | null { return view.controls.availableModels.find((item) => item.id === view.controls.currentModelId) ?? null; }
 function currentMode(): HermesModeChoice | null { return view.controls.availableModes.find((item) => item.id === view.controls.currentModeId) ?? null; }
 
@@ -162,17 +178,48 @@ function updateCwdWidth(): void {
   root.style.setProperty('--cwd-width', width <= 340 ? '72px' : width <= 450 ? '96px' : '120px');
 }
 
+function selectedBot(): OrcaBot | null { return view.bots.find((bot) => bot.id === view.selectedBotId) ?? null; }
+
+function fillTargetSelect(select: HTMLSelectElement, entries: Array<{ id: string; text: string }>, selected: string | null, empty: string): void {
+  const options = entries.length ? entries : [{ id: '', text: empty }];
+  select.replaceChildren(...options.map((entry) => {
+    const option = document.createElement('option');
+    option.value = entry.id;
+    option.textContent = entry.text;
+    return option;
+  }));
+  select.value = selected && entries.some((entry) => entry.id === selected) ? selected : (entries[0]?.id ?? '');
+}
+
 function updateComposer(): void {
   const busy = isBusy();
+  const localBusy = isLocallyBusy();
   const switching = view.switching !== '';
-  sendButton.classList.toggle('is-stop', busy);
-  sendButton.textContent = busy ? '■' : '↑';
-  sendButton.title = busy ? copy.stop : copy.send;
+  const orca = view.backend === 'orca';
+  toolSelect.value = view.backend;
+  const canStop = busy && (!orca || view.canCancel);
+  sendButton.classList.toggle('is-stop', canStop);
+  sendButton.textContent = canStop ? '■' : '↑';
+  sendButton.title = canStop ? copy.stop : (busy ? copy.externalBusy : copy.send);
   sendButton.setAttribute('aria-label', sendButton.title);
   const hasContent = input.value.trim().length > 0 || view.pending.length > 0;
-  sendButton.disabled = !busy && (!hasContent || !view.supported);
+  const noTarget = orca && (!view.selectedSessionId || selectedBot()?.paused);
+  sendButton.disabled = busy ? !canStop : (!hasContent || !view.supported || Boolean(noTarget));
   attachButton.disabled = busy || !view.supported;
   for (const remove of attachments.querySelectorAll<HTMLButtonElement>('.kc-remove')) remove.disabled = busy;
+  toolSelect.disabled = localBusy || switching || !view.supported;
+  botSelect.disabled = localBusy || switching || !view.supported;
+  chatSelect.disabled = localBusy || switching || !view.supported || !view.selectedSessionId;
+  openOrcaButton.disabled = !view.selectedSessionId;
+  newButton.disabled = switching || (!orca && busy);
+  newButton.textContent = orca ? copy.refreshChats : (view.armed ? copy.confirmClear : copy.newChat);
+  newButton.title = orca ? copy.refreshChats : copy.newChat;
+  newButton.classList.toggle('is-armed', !orca && view.armed);
+  orcaTargets.hidden = !orca;
+  root.dataset.backend = view.backend;
+  fillTargetSelect(botSelect, view.bots.map((bot) => ({ id: bot.id, text: `${bot.name} · [${bot.agent}]${bot.paused ? ` · ${copy.paused}` : ''}` })), view.selectedBotId, copy.noBots);
+  fillTargetSelect(chatSelect, view.chats.map((chat) => ({ id: chat.id, text: chat.title })), view.selectedSessionId, copy.noChats);
+  for (const button of [modelButton, modeButton, cwdButton]) button.classList.toggle('is-hidden', orca);
   modelButton.disabled = busy || switching || !view.supported;
   modeButton.disabled = busy || switching || !view.supported || view.controls.source !== 'live';
   cwdButton.disabled = busy || switching || !view.supported;
@@ -204,7 +251,10 @@ function applyState(next: ConnState): void {
   root.dataset.state = next;
   statusNode.textContent = copy.states[next];
   statusNode.title = statusLabel(next, view.identity, copy);
-  banner.classList.toggle('is-hidden', next !== 'offline' && next !== 'error');
+  const notice = view.notice;
+  banner.classList.toggle('is-hidden', next !== 'offline' && next !== 'error' && !notice);
+  must<HTMLElement>('.kc-banner-text').textContent = notice?.message ?? copy.offline;
+  reconnectButton.classList.toggle('is-hidden', next !== 'offline' && next !== 'error');
   updateComposer();
 }
 
@@ -303,6 +353,7 @@ function renderStream(): void {
 }
 
 function attachmentWarning(item: PendingAttachment): string {
+  if (view.backend === 'orca') return copy.pathOnly;
   if (item.kind === 'image') return '';
   const warnings = [];
   if (item.size > INLINE_FILE_BYTES) warnings.push(copy.largeFile);
@@ -346,9 +397,25 @@ function autoResizeInput(): void {
 }
 
 function applySnapshot(snapshot: HermesChatState): void {
+  if (!shouldAcceptSnapshot(view, snapshot)) return;
+  const previousTarget = targetKey(view);
+  const nextTarget = targetKey(snapshot);
+  const targetChanged = previousTarget !== nextTarget;
+  if (targetChanged) {
+    drafts.set(previousTarget, { text: input.value, pending: view.pending.map((item) => ({ ...item })) });
+  }
+  const messagesChanged = !sameMessages(model.messages, snapshot.messages);
   if (snapshot.locale) copy = chatCopy(snapshot.locale);
+  view.backend = snapshot.backend;
+  view.generation = snapshot.generation;
+  view.revision = snapshot.revision;
   view.identity = snapshot.identity;
   view.bots = snapshot.bots ?? [];
+  view.chats = snapshot.chats ?? [];
+  view.selectedBotId = snapshot.selectedBotId ?? null;
+  view.selectedSessionId = snapshot.selectedSessionId ?? null;
+  view.canCancel = snapshot.canCancel ?? false;
+  view.notice = snapshot.notice ?? null;
   view.general = snapshot.general ?? !snapshot.identity.botName;
   view.hotkey = snapshot.hotkey ?? '';
   view.hideOnBlur = snapshot.hideOnBlur;
@@ -357,15 +424,24 @@ function applySnapshot(snapshot: HermesChatState): void {
   view.window = snapshot.window ?? { width: 408, heightMode: 'auto', height: null };
   view.recentModels = snapshot.recentModels ?? [];
   view.recentCwds = snapshot.recentCwds ?? [];
+  if (targetChanged) {
+    const draft = drafts.get(nextTarget);
+    input.value = draft?.text ?? '';
+    view.pending = draft?.pending ?? [];
+    autoResizeInput();
+  }
   applyStaticCopy();
   model.load(snapshot.messages, snapshot.streamingId ?? null, snapshot.permission ?? null);
   input.disabled = !view.supported;
   if (!view.supported) input.placeholder = copy.unsupported;
-  view.lastHeight = 0;
+  if (targetChanged || messagesChanged) view.lastHeight = 0;
   renderPinState();
   applyState(snapshot.state);
-  renderMessages();
-  renderAttachments();
+  // Polling Replace snapshots must not destroy a text selection or reset scroll without new content.
+  if (targetChanged || messagesChanged) renderMessages();
+  else renderPermission();
+  if (targetChanged) renderAttachments();
+  else updateComposer();
 }
 
 function hide(): void { void invoke('local_chat_hide').catch(() => {}); }
@@ -375,7 +451,10 @@ function maybeHideOnBlur(): void {
 }
 
 async function send(): Promise<void> {
-  if (isBusy()) { void invoke('local_hermes_cancel').catch(() => {}); return; }
+  if (isBusy()) {
+    if (view.backend !== 'orca' || view.canCancel) void invoke('local_hermes_cancel').catch(() => {});
+    return;
+  }
   const text = input.value.trim();
   if ((!text && view.pending.length === 0) || !view.supported) return;
   const draftText = input.value;
@@ -409,6 +488,7 @@ function disarm(): void {
 }
 
 async function newSession(): Promise<void> {
+  if (view.backend === 'orca') { await refreshOrca(); return; }
   if (model.messages.length === 0) return;
   if (!view.armed) {
     view.armed = true;
@@ -422,6 +502,47 @@ async function newSession(): Promise<void> {
     applySnapshot(await invoke<HermesChatState>('local_hermes_new_session'));
     window.setTimeout(() => input.focus(), 60);
   } catch (error) { flash(String(error)); }
+}
+
+async function selectBackend(backend: 'hermes' | 'orca'): Promise<void> {
+  if (view.switching || isLocallyBusy() || backend === view.backend) return;
+  closePopover();
+  view.switching = 'backend';
+  updateComposer();
+  try {
+    applySnapshot(await invoke<HermesChatState>('local_chat_select_backend', { backend }));
+    if (backend === 'hermes') await prepare();
+  } catch (error) { flash(`${copy.failed}：${String(error)}`); }
+  finally { view.switching = ''; updateComposer(); }
+}
+
+async function selectBot(botId: string): Promise<void> {
+  if (view.switching || isLocallyBusy() || botId === view.selectedBotId) return;
+  closePopover();
+  view.switching = 'bot';
+  updateComposer();
+  try { applySnapshot(await invoke<HermesChatState>('local_orca_select_bot', { botId })); }
+  catch (error) { flash(`${copy.failed}：${String(error)}`); }
+  finally { view.switching = ''; updateComposer(); }
+}
+
+async function selectChat(sessionId: string): Promise<void> {
+  if (view.switching || isLocallyBusy() || sessionId === view.selectedSessionId) return;
+  closePopover();
+  view.switching = 'chat';
+  updateComposer();
+  try { applySnapshot(await invoke<HermesChatState>('local_orca_select_chat', { sessionId })); }
+  catch (error) { flash(`${copy.failed}：${String(error)}`); }
+  finally { view.switching = ''; updateComposer(); }
+}
+
+async function refreshOrca(): Promise<void> {
+  if (view.switching) return;
+  view.switching = 'refresh';
+  updateComposer();
+  try { applySnapshot(await invoke<HermesChatState>('local_orca_refresh')); }
+  catch (error) { flash(`${copy.failed}：${String(error)}`); }
+  finally { view.switching = ''; updateComposer(); }
 }
 
 function addPending(item: PendingAttachment): boolean {
@@ -480,11 +601,23 @@ function handlePastedFiles(files: File[]): void {
 }
 
 function handleEvent(event: ChatEvent): void {
+  if (event.type === 'replace') { applySnapshot(event.snapshot); return; }
+  if (event.type === 'restoreDraft') {
+    input.value = event.text;
+    view.pending = [
+      ...event.images.map((image) => ({ ...image, kind: 'image' as const, name: image.name ?? 'image', size: image.size ?? Math.floor(image.data.length * 0.75), extension: (image.name ?? '').split('.').pop() || image.mimeType.split('/')[1] || 'png' })),
+      ...event.files.map((file) => ({ ...file, kind: 'file' as const })),
+    ];
+    autoResizeInput();
+    renderAttachments();
+    flash(`${copy.failed}：${event.message}`);
+    return;
+  }
   const dirty = model.apply(event);
   if (event.type === 'status') applyState(event.state);
-  if (event.type === 'done' && event.stopReason === 'cancelled') {
+  if (event.type === 'done' && (event.stopReason === 'cancelled' || event.stopReason === 'detached')) {
     const message = model.messages.find((candidate) => candidate.id === event.message.id);
-    if (message && !message.text) message.text = copy.stopped;
+    if (message && !message.text) message.text = event.stopReason === 'detached' ? copy.stoppedWaiting : copy.stopped;
   }
   if (dirty === 'messages') renderMessages();
   else if (dirty === 'stream') renderStream();
@@ -711,11 +844,7 @@ function openCwdPopover(): void {
   };
   addSection(copy.generalIdentity);
   addChoice('~', null, copy.generalIdentity);
-  if (view.bots.length) {
-    addSection('Hermes Bots');
-    for (const bot of view.bots) addChoice(bot.name, bot.id, bot.id);
-  }
-  const recent = view.recentCwds.filter((cwd) => cwd !== view.identity.cwd && !view.bots.some((bot) => bot.id === cwd)).slice(0, 5);
+  const recent = view.recentCwds.filter((cwd) => cwd !== view.identity.cwd).slice(0, 5);
   if (recent.length) {
     addSection(copy.recentDirectories);
     for (const cwd of recent) addChoice(shortCwd({ botName: '', cwd, profile: '' }, false), cwd, cwd);
@@ -732,7 +861,7 @@ async function pickFiles(): Promise<void> {
   view.nativePickerOpen = true;
   attachButton.setAttribute('aria-expanded', 'true');
   try {
-    const paths = await invoke<string[]>('local_chat_pick_files', { initialDirectory: view.identity.cwd });
+    const paths = await invoke<string[]>('local_chat_pick_files', { initialDirectory: view.identity.cwd || view.recentCwds[0] || null });
     await addPaths(paths ?? []);
   } catch (error) { flash(String(error)); }
   finally {
@@ -743,8 +872,13 @@ async function pickFiles(): Promise<void> {
 
 function applyStaticCopy(): void {
   header.title = copy.dragHint;
-  input.placeholder = copy.placeholder;
-  input.setAttribute('aria-label', copy.placeholder);
+  input.placeholder = view.backend === 'orca' ? copy.orcaPlaceholder : copy.placeholder;
+  input.setAttribute('aria-label', input.placeholder);
+  toolSelect.title = 'Hermes / Orca';
+  botSelect.title = copy.selectBot;
+  chatSelect.title = copy.selectChat;
+  openOrcaButton.title = copy.openInOrca;
+  openOrcaButton.setAttribute('aria-label', copy.openInOrca);
   attachButton.title = copy.attachFiles;
   attachButton.setAttribute('aria-label', copy.attachFiles);
   closeButton.title = copy.close;
@@ -753,7 +887,7 @@ function applyStaticCopy(): void {
   newButton.title = copy.newChat;
   reconnectButton.textContent = copy.reconnect;
   must<HTMLElement>('.kc-banner-text').textContent = copy.offline;
-  must<HTMLElement>('.kc-drag-overlay').textContent = copy.dropHere;
+  must<HTMLElement>('.kc-drag-overlay').textContent = view.backend === 'orca' ? copy.orcaDrop : copy.dropHere;
   renderPinState();
   updateComposer();
 }
@@ -789,17 +923,25 @@ async function resetSize(): Promise<void> {
   flash(copy.resetSize);
 }
 
+function isHeaderInteractive(target: EventTarget | null): boolean {
+  return Boolean((target as Element | null)?.closest('button, select, input, textarea, a, option, .kc-resize'));
+}
+
 function bindDom(): void {
   header.addEventListener('mousedown', (event) => {
-    if (event.button !== 0 || (event.target as Element | null)?.closest('button, select, input, textarea, a, option, .kc-resize')) return;
+    if (event.button !== 0 || isHeaderInteractive(event.target)) return;
     event.preventDefault();
     view.hideSuppressedUntil = Date.now() + 400;
     void getCurrentWindow().startDragging().catch(() => {});
   });
   header.addEventListener('dblclick', (event) => {
-    if ((event.target as Element | null)?.closest('button, input, textarea, a, .kc-resize')) return;
+    if (isHeaderInteractive(event.target)) return;
     void resetSize();
   });
+  toolSelect.addEventListener('change', () => { void selectBackend(toolSelect.value as 'hermes' | 'orca'); });
+  botSelect.addEventListener('change', () => { void selectBot(botSelect.value); });
+  chatSelect.addEventListener('change', () => { void selectChat(chatSelect.value); });
+  openOrcaButton.addEventListener('click', () => { void invoke('local_orca_open').catch((error) => flash(String(error))); });
   newButton.addEventListener('click', () => { void newSession(); });
   pinButton.addEventListener('click', togglePin);
   closeButton.addEventListener('click', hide);

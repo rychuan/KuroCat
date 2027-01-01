@@ -30,6 +30,15 @@ export interface StoredMessage {
 }
 
 export interface ChatChoice { id: string; name: string }
+export type ChatBackend = 'hermes' | 'orca';
+export interface OrcaBot {
+  id: string; name: string; agent: string; paused: boolean; specialty: string | null;
+  chatCount: number; hasHome: boolean;
+}
+export interface OrcaChat {
+  id: string; title: string; home: boolean; closed: boolean; lastActivityAt: number; lastTurnState: string;
+}
+export interface ChatNotice { code: string; message: string; canOpen: boolean }
 export interface IdentityView { botName: string; cwd: string; profile: string }
 
 export interface HermesModelChoice {
@@ -61,7 +70,10 @@ export interface ChatWindowConfig {
   height?: number | null;
 }
 
-export interface HermesChatState {
+export interface ChatState {
+  backend: ChatBackend;
+  generation: number;
+  revision: number;
   state: ConnState;
   busy: boolean;
   streamingId?: string | null;
@@ -71,7 +83,7 @@ export interface HermesChatState {
   hideOnBlur: boolean;
   supported: boolean;
   locale?: string;
-  bots?: ChatChoice[];
+  bots?: OrcaBot[];
   profiles?: ChatChoice[];
   general?: boolean;
   hotkey?: string;
@@ -79,9 +91,18 @@ export interface HermesChatState {
   window: ChatWindowConfig;
   recentModels: string[];
   recentCwds: string[];
+  chats: OrcaChat[];
+  selectedBotId: string | null;
+  selectedSessionId: string | null;
+  canCancel: boolean;
+  notice: ChatNotice | null;
 }
 
+export type HermesChatState = ChatState;
+
 export type ChatEvent =
+  | { type: 'replace'; snapshot: ChatState }
+  | { type: 'restoreDraft'; text: string; images: ImageAttachment[]; files: FileDescriptor[]; message: string }
   | { type: 'status'; state: ConnState }
   | { type: 'turn'; user: StoredMessage; assistant: StoredMessage }
   | { type: 'delta'; id: string; text: string }
@@ -182,6 +203,8 @@ export class ChatModel {
 
   public apply(event: ChatEvent): ChatDirty {
     switch (event.type) {
+      case 'replace':
+      case 'restoreDraft': return 'none';
       case 'status': return 'status';
       case 'turn':
         this.lastError = null;
@@ -301,6 +324,20 @@ export interface ChatCopy {
   fileCount: string;
   resetSize: string;
   cachedControls: string;
+  hermesTool: string;
+  orcaTool: string;
+  refreshChats: string;
+  openInOrca: string;
+  selectBot: string;
+  selectChat: string;
+  paused: string;
+  noBots: string;
+  noChats: string;
+  orcaPlaceholder: string;
+  orcaDrop: string;
+  pathOnly: string;
+  externalBusy: string;
+  stoppedWaiting: string;
 }
 
 const ZH: ChatCopy = {
@@ -318,6 +355,7 @@ const ZH: ChatCopy = {
   approval: '编辑审批', modeNames: { default: '询问', accept_edits: '自动同意编辑', dont_ask: '免询问' },
   modeDetails: { default: '编辑前询问', accept_edits: '自动允许工作区/临时目录编辑', dont_ask: '本会话尽量不询问编辑' }, sensitiveNote: '敏感路径仍询问',
   largeFile: '大文件：仅内联前 512 KiB 或按路径读取', binaryFile: '仅路径 / 不内联', folderDrop: '拖入文件夹请从左下角目录芯片切换工作目录', duplicateAttachment: '这个文件已经在附件里了', fileCount: '最多附带 8 个普通文件', resetSize: '已恢复 408px 默认宽度与自动长高', cachedControls: '连接后刷新',
+  hermesTool: 'Hermes', orcaTool: 'Orca', refreshChats: '↻ 刷新', openInOrca: '在 Orca 打开', selectBot: '选择 Orca Bot', selectChat: '选择已有会话', paused: '已暂停', noBots: '未发现 Orca Bot', noChats: '没有未关闭会话', orcaPlaceholder: '给 Orca Bot 发消息；附件以本地路径发送…', orcaDrop: '松开以本地路径附带文件', pathOnly: '仅发送本地路径', externalBusy: 'Orca 正在执行；可刷新进度或在 Orca 打开', stoppedWaiting: '（已停止等待；Orca 侧可能仍在运行）',
 };
 
 const EN: ChatCopy = {
@@ -335,6 +373,7 @@ const EN: ChatCopy = {
   approval: 'Edit approval', modeNames: { default: 'Ask', accept_edits: 'Accept edits', dont_ask: 'Do not ask' },
   modeDetails: { default: 'Ask before edits', accept_edits: 'Allow workspace and temporary edits', dont_ask: 'Minimize edit questions this session' }, sensitiveNote: 'Sensitive paths still require approval',
   largeFile: 'Large file: first 512 KiB inline or read by path', binaryFile: 'Path only / not inlined', folderDrop: 'To use a folder, switch the working directory from the directory chip', duplicateAttachment: 'This file is already attached', fileCount: 'At most 8 regular files', resetSize: 'Restored 408px width and automatic height', cachedControls: 'Refresh after connecting',
+  hermesTool: 'Hermes', orcaTool: 'Orca', refreshChats: '↻ Refresh', openInOrca: 'Open in Orca', selectBot: 'Select an Orca Bot', selectChat: 'Select an existing chat', paused: 'Paused', noBots: 'No Orca Bots found', noChats: 'No open chats', orcaPlaceholder: 'Message an Orca Bot; attachments are sent as local paths…', orcaDrop: 'Drop to attach local file paths', pathOnly: 'Local path only', externalBusy: 'Orca is working; refresh or open in Orca', stoppedWaiting: '(stopped waiting; Orca may still be running)',
 };
 
 export function chatCopy(language: string): ChatCopy { return language.toLowerCase().startsWith('zh') ? ZH : EN; }

@@ -37,7 +37,7 @@ fn wait_with_deadline(child: &mut Child, timeout: Duration) -> Option<bool> {
     match crate::local::process::wait_with_deadline(child, timeout) {
         crate::local::process::WaitOutcome::Exited(s) => Some(s.success()),
         crate::local::process::WaitOutcome::TimedOut => None,
-        crate::local::process::WaitOutcome::HandleError => Some(false),
+        crate::local::process::WaitOutcome::Cancelled | crate::local::process::WaitOutcome::HandleError => Some(false),
     }
 }
 

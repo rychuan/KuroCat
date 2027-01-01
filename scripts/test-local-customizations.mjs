@@ -1360,3 +1360,16 @@ test('the anger plate editor is bound from the local barrel, not from a deep loc
   }
   assert.ok(menuMain.includes('keepContent = angerPlateContentInFlight'), lost('menuMain.ts 推送时没有 keepContent 保护'));
 });
+
+test('Orca bot chat stays in local modules and never reads private bot state', () => {
+  const hermes = stripComments(read('src-tauri/src/local/hermes_acp.rs'));
+  const orca = stripComments(read('src-tauri/src/local/orca_bot_chat.rs'));
+  assert.doesNotMatch(hermes, /scan_bots|bot\.json|orca_bots_dir/, lost('旧的 Hermes Bot 目录假冒身份链路回流了'));
+  assert.doesNotMatch(orca, /bot\s+new-chat|new_chat|read_to_string\([^\n]*bot\.json/, lost('Orca 会话绕过公开 CLI 或调用了 new-chat'));
+  assert.match(read('src-tauri/src/local/mod.rs'), /^pub mod orca_bot_chat;$/m);
+  const lib = read('src-tauri/src/lib.rs');
+  for (const command of ['local_chat_select_backend', 'local_orca_select_bot', 'local_orca_select_chat', 'local_orca_refresh', 'local_orca_open']) {
+    assert.ok(lib.includes(`local::orca_bot_chat::${command},`), lost(`${command} 没有最小注册`));
+  }
+  assert.equal((lib.match(/LOCAL-FORK:/g) ?? []).length, 5, lost('lib.rs marker 预算变了'));
+});

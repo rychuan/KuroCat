@@ -10,20 +10,31 @@
       <div class="kc-card">
         <div class="kc-drag-overlay"></div>
         <header class="kc-header">
-          <div class="kc-status" role="status" aria-live="polite">
-            <span class="kc-status-dot" aria-hidden="true"></span>
-            <span class="kc-status-brand" aria-hidden="true">☤</span>
-            <span class="kc-status-label">…</span>
+          <div class="kc-header-row">
+            <select class="kc-tool-select" aria-label="Hermes / Orca">
+              <option value="hermes">Hermes</option>
+              <option value="orca">Orca</option>
+            </select>
+            <div class="kc-status" role="status" aria-live="polite">
+              <span class="kc-status-dot" aria-hidden="true"></span>
+              <span class="kc-status-brand" aria-hidden="true">☤</span>
+              <span class="kc-status-label">…</span>
+            </div>
+            <div class="kc-actions">
+              <button type="button" class="kc-btn kc-new"></button>
+              <button type="button" class="kc-btn is-icon kc-pin" aria-pressed="false">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5.5 2.5h5l-.6 4 2.1 2v1H4v-1l2.1-2-.6-4z" />
+                  <path d="M8 9.5v4" />
+                </svg>
+              </button>
+              <button type="button" class="kc-btn is-icon kc-close" aria-label="×">×</button>
+            </div>
           </div>
-          <div class="kc-actions">
-            <button type="button" class="kc-btn kc-new"></button>
-            <button type="button" class="kc-btn is-icon kc-pin" aria-pressed="false">
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M5.5 2.5h5l-.6 4 2.1 2v1H4v-1l2.1-2-.6-4z" />
-                <path d="M8 9.5v4" />
-              </svg>
-            </button>
-            <button type="button" class="kc-btn is-icon kc-close" aria-label="×">×</button>
+          <div class="kc-orca-targets" hidden>
+            <select class="kc-target-select kc-bot-select"></select>
+            <select class="kc-target-select kc-chat-select"></select>
+            <button type="button" class="kc-btn is-icon kc-open-orca" title="在 Orca 打开">↗</button>
           </div>
         </header>
         <div class="kc-banner is-hidden" role="status">

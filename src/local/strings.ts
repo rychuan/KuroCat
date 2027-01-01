@@ -266,7 +266,8 @@ export function orcaBridgeMenuCopy(locale: string = getActiveLocale()): OrcaBrid
 
 export interface HermesChatMenuCopy {
   title: string; open: string; refresh: string; tip: string;
-  states: { unsupported: string; cliMissing: string; idle: string; connecting: string; ready: string; busy: string; offline: string };
+  states: { unsupported: string; cliMissing: string; idle: string; connecting: string; ready: string; busy: string; offline: string; error: string };
+  toolLabel: string; hermesTool: string; orcaTool: string; botLabel: string; chatLabel: string; openInOrca: string; paused: string; noBots: string; noChats: string;
   identityLabel: string; generalIdentity: string; customIdentity: string; customPlaceholder: string; apply: string;
   profileLabel: string; profileDefault: string; hideOnBlur: string;
   hotkeyLabel: string; hotkeyPlaceholder: string; hotkeyApply: string;
@@ -277,7 +278,8 @@ export interface HermesChatMenuCopy {
 const HERMES_CHAT_MENU_COPY: Record<string, HermesChatMenuCopy> = {
   'zh-CN': {
     title: '桌宠总管对话框', open: '打开对话框', refresh: '刷新', tip: '支持全局快捷键或双击小猫头部唤起/收起；对话历史会自动保留。',
-    states: { unsupported: '仅 macOS', cliMissing: '未找到 hermes', idle: '待机', connecting: '连接中…', ready: '已就绪', busy: '回复中…', offline: '未连接' },
+    states: { unsupported: '仅 macOS', cliMissing: '未找到 hermes', idle: '待机', connecting: '连接中…', ready: '已就绪', busy: '回复中…', offline: '未连接', error: '出错了' },
+    toolLabel: '工具', hermesTool: 'Hermes', orcaTool: 'Orca', botLabel: 'Orca Bot', chatLabel: '已有会话', openInOrca: '在 Orca 打开当前会话', paused: '已暂停', noBots: '未发现 Orca Bot', noChats: '没有未关闭会话',
     identityLabel: '身份', generalIdentity: '通用助手', customIdentity: '自定义目录…', customPlaceholder: '~/orca/workspaces/某项目', apply: '应用',
     profileLabel: 'Hermes Profile', profileDefault: 'default', hideOnBlur: '失焦时自动收起',
     hotkeyLabel: '全局快捷键', hotkeyPlaceholder: 'Alt+Shift+K（留空禁用）', hotkeyApply: '保存',
@@ -287,7 +289,8 @@ const HERMES_CHAT_MENU_COPY: Record<string, HermesChatMenuCopy> = {
   },
   'zh-TW': {
     title: '桌寵總管對話框', open: '開啟對話框', refresh: '重新整理', tip: '支援全域快捷鍵或雙擊小貓頭部喚起/收起；對話歷史會自動保留。',
-    states: { unsupported: '僅 macOS', cliMissing: '找不到 hermes', idle: '待機', connecting: '連線中…', ready: '已就緒', busy: '回覆中…', offline: '未連線' },
+    states: { unsupported: '僅 macOS', cliMissing: '找不到 hermes', idle: '待機', connecting: '連線中…', ready: '已就緒', busy: '回覆中…', offline: '未連線', error: '發生錯誤' },
+    toolLabel: '工具', hermesTool: 'Hermes', orcaTool: 'Orca', botLabel: 'Orca Bot', chatLabel: '既有會話', openInOrca: '在 Orca 開啟目前會話', paused: '已暫停', noBots: '找不到 Orca Bot', noChats: '沒有未關閉會話',
     identityLabel: '身份', generalIdentity: '通用助手', customIdentity: '自訂目錄…', customPlaceholder: '~/orca/workspaces/某專案', apply: '套用',
     profileLabel: 'Hermes Profile', profileDefault: 'default', hideOnBlur: '失去焦點時自動收起',
     hotkeyLabel: '全域快捷鍵', hotkeyPlaceholder: 'Alt+Shift+K（留空停用）', hotkeyApply: '儲存',
@@ -297,7 +300,8 @@ const HERMES_CHAT_MENU_COPY: Record<string, HermesChatMenuCopy> = {
   },
   'en-US': {
     title: 'Desktop manager chat', open: 'Open the chat', refresh: 'Refresh', tip: 'Use the global hotkey or double-click the cat\'s head to toggle; conversations survive hiding.',
-    states: { unsupported: 'macOS only', cliMissing: 'hermes not found', idle: 'Idle', connecting: 'Connecting…', ready: 'Ready', busy: 'Replying…', offline: 'Not connected' },
+    states: { unsupported: 'macOS only', cliMissing: 'hermes not found', idle: 'Idle', connecting: 'Connecting…', ready: 'Ready', busy: 'Replying…', offline: 'Not connected', error: 'Error' },
+    toolLabel: 'Tool', hermesTool: 'Hermes', orcaTool: 'Orca', botLabel: 'Orca Bot', chatLabel: 'Existing chat', openInOrca: 'Open current chat in Orca', paused: 'Paused', noBots: 'No Orca Bots found', noChats: 'No open chats',
     identityLabel: 'Identity', generalIdentity: 'General assistant', customIdentity: 'Custom folder…', customPlaceholder: '~/orca/workspaces/project', apply: 'Apply',
     profileLabel: 'Hermes profile', profileDefault: 'default', hideOnBlur: 'Hide when focus leaves',
     hotkeyLabel: 'Global hotkey', hotkeyPlaceholder: 'Alt+Shift+K (blank disables)', hotkeyApply: 'Save',

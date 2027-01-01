@@ -17,8 +17,9 @@ const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
 const lost = (what) => `Hermes 对话框丢了：${what}`;
 
 const STATUS = {
-  supported: true, availability: 'idle', message: '', identity: { botName: '', cwd: '', profile: 'default' },
+  backend: 'hermes', supported: true, availability: 'idle', message: '', identity: { botName: '', cwd: '', profile: 'default' },
   bots: [], profiles: [], askEnabled: true, hideOnBlur: true, general: true, messageCount: 0,
+  chats: [], selectedBotId: null, selectedSessionId: null, canCancel: false,
 };
 
 function assistant(id) {
@@ -265,7 +266,8 @@ test('the chat window builds its content from text nodes only', () => {
   assert.match(html, /class="kc-btn is-icon kc-pin"/, lost('头部缺少钉住按钮'));
   assert.match(html, /<script type="module" src="\/src\/local\/chat\/agentChatMain\.ts"><\/script>/, lost('浮窗入口没有加载 agentChatMain.ts'));
   assert.match(html, /id="agent-chat-root"/);
-  assert.doesNotMatch(html, /kc-bot-select|type="file"|🎤|microphone/i, lost('顶部重复 Bot 选择器、旧文件输入或麦克风还在'));
+  assert.match(html, /kc-tool-select[\s\S]*kc-bot-select[\s\S]*kc-chat-select/, lost('顶部缺少工具、Bot 或会话直选'));
+  assert.doesNotMatch(html, /type="file"|🎤|microphone/i, lost('旧文件输入或麦克风还在'));
   assert.match(html, /class="kc-composer-box"[\s\S]*class="kc-input"[\s\S]*class="kc-toolbar"/, lost('多行输入与操作栏不在同一个圆角盒里'));
   assert.match(html, /class="kc-toolbar-left"[\s\S]*kc-attach[\s\S]*kc-mode[\s\S]*kc-cwd[\s\S]*class="kc-toolbar-right"[\s\S]*kc-model[\s\S]*kc-send/, lost('底部操作栏左右分区或顺序变了'));
   assert.match(html, /class="kc-btn is-icon kc-pin"[\s\S]*<svg[\s\S]*<path d="M8 9\.5v4"/, lost('现网 SVG 图钉被替换成了字符'));
@@ -352,10 +354,11 @@ test('the settings card maps the stored folder to an option and shows the most u
     const menu = await vite.ssrLoadModule('/src/local/hermesChatMenu.ts');
     const strings = await vite.ssrLoadModule('/src/local/strings.ts');
     const copy = strings.hermesChatMenuCopy();
-    const bots = [{ id: '/Users/u/.orca/bots/bot', name: '小马哥' }, { id: '/Users/u/.orca/bots/bot-2', name: '小扫' }];
+    const bots = [{ id: 'bot-1', name: '小马哥', agent: 'hermes', paused: false }, { id: 'bot-2', name: '改造人', agent: 'antigravity', paused: true }];
     assert.equal(menu.identitySelection({ ...STATUS, general: true }), '', lost('通用助手没有对应到第一项'));
-    assert.equal(menu.identitySelection({ ...STATUS, general: false, bots, identity: { ...STATUS.identity, cwd: bots[1].id } }), bots[1].id, lost('Bot 目录没有对应到自己的选项'));
+    assert.equal(menu.identitySelection({ ...STATUS, general: false, bots, identity: { ...STATUS.identity, cwd: '/Users/u/.orca/bots/bot-2' } }), menu.CUSTOM_IDENTITY, lost('旧 Bot 目录又回到了 Hermes 身份'));
     assert.equal(menu.identitySelection({ ...STATUS, general: false, bots, identity: { ...STATUS.identity, cwd: '/tmp/x' } }), menu.CUSTOM_IDENTITY, lost('其它目录没有落到自定义'));
+    assert.equal(menu.identitySelection({ ...STATUS, backend: 'orca', bots, selectedBotId: 'bot-2' }), 'bot-2', lost('Orca Bot ID 没有对应到自己的选项'));
     assert.equal(menu.menuMessage({ ...STATUS }), '', lost('一切正常时也显示了提示'));
     assert.equal(menu.menuMessage({ ...STATUS, askEnabled: false }), copy.askOffBody);
     assert.equal(menu.menuMessage({ ...STATUS, askEnabled: false, message: 'save failed' }), 'save failed', lost('审批关闭时把报错消息盖住了'));

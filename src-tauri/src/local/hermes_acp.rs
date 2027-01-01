@@ -148,6 +148,14 @@ impl Default for ChatWindowConfig {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatConfig {
+    #[serde(default = "default_backend")]
+    pub backend: String,
+    #[serde(default)]
+    pub orca_bot_id: Option<String>,
+    #[serde(default)]
+    pub orca_bot_name: Option<String>,
+    #[serde(default)]
+    pub orca_session_id: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]
@@ -166,6 +174,10 @@ pub struct ChatConfig {
     pub recent_cwds: Vec<String>,
 }
 
+fn default_backend() -> String {
+    "hermes".into()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -177,6 +189,10 @@ fn default_hotkey() -> String {
 impl Default for ChatConfig {
     fn default() -> Self {
         Self {
+            backend: default_backend(),
+            orca_bot_id: None,
+            orca_bot_name: None,
+            orca_session_id: None,
             cwd: None,
             profile: None,
             hide_on_blur: true,
@@ -283,6 +299,9 @@ pub struct IdentityView {
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct HermesChatState {
+    pub backend: String,
+    pub generation: u64,
+    pub revision: u64,
     pub state: String,
     pub busy: bool,
     pub streaming_id: Option<String>,
@@ -292,7 +311,7 @@ pub struct HermesChatState {
     pub hide_on_blur: bool,
     pub supported: bool,
     pub locale: String,
-    pub bots: Vec<Choice>,
+    pub bots: Vec<crate::local::orca_bot_chat::OrcaBot>,
     pub profiles: Vec<Choice>,
     pub general: bool,
     pub hotkey: String,
@@ -300,16 +319,22 @@ pub struct HermesChatState {
     pub window: ChatWindowConfig,
     pub recent_models: Vec<String>,
     pub recent_cwds: Vec<String>,
+    pub chats: Vec<crate::local::orca_bot_chat::OrcaChat>,
+    pub selected_bot_id: Option<String>,
+    pub selected_session_id: Option<String>,
+    pub can_cancel: bool,
+    pub notice: Option<crate::local::orca_bot_chat::ChatNotice>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HermesChatStatus {
+    pub backend: String,
     pub supported: bool,
     pub availability: String,
     pub message: String,
     pub identity: IdentityView,
-    pub bots: Vec<Choice>,
+    pub bots: Vec<crate::local::orca_bot_chat::OrcaBot>,
     pub profiles: Vec<Choice>,
     pub ask_enabled: bool,
     pub hide_on_blur: bool,
@@ -317,11 +342,17 @@ pub struct HermesChatStatus {
     pub message_count: usize,
     #[serde(default)]
     pub hotkey: String,
+    pub chats: Vec<crate::local::orca_bot_chat::OrcaChat>,
+    pub selected_bot_id: Option<String>,
+    pub selected_session_id: Option<String>,
+    pub can_cancel: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ChatEvent {
+    Replace { snapshot: Box<HermesChatState> },
+    RestoreDraft { text: String, images: Vec<ImageAttachment>, files: Vec<FileDescriptor>, message: String },
     Status { state: String },
     Turn { user: StoredMessage, assistant: StoredMessage },
     Delta { id: String, text: String },
@@ -933,26 +964,6 @@ pub(crate) fn trim_messages(messages: &mut Vec<StoredMessage>) {
     }
 }
 
-pub(crate) fn scan_bots(root: &Path) -> Vec<Choice> {
-    let mut out: Vec<Choice> = std::fs::read_dir(root)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| {
-                    let path = entry.ok()?.path();
-                    let text = std::fs::read_to_string(path.join("bot.json")).ok()?;
-                    let value: Value = serde_json::from_str(&text).ok()?;
-                    (value.get("agent").and_then(Value::as_str) == Some("hermes")).then(|| Choice {
-                        name: value.get("name").and_then(Value::as_str).unwrap_or("?").to_string(),
-                        id: path.to_string_lossy().into_owned(),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
-}
-
 pub(crate) fn scan_profiles(root: &Path) -> Vec<Choice> {
     let markers = ["config.yaml", ".env", "SOUL.md", "profile.yaml", "auth.json", "state.db"];
     let mut out: Vec<Choice> = std::fs::read_dir(root)
@@ -977,23 +988,22 @@ pub(crate) fn scan_profiles(root: &Path) -> Vec<Choice> {
     out
 }
 
-pub(crate) fn bot_name_for(cwd: &str, bots: &[Choice]) -> Option<String> {
-    bots.iter().find(|bot| bot.id == cwd).map(|bot| bot.name.clone())
-}
-
-struct State {
+pub(crate) struct State {
     app: Option<AppHandle>,
-    config: ChatConfig,
+    pub(crate) config: ChatConfig,
+    pub(crate) orca: crate::local::orca_bot_chat::OrcaRuntime,
     client: Option<Arc<Client>>,
     client_profile: Option<String>,
     client_cwd: Option<String>,
     controls: HashMap<String, HermesSessionControls>,
-    generation: u64,
-    turn: Option<StoredMessage>,
+    pub(crate) generation: u64,
+    pub(crate) read_revision: u64,
+    pub(crate) applied_revision: u64,
+    pub(crate) turn: Option<StoredMessage>,
     turn_key: Option<String>,
     permission: Option<PermissionBanner>,
     cancel_requested: bool,
-    state: &'static str,
+    pub(crate) state: &'static str,
 }
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
@@ -1001,27 +1011,42 @@ static CONNECT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static NEXT_ID: AtomicU64 = AtomicU64::new(10);
 
 fn state() -> &'static Mutex<State> {
-    STATE.get_or_init(|| Mutex::new(State {
+    STATE.get_or_init(|| {
+        let mut config = load_config().unwrap_or_default();
+        let migrated = crate::local::orca_bot_chat::migrate_legacy_config(&mut config, &home_dir());
+        let orca = crate::local::orca_bot_chat::OrcaRuntime {
+            notice: migrated.then(|| crate::local::orca_bot_chat::ChatNotice {
+                code: "legacy_orca_identity_removed".into(),
+                message: "旧的 Hermes Bot 目录身份已移除，请重新选择 Orca Bot。".into(),
+                can_open: false,
+            }),
+            ..Default::default()
+        };
+        Mutex::new(State {
         app: None,
-        config: load_config().unwrap_or_default(),
+        config,
+        orca,
         client: None,
         client_profile: None,
         client_cwd: None,
         controls: HashMap::new(),
         generation: 0,
+        read_revision: 0,
+        applied_revision: 0,
         turn: None,
         turn_key: None,
         permission: None,
         cancel_requested: false,
         state: "offline",
-    }))
+        })
+    })
 }
 
 pub fn current_hotkey() -> String {
     with_state(|s| s.config.hotkey.clone())
 }
 
-fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> T {
+pub(crate) fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> T {
     let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
     f(&mut guard)
 }
@@ -1048,7 +1073,7 @@ fn persist_locked(config: &ChatConfig) {
     }
 }
 
-fn persist() {
+pub(crate) fn persist() {
     with_state(|s| persist_locked(&s.config));
 }
 
@@ -1129,17 +1154,13 @@ fn child_path() -> String {
     if parts.is_empty() { current } else { format!("{}:{current}", parts.join(":")) }
 }
 
-fn orca_bots_dir() -> PathBuf {
-    home_dir().join(".orca").join("bots")
-}
-
 fn hermes_profiles_dir() -> PathBuf {
     home_dir().join(".hermes").join("profiles")
 }
 
 fn identity_view(cwd: &str) -> IdentityView {
     IdentityView {
-        bot_name: bot_name_for(cwd, &scan_bots(&orca_bots_dir())).unwrap_or_default(),
+        bot_name: String::new(),
         cwd: cwd.to_string(),
         profile: with_state(|s| s.config.profile.clone()).unwrap_or_else(|| "default".into()),
     }
@@ -1149,27 +1170,30 @@ fn current_messages(key: &str) -> Vec<StoredMessage> {
     with_state(|s| s.config.sessions.get(key).map(|x| x.messages.clone()).unwrap_or_default())
 }
 
-fn emit_chat(app: &AppHandle, event: &ChatEvent) {
+pub(crate) fn emit_chat(app: &AppHandle, event: &ChatEvent) {
     let _ = app.emit_to(crate::local::chat_window::CHAT_WINDOW_LABEL, CHAT_EVENT, event);
 }
 
-fn is_trusted_hooks_cwd_in(cwd: &str, home: &Path, bots_root: &Path) -> bool {
-    let path = Path::new(cwd);
-    path == home || path.starts_with(bots_root)
+fn is_trusted_hooks_cwd_in(cwd: &str, home: &Path) -> bool {
+    Path::new(cwd) == home
 }
 
 fn is_trusted_hooks_cwd(cwd: &str) -> bool {
-    is_trusted_hooks_cwd_in(cwd, &home_dir(), &orca_bots_dir())
+    is_trusted_hooks_cwd_in(cwd, &home_dir())
 }
 
-fn emit_state_sync(app: &AppHandle) {
-    let state = local_hermes_state(app.clone());
-    let _ = app.emit_to(crate::local::chat_window::CHAT_WINDOW_LABEL, "kuro-chat-state", &state);
+pub(crate) fn emit_menu_status(app: &AppHandle) {
     let status = status_for(app, "");
     let _ = app.emit_to("menu", "kuro-hermes-status", &status);
 }
 
-fn set_state(app: &AppHandle, new_state: &'static str) {
+pub(crate) fn emit_state_sync(app: &AppHandle) {
+    let state = local_hermes_state(app.clone());
+    let _ = app.emit_to(crate::local::chat_window::CHAT_WINDOW_LABEL, "kuro-chat-state", &state);
+    emit_menu_status(app);
+}
+
+pub(crate) fn set_state(app: &AppHandle, new_state: &'static str) {
     let changed = with_state(|s| {
         if s.state == new_state {
             false
@@ -1184,11 +1208,15 @@ fn set_state(app: &AppHandle, new_state: &'static str) {
 }
 
 fn emit_agent(app: &AppHandle, status: &str, tool: Option<&str>) {
+    emit_agent_for(app, SOURCE, AGENT_SESSION, status, tool);
+}
+
+pub(crate) fn emit_agent_for(app: &AppHandle, source: &str, session: &str, status: &str, tool: Option<&str>) {
     let event = AgentCompanionEvent {
         kind: "status".into(),
         status: Some(status.into()),
-        source: Some(SOURCE.into()),
-        session: Some(AGENT_SESSION.into()),
+        source: Some(source.into()),
+        session: Some(session.into()),
         tool: tool.map(str::to_string),
         ts: crate::mcp::now_epoch_ms(),
         ..Default::default()
@@ -1197,7 +1225,7 @@ fn emit_agent(app: &AppHandle, status: &str, tool: Option<&str>) {
     crate::local::obs_gate::emit_agent_event(&event);
 }
 
-fn remember_app(app: &AppHandle) {
+pub(crate) fn remember_app(app: &AppHandle) {
     with_state(|s| {
         if s.app.is_none() {
             s.app = Some(app.clone());
@@ -1689,6 +1717,9 @@ pub(crate) fn prepare_shortcut(
 }
 
 fn prepare_blocking(app: &AppHandle) -> Result<HermesChatState, String> {
+    if with_state(|s| s.config.backend == "orca") {
+        return crate::local::orca_bot_chat::prepare(app);
+    }
     let shortcut = with_state(|s| {
         let cwd = resolve_cwd(&s.config.cwd);
         let key = identity_key(s.config.profile.as_deref(), &cwd);
@@ -1780,6 +1811,9 @@ fn send_flow(app: AppHandle, text: String, images: Vec<ImageAttachment>, files: 
 }
 
 pub fn shutdown() {
+    if let Some(app) = with_state(|s| s.app.clone()) {
+        crate::local::orca_bot_chat::cancel(&app);
+    }
     let client = with_state(|s| s.client.take());
     if let Some(client) = client {
         client.stop();
@@ -1789,6 +1823,9 @@ pub fn shutdown() {
 #[tauri::command]
 pub fn local_hermes_state(app: AppHandle) -> HermesChatState {
     remember_app(&app);
+    if with_state(|s| s.config.backend == "orca") {
+        return crate::local::orca_bot_chat::snapshot(&app);
+    }
     let (configured_cwd, profile, state, hide_on_blur, hotkey, live_turn, live_key, live_perm) = with_state(|s| {
         (
             s.config.cwd.clone(),
@@ -1817,16 +1854,18 @@ pub fn local_hermes_state(app: AppHandle) -> HermesChatState {
             messages.push(turn);
         }
     }
-    let bots = scan_bots(&orca_bots_dir());
     let profiles = scan_profiles(&hermes_profiles_dir());
     let identity = IdentityView {
-        bot_name: bot_name_for(&cwd, &bots).unwrap_or_default(),
+        bot_name: String::new(),
         cwd: cwd.clone(),
         profile: profile.unwrap_or_else(|| "default".into()),
     };
     let general = cwd == home_dir().to_string_lossy().as_ref();
     let locale = crate::i18n::effective_locale(&crate::config::load_settings().language).to_string();
     HermesChatState {
+        backend: "hermes".into(),
+        generation: with_state(|s| s.generation),
+        revision: with_state(|s| s.applied_revision),
         state: state.into(),
         busy: streaming_id.is_some(),
         streaming_id,
@@ -1836,7 +1875,7 @@ pub fn local_hermes_state(app: AppHandle) -> HermesChatState {
         hide_on_blur,
         supported: cfg!(target_os = "macos"),
         locale,
-        bots,
+        bots: Vec::new(),
         profiles,
         general,
         hotkey,
@@ -1844,6 +1883,11 @@ pub fn local_hermes_state(app: AppHandle) -> HermesChatState {
         window,
         recent_models,
         recent_cwds,
+        chats: Vec::new(),
+        selected_bot_id: None,
+        selected_session_id: None,
+        can_cancel: false,
+        notice: None,
     }
 }
 
@@ -1858,6 +1902,9 @@ pub async fn local_hermes_prepare(app: AppHandle) -> Result<HermesChatState, Str
 #[tauri::command]
 pub fn local_hermes_send(app: AppHandle, text: String, images: Vec<ImageAttachment>, files: Vec<FileDescriptor>) -> Result<(), String> {
     remember_app(&app);
+    if with_state(|s| s.config.backend == "orca") {
+        return crate::local::orca_bot_chat::send(&app, text, images, files);
+    }
     if images.len() > MAX_IMAGES {
         return Err(format!("at most {MAX_IMAGES} images"));
     }
@@ -1918,6 +1965,10 @@ pub fn local_hermes_send(app: AppHandle, text: String, images: Vec<ImageAttachme
 
 #[tauri::command]
 pub fn local_hermes_cancel(app: AppHandle) {
+    if with_state(|s| s.config.backend == "orca") {
+        crate::local::orca_bot_chat::cancel(&app);
+        return;
+    }
     let (client, key, turn_id) = with_state(|s| {
         if s.turn.is_none() {
             return (None, None, None);
@@ -1948,6 +1999,9 @@ pub fn local_hermes_cancel(app: AppHandle) {
 
 fn status_for(app: &AppHandle, message: &str) -> HermesChatStatus {
     remember_app(app);
+    if with_state(|s| s.config.backend == "orca") {
+        return crate::local::orca_bot_chat::status(app, message);
+    }
     let cwd = resolve_cwd(&with_state(|s| s.config.cwd.clone()));
     let profile = with_state(|s| s.config.profile.clone());
     let key = identity_key(profile.as_deref(), &cwd);
@@ -1967,17 +2021,22 @@ fn status_for(app: &AppHandle, message: &str) -> HermesChatStatus {
         "idle"
     };
     HermesChatStatus {
+        backend: "hermes".into(),
         supported: cfg!(target_os = "macos"),
         availability: availability.into(),
         message: message.into(),
         identity: identity_view(&cwd),
-        bots: scan_bots(&orca_bots_dir()),
+        bots: Vec::new(),
         profiles: scan_profiles(&hermes_profiles_dir()),
         ask_enabled: crate::mcp::is_ask_enabled(),
         hide_on_blur,
         general: with_state(|s| resolve_cwd(&s.config.cwd) == home_dir().to_string_lossy().as_ref()),
         message_count: with_state(|s| s.config.sessions.get(&key).map(|x| x.messages.len()).unwrap_or(0)),
         hotkey,
+        chats: Vec::new(),
+        selected_bot_id: None,
+        selected_session_id: None,
+        can_cancel: with_state(|s| s.turn.is_some()),
     }
 }
 
@@ -1988,6 +2047,9 @@ pub fn local_hermes_status(app: AppHandle) -> HermesChatStatus {
 
 #[tauri::command]
 pub fn local_hermes_connect(app: AppHandle) {
+    if with_state(|s| s.config.backend == "orca") {
+        return;
+    }
     remember_app(&app);
     std::thread::spawn(move || {
         if connect(&app).is_err() {
@@ -1998,6 +2060,9 @@ pub fn local_hermes_connect(app: AppHandle) {
 
 #[tauri::command]
 pub async fn local_hermes_set_cwd(app: AppHandle, cwd: Option<String>) -> Result<HermesChatStatus, String> {
+    if with_state(|s| s.config.backend == "orca") {
+        return Err("working directory is only available for Hermes".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let guard = CONNECT_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner());
         ensure_switch_idle(with_state(|s| s.turn.is_some()))?;
@@ -2007,6 +2072,7 @@ pub async fn local_hermes_set_cwd(app: AppHandle, cwd: Option<String>) -> Result
             return Err(format!("{} is not a directory", truncate_chars(&path.to_string_lossy(), 80)));
         }
         let canonical = path.canonicalize().map_err(|e| format!("could not resolve directory: {e}"))?.to_string_lossy().into_owned();
+        crate::local::orca_bot_chat::reject_legacy_bot_cwd(Path::new(&canonical), &home_dir())?;
         let previous = resolve_cwd(&with_state(|s| s.config.cwd.clone()));
         if canonical == previous {
             return Ok(status_for(&app, ""));
@@ -2040,6 +2106,9 @@ pub async fn local_hermes_set_cwd(app: AppHandle, cwd: Option<String>) -> Result
 
 #[tauri::command]
 pub async fn local_hermes_set_profile(app: AppHandle, profile: Option<String>) -> Result<HermesChatStatus, String> {
+    if with_state(|s| s.config.backend == "orca") {
+        return Err("profiles are only available for Hermes".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(name) = profile.as_deref() {
             if !is_valid_profile_name(name) || profile_dir(name).map_or(true, |p| !p.is_dir()) {
@@ -2080,6 +2149,9 @@ pub(crate) fn ensure_switch_idle(turn_active: bool) -> Result<(), String> {
 
 fn setter_context() -> Result<(Arc<Client>, String, u64, HermesSessionControls), String> {
     with_state(|s| {
+        if s.config.backend == "orca" {
+            return Err("model and mode are only available for Hermes".into());
+        }
         ensure_switch_idle(s.turn.is_some())?;
         let cwd = resolve_cwd(&s.config.cwd);
         let key = identity_key(s.config.profile.as_deref(), &cwd);
@@ -2177,6 +2249,9 @@ pub fn local_hermes_set_hotkey(app: AppHandle, hotkey: String) -> Result<HermesC
 
 #[tauri::command]
 pub async fn local_hermes_new_session(app: AppHandle) -> Result<HermesChatState, String> {
+    if with_state(|s| s.config.backend == "orca") {
+        return Err("Orca chats can only be selected from existing open chats".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         if with_state(|s| s.turn.is_some()) {
             return Err("wait for Hermes to finish before starting a new conversation".into());
@@ -2271,9 +2346,9 @@ mod tests {
         let req = ask_request(&secret_call, true);
         assert!(!req["detail"].as_str().unwrap_or("").contains("sk-secret123456"));
         // Trusted hooks scoping
-        assert!(is_trusted_hooks_cwd_in("/Users/u", Path::new("/Users/u"), Path::new("/Users/u/.orca/bots")));
-        assert!(is_trusted_hooks_cwd_in("/Users/u/.orca/bots/bot-1", Path::new("/Users/u"), Path::new("/Users/u/.orca/bots")));
-        assert!(!is_trusted_hooks_cwd_in("/tmp/untrusted-repo", Path::new("/Users/u"), Path::new("/Users/u/.orca/bots")));
+        assert!(is_trusted_hooks_cwd_in("/Users/u", Path::new("/Users/u")));
+        assert!(!is_trusted_hooks_cwd_in("/Users/u/.orca/bots/bot-1", Path::new("/Users/u")));
+        assert!(!is_trusted_hooks_cwd_in("/tmp/untrusted-repo", Path::new("/Users/u")));
         assert_eq!(apply_update(&json!({ "sessionUpdate": "usage_update", "used": 5 }), &mut turn), UpdateEffect::Usage);
         assert_eq!(apply_update(&json!({ "sessionUpdate": "anything_else" }), &mut turn), UpdateEffect::None);
     }
@@ -2490,19 +2565,7 @@ mod tests {
 
         let root = std::env::temp_dir().join(format!("kurocat-hermes-scan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let bots = root.join("bots");
         let profiles = root.join("profiles");
-        std::fs::create_dir_all(bots.join("bot-2")).unwrap();
-        std::fs::write(bots.join("bot-2/bot.json"), r#"{"name":"小扫","agent":"hermes"}"#).unwrap();
-        std::fs::create_dir_all(bots.join("bot")).unwrap();
-        std::fs::write(bots.join("bot/bot.json"), r#"{"name":"小马哥","agent":"hermes"}"#).unwrap();
-        std::fs::create_dir_all(bots.join("agent-bot")).unwrap();
-        std::fs::write(bots.join("agent-bot/bot.json"), r#"{"name":"改造人","agent":"pi"}"#).unwrap();
-        std::fs::create_dir_all(bots.join("group-bot")).unwrap();
-        let found = scan_bots(&bots);
-        assert_eq!(found.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["小扫", "小马哥"]);
-        assert!(found.iter().all(|c| Path::new(&c.id).is_absolute()));
-        assert_eq!(bot_name_for(&found[1].id, &found).as_deref(), Some("小马哥"));
         std::fs::create_dir_all(profiles.join("feishuwork")).unwrap();
         std::fs::write(profiles.join("feishuwork/config.yaml"), "").unwrap();
         std::fs::create_dir_all(profiles.join("_backup-model-switch-20261013-091850")).unwrap();

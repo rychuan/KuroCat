@@ -89,6 +89,8 @@
 #hermes-chat-control .hermes-chat-message.is-error { color: #ffb3b3; }
 #hermes-chat-control .hermes-chat-tip { margin: 6px 0 0; color: var(--muted, #929cad); line-height: 1.4; }
 #hermes-chat-control .hermes-chat-open { width: 100%; margin-top: 8px; color: #172002; background: var(--accent, #c8f538); }
-#hermes-chat-control .hermes-chat-open:disabled { opacity: 0.45; cursor: not-allowed; }
+#hermes-chat-control .hermes-chat-open-orca { width: 100%; margin-top: 8px; }
+#hermes-chat-control .hermes-chat-open-orca[hidden] { display: none; }
+#hermes-chat-control .hermes-chat-open:disabled, #hermes-chat-control .hermes-chat-open-orca:disabled { opacity: 0.45; cursor: not-allowed; }
 #orbit-control .orbit-reset-button { width: 100%; padding: 7px 10px; border: 1px solid var(--line, rgba(255, 255, 255, 0.12)); border-radius: 7px; color: inherit; background: rgba(255, 255, 255, 0.04); cursor: pointer; }
 #orbit-control .orbit-reset-button:hover { border-color: var(--accent, #c8f538); }
