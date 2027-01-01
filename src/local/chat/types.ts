@@ -188,7 +188,7 @@ export interface ChatCopy {
 const ZH: ChatCopy = {
   generalIdentity: '通用助手',
   states: { offline: '未连接', connecting: '连接中…', ready: '就绪', busy: '思考中…', working: '执行工具…', waiting: '等待桌宠审批…', error: '出错了' },
-  placeholder: '问 Hermes 或派活给 Orca…（支持 Cmd+V 贴图）',
+  placeholder: '问 Hermes，或 Cmd+V 贴图…',
   send: '发送',
   stop: '停止',
   stopped: '（已停止生成）',
@@ -218,7 +218,7 @@ const ZH: ChatCopy = {
 const EN: ChatCopy = {
   generalIdentity: 'General assistant',
   states: { offline: 'Not connected', connecting: 'Connecting…', ready: 'Ready', busy: 'Thinking…', working: 'Running tools…', waiting: 'Waiting for approval…', error: 'Something went wrong' },
-  placeholder: 'Ask Hermes or hand work to Orca… (Cmd+V pastes an image)',
+  placeholder: 'Ask Hermes… (Cmd+V pastes an image)',
   send: 'Send',
   stop: 'Stop',
   stopped: '(stopped)',

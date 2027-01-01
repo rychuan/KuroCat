@@ -9,9 +9,9 @@ use tauri::{
 pub const CHAT_WINDOW_LABEL: &str = "agent-chat";
 pub const CHAT_FOCUS_EVENT: &str = "kuro-chat-focus";
 pub const CHAT_SHOWN_EVENT: &str = "kuro-chat-shown";
-pub const CHAT_WIDTH: f64 = 420.0;
-pub const COMPACT_HEIGHT: f64 = 92.0;
-pub const MAX_HEIGHT: f64 = 460.0;
+pub const CHAT_WIDTH: f64 = 320.0;
+pub const COMPACT_HEIGHT: f64 = 96.0;
+pub const MAX_HEIGHT: f64 = 520.0;
 
 /// Room kept between the cat's head and the dialog for the ask card.
 const HEAD_GAP: f64 = 96.0;

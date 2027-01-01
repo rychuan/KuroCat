@@ -99,17 +99,32 @@ function shrink(attachment: ImageAttachment): Promise<ImageAttachment> {
   });
 }
 
+/** Mirrors `chat_window.rs`: the native window never grows past MAX_HEIGHT logical px. */
+const MAX_HEIGHT = 520;
+const DRAWER_MAX = 360;
+
+/**
+ * The height the window needs: every block outside the drawer at its natural size, plus the
+ * conversation up to the room that is left below the window's cap. Measuring laid-out blocks
+ * instead would report the shrunk drawer and the window could never grow.
+ */
+function measureHeight(): number {
+  let fixed = 0;
+  for (const block of Array.from(card.children)) {
+    if (block !== drawer && !block.classList.contains('kc-drag-overlay')) fixed += block.getBoundingClientRect().height;
+  }
+  const room = Math.max(60, Math.min(DRAWER_MAX, MAX_HEIGHT - fixed));
+  scroll.style.maxHeight = `${room}px`;
+  const conversation = drawer.classList.contains('is-open') ? Math.min(scroll.scrollHeight + 1, room) : 0;
+  return Math.ceil(fixed + conversation);
+}
+
 function scheduleHeight(): void {
   if (view.heightQueued) return;
   view.heightQueued = true;
   window.requestAnimationFrame(() => {
     view.heightQueued = false;
-    // The card stretches with the window, so its own height never shrinks; the blocks inside it do.
-    let height = 0;
-    for (const block of Array.from(card.children)) {
-      if (!block.classList.contains('kc-drag-overlay')) height += block.getBoundingClientRect().height;
-    }
-    height = Math.ceil(height);
+    const height = measureHeight();
     if (Math.abs(height - view.lastHeight) >= 1) {
       view.lastHeight = height;
       void invoke('local_chat_resize', { height }).catch(() => {});

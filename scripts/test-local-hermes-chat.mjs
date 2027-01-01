@@ -233,3 +233,16 @@ test('the window, its capability, its entry point and its commands are all wired
   assert.match(css, /#hermes-chat-control \.hermes-chat-state \{/);
   assert.doesNotMatch(css, /(?:^|[}])[^{}]*#hermes-chat-control[^{]*\{[^}]*font-size:/, lost('设置卡片自己设了字号（菜单那份不许设）'));
 });
+
+test('the window height follows the conversation, not the space the window has left', () => {
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  const window = stripJsComments(read('src-tauri/src/local/chat_window.rs'));
+  // The conversation is measured by its content height: a drawer squeezed into a one-line window
+  // would otherwise report zero and the window could never grow.
+  assert.match(view, /scroll\.scrollHeight/, lost('对话区的高度不再按内容量取'));
+  assert.doesNotMatch(view, /card\.scrollHeight/, lost('又改回量整个卡片的高度了'));
+  const tsCap = Number(/const MAX_HEIGHT = (\d+);/.exec(view)?.[1]);
+  const rustCap = Number(/MAX_HEIGHT: f64 = ([\d.]+);/.exec(window)?.[1]);
+  assert.ok(tsCap > 0, lost('前端没有窗口高度上限'));
+  assert.equal(tsCap, rustCap, lost('前端与后端的窗口高度上限不一致'));
+});
