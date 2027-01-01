@@ -276,6 +276,7 @@ export interface ChatCopy {
   confirmClear: string;
   close: string;
   offline: string;
+  orcaOffline: string;
   reconnect: string;
   waiting: string;
   permissionFor: (title: string) => string;
@@ -344,7 +345,7 @@ const ZH: ChatCopy = {
   generalIdentity: '通用助手',
   states: { offline: '未连接', connecting: '连接中…', ready: '就绪', busy: '思考中…', working: '执行工具…', waiting: '等待桌宠审批…', error: '出错了' },
   placeholder: '问 Hermes，或 Cmd+V 贴图…', send: '发送', stop: '停止', stopped: '（已停止生成）', newChat: '＋ 新对话', confirmClear: '确认清空？', close: '收起',
-  offline: 'hermes acp 未连接 · 发送时自动重连', reconnect: '立即重连', waiting: '等待桌宠审批确认…',
+  offline: 'hermes acp 未连接 · 发送时自动重连', orcaOffline: 'Orca 未连接或返回错误', reconnect: '立即重连', waiting: '等待桌宠审批确认…',
   permissionFor: (title) => `Hermes 请求执行「${title}」，在桌宠确认卡上选择允许或拒绝。`, failed: '操作失败',
   imageRejected: { mime: '只支持 PNG、JPEG、WebP、GIF 图片', count: '最多附带 4 张图片', size: '单张图片不能超过 8 MB' },
   attachImage: '添加图片（或直接 Cmd+V 粘贴、拖入）', attachFiles: '添加文件', dropHere: '松开以附带文件发送给 Hermes', removeImage: '移除图片', removeAttachment: '移除附件',
@@ -362,7 +363,7 @@ const EN: ChatCopy = {
   generalIdentity: 'General assistant',
   states: { offline: 'Not connected', connecting: 'Connecting…', ready: 'Ready', busy: 'Thinking…', working: 'Running tools…', waiting: 'Waiting for approval…', error: 'Something went wrong' },
   placeholder: 'Ask Hermes… (Cmd+V pastes an image)', send: 'Send', stop: 'Stop', stopped: '(stopped)', newChat: '＋ New chat', confirmClear: 'Clear it?', close: 'Hide',
-  offline: 'hermes acp is not connected · reconnects on send', reconnect: 'Reconnect', waiting: 'Waiting for the desktop approval card…',
+  offline: 'hermes acp is not connected · reconnects on send', orcaOffline: 'Orca is offline or returned an error', reconnect: 'Reconnect', waiting: 'Waiting for the desktop approval card…',
   permissionFor: (title) => `Hermes asks to run "${title}". Allow or deny it on the card above the cat.`, failed: 'Operation failed',
   imageRejected: { mime: 'Only PNG, JPEG, WebP and GIF images', count: 'At most 4 images', size: 'Each image must be under 8 MB' },
   attachImage: 'Add an image (or Cmd+V / drop one here)', attachFiles: 'Add files', dropHere: 'Drop files to attach them', removeImage: 'Remove image', removeAttachment: 'Remove attachment',

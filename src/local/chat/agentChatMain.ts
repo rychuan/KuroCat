@@ -253,7 +253,8 @@ function applyState(next: ConnState): void {
   statusNode.title = statusLabel(next, view.identity, copy);
   const notice = view.notice;
   banner.classList.toggle('is-hidden', next !== 'offline' && next !== 'error' && !notice);
-  must<HTMLElement>('.kc-banner-text').textContent = notice?.message ?? copy.offline;
+  must<HTMLElement>('.kc-banner-text').textContent = notice?.message ?? (view.backend === 'orca' ? copy.orcaOffline : copy.offline);
+  reconnectButton.textContent = view.backend === 'orca' ? copy.refreshChats : copy.reconnect;
   reconnectButton.classList.toggle('is-hidden', next !== 'offline' && next !== 'error');
   updateComposer();
 }
@@ -885,7 +886,7 @@ function applyStaticCopy(): void {
   closeButton.setAttribute('aria-label', copy.close);
   if (!view.armed) newButton.textContent = copy.newChat;
   newButton.title = copy.newChat;
-  reconnectButton.textContent = copy.reconnect;
+  reconnectButton.textContent = view.backend === 'orca' ? copy.refreshChats : copy.reconnect;
   must<HTMLElement>('.kc-banner-text').textContent = copy.offline;
   must<HTMLElement>('.kc-drag-overlay').textContent = view.backend === 'orca' ? copy.orcaDrop : copy.dropHere;
   renderPinState();

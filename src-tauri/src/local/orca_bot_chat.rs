@@ -19,6 +19,7 @@ use tauri::AppHandle;
 
 const READ_LIMIT: &str = "100";
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const FIRST_POLL_DELAY: Duration = Duration::from_millis(800);
 const WAIT_TIMEOUT: Duration = Duration::from_secs(600);
 const TEMP_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const MAX_TEMP_FILES: usize = 64;
@@ -201,17 +202,78 @@ fn classify_text(text: &str) -> CliError {
     CliError::new(code, "orca CLI request failed")
 }
 
+fn classify_value(value: &Value) -> CliError {
+    if let Some(code) = value.pointer("/error/code").and_then(Value::as_str).map(str::trim).filter(|code| !code.is_empty()) {
+        return CliError::new(code, "orca CLI request failed");
+    }
+    classify_text(&value.to_string())
+}
+
 fn result_json(output: CliOutput) -> Result<Value, CliError> {
     let Some(value) = output_json(&output) else {
         return if output.code == 0 { Err(CliError::new("invalid_response", "orca CLI returned invalid JSON")) } else { Err(classify_text(&format!("{}\n{}", output.stdout, output.stderr))) };
     };
     if value.get("ok").and_then(Value::as_bool) == Some(false) {
-        return Err(classify_text(&value.to_string()));
+        return Err(classify_value(&value));
     }
     if output.code != 0 {
-        return Err(classify_text(&value.to_string()));
+        return Err(classify_value(&value));
     }
     value.get("result").cloned().ok_or_else(|| CliError::new("invalid_response", "orca CLI response has no result"))
+}
+
+fn extract_send_request_id(value: &Value) -> Option<String> {
+    for pointer in ["/receipt/requestId", "/mutation/requestId"] {
+        if let Some(id) = value.pointer(pointer).and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty()) {
+            return Some(id.to_string());
+        }
+    }
+    value.get("requestId").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty()).map(str::to_string)
+}
+
+fn accepted_without_request_id(value: &Value) -> bool {
+    value.get("status").and_then(Value::as_str) == Some("accepted") && extract_send_request_id(value).is_none()
+}
+
+fn parse_wait_output(output: CliOutput) -> Result<Value, CliError> {
+    if let Some(value) = output_json(&output) {
+        if value.get("ok").and_then(Value::as_bool) == Some(true) {
+            if let Some(result) = value.get("result").filter(|result| result.is_object()) {
+                return Ok(result.clone());
+            }
+        }
+        if value.get("ok").and_then(Value::as_bool) == Some(false) {
+            return Err(classify_value(&value));
+        }
+    }
+    result_json(output)
+}
+
+fn wait_outcome(value: &Value) -> &str {
+    value.pointer("/outcome/kind").and_then(Value::as_str)
+        .or_else(|| value.pointer("/turn/outcome").and_then(Value::as_str))
+        .or_else(|| value.get("outcome").and_then(Value::as_str))
+        .unwrap_or("")
+}
+
+fn evaluate_wait_result(value: &Value) -> Result<(), CliError> {
+    let status = value.get("status").or_else(|| value.get("state")).and_then(Value::as_str).unwrap_or("");
+    let outcome = wait_outcome(value);
+    if (status == "done" && outcome == "success") || status == "shared" {
+        return Ok(());
+    }
+    let stage = value.get("stage").and_then(Value::as_str).unwrap_or("");
+    let reason = value.get("reason").and_then(Value::as_str).unwrap_or("");
+    let detail = if !stage.is_empty() { stage } else if !reason.is_empty() { reason } else { "未知阶段" };
+    let (code, message) = match status {
+        "timed_out" => ("timed_out", format!("Orca 等待超时（{detail}），可刷新或在 Orca 打开查看")),
+        "refused" => ("refused", format!("Orca Bot 拒绝了本次消息（{detail}）")),
+        "fenced" => ("fenced", format!("Orca 会话已被替换（{detail}），请刷新后重试")),
+        "unproven" => ("unproven", format!("Orca 无法确认本次回执（{detail}），请刷新或在 Orca 打开查看")),
+        _ if !outcome.is_empty() => (outcome, format!("Orca 本轮未成功完成（{outcome}）")),
+        _ => ("cli_failed", "Orca 本轮未成功完成".into()),
+    };
+    Err(CliError { code: code.into(), message })
 }
 
 fn call(run: &dyn CliRunner, argv: Vec<String>, timeout: Duration, cancel: Option<Arc<AtomicBool>>) -> Result<Value, CliError> {
@@ -797,13 +859,16 @@ fn finish_error(app: &AppHandle, generation: u64, error: CliError) -> Result<Her
 }
 
 fn read_and_commit(app: &AppHandle, generation: u64, cancel: Option<Arc<AtomicBool>>) -> Result<HermesChatState, String> {
-    let (session, revision) = hermes_acp::with_state(|state| {
+    let (session, revision, current) = hermes_acp::with_state(|state| {
         if state.generation != generation {
-            return (None, 0);
+            return (None, 0, false);
         }
         let revision = begin_read(&mut state.read_revision);
-        (state.config.orca_session_id.clone(), revision)
+        (state.config.orca_session_id.clone(), revision, true)
     });
+    if !current {
+        return Err("discarded stale Orca read".into());
+    }
     let Some(session) = session else {
         hermes_acp::with_state(|state| {
             if state.generation == generation {
@@ -844,8 +909,9 @@ fn read_and_commit(app: &AppHandle, generation: u64, cancel: Option<Arc<AtomicBo
     });
     if applied {
         let working = history_state == "working";
-        hermes_acp::set_state(app, if working { "working" } else if hermes_acp::with_state(|state| state.orca.active.is_some()) { "busy" } else { "ready" });
-        emit_agent(app, if working { "working" } else { "ready" }, None);
+        let active = hermes_acp::with_state(|state| state.orca.active.is_some());
+        hermes_acp::set_state(app, if active && !working { "busy" } else if working { "working" } else { "ready" });
+        emit_agent(app, if active && !working { "thinking" } else if working { "working" } else { "ready" }, None);
         emit(app);
     }
     Ok(snapshot(app))
@@ -1007,11 +1073,36 @@ fn restore_failed_draft(app: &AppHandle, id: u64, generation: u64, error: CliErr
     }
 }
 
+fn finish_accepted_untracked(app: &AppHandle, id: u64, generation: u64) {
+    let finished = hermes_acp::with_state(|state| {
+        if state.generation != generation || !state.orca.active.as_ref().is_some_and(|active| active.id == id) {
+            return false;
+        }
+        state.orca.active = None;
+        state.orca.history_state.clear();
+        state.orca.notice = notice("accepted_untracked", "消息已送达 Orca，未拿到回执 ID，可点击刷新或在 Orca 打开查看。", true);
+        state.state = "ready";
+        true
+    });
+    if finished {
+        emit_agent(app, "ready", None);
+        emit(app);
+    }
+}
+
 fn send_flow(app: AppHandle, id: u64, generation: u64, cancel: Arc<AtomicBool>, body: String, draft: OutgoingDraft) {
     let session = hermes_acp::with_state(|state| state.config.orca_session_id.clone()).unwrap_or_default();
     let sent = call(runner(), send_arguments(&session, &body), Duration::from_secs(10), Some(cancel.clone()));
     let request_id = match sent {
-        Ok(value) => value.get("requestId").and_then(Value::as_str).unwrap_or("").to_string(),
+        Ok(value) => match extract_send_request_id(&value) {
+            Some(id) => id,
+            None if accepted_without_request_id(&value) => {
+                let _ = read_and_commit(&app, generation, Some(cancel.clone()));
+                finish_accepted_untracked(&app, id, generation);
+                return;
+            }
+            None => String::new(),
+        },
         Err(error) => {
             restore_failed_draft(&app, id, generation, error, draft);
             return;
@@ -1035,10 +1126,20 @@ fn send_flow(app: AppHandle, id: u64, generation: u64, cancel: Arc<AtomicBool>, 
     let wait_request = request_id.clone();
     let wait = std::thread::spawn(move || {
         let argv = vec!["agent".into(), "wait".into(), wait_request, "--timeout".into(), "600".into(), "--json".into()];
-        let result = call(runner(), argv, WAIT_TIMEOUT, Some(wait_cancel));
+        let result = runner().run(&argv, WAIT_TIMEOUT, Some(wait_cancel)).and_then(parse_wait_output);
         let _ = tx.send(result);
     });
     let mut finished = None;
+    for _ in 0..(FIRST_POLL_DELAY.as_millis() / 100) {
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
+        if let Some(result) = wait_result(&rx) {
+            finished = Some(result);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     while finished.is_none() {
         if cancel.load(Ordering::Acquire) {
             break;
@@ -1072,15 +1173,7 @@ fn send_flow(app: AppHandle, id: u64, generation: u64, cancel: Arc<AtomicBool>, 
     }
     let result = finished.unwrap_or_else(|| Err(CliError::new("cancelled", "local wait cancelled")));
     match result {
-        Ok(value) => {
-            let status = value.get("status").or_else(|| value.get("state")).and_then(Value::as_str).unwrap_or("");
-            let outcome = value.get("outcome").and_then(Value::as_str).unwrap_or("");
-            if (status == "done" && outcome == "success") || status == "shared" {
-                finish_turn(&app, id, generation, Ok(()));
-            } else {
-                finish_turn(&app, id, generation, Err(CliError::new(if status.is_empty() { "cli_failed" } else { status }, "Orca turn did not complete successfully")));
-            }
-        }
+        Ok(value) => finish_turn(&app, id, generation, evaluate_wait_result(&value)),
         Err(error) => finish_turn(&app, id, generation, Err(error)),
     }
 }
@@ -1326,6 +1419,60 @@ mod tests {
         applied = refresh_2;
         assert!(!can_apply_read(b, b, refresh_1, applied), "旧 refresh 覆盖了新 refresh");
         assert!(can_apply_read(b, b, begin_read(&mut read), applied), "refresh 不该取消同目标后续读取");
+    }
+
+    const ORCA_14329_SEND: &str = r#"{
+      "id":"301d26b4-53e8-4f5c-9c29-ee7ffb2d3b32",
+      "ok":true,
+      "result":{
+        "status":"accepted",
+        "receipt":{"v":1,"kind":"chat","orcaSessionId":"fa32270e-7a51-4e63-aa3e-01f5787d34ba","requestId":"60189fe8-2ab5-4a9d-a50b-16be1878e208","delivery":"admitted_queued"},
+        "mutation":{"requestId":"60189fe8-2ab5-4a9d-a50b-16be1878e208","replayed":false}
+      }
+    }"#;
+
+    const ORCA_14329_TIMED_OUT: &str = r#"{
+      "id":"40b7c432-0cde-4e14-8621-f3c05a1dba4f",
+      "ok":true,
+      "result":{"requestId":"60189fe8-2ab5-4a9d-a50b-16be1878e208","orcaSessionId":"fa32270e-7a51-4e63-aa3e-01f5787d34ba","status":"timed_out","stage":"queued"}
+    }"#;
+
+    #[test]
+    fn orca_14329_send_receipt_uses_nested_request_id_never_envelope_id() {
+        let result = result_json(CliOutput { code: 0, stdout: ORCA_14329_SEND.into(), stderr: String::new() }).unwrap();
+        assert_eq!(extract_send_request_id(&result).as_deref(), Some("60189fe8-2ab5-4a9d-a50b-16be1878e208"));
+        assert_ne!(extract_send_request_id(&result).as_deref(), Some("301d26b4-53e8-4f5c-9c29-ee7ffb2d3b32"));
+        let without_mutation = serde_json::from_str::<Value>(ORCA_14329_SEND).unwrap();
+        let receipt = without_mutation.get("result").unwrap();
+        assert_eq!(extract_send_request_id(receipt).as_deref(), Some("60189fe8-2ab5-4a9d-a50b-16be1878e208"));
+        assert!(accepted_without_request_id(&json!({"status":"accepted"})));
+        assert!(!accepted_without_request_id(&json!({"status":"accepted","receipt":{"requestId":"r1"}})));
+        assert!(!accepted_without_request_id(&json!({"status":"error"})));
+    }
+
+    #[test]
+    fn orca_14329_wait_preserves_structured_results_for_every_exit_code() {
+        let timeout = parse_wait_output(CliOutput { code: 2, stdout: ORCA_14329_TIMED_OUT.into(), stderr: String::new() }).unwrap();
+        let error = evaluate_wait_result(&timeout).unwrap_err();
+        assert_eq!(error.code, "timed_out");
+        assert!(error.message.contains("queued"));
+
+        let shared = parse_wait_output(CliOutput { code: 1, stdout: json!({"ok":true,"result":{"status":"shared"}}).to_string(), stderr: String::new() }).unwrap();
+        assert!(evaluate_wait_result(&shared).is_ok());
+        let unproven = parse_wait_output(CliOutput { code: 1, stdout: json!({"ok":true,"result":{"status":"unproven","reason":"receipt missing"}}).to_string(), stderr: String::new() }).unwrap();
+        assert_eq!(evaluate_wait_result(&unproven).unwrap_err().code, "unproven");
+        let nested = parse_wait_output(CliOutput { code: 0, stdout: json!({"ok":true,"result":{"status":"done","outcome":{"kind":"success"}}}).to_string(), stderr: String::new() }).unwrap();
+        assert!(evaluate_wait_result(&nested).is_ok());
+        let turn_nested = parse_wait_output(CliOutput { code: 0, stdout: json!({"ok":true,"result":{"status":"done","turn":{"outcome":"success"}}}).to_string(), stderr: String::new() }).unwrap();
+        assert!(evaluate_wait_result(&turn_nested).is_ok());
+    }
+
+    #[test]
+    fn structured_error_code_and_stale_generation_are_not_erased() {
+        let error = result_json(CliOutput { code: 1, stdout: json!({"ok":false,"error":{"code":"agent_unknown","message":"secret detail"}}).to_string(), stderr: String::new() }).unwrap_err();
+        assert_eq!(error.code, "agent_unknown");
+        assert!(!error.message.contains("secret"));
+        assert!(!can_apply_read(4, 3, 8, 2), "过期 generation 仍被允许改写 busy/state");
     }
 
     #[test]

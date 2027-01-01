@@ -387,16 +387,29 @@ test('recent-cwd cleanup and the cwd rejection keep legacy Bot directories out u
   assert.ok(setBody.indexOf('reject_legacy_bot_cwd') < setBody.indexOf('s.client.take()'), lost('旧 Bot 目录检查晚于重启 Hermes 进程'));
 });
 
+test('Orca error banner keeps the real notice and offers refresh instead of Hermes reconnect copy', () => {
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  const start = view.indexOf('function applyState(');
+  const body = view.slice(start, view.indexOf('\n}', start));
+  assert.match(body, /notice\?\.message \?\? \(view\.backend === 'orca' \? copy\.orcaOffline : copy\.offline\)/, 'Orca 错误横幅没有保留真实 notice');
+  assert.match(body, /reconnectButton\.textContent = view\.backend === 'orca' \? copy\.refreshChats : copy\.reconnect/, 'Orca 按钮仍显示 Hermes 立即重连');
+  const types = read('src/local/chat/types.ts');
+  assert.match(types, /orcaOffline: 'Orca 未连接或返回错误'/);
+});
+
 test('stale reads, missing requestId and CLI envelopes are handled on the guarded paths', () => {
   const rust = stripJsComments(read('src-tauri/src/local/orca_bot_chat.rs'));
   // A read that outlived its target must not write messages, history or state for the new target.
   assert.match(rust, /if !can_apply_read\(state\.generation, generation, revision, state\.applied_revision\) \{\s*return false;/, lost('过期 read 仍会覆盖新 target 的消息'));
   const readFn = rust.slice(rust.indexOf('fn read_and_commit('), rust.indexOf('pub(crate) fn select_bot('));
+  assert.match(readFn, /if !current \{\s*return Err\("discarded stale Orca read"\.into\(\)\);/, lost('过期 read 仍把 Orca 快照交给新 target 调用方'));
   const early = readFn.slice(readFn.indexOf('let Some(session) = session else {'));
   assert.match(early, /if state\.generation == generation \{\s*state\.orca\.messages\.clear\(\);/, lost('过期 generation 仍会清空新 target 的消息'));
-  // A send the CLI accepted without a requestId is reported as not tracked and the draft comes back.
+  // An accepted send without a requestId must not restore and risk a duplicate send; wait uses the structured evaluator.
   const flow = rust.slice(rust.indexOf('fn send_flow('), rust.indexOf('fn finish_turn('));
-  assert.match(flow, /if request_id\.is_empty\(\) \{\s*restore_failed_draft\(&app, id, generation, CliError::new\("invalid_response", "agent send returned no requestId"\), draft\);\s*return;/, lost('缺 requestId 的受理没有走恢复草稿路径'));
-  assert.match(flow, /value\.get\("status"\)\.or_else\(\|\| value\.get\("state"\)\)/, lost('wait 结果没有按 status/state 取值'));
-  assert.ok(flow.includes('if (status == "done" && outcome == "success") || status == "shared" {'), lost('wait 结果没有同时要求 done 与 success'));
+  assert.match(flow, /extract_send_request_id\(&value\)/, lost('send 没有使用嵌套回执提取'));
+  assert.match(flow, /accepted_without_request_id\(&value\)/, lost('accepted 缺 requestId 没有单独识别'));
+  assert.match(flow, /finish_accepted_untracked\(&app, id, generation\)/, lost('accepted 缺 requestId 被误当发送失败'));
+  assert.match(flow, /evaluate_wait_result\(&value\)/, lost('wait 没有使用结构化结果判定'));
+  assert.doesNotMatch(flow, /accepted_without_request_id[\s\S]{0,240}restore_failed_draft/, lost('accepted 缺 requestId 仍恢复草稿，可能诱发重复发送'));
 });
