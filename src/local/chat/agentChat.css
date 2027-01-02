@@ -58,7 +58,6 @@ button { -webkit-tap-highlight-color: transparent; }
 #agent-chat-root[data-state="offline"] .kc-status-dot, #agent-chat-root[data-state="error"] .kc-status-dot { background: var(--kc-amber); box-shadow: 0 0 7px rgba(245,185,66,.7); }
 #agent-chat-root[data-state="offline"] .kc-status-label, #agent-chat-root[data-state="error"] .kc-status-label { color: var(--kc-amber); }
 @keyframes kc-pulse { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(.76); opacity: .55; } }
-#agent-chat-root .kc-status-brand { color: var(--kc-text-strong); font-size: 13px; font-weight: 600; line-height: 1; opacity: .9; flex: none; }
 #agent-chat-root .kc-status-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; letter-spacing: .01em; }
 #agent-chat-root .kc-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 #agent-chat-root .kc-btn { appearance: none; -webkit-appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 7px; border: 1px solid transparent; background: transparent; color: var(--kc-muted); font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: background 140ms ease, color 140ms ease, border-color 140ms ease; }
