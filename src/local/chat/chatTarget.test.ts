@@ -1,4 +1,4 @@
-import { escapeAction, latestUserText, shouldPollExternalWorking, targetOptionsSignature, usagePercent } from './chatTarget.ts';
+import { escapeAction, isInitialSessionAssignment, latestUserText, shouldPollExternalWorking, targetKey, usagePercent } from './chatTarget.ts';
 import { isLocalPathToken, localPathSpans } from './markdown.ts';
 import { FollowController, FrameCoalescer } from './scrollFollow.ts';
 import { ChatModel, type StoredMessage } from './types.ts';
@@ -68,14 +68,20 @@ test('usage percent handles normal, warning, clamped and missing values', () => 
   equal(usagePercent(null, 100), null, 'missing used must hide');
 });
 
-test('target option signatures stay stable until a substantive target change', () => {
-  const base = { bots: [], chats: [], selectedBotId: null, selectedSessionId: null };
-  equal(targetOptionsSignature(base), targetOptionsSignature({ ...base }), 'equivalent targets must not rebuild options');
-  const bot = { id: 'b', name: 'Bot', agent: 'hermes', paused: false, specialty: null, chatCount: 1, hasHome: true };
-  const chat = { id: 'c', title: 'Chat', home: true, closed: false, lastActivityAt: 1, lastTurnState: 'ready' };
-  const withTarget = { ...base, bots: [bot], chats: [chat], selectedBotId: 'b', selectedSessionId: 'c' };
-  equal(targetOptionsSignature(base) === targetOptionsSignature(withTarget), false, 'new bots/chats must rebuild options');
-  equal(targetOptionsSignature(withTarget) === targetOptionsSignature({ ...withTarget, selectedSessionId: null }), false, 'selection changes must rebuild options');
+test('Hermes draft targets are isolated by session id as well as profile and cwd', () => {
+  const target = { backend: 'hermes', selectedBotId: null, selectedSessionId: 's1', identity: { botName: '', cwd: '/tmp/a', profile: 'default' } } as const;
+  const first = targetKey(target);
+  equal(first, 'hermes|default|/tmp/a|s1', 'target key must include the active session');
+  equal(first === targetKey({ ...target, selectedSessionId: 's2' }), false, 'archived sessions must not share drafts');
+  equal(first === targetKey({ ...target, backend: 'orca' }), false, 'backend must stay isolated');
+});
+
+test('empty-to-assigned session ids migrate without a false target switch', () => {
+  const before = { backend: 'hermes', selectedBotId: null, selectedSessionId: null, identity: { botName: '', cwd: '/tmp/a', profile: 'default' } } as const;
+  const assigned = { ...before, selectedSessionId: 's1' };
+  equal(isInitialSessionAssignment(before, assigned, targetKey(assigned)), true, 'the first lazy session id must migrate the existing target');
+  equal(isInitialSessionAssignment({ ...before, selectedSessionId: 'old' }, assigned, targetKey(assigned)), false, 'a real old-to-new session switch must not be hidden');
+  equal(isInitialSessionAssignment({ ...before, backend: 'orca' }, assigned, targetKey(assigned)), false, 'Orca must not use the Hermes migration');
 });
 
 test('permission clearing is scoped to the matching ask id', () => {
@@ -115,6 +121,21 @@ test('plain text path spans ignore prose, arithmetic and comments', () => {
   equal(localPathSpans('/tmp/a file.rs')[0]?.path, '/tmp/a file.rs', 'a whole path line may contain spaces');
   equal(localPathSpans('~/work/a.rs')[0]?.path, '~/work/a.rs', 'home path span');
   equal(localPathSpans('see /tmp/a.rs and /custom/b.ts')[1]?.path, '/custom/b.ts', 'absolute paths with extensions remain actionable');
+});
+
+test('error events clear any pending approval', () => {
+  const model = new ChatModel();
+  model.load([], 'm1', { title: 'Bash', detail: 'ls', askId: 42 });
+  model.apply({ type: 'error', message: 'acp exited' });
+  equal(model.permission, null, 'a terminal error must dismiss the stale approval');
+  equal(model.lastError, 'acp exited', 'the original error must remain visible');
+});
+
+test('full-width punctuation terminates path buttons without swallowing following prose', () => {
+  const first = localPathSpans('已写入 /var/log/app.log，请查看');
+  equal(first[0]?.path, '/var/log/app.log', 'Chinese comma must terminate the path');
+  const second = localPathSpans('（/tmp/a.txt）');
+  equal(second[0]?.path, '/tmp/a.txt', 'full-width parentheses must not join the path');
 });
 
 console.log(`chatTarget.test.ts: ${passed} passed, 0 failed`);

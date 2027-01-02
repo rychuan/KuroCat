@@ -4,7 +4,14 @@ export type DraftTarget = Pick<ChatState, 'backend' | 'selectedBotId' | 'selecte
 
 export function targetKey(target: DraftTarget): string {
   if (target.backend === 'orca') return `orca|${target.selectedBotId ?? ''}|${target.selectedSessionId ?? ''}`;
-  return `hermes|${target.identity.profile}|${target.identity.cwd}`;
+  return `hermes|${target.identity.profile}|${target.identity.cwd}|${target.selectedSessionId ?? ''}`;
+}
+
+export function isInitialSessionAssignment(current: DraftTarget, next: DraftTarget, nextTargetKey: string): boolean {
+  return current.backend === 'hermes'
+    && !current.selectedSessionId
+    && Boolean(next.selectedSessionId)
+    && nextTargetKey === targetKey(current) + next.selectedSessionId;
 }
 
 export function shouldAcceptSnapshot(current: Pick<ChatState, 'generation' | 'revision'>, next: Pick<ChatState, 'generation' | 'revision'>): boolean {
@@ -34,10 +41,6 @@ export function shouldPollExternalWorking({ visible, backend, conn, canCancel }:
 export function usagePercent(used: number | null, size: number | null): number | null {
   if (used === null || size === null || size <= 0) return null;
   return Math.max(0, Math.min(100, Math.round((used / size) * 100)));
-}
-
-export function targetOptionsSignature(target: Pick<ChatState, 'bots' | 'chats' | 'selectedBotId' | 'selectedSessionId'>): string {
-  return JSON.stringify([target.bots ?? [], target.chats, target.selectedBotId, target.selectedSessionId]);
 }
 
 export interface EscapeInputs {

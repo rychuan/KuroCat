@@ -269,7 +269,7 @@ test('the chat window builds its content from text nodes only', () => {
   assert.match(html, /class="kc-btn is-icon kc-pin"/, lost('头部缺少钉住按钮'));
   assert.match(html, /<script type="module" src="\/src\/local\/chat\/agentChatMain\.ts"><\/script>/, lost('浮窗入口没有加载 agentChatMain.ts'));
   assert.match(html, /id="agent-chat-root"/);
-  assert.match(html, /kc-tool-select[\s\S]*kc-bot-select[\s\S]*kc-chat-select/, lost('顶部缺少工具、Bot 或会话直选'));
+  assert.match(html, /kc-backend-segment[\s\S]*kc-backend-option[\s\S]*kc-recent-session[\s\S]*kc-bot-select[\s\S]*kc-chat-select/, lost('顶部缺少双段胶囊、最近会话、Bot 或会话磨砂按钮'));
   assert.doesNotMatch(html, /type="file"|🎤|microphone/i, lost('旧文件输入或麦克风还在'));
   assert.match(html, /class="kc-composer-box"[\s\S]*class="kc-input"[\s\S]*class="kc-toolbar"/, lost('多行输入与操作栏不在同一个圆角盒里'));
   assert.match(html, /class="kc-toolbar-left"[\s\S]*kc-attach[\s\S]*kc-mode[\s\S]*kc-cwd[\s\S]*class="kc-toolbar-right"[\s\S]*kc-model[\s\S]*kc-send/, lost('底部操作栏左右分区或顺序变了'));
@@ -682,7 +682,8 @@ test('ChatModel.rollback removes exactly the listed messages and treats an empty
 // The window functions lifted out of agentChatMain.ts and run against stub nodes, a controllable timer
 // and a frame queue. Batch 2 widens the set to permission, follow, flash, usage and path surfaces.
 const LIFTED = ['syncExternalPolling', 'pollExternalWorking', 'applyState', 'handleEvent', 'hide', 'renderInfo', 'renderPermission', 'renderNewContent', 'scrollToBottom',
-  'renderStream', 'renderStreamFrame', 'latestAssistantId', 'renderAssistant', 'flash', 'hideFlash', 'recallSubmittedDraft', 'answerPermission'];
+  'renderStream', 'renderStreamFrame', 'latestAssistantId', 'renderAssistant', 'flash', 'hideFlash', 'recallSubmittedDraft', 'answerPermission', 'isBusy', 'send',
+  'openLightbox', 'closeLightbox', 'loadImage', 'storedAttachmentRow'];
 
 function windowFunctionSource(source, name) {
   const start = source.search(new RegExp(`\\n(?:async )?function ${name}\\(`));
@@ -701,7 +702,7 @@ async function loadWindow() {
   const file = path.join(os.tmpdir(), `kc-window-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.mts`);
   writeFileSync(file, `
 import { isActiveConn, assistantTaskStatus, hasVisibleMessageContent, latestUserText, shouldPollExternalWorking, targetKey, usagePercent } from '${modules[0]}';
-import { ChatModel, chatCopy, statusLabel } from '${modules[1]}';
+import { ChatModel, chatCopy, formatBytes, statusLabel } from '${modules[1]}';
 import { FollowController, FrameCoalescer, FOLLOW_BOTTOM_THRESHOLD_PX } from '${modules[2]}';
 ${functions.join('\nexport ')}
 const FLASH_MS = ${flashMs};
@@ -715,7 +716,7 @@ export const window = {
 };
 export const runFrames = () => { const pending = timers.frames.splice(0); for (const callback of pending) callback(); return pending.length; };
 export const calls = { renderMessages: 0, renderPermission: 0, renderAttachments: 0, renderStream: 0, renderStreamFrame: 0, renderRow: 0, renderNewContent: 0, renderInfo: 0, scheduleHeight: 0,
-  copyCode: [], paths: [], markdown: [], focus: 0, applySnapshot: [], updateComposer: 0, invoke: [], sent: [] };
+  copyCode: [], paths: [], markdown: [], focus: 0, applySnapshot: [], updateComposer: 0, invoke: [], sent: [], closePopover: 0 };
 export const model = new ChatModel();
 export const drafts = new Map();
 export const submittedDrafts = new Map();
@@ -729,6 +730,7 @@ export let copy = chatCopy('zh-CN');
 const element = () => { const toggles = new Map(); return { dataset: {}, toggles, textContent: '', title: '', disabled: false, scrollTop: 0, scrollHeight: 0, clientHeight: 0,
   classList: { toggle: (name, on) => toggles.set(name, Boolean(on)), add: (name) => toggles.set(name, true), remove: (name) => toggles.set(name, false), contains: (name) => toggles.get(name) === true },
   setAttribute(name, value) { this.attrs[name] = String(value); }, attrs: {},
+  removeAttribute(name) { delete this[name]; delete this.attrs[name]; },
   querySelector: () => null, appendChild() {}, replaceWith() {} }; };
 const elements = {};
 const named = (selector) => (elements[selector] ??= element());
@@ -739,11 +741,16 @@ export const permissionNode = named('.kc-permission'); export const permissionTe
 export const permissionAllow = named('.kc-permission-allow'); export const permissionDeny = named('.kc-permission-deny');
 export const flashNode = named('.kc-flash'); export const flashText = named('.kc-flash-text'); export const usage = named('.kc-usage');
 export const newContentButton = named('.kc-new-content'); export const scroll = named('.kc-scroll');
+export const lightbox = named('.kc-lightbox'); export const lightboxImage = named('.kc-lightbox-image'); export const lightboxCaption = named('.kc-lightbox-caption');
+export const imageCache = new Map(); export const imageLoads = new Map();
 export const nodes = [];
 export const el = (tag, className = '', text = '') => { const node = element(); node.tag = tag; node.className = String(className); node.textContent = text; node.children = []; node.listeners = {}; node.attrs = {};
   node.appendChild = (child) => { node.children.push(child); return child; }; node.append = (...children) => { node.children.push(...children); };
   node.addEventListener = (type, listener) => { (node.listeners[type] ??= []).push(listener); }; node.setAttribute = (name, value) => { node.attrs[name] = String(value); };
+  node.replaceChildren = (...children) => { node.children = children; };
   nodes.push(node); return node; };
+const closePopover = () => { calls.closePopover += 1; };
+const document = { createElement: (tag) => ({ ...element(), tag }) };
 const renderMarkdown = (container, parsed, options) => { calls.markdown.push({ container, parsed, options }); };
 const parseMarkdown = (text) => [{ type: 'p', children: [{ type: 'text', text }] }];
 const openPathActions = (path) => { calls.paths.push(path); };
@@ -1369,7 +1376,24 @@ test('ArrowUp on an empty composer recalls the full submitted draft, falling bac
   assert.equal(latestUserText([stored('m-1')]), null);
   const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
   assert.match(view, /if \(event\.key === 'ArrowUp' && !event\.isComposing && event\.keyCode !== 229 && !isBusy\(\) && !input\.value && input\.selectionStart === 0 && view\.pending\.length === 0\) \{\s*event\.preventDefault\(\);\s*recallSubmittedDraft\(\);\s*return;\s*\}/, lost('↑ 召回的触发条件变了'));
-  assert.match(view, /await invoke\('local_hermes_send', \{ text, images, files \}\);\s*submittedDrafts\.set\(targetKey\(view\), \{ text: draftText, pending: draftAttachments \}\);\s*follow\.followBottom\(\);/, lost('发送成功后没有记录已提交草稿并贴底'));
+  assert.match(view, /await invoke\('local_hermes_send', \{ text, images, files \}\);\s*submittedDrafts\.set\(sentTarget, \{ text: draftText, pending: draftAttachments \}\);\s*follow\.followBottom\(\);/, lost('发送成功后没有按发送时目标记录已提交草稿并贴底'));
+});
+
+test('submitted drafts stay with the target captured before the send await', async () => {
+  const ui = await loadWindow();
+  ui.view.selectedSessionId = 's1';
+  ui.input.value = 'draft for the original target';
+  ui.view.pending = [];
+  const sending = ui.send();
+  const request = ui.nextPending();
+  assert.equal(request.command, 'local_hermes_send');
+  ui.view.selectedSessionId = 's2';
+  request.resolve(null);
+  await sending;
+  const original = targetKey({ ...ui.view, selectedSessionId: 's1' });
+  const switched = targetKey({ ...ui.view, selectedSessionId: 's2' });
+  assert.equal(ui.submittedDrafts.has(original), true, 'the draft was written into the switched target');
+  assert.equal(ui.submittedDrafts.has(switched), false, 'the original target lost its submitted draft');
 });
 
 test('Escape resolves one layer at a time, Cmd+K toggles model search, and a draft arms instead of hiding', async () => {
@@ -1452,6 +1476,25 @@ test('the chat window freezes its anchor while shown and forgets it when hidden'
   assert.match(rust, /fn shown_geometry_stays_frozen_until_a_custom_drag_takes_over\(\) \{[\s\S]*?assert_eq!\(custom_scale, 2\.0\);\s*assert_eq!\(custom_area, current_area\);/, lost('Rust 侧锚点冻结单测丢了'));
 });
 
+test('backend-specific controls have explicit hidden display rules', () => {
+  const chatCss = read('src/local/chat/agentChat.css');
+  assert.match(chatCss, /#agent-chat-root \.kc-btn\[hidden\] \{ display: none !important; \}/, 'Orca must hide the Hermes new-chat button');
+  const menuCss = read('src/local/menu-overrides.css');
+  assert.match(menuCss, /#hermes-chat-control \.hermes-chat-select\[hidden\] \{ display: none; \}/, 'read-only Orca summaries must not coexist with native selects');
+});
+
+test('lightbox clears the previous image immediately and closes on target changes', () => {
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  const open = view.slice(view.indexOf('async function openLightbox('), view.indexOf('function recallSubmittedDraft('));
+  const clear = open.indexOf("lightboxImage.removeAttribute('src')");
+  const shown = open.indexOf("lightbox.classList.remove('is-hidden')");
+  assert.ok(clear >= 0 && shown > clear, 'openLightbox must clear the previous src before showing or loading the next image');
+  const snapshot = view.slice(view.indexOf('function applySnapshot('), view.indexOf('function hide('));
+  assert.match(snapshot, /if \(targetChanged\) \{\s*closeLightbox\(\);/, 'targetChanged must close the old target lightbox');
+  const backend = view.slice(view.indexOf('async function selectBackend('), view.indexOf('async function selectBot('));
+  assert.match(backend, /closeLightbox\(\);\s*closePopover\(\);/, 'selectBackend must close the old backend lightbox before switching');
+});
+
 test('three failed external polls fall back to one refresh before resuming the 3-second cadence', async () => {
   const ui = await loadWindow();
   Object.assign(ui.view, { visible: true, backend: 'orca', conn: 'working', canCancel: false });
@@ -1475,4 +1518,192 @@ test('three failed external polls fall back to one refresh before resuming the 3
   ui.nextPending().resolve(snapshot);
   await ok;
   assert.equal(ui.view.externalPollFailures, 0);
+});
+
+// ---- Batch 3 (item 192): lightbox, history thumbnails, shared attachments, prompt round-trip and session archive ----
+
+const PNG = { mimeType: 'image/png', data: 'AAAA', name: 'shot.png', size: 3 };
+const attachmentEvents = () => read('src-tauri/src/local/hermes_acp.rs');
+
+test('the lightbox clears the old image first, loads history images through the backend, and closes cleanly', async () => {
+  const ui = await loadWindow();
+  const shown = () => ui.lightbox.toggles.get('is-hidden');
+  // A pending image with inline data shows at once.
+  await ui.openLightbox({ ...PNG, path: '/cache/shot.png' });
+  assert.deepEqual([shown(), ui.lightboxImage.src, ui.lightboxImage.alt, ui.lightboxCaption.textContent, ui.calls.closePopover, ui.calls.invoke.length], [false, 'data:image/png;base64,AAAA', 'shot.png', 'shot.png', 1, 0], lost('带数据的图片没有立即在灯箱显示'));
+  // A history image has no data: the previous source is cleared before the backend read resolves.
+  const opening = ui.openLightbox({ mimeType: '', data: '', name: 'history.png', path: '/cache/history.png' });
+  assert.deepEqual([shown(), ui.lightboxImage.src, ui.lightboxCaption.textContent], [false, undefined, 'history.png'], lost('打开历史图片前没有先清掉上一张图'));
+  const request = ui.nextPending();
+  assert.deepEqual([request.command, ui.calls.invoke.at(-1)], ['local_hermes_read_image', ['local_hermes_read_image', { path: '/cache/history.png' }]], lost('历史图片没有通过后端按路径读取'));
+  request.resolve({ mimeType: 'image/jpeg', data: 'BBBB' });
+  await opening;
+  assert.deepEqual([ui.lightboxImage.src, ui.lightboxImage.alt], ['data:image/jpeg;base64,BBBB', 'history.png'], lost('后端读回的图片没有显示在灯箱'));
+
+  // Closing hides the lightbox and forgets the image.
+  ui.closeLightbox();
+  assert.deepEqual([shown(), ui.lightboxImage.src, ui.lightboxCaption.textContent], [true, undefined, ''], lost('关闭灯箱后仍保留图片或说明'));
+
+  // A failed read closes the lightbox and explains why.
+  const failing = ui.openLightbox({ mimeType: '', data: '', name: 'gone.png', path: '/cache/gone.png' });
+  ui.nextPending().reject(new Error('could not read image'));
+  await failing;
+  assert.deepEqual([shown(), ui.flashText.textContent], [true, `${ui.copy.imageUnavailable}：Error: could not read image`], lost('历史图片读取失败时没有可见反馈'));
+
+  // Loads are cached per path and de-duplicated while in flight.
+  const first = ui.openLightbox({ mimeType: '', data: '', name: 'a.png', path: '/cache/a.png' });
+  const second = ui.openLightbox({ mimeType: '', data: '', name: 'a.png', path: '/cache/a.png' });
+  assert.deepEqual([ui.calls.invoke.filter((call) => call[1]?.path === '/cache/a.png').length, ui.imageLoads.size], [1, 1], lost('同一路径的并发读取没有合并'));
+  ui.nextPending().resolve({ mimeType: 'image/png', data: 'AAAA' });
+  await Promise.all([first, second]);
+  assert.equal(ui.imageCache.get('/cache/a.png')?.data, 'AAAA');
+  await ui.openLightbox({ mimeType: '', data: '', name: 'a.png', path: '/cache/a.png' });
+  assert.equal(ui.calls.invoke.filter((call) => call[1]?.path === '/cache/a.png').length, 1, lost('已缓存的图片仍再次读取后端'));
+  assert.equal(ui.imageLoads.size, 0, lost('读取完成后没有移除在途记录'));
+  ui.imageCache.clear();
+  for (let index = 0; index < 17; index += 1) {
+    const loading = ui.openLightbox({ mimeType: '', data: '', name: `e${index}.png`, path: `/cache/evict-${index}` });
+    ui.nextPending().resolve({ mimeType: 'image/png', data: 'AAAA' });
+    await loading;
+  }
+  assert.deepEqual([ui.imageCache.size, ui.imageCache.has('/cache/evict-0'), ui.imageCache.has('/cache/evict-16')], [16, false, true], lost('图片缓存没有限制在 16 张或没有淘汰最旧的条目'));
+
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  const keys = view.slice(view.indexOf("document.addEventListener('keydown'"));
+  assert.match(keys, /if \(!lightbox\.classList\.contains\('is-hidden'\)\) \{ closeLightbox\(\); return; \}\s*const action = escapeAction\(\{/, lost('灯箱打开时 Esc 没有优先关闭灯箱'));
+  const bind = view.slice(view.indexOf('function bindDom(): void {'));
+  assert.match(bind, /must<HTMLButtonElement>\('\.kc-lightbox-close'\)\.addEventListener\('click', closeLightbox\);\s*lightbox\.addEventListener\('click', \(event\) => \{ if \(event\.target === lightbox\) closeLightbox\(\); \}\);/, lost('灯箱缺少关闭按钮或点击遮罩关闭'));
+  assert.match(view, /const images = view\.pending\.filter\(\(item\) => item\.kind === 'image'\)\.map/, lost('附件夹具引用丢失'));
+  assert.match(view, /button\.addEventListener\('click', \(\) => \{ void openLightbox\(item\); \}\);\s*chip\.appendChild\(button\);/, lost('待发送缩略图没有接入灯箱'));
+  assert.match(view, /async function selectBackend\(backend: 'hermes' \| 'orca'\): Promise<void> \{\s*if \(view\.switching \|\| isLocallyBusy\(\) \|\| backend === view\.backend\) return;\s*closeLightbox\(\);\s*closePopover\(\);/, lost('切换后端时没有先关闭灯箱'));
+});
+
+test('history image attachments render as thumbnails that open the lightbox, with a readable fallback', async () => {
+  // The thumbnail swap is two promise hops after the backend read resolves; a macrotask flushes them all.
+  const ui = await loadWindow();
+  const row = ui.storedAttachmentRow({ kind: 'image', name: 'shot.png', extension: 'png', size: 3, path: '/cache/shot.png' });
+  assert.deepEqual([row.tag, row.className, row.attrs['aria-label'], row.textContent, ui.calls.invoke.at(-1)], ['button', 'kc-history-thumb', 'shot.png', '▧', ['local_hermes_read_image', { path: '/cache/shot.png' }]], lost('历史图片没有渲染为缩略图按钮'));
+  assert.equal(row.type, 'button');
+  ui.nextPending().resolve({ mimeType: 'image/png', data: 'AAAA' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual([row.children.length, row.children[0].tag, row.children[0].src, row.children[0].alt], [1, 'img', 'data:image/png;base64,AAAA', 'shot.png'], lost('缩略图读回后没有替换占位符'));
+  // Clicking the thumbnail opens the lightbox for that path.
+  // The path is already cached from the thumbnail load, so the lightbox opens without another read.
+  const readsBefore = ui.calls.invoke.length;
+  row.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual([ui.lightbox.toggles.get('is-hidden'), ui.lightboxCaption.textContent, ui.lightboxImage.src, ui.calls.invoke.length], [false, 'shot.png', 'data:image/png;base64,AAAA', readsBefore], lost('点击历史缩略图没有打开灯箱，或重复读取了已缓存的图片'));
+  // A missing temp file degrades to a warning instead of an empty thumbnail.
+  const missing = ui.storedAttachmentRow({ kind: 'image', name: 'gone.png', extension: 'png', size: 3, path: '/cache/gone.png' });
+  ui.nextPending().reject(new Error('missing'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual([missing.textContent, missing.title], ['⚠', `${ui.copy.imageUnavailable} · gone.png`], lost('历史图片不可读时没有 ⚠ 回退'));
+  // Files and legacy image notes keep their text rows.
+  const file = ui.storedAttachmentRow({ kind: 'file', name: 'a.txt', extension: 'txt', size: 1024, path: '/tmp/a.txt' });
+  assert.deepEqual([file.tag, file.className, file.children.map((child) => child.textContent), file.title], ['div', 'kc-message-file', ['[txt]', 'a.txt · 1 KB'], '/tmp/a.txt'], lost('普通文件的附件行变了'));
+  const legacy = ui.storedAttachmentRow({ kind: 'image', name: 'old.png', extension: 'png', size: 0, path: null });
+  assert.deepEqual([legacy.className, legacy.children[0].textContent, ui.calls.invoke.length], ['kc-message-file', '▧', 2], lost('没有路径的旧图片被当成可读取的缩略图'));
+  assert.match(stripJsComments(read('src/local/chat/agentChatMain.ts')), /if \(item\.kind === 'image' && item\.path\) \{/, lost('历史缩略图的判定条件变了'));
+});
+
+test('pasted images are materialized once, shared by both backends, and never stored as base64', () => {
+  const shared = stripJsComments(read('src-tauri/src/local/chat_attachments.rs'));
+  assert.match(shared, /const TEMP_RETENTION: Duration = Duration::from_secs\(7 \* 24 \* 60 \* 60\);/, lost('临时附件保留期不再是 7 天'));
+  assert.match(shared, /const MAX_TEMP_FILES: usize = 64;/, lost('临时附件数量上限不再是 64'));
+  assert.match(shared, /const MAX_TEMP_BYTES: u64 = 128 \* 1024 \* 1024;/, lost('临时附件体积上限不再是 128 MB'));
+  assert.match(shared, /std::fs::set_permissions\(root, std::fs::Permissions::from_mode\(0o700\)\)/, lost('附件目录不是 0700'));
+  assert.match(shared, /let _ = file\.set_permissions\(std::fs::Permissions::from_mode\(0o600\)\);/, lost('附件文件不是 0600'));
+  assert.match(shared, /\.write\(true\)\.create_new\(true\)\.open\(&path\)/, lost('附件文件没有以 create_new 独占创建'));
+  assert.match(shared, /if bytes\.len\(\) > hermes_acp::MAX_IMAGE_BYTES \|\| !valid_magic\(&image\.mime_type, &bytes\)/, lost('粘贴图片没有校验魔数与大小'));
+  assert.match(shared, /let result = attempt\(&mut created\);\s*if result\.is_err\(\) \{\s*for path in created \{\s*let _ = std::fs::remove_file\(path\);\s*\}\s*\}/, lost('批量落盘失败时没有回滚本次已写入的文件'));
+  assert.match(shared, /if count <= MAX_TEMP_FILES && total <= MAX_TEMP_BYTES \{\s*break;\s*\}/, lost('清理没有按数量与体积上限淘汰最旧文件'));
+  assert.match(shared, /fn pasted_images_validate_real_bytes_and_survive_cleanup_retention\(\)/, lost('Rust 侧附件落盘单测丢了'));
+  const hermes = stripJsComments(attachmentEvents());
+  assert.match(hermes, /let images = crate::local::chat_attachments::materialize_images\(&images, &crate::local::chat_attachments::temp_root\(\)\)\.map_err\(\|error\| error\.message\)\?;/, lost('Hermes 发送前没有经过共享的图片落盘'));
+  const orca = stripJsComments(read('src-tauri/src/local/orca_bot_chat.rs'));
+  assert.match(orca, /let images = materialize_images\(&images, &temp_root\(\)\)\.map_err\(\|error\| error\.message\)\?;/, lost('Orca 发送前没有经过共享的图片落盘'));
+  assert.match(orca, /use crate::local::chat_attachments::\{cleanup_temp, decode_base64, materialize_images, temp_root\};/, lost('Orca 没有复用共享附件模块'));
+  assert.doesNotMatch(orca, /fn decode_base64\(|fn valid_magic\(|fn materialize_images\(|const MAX_TEMP_FILES/, lost('Orca 仍保留一份重复的附件实现'));
+  // Stored history keeps metadata only: the base64 payload is never written to hermes-chat.json.
+  const stored = hermes.slice(hermes.indexOf('pub(crate) fn stored_attachments('), hermes.indexOf('\n}', hermes.indexOf('pub(crate) fn stored_attachments(')));
+  assert.doesNotMatch(stored, /\bdata:/, lost('历史附件记录开始保存 base64 数据'));
+  assert.match(stored, /path: image\.path\.clone\(\),/, lost('历史附件没有保留落盘路径'));
+  assert.match(hermes, /fn stored_attachments_keep_metadata_but_never_image_data\(\)/, lost('Rust 侧历史附件不含图片数据单测丢了'));
+  assert.match(stripJsComments(read('src-tauri/src/local/mod.rs')), /pub mod chat_attachments;/);
+});
+
+test('the Orca attachment suffix round-trips and leaves malformed prompts untouched', () => {
+  const orca = stripJsComments(read('src-tauri/src/local/orca_bot_chat.rs'));
+  assert.match(orca, /const ORCA_ATTACHMENT_MARKER: &str = "\\n\\n本地附件（JSON 数组，请自行读取）：\\n";/, lost('附件标记变了，历史消息将无法还原'));
+  assert.match(orca, /if !paths\.is_empty\(\) \{\s*let encoded = serde_json::to_string\(paths\)/, lost('Orca 提示词没有追加附件 JSON'));
+  assert.match(orca, /body\.push_str\(ORCA_ATTACHMENT_MARKER\);\s*body\.push_str\(&encoded\);/, lost('附件 JSON 没有紧跟在标记之后'));
+  const split = orca.slice(orca.indexOf('pub(crate) fn split_orca_prompt('), orca.indexOf('\n}', orca.indexOf('pub(crate) fn split_orca_prompt(')));
+  assert.match(split, /let Some\(\(prefix, suffix\)\) = text\.rsplit_once\(ORCA_ATTACHMENT_MARKER\) else \{ return original \};/, lost('还原时没有以最后一次出现的标记切分'));
+  assert.match(split, /let Ok\(paths\) = serde_json::from_str::<Vec<String>>\(suffix\) else \{ return original \};/, lost('非法 JSON 没有被忽略'));
+  assert.match(split, /if paths\.is_empty\(\) \|\| paths\.len\(\) > 12 \|\| paths\.iter\(\)\.any\(\|path\| path\.is_empty\(\) \|\| !Path::new\(path\)\.is_absolute\(\)\) \{\s*return original;\s*\}/, lost('空列表、超过 12 项或含相对路径的附件没有整体拒绝'));
+  assert.match(split, /let image = hermes_acp::image_mime_for_path\(path\)\.is_some\(\);/, lost('附件类型没有按扩展名判定'));
+  assert.match(split, /let image_count = attachments\.iter\(\)\.filter\(\|attachment\| attachment\.kind == "image"\)\.count\(\) as u32;/, lost('图片数量没有按还原出的附件统计'));
+  assert.match(orca, /let \(text, attachments, image_count\) = if role == "user" \{ split_orca_prompt\(raw_text\) \} else \{ \(raw_text\.to_string\(\), Vec::new\(\), 0\) \};/, lost('Orca 历史用户消息没有还原附件'));
+  assert.match(orca, /let \(display_text, display_attachments, display_image_count\) = split_orca_prompt\(&body\);/, lost('Orca 乐观消息没有还原附件'));
+  assert.match(orca, /fn orca_attachment_suffix_round_trips_without_exposing_json_or_swallowing_prose\(\)/, lost('Rust 侧附件还原单测丢了'));
+  const rustTest = orca.slice(orca.indexOf('fn orca_attachment_suffix_round_trips_without_exposing_json_or_swallowing_prose('), orca.indexOf('\n}', orca.indexOf('fn orca_attachment_suffix_round_trips_without_exposing_json_or_swallowing_prose(')));
+  for (const malformed of ['not-json', '[]', 'relative.rs', 'trailing']) assert.ok(rustTest.includes(malformed), lost(`Rust 单测没有覆盖畸形输入 ${malformed}`));
+  assert.ok(rustTest.includes('let middle = "本地附件（JSON 数组，请自行读取）：') && rustTest.includes('assert_eq!(split_orca_prompt(middle).0, middle);'), lost('Rust 单测没有覆盖正文中部出现标记的情况'));
+});
+
+test('Hermes keeps the latest eight sessions, archives only after session/new succeeds, and switches archives safely', () => {
+  const rust = stripJsComments(attachmentEvents());
+  assert.match(rust, /const MAX_ARCHIVED_SESSIONS: usize = 7;/, lost('归档上限不再是 7 个（加当前共 8 个）'));
+  assert.match(rust, /pub session_archives: BTreeMap<String, Vec<StoredSession>>,\s*#\[serde\(default\)\]\s*pub window: ChatWindowConfig/, lost('session_archives 没有 serde(default)，旧 v1 配置无法读取'));
+  assert.match(rust, /pub struct StoredSession \{\s*#\[serde\(default\)\]\s*pub id: String,\s*#\[serde\(default\)\]\s*pub title: String,\s*#\[serde\(default\)\]\s*pub messages: Vec<StoredMessage>,/, lost('StoredSession 的 id/title/messages 没有 serde(default)，旧 v1 配置无法无损读取'));
+  const archive = rust.slice(rust.indexOf('fn archive_active_session('), rust.indexOf('fn recent_sessions('));
+  assert.match(archive, /if active\.id\.is_empty\(\) \|\| active\.messages\.is_empty\(\) \{\s*return;\s*\}/, lost('空会话也被归档'));
+  assert.match(archive, /archives\.retain\(\|session\| session\.id != active\.id\);\s*archives\.push\(active\);\s*archives\.sort_by\(\|a, b\| b\.updated_at\.cmp\(&a\.updated_at\)\);\s*archives\.truncate\(MAX_ARCHIVED_SESSIONS\);/, lost('归档没有按 id 去重、按更新时间排序并截断'));
+  const recent = rust.slice(rust.indexOf('fn recent_sessions('), rust.indexOf('fn swap_active_with_archive('));
+  assert.match(recent, /sessions\.retain\(\|\(session, _\)\| !session\.id\.is_empty\(\) && seen\.insert\(session\.id\.clone\(\)\)\);\s*sessions\.sort_by\(\|a, b\| b\.0\.updated_at\.cmp\(&a\.0\.updated_at\)\);\s*sessions\.truncate\(MAX_ARCHIVED_SESSIONS \+ 1\);/, lost('最近会话没有去重、排序并限制为 8 个'));
+  assert.match(rust, /fn swap_active_with_archive\(config: &mut ChatConfig, key: &str, session_id: &str\) -> bool \{\s*let Some\(index\) = config\.session_archives\.get\(key\)\.and_then\(\|archives\| archives\.iter\(\)\.position\(\|session\| session\.id == session_id\)\) else \{ return false \};/, lost('切换归档会话时在归档里找不到目标仍返回成功'));
+  // A new conversation archives the previous one only after session/new returned a session id.
+  const newSession = rust.slice(rust.indexOf('pub async fn local_hermes_new_session('), rust.indexOf('#[tauri::command]\npub async fn local_hermes_select_session('));
+  const requestAt = newSession.indexOf('client.request("session/new"');
+  const freshAt = newSession.indexOf('ok_or("hermes acp session/new returned no sessionId")');
+  const archiveAt = newSession.indexOf('archive_active_session(&mut s.config, &key)');
+  const clearAt = newSession.indexOf('session.title.clear()');
+  assert.ok(requestAt >= 0 && freshAt > requestAt && archiveAt > freshAt && clearAt > archiveAt, lost('新会话没有在 session/new 成功之后才归档旧会话并清空标题'));
+  assert.match(newSession, /if s\.generation != generation \{\s*return Err\("discarded stale new session"\.to_string\(\)\);/, lost('新会话没有校验 generation'));
+  // Selecting an archived session loads it before swapping; a failed load leaves the active session intact.
+  const selectStart = rust.indexOf('#[tauri::command]\npub async fn local_hermes_select_session(');
+  assert.ok(selectStart >= 0, lost('没有 local_hermes_select_session'));
+  const select = rust.slice(selectStart, rust.indexOf('\n}', selectStart) + 2);
+  assert.match(select, /if with_state\(\|s\| s\.config\.backend == "orca"\) \{\s*return Err\("recent sessions are only available for Hermes"\.into\(\)\);/, lost('Orca 后端也能切换 Hermes 归档会话'));
+  assert.match(select, /ensure_switch_idle\(with_state\(\|s\| s\.turn\.is_some\(\)\)\)\?;/, lost('轮次进行中仍切换归档会话'));
+  assert.match(select, /if !with_state\(\|s\| s\.config\.session_archives\.get\(&key\)\.is_some_and\(\|archives\| archives\.iter\(\)\.any\(\|session\| session\.id == session_id\)\)\) \{\s*return Err\("unknown archived session"\.into\(\)\);/, lost('未知归档会话没有被拒绝'));
+  const loadAt = select.indexOf('client.request("session/load"');
+  const failAt = select.indexOf('Err(error) => {\n                emit_state_sync(&app);\n                return Err(error);\n            }');
+  const swapAt = select.indexOf('swap_active_with_archive(&mut s.config, &key, &session_id)');
+  assert.ok(loadAt >= 0 && failAt > loadAt && swapAt > failAt, lost('归档会话在 session/load 失败时仍会被换入'));
+  assert.match(select, /if s\.generation != generation \|\| !swap_active_with_archive\(&mut s\.config, &key, &session_id\) \{\s*return Err\("discarded stale archived session"\.to_string\(\)\);/, lost('换入归档会话前没有校验 generation'));
+  assert.ok(read('src-tauri/src/lib.rs').includes('local::hermes_acp::local_hermes_select_session,'), lost('lib.rs 没有注册 local_hermes_select_session'));
+  assert.match(rust, /fn next_generation\(current: u64\) -> u64 \{\s*current\.saturating_add\(1\)\s*\}/, lost('generation 推进没有饱和保护'));
+  for (const name of ['old_chat_json_gains_archive_defaults_and_derives_titles', 'archived_session_generation_never_rolls_back_on_load_failure', 'recent_sessions_cap_at_eight_and_swaps_only_inside_the_archive']) {
+    assert.ok(rust.includes(`fn ${name}(`), lost(`Rust 侧会话归档单测 ${name} 丢了`));
+  }
+});
+
+test('batch 2 follow-ups: full-width punctuation, error clears approvals, and the menu keeps only low-frequency settings', () => {
+  assert.deepEqual(localPathSpans('已写入 /var/log/app.log，请查看'), [{ path: '/var/log/app.log', start: 4, end: 20 }], lost('中文逗号紧跟的路径没有剥离尾部标点'));
+  assert.deepEqual(localPathSpans('路径（/tmp/a.txt）结束'), [{ path: '/tmp/a.txt', start: 3, end: 13 }], lost('全角括号后的路径没有剥离尾部标点'));
+  assert.deepEqual(localPathSpans('见 /var/log/app.log。然后 /etc/hosts；以及 ~/Documents、结束').map((span) => span.path), ['/var/log/app.log', '/etc/hosts', '~/Documents'], lost('句号、分号与顿号没有从路径尾部剥离'));
+  assert.deepEqual(localPathSpans('报告见（/var/log/x.log】').map((span) => span.path), ['/var/log/x.log'], lost('全角右括号没有从路径尾部剥离'));
+  // Leading full-width brackets other than （ are not openers yet (recorded as a P3 observation).
+  assert.deepEqual(localPathSpans('报告见【/var/log/x.log】'), []);
+  const model = new ChatModel();
+  model.load([], null, null);
+  model.apply(permissionEvent(true, 7));
+  model.apply({ type: 'error', message: 'hermes acp exited' });
+  assert.deepEqual([model.permission, model.lastError], [null, 'hermes acp exited'], lost('error 事件没有清空审批'));
+  const menu = stripJsComments(read('src/local/hermesChatMenu.ts'));
+  assert.match(menu, /el\.identity\.hidden = orca;\s*el\.identitySummary\.hidden = !orca;\s*el\.profile\.hidden = orca;\s*el\.profileSummary\.hidden = !orca;/, lost('设置页没有在 Orca 下隐藏 Hermes 配置 select'));
+  assert.match(menu, /el\.identitySummary\.textContent = bot \? `\$\{bot\.name\} · \[\$\{bot\.agent\}\]\$\{bot\.paused \? ` · \$\{copy\.paused\}` : ''\}` : copy\.noBots;/, lost('设置页 Orca 身份只读摘要丢了'));
+  assert.match(menu, /el\.profileSummary\.textContent = chat\?\.title \?\? copy\.noChats;/, lost('设置页 Orca 会话只读摘要丢了'));
+  assert.doesNotMatch(menu, /local_hermes_send|local_hermes_cancel|local_hermes_answer_permission|<textarea|createElement\('textarea'\)/, lost('设置页出现了发送或审批等高频操作'));
 });

@@ -11,10 +11,10 @@
         <div class="kc-drag-overlay"></div>
         <header class="kc-header">
           <div class="kc-header-row">
-            <select class="kc-tool-select" aria-label="Hermes / Orca">
-              <option value="hermes">Hermes</option>
-              <option value="orca">Orca</option>
-            </select>
+            <div class="kc-backend-segment" role="group" aria-label="Hermes / Orca">
+              <button type="button" class="kc-backend-option" data-backend="hermes" aria-pressed="true">Hermes</button>
+              <button type="button" class="kc-backend-option" data-backend="orca" aria-pressed="false">Orca</button>
+            </div>
             <div class="kc-status" role="status" aria-live="polite">
               <span class="kc-status-dot" aria-hidden="true"></span>
               <span class="kc-status-brand" aria-hidden="true">☤</span>
@@ -31,9 +31,16 @@
               <button type="button" class="kc-btn is-icon kc-close" aria-label="×">×</button>
             </div>
           </div>
-          <div class="kc-orca-targets" hidden>
-            <select class="kc-target-select kc-bot-select"></select>
-            <select class="kc-target-select kc-chat-select"></select>
+          <div class="kc-target-row kc-hermes-target">
+            <button type="button" class="kc-target-button kc-recent-session" aria-expanded="false">
+              <span class="kc-run-dot" aria-hidden="true"></span><span class="kc-target-label">…</span><span class="kc-target-meta">…</span><span class="kc-target-chevron" aria-hidden="true">▾</span>
+            </button>
+            <button type="button" class="kc-btn is-icon kc-hermes-refresh" title="↻">↻</button>
+          </div>
+          <div class="kc-target-row kc-orca-targets" hidden>
+            <button type="button" class="kc-target-button kc-bot-select" aria-expanded="false"><span class="kc-run-dot"></span><span class="kc-target-label">…</span><span class="kc-target-meta">…</span><span class="kc-target-chevron">▾</span></button>
+            <button type="button" class="kc-target-button kc-chat-select" aria-expanded="false"><span class="kc-run-dot"></span><span class="kc-target-label">…</span><span class="kc-target-chevron">▾</span></button>
+            <button type="button" class="kc-btn is-icon kc-orca-refresh" title="↻">↻</button>
             <button type="button" class="kc-btn is-icon kc-open-orca" title="在 Orca 打开">↗</button>
           </div>
         </header>
@@ -90,6 +97,13 @@
             <button type="button" class="kc-btn kc-path-reveal"></button>
             <button type="button" class="kc-btn kc-path-copy"></button>
             <button type="button" class="kc-btn kc-path-close" aria-label="关闭路径操作">×</button>
+          </div>
+        </section>
+        <section class="kc-lightbox is-hidden" aria-label="原图预览">
+          <button type="button" class="kc-lightbox-close" aria-label="关闭原图">×</button>
+          <div class="kc-lightbox-content">
+            <img class="kc-lightbox-image" alt="">
+            <div class="kc-lightbox-caption"></div>
           </div>
         </section>
         <div class="kc-resize" data-direction="North" aria-hidden="true"></div>

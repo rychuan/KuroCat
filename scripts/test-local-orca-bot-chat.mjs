@@ -4,7 +4,8 @@ import { readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { assistantTaskStatus, hasVisibleMessageContent, isLocalBusy, sameMessages, shouldAcceptSnapshot, shouldPollExternalWorking, targetKey, targetOptionsSignature } from '../src/local/chat/chatTarget.ts';
+import { assistantTaskStatus, hasVisibleMessageContent, isInitialSessionAssignment, isLocalBusy, sameMessages, shouldAcceptSnapshot, shouldPollExternalWorking, targetKey } from '../src/local/chat/chatTarget.ts';
+import { chatCopy } from '../src/local/chat/types.ts';
 import { stripJsComments } from './strip-js-comments.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -39,7 +40,7 @@ test('external working disables sending but not target switches; only local in-f
   assert.equal(isLocalBusy('hermes', true, false), true, 'Hermes 本端轮次没有锁目标切换');
   assert.equal(isLocalBusy('orca', false, false), false);
   const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
-  assert.match(view, /toolSelect\.disabled = localBusy \|\| switching/);
+  assert.match(view, /button\.disabled = localBusy \|\| switching \|\| !view\.supported;/);
   assert.match(view, /botSelect\.disabled = localBusy \|\| switching/);
   assert.match(view, /chatSelect\.disabled = localBusy \|\| switching/);
   assert.match(view, /sendButton\.disabled = busy \? !canStop/, '外部 working 没有继续禁发送');
@@ -70,7 +71,7 @@ test('Replace polling has a real no-redraw guard and target-scoped drafts', () =
   assert.match(view, /if \(targetChanged \|\| messagesChanged \|\| streamingChanged \|\| activityChanged\) renderMessages\(\);\s*else renderPermission\(\)/, '无变化 Replace 仍整块重建消息 DOM');
   assert.match(view, /drafts\.set\(previousTarget/);
   assert.match(view, /const draft = drafts\.get\(nextTarget\)/);
-  assert.match(view, /const targetChanged = previousTarget !== nextTarget/);
+  assert.match(view, /let targetChanged = previousTarget !== nextTarget/);
 });
 
 test('safe CLI argv, polling, errors and all new commands are locked in the backend', () => {
@@ -127,7 +128,7 @@ test('legacy Bot directories are removed from every recent list and rejected as 
 
 test('header exposes direct selection and Orca never uses new-chat', () => {
   const html = read('agent-chat.html');
-  assert.match(html, /kc-tool-select[\s\S]*kc-bot-select[\s\S]*kc-chat-select[\s\S]*kc-open-orca/);
+  assert.match(html, /kc-backend-segment[\s\S]*kc-bot-select[\s\S]*kc-chat-select[\s\S]*kc-open-orca/);
   const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
   assert.match(view, /view\.backend === 'orca'\) \{ await refreshOrca\(\); return; \}/);
   assert.match(view, /local_orca_select_bot/);
@@ -135,12 +136,13 @@ test('header exposes direct selection and Orca never uses new-chat', () => {
   assert.match(view, /local_orca_refresh/);
   assert.match(view, /isHeaderInteractive\(event\.target\)/);
   const menu = stripJsComments(read('src/local/hermesChatMenu.ts'));
-  assert.match(menu, /current\.backend === 'orca' \? 'local_orca_select_chat' : 'local_hermes_set_profile'/);
+  assert.match(menu, /el\.identitySummary\.textContent = bot \?/);
+  assert.match(menu, /el\.profileSummary\.textContent = chat\?\.title/);
   assert.doesNotMatch(menu, /bot\.json|\.orca\/bots/);
 });
 
 // The view functions themselves, lifted out of agentChatMain.ts and run against stub DOM nodes.
-const VIEW_FUNCTIONS = ['isBusy', 'isLocallyBusy', 'currentModel', 'currentMode', 'selectedBot', 'fillTargetSelect', 'renderTargetOptions', 'updateComposer', 'applySnapshot', 'isHeaderInteractive', 'handleEvent'];
+const VIEW_FUNCTIONS = ['isBusy', 'isLocallyBusy', 'currentModel', 'currentMode', 'selectedBot', 'setTargetSummary', 'renderTargetSummary', 'updateComposer', 'applySnapshot', 'isHeaderInteractive', 'handleEvent'];
 
 function functionSource(source, name) {
   const start = source.indexOf(`\nfunction ${name}(`);
@@ -159,7 +161,7 @@ function elementStub() {
     classList: { toggle: (name, on) => toggles.set(name, Boolean(on)) },
     setAttribute(name, value) { this.attrs[name] = String(value); },
     replaceChildren(...children) { this.children = children; },
-    querySelectorAll: () => [],
+    querySelector: () => null, querySelectorAll: () => [],
   };
 }
 
@@ -169,19 +171,21 @@ async function loadView() {
   const modules = ['chatTarget.ts', 'types.ts'].map((rel) => pathToFileURL(path.join(ROOT, 'src/local/chat', rel)).href);
   const file = path.join(os.tmpdir(), `kc-view-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.mts`);
   writeFileSync(file, `
-import { isActiveConn, isLocalBusy, sameMessages, shouldAcceptSnapshot, targetKey, targetOptionsSignature } from '${modules[0]}';
+import { isActiveConn, isInitialSessionAssignment, isLocalBusy, sameMessages, shouldAcceptSnapshot, targetKey } from '${modules[0]}';
 import { ChatModel, chatCopy, shortCwd } from '${modules[1]}';
 export ${functions.join('\nexport ')}
 const elementStub = ${elementStub.toString()};
 export const model = new ChatModel();
 export const drafts = new Map();
+export const submittedDrafts = new Map();
 export const calls = { renderMessages: 0, renderPermission: 0, renderAttachments: 0, renderStream: 0, flash: 0, applyStaticCopy: 0, autoResizeInput: 0, applyState: [] };
 const elements = {};
 const named = (selector) => (elements[selector] ??= elementStub());
 const document = { createElement: () => ({ value: '', textContent: '' }) };
 export const input = { value: '', disabled: false, placeholder: '', scrollHeight: 40, style: {} };
 export const must = named;
-export const toolSelect = named('.kc-tool-select'); export const botSelect = named('.kc-bot-select'); export const chatSelect = named('.kc-chat-select');
+export const backendButtons = []; export const botSelect = named('.kc-bot-select'); export const chatSelect = named('.kc-chat-select');
+export const recentSessionButton = named('.kc-recent-session'); export const hermesRefreshButton = named('.kc-hermes-refresh'); export const orcaRefreshButton = named('.kc-orca-refresh'); export const hermesTarget = named('.kc-hermes-target');
 export const sendButton = named('.kc-send'); export const attachButton = named('.kc-attach'); export const attachments = elementStub();
 export const openOrcaButton = named('.kc-open-orca'); export const newButton = named('.kc-new'); export const orcaTargets = named('.kc-orca-targets');
 export const root = named('#agent-chat-root'); export const modelButton = named('.kc-model'); export const modeButton = named('.kc-mode');
@@ -189,13 +193,14 @@ export const cwdButton = named('.kc-cwd'); export const scroll = elementStub();
 export const view = { backend: 'hermes', generation: 0, revision: 0, conn: 'idle', identity: { botName: '', cwd: '', profile: 'default' }, bots: [], chats: [],
   selectedBotId: null, selectedSessionId: null, canCancel: false, notice: null, general: true, hotkey: '', hideOnBlur: true, supported: true,
   controls: { currentModelId: '', availableModels: [], currentModeId: '', availableModes: [], configOptions: [], source: 'cached' },
-  window: { width: 408, heightMode: 'auto', height: null }, recentModels: [], recentCwds: [], switching: '', armed: false, pending: [], lastHeight: 0 };
+  window: { width: 408, heightMode: 'auto', height: null }, recentModels: [], recentCwds: [], recentSessions: [], switching: '', armed: false, pending: [], lastHeight: 0 };
 export let copy = chatCopy('zh-CN');
 const emptyControls = () => ({ currentModelId: '', availableModels: [], currentModeId: '', availableModes: [], configOptions: [], source: 'cached' });
 const updateCwdWidth = () => {};
 const autoResizeInput = () => { calls.autoResizeInput += 1; };
 const applyStaticCopy = () => { calls.applyStaticCopy += 1; };
 const renderPinState = () => {};
+const closeLightbox = () => {};
 const renderMessages = () => { calls.renderMessages += 1; };
 const renderPermission = () => { calls.renderPermission += 1; };
 const renderStream = () => { calls.renderStream += 1; };
@@ -223,9 +228,10 @@ const isToggled = (node, name) => node.toggles.get(name) === true;
 
 test('external working keeps the Hermes/Orca, Bot and chat selects usable; local in-flight work locks them', async () => {
   const ui = await loadView();
+  ui.backendButtons.push(elementStub());
   Object.assign(ui.view, { backend: 'orca', conn: 'working', canCancel: false, bots: [BOT], chats: CHATS, selectedBotId: 'bot-a', selectedSessionId: 'chat-a' });
   ui.updateComposer();
-  assert.deepEqual([ui.toolSelect.disabled, ui.botSelect.disabled, ui.chatSelect.disabled], [false, false, false], lost('外部 working 锁死了工具/Bot/会话切换'));
+  assert.deepEqual([ui.backendButtons[0].disabled, ui.botSelect.disabled, ui.chatSelect.disabled], [false, false, false], lost('外部 working 锁死了工具/Bot/会话切换'));
   assert.equal(ui.sendButton.disabled, true, lost('外部 working 时发送键没有禁用'));
   assert.equal(isToggled(ui.sendButton, 'is-stop'), false, lost('外部 working 时发送键变成了停止键'));
   assert.equal(ui.sendButton.title, ui.copy.externalBusy, lost('外部 working 时没有提示可刷新或在 Orca 打开'));
@@ -235,11 +241,11 @@ test('external working keeps the Hermes/Orca, Bot and chat selects usable; local
   ui.input.value = 'draft';
   ui.updateComposer();
   assert.equal(ui.sendButton.disabled, true, lost('外部 working 时有草稿就能发送'));
-  assert.deepEqual([ui.toolSelect.disabled, ui.botSelect.disabled, ui.chatSelect.disabled], [false, false, false]);
+  assert.deepEqual([ui.backendButtons[0].disabled, ui.botSelect.disabled, ui.chatSelect.disabled], [false, false, false]);
 
   ui.view.canCancel = true; // A turn this app started: waiting on the real protocol with a local stop.
   ui.updateComposer();
-  assert.deepEqual([ui.toolSelect.disabled, ui.botSelect.disabled, ui.chatSelect.disabled], [true, true, true], lost('本端在途请求没有锁住目标切换'));
+  assert.deepEqual([ui.backendButtons[0].disabled, ui.botSelect.disabled, ui.chatSelect.disabled], [true, true, true], lost('本端在途请求没有锁住目标切换'));
   assert.equal(ui.sendButton.disabled, false, lost('本端在途时停止键被禁用'));
   assert.equal(isToggled(ui.sendButton, 'is-stop'), true, lost('本端在途时发送键没有切成停止'));
   assert.equal(ui.sendButton.textContent, '■');
@@ -247,24 +253,24 @@ test('external working keeps the Hermes/Orca, Bot and chat selects usable; local
   ui.view.canCancel = false;
   ui.view.backend = 'hermes';
   ui.updateComposer();
-  assert.deepEqual([ui.toolSelect.disabled, ui.botSelect.disabled, ui.chatSelect.disabled], [true, true, true], lost('Hermes 轮次没有锁住目标切换'));
+  assert.deepEqual([ui.backendButtons[0].disabled, ui.botSelect.disabled, ui.chatSelect.disabled], [true, true, true], lost('Hermes 轮次没有锁住目标切换'));
   assert.equal(isToggled(ui.sendButton, 'is-stop'), true, lost('Hermes 轮次没有停止键'));
 
   // Idle on Orca: targets are free, sending needs content and an unpaused Bot with a chat.
   Object.assign(ui.view, { backend: 'orca', conn: 'idle', selectedSessionId: 'chat-a' });
   ui.input.value = '';
   ui.updateComposer();
-  assert.deepEqual([ui.toolSelect.disabled, ui.botSelect.disabled, ui.chatSelect.disabled], [false, false, false]);
+  assert.deepEqual([ui.backendButtons[0].disabled, ui.botSelect.disabled, ui.chatSelect.disabled], [false, false, false]);
   assert.equal(ui.sendButton.disabled, true, lost('空输入也能发送'));
   ui.input.value = 'hello';
   ui.updateComposer();
   assert.equal(ui.sendButton.disabled, false, lost('Orca 空闲时有内容却不能发送'));
   assert.equal(ui.attachButton.disabled, false, lost('Orca 空闲时不能添加附件'));
-  assert.deepEqual(ui.chatSelect.children.map((option) => option.value), ['chat-a', 'chat-b'], lost('会话下拉没有列出所有未关闭会话'));
+  assert.match(ui.chatSelect.title, /A/, lost('会话摘要没有显示当前会话标题'));
   ui.view.bots = [{ ...BOT, paused: true }];
   ui.updateComposer();
   assert.equal(ui.sendButton.disabled, true, lost('Bot 暂停时仍可发送'));
-  assert.match(ui.botSelect.children[0].textContent, /已暂停/, lost('Bot 下拉没有标出暂停'));
+  assert.match(ui.botSelect.title, /已暂停/, lost('Bot 摘要没有标出暂停'));
   Object.assign(ui.view, { bots: [BOT], selectedSessionId: null });
   ui.updateComposer();
   assert.equal(ui.chatSelect.disabled, true, lost('没有选中会话时会话下拉没有禁用'));
@@ -318,22 +324,46 @@ test('Orca drafts and pending attachments are saved and restored per chat, per B
   assert.equal(ui.input.value, '继续写', lost('同 target 的 Replace 清空了正在输入的草稿'));
 });
 
-test('repeated composer updates never rebuild target options until a signature changes', async () => {
+test('the first lazy session id migration preserves drafts and pending attachments', async () => {
   const ui = await loadView();
+  const pendingFile = { kind: 'file', path: '/tmp/a.txt', name: 'a.txt', extension: 'txt', size: 1 };
+  ui.view.backend = 'hermes';
+  ui.view.selectedSessionId = null;
+  ui.input.value = 'typing during first turn';
+  ui.view.pending = [pendingFile];
+  const oldKey = targetKey(ui.view);
+  const draft = { text: ui.input.value, pending: ui.view.pending };
+  const submitted = { text: 'first submitted', pending: [pendingFile] };
+  ui.drafts.set(oldKey, draft);
+  ui.submittedDrafts.set(oldKey, submitted);
+  ui.applySnapshot(snapshot({ backend: 'hermes', selectedSessionId: 's1', messages: [] }));
+  assert.equal(ui.input.value, 'typing during first turn', 'empty-to-assigned id cleared the composer');
+  assert.deepEqual(ui.view.pending, [pendingFile], 'empty-to-assigned id cleared pending attachments');
+  assert.equal(ui.drafts.has(oldKey), false, 'the empty session key was left stranded');
+  assert.deepEqual(ui.drafts.get(targetKey({ ...ui.view, selectedSessionId: 's1' })), draft);
+  assert.deepEqual(ui.submittedDrafts.get(targetKey({ ...ui.view, selectedSessionId: 's1' })), submitted);
+});
+
+test('frosted target summaries update text without rebuilding controls', async () => {
+  const ui = await loadView();
+  ui.backendButtons.push(elementStub());
   Object.assign(ui.view, { backend: 'orca', bots: [BOT], chats: CHATS, selectedBotId: 'bot-a', selectedSessionId: 'chat-a' });
   ui.updateComposer();
   let botRebuilds = 0;
   let chatRebuilds = 0;
-  ui.botSelect.replaceChildren = (...children) => { botRebuilds += 1; ui.botSelect.children = children; };
-  ui.chatSelect.replaceChildren = (...children) => { chatRebuilds += 1; ui.chatSelect.children = children; };
+  ui.botSelect.replaceChildren = () => { botRebuilds += 1; };
+  ui.chatSelect.replaceChildren = () => { chatRebuilds += 1; };
   for (let index = 0; index < 100; index += 1) ui.updateComposer();
-  assert.deepEqual([botRebuilds, chatRebuilds], [0, 0], 'continuous input must not rebuild native options');
-  ui.view.chats = CHATS.map((chat, index) => index === 0 ? { ...chat, lastTurnState: 'working' } : chat);
-  ui.updateComposer();
-  assert.deepEqual([botRebuilds, chatRebuilds], [1, 1], 'a real chats signature change must rebuild each target list exactly once');
+  assert.deepEqual([botRebuilds, chatRebuilds], [0, 0], 'summary updates must not replace target controls');
+  assert.match(ui.botSelect.title, /小马哥/);
+  assert.match(ui.chatSelect.title, /A/);
   ui.view.selectedSessionId = 'chat-b';
   ui.updateComposer();
-  assert.deepEqual([botRebuilds, chatRebuilds], [2, 2], 'a selection change must rebuild each target list exactly once');
+  assert.match(ui.chatSelect.title, /B/, 'selection must update the summary immediately');
+  ui.view.recentSessions = [{ id: 's1', title: 'Archived task', updatedAt: 1, current: true }];
+  ui.view.backend = 'hermes';
+  ui.updateComposer();
+  assert.match(ui.recentSessionButton.title, /Archived task/, 'Hermes recent-session summary must update immediately');
 });
 
 test('an unchanged Replace snapshot does not rebuild the message list; new content does', async () => {
@@ -371,9 +401,10 @@ test('a double-click or drag on a header select never resets the window size or 
   assert.match(bind, /header\.addEventListener\('mousedown', \(event\) => \{\s*if \(event\.button !== 0 \|\| isHeaderInteractive\(event\.target\)\) return;/, lost('顶栏按下拖动没有排除交互控件'));
   assert.match(bind, /header\.addEventListener\('dblclick', \(event\) => \{\s*if \(isHeaderInteractive\(event\.target\)\) return;\s*void resetSize\(\);/, lost('顶栏双击没有排除交互控件就复位窗口尺寸'));
   const html = read('agent-chat.html');
-  assert.match(html, /<select[^>]*class="kc-tool-select"/, lost('顶栏没有工具直选下拉'));
-  assert.match(html, /<select[^>]*class="[^"]*\bkc-bot-select\b[^"]*"/);
-  assert.match(html, /<select[^>]*class="[^"]*\bkc-chat-select\b[^"]*"/);
+  assert.match(html, /class="kc-backend-segment"/, lost('顶栏没有 Hermes/Orca 双段胶囊'));
+  assert.match(html, /class="kc-target-button kc-bot-select"/);
+  assert.match(html, /class="kc-target-button kc-chat-select"/);
+  assert.doesNotMatch(html, /<select/, lost('旧原生 select 仍在顶栏冗余保留'));
 });
 
 test('no module rediscovers Bots by scanning directories or opens a chat through new-chat', () => {
@@ -561,19 +592,251 @@ test('an Orca RestoreDraft restores text, four images and eight files without re
   assert.equal(ui.model.streamingId, 'm-9', lost('缺少 rollbackIds 的 RestoreDraft 清掉了 streamingId'));
 });
 
-// ---- Batch 2 (item 192): target option signature ----
+// ---- Batch 3 (item 192): frosted target chooser ----
 
-test('the target option signature changes only when bots, chats or the selection change', () => {
-  const base = { bots: [BOT], chats: CHATS, selectedBotId: 'bot-a', selectedSessionId: 'chat-a' };
-  assert.equal(targetOptionsSignature(base), targetOptionsSignature({ ...base }), '同一组目标得到了不同签名');
-  assert.notEqual(targetOptionsSignature(base), targetOptionsSignature({ ...base, chats: [...CHATS, { ...CHATS[0], id: 'chat-c' }] }), '新增会话没有改变签名');
-  assert.notEqual(targetOptionsSignature(base), targetOptionsSignature({ ...base, bots: [{ ...BOT, paused: true }] }), 'Bot 暂停状态没有改变签名');
-  assert.notEqual(targetOptionsSignature(base), targetOptionsSignature({ ...base, selectedSessionId: 'chat-b' }), '切换会话没有改变签名');
-  assert.notEqual(targetOptionsSignature(base), targetOptionsSignature({ ...base, selectedBotId: 'bot-b' }), '切换 Bot 没有改变签名');
-  assert.equal(targetOptionsSignature({ chats: CHATS }), targetOptionsSignature({ bots: [], chats: CHATS, selectedBotId: null, selectedSessionId: null }), '缺省字段没有归一化');
+test('Bot running dots belong only to the selected Bot (source lock)', () => {
   const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
-  const render = view.slice(view.indexOf('function renderTargetOptions('), view.indexOf('\n}', view.indexOf('function renderTargetOptions(')));
-  assert.match(render, /const signature = targetOptionsSignature\(view\);\s*if \(signature === view\.targetOptionsSignature\) return;\s*view\.targetOptionsSignature = signature;\s*fillTargetSelect\(botSelect,[\s\S]*?fillTargetSelect\(chatSelect,/, '目标下拉没有按签名决定是否重建');
-  assert.match(view, /function updateComposer\(\): void \{[\s\S]*?renderTargetOptions\(\);/, 'updateComposer 没有经过签名判定');
-  assert.doesNotMatch(view, /fillTargetSelect\(botSelect[\s\S]{0,80}\n\s*fillTargetSelect\(chatSelect[^)]*\);\s*\n\s*\}\s*\n\s*for \(const button/, 'updateComposer 仍无条件重建目标下拉');
+  assert.match(view, /running: bot\.id === view\.selectedBotId && view\.chats\.some\(\(chat\) => chat\.lastTurnState === 'working'\)/);
+  const runningFor = new Function('bot', 'view', 'return bot.id === view.selectedBotId && view.chats.some((chat) => chat.lastTurnState === \'working\')');
+  const current = { selectedBotId: 'bot-a', chats: [{ lastTurnState: 'working' }] };
+  assert.equal(runningFor({ id: 'bot-a' }, current), true, 'the selected Bot should own the working dot');
+  assert.equal(runningFor({ id: 'bot-b' }, current), false, 'an unselected Bot must not inherit the working dot');
+  assert.match(view, /entry\.paused \? 'Ⅱ' : entry\.current \? '✓' : entry\.running \? '●' : ''/, 'the ● branch must only follow that running flag');
+});
+
+test('Bot, chat and recent sessions all use searchable frosted popovers', () => {
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  assert.match(view, /function openTargetPopover\(kind: TargetPopoverKind\)/);
+  assert.match(view, /classList\.contains\('kc-model-popover'\)/, '现有模型 Popover 的挂载方式被意外替换');
+  assert.match(view, /const panel = el\('section', 'kc-popover kc-target-popover'\)/);
+  assert.match(view, /search\.addEventListener\('input', renderList\)/);
+  assert.match(view, /bindChoiceKeyboard\(panel, search\)/);
+  assert.match(view, /mountPopover\(panel, trigger\)/);
+  for (const command of ['local_orca_select_bot', 'local_orca_select_chat', 'local_hermes_select_session']) assert.ok(view.includes(command), `${command} 未接到新 Popover`);
+  const html = read('agent-chat.html');
+  assert.doesNotMatch(html, /<select/, '旧原生 select 仍在顶栏冗余保留');
+});
+
+// ---- Batch 3 (item 192): frosted target chooser, backend segment and session-id draft migration ----
+
+const CHOOSER_FUNCTIONS = ['openTargetPopover', 'choiceButton', 'isHeaderInteractive', 'selectBackend'];
+
+function chooserSource(source, name) {
+  const start = source.search(new RegExp(`\\n(?:async )?function ${name}\\(`));
+  assert.ok(start >= 0, lost(`agentChatMain.ts 没有 ${name}`));
+  const firstLine = source.slice(start + 1, source.indexOf('\n', start + 1));
+  if (firstLine.trimEnd().endsWith('}') && (firstLine.match(/\{/g) ?? []).length === (firstLine.match(/\}/g) ?? []).length) return firstLine;
+  return source.slice(start + 1, source.indexOf('\n}', start) + 2);
+}
+
+async function loadChooser() {
+  const source = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  const functions = CHOOSER_FUNCTIONS.map((name) => chooserSource(source, name));
+  const modules = ['chatTarget.ts', 'types.ts'].map((rel) => pathToFileURL(path.join(ROOT, 'src/local/chat', rel)).href);
+  const file = path.join(os.tmpdir(), `kc-chooser-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.mts`);
+  writeFileSync(file, `
+import { chatCopy } from '${modules[1]}';
+export ${functions.join('\nexport ')}
+const isLocallyBusy = () => false;
+const isBusy = () => false;
+const makeNode = (tag = 'div', className = '', text = '') => {
+  const node = { tag, className: String(className), textContent: text, children: [], listeners: {}, attrs: {}, dataset: {}, value: '', disabled: false, title: '',
+    toggles: new Map(),
+    classList: { toggle: (name, on) => node.toggles.set(name, Boolean(on)), add: (name) => node.toggles.set(name, true), remove: (name) => node.toggles.set(name, false), contains: (name) => node.toggles.get(name) === true },
+    append: (...children) => { node.children.push(...children); }, appendChild: (child) => { node.children.push(child); return child; },
+    replaceChildren: (...children) => { node.children = children; },
+    addEventListener: (type, listener) => { (node.listeners[type] ??= []).push(listener); },
+    setAttribute: (name, value) => { node.attrs[name] = String(value); },
+    querySelector: (selector) => node.children.find((child) => child.className.split(' ').includes(selector.slice(1))) ?? null,
+  };
+  return node;
+};
+export { makeNode };
+export const el = (tag, className = '', text = '') => makeNode(tag, className, text);
+export let copy = chatCopy('zh-CN');
+export const view = { backend: 'hermes', switching: '', supported: true, selectedBotId: null, selectedSessionId: null, recentSessions: [], bots: [], chats: [] };
+export const calls = { invoke: [], mount: [], closed: [], lightboxClosed: 0, prepared: 0, applySnapshot: [], flash: [], choose: [] };
+export let pending = [];
+const invoke = (command, args) => { calls.invoke.push([command, args]); return new Promise((resolve, reject) => pending.push({ command, args, resolve, reject })); };
+export const nextPending = () => pending.shift();
+export const botSelect = makeNode('button', 'kc-target-button kc-bot-select'); export const chatSelect = makeNode('button', 'kc-target-button kc-chat-select');
+export const recentSessionButton = makeNode('button', 'kc-target-button kc-recent-session');
+export const backendButtons = ['hermes', 'orca'].map((backend) => { const button = makeNode('button', 'kc-backend-option'); button.dataset.backend = backend; button.textContent = backend; return button; });
+export let popoverTrigger = null; export let popover = null;
+export const setTrigger = (trigger) => { popoverTrigger = trigger; };
+const closePopover = () => { calls.closed.push('popover'); popover = null; popoverTrigger = null; };
+const closeLightbox = () => { calls.lightboxClosed += 1; };
+const mountPopover = (panel, trigger) => { calls.mount.push([panel, trigger]); popover = panel; popoverTrigger = trigger; };
+const bindChoiceKeyboard = () => {};
+const window = { setTimeout: () => 0 };
+const updateComposer = () => {};
+const applySnapshot = (snapshot) => { calls.applySnapshot.push(snapshot); };
+const flash = (text) => { calls.flash.push(text); };
+const prepare = async () => { calls.prepared += 1; };
+const refreshOrca = async () => {};
+const selectBot = (id) => { calls.choose.push(['bot', id]); };
+const selectChat = (id) => { calls.choose.push(['chat', id]); };
+const selectRecentSession = (id) => { calls.choose.push(['recent', id]); };
+`);
+  try {
+    return await import(pathToFileURL(file).href);
+  } finally {
+    unlinkSync(file);
+  }
+}
+
+const listButtons = (ui) => ui.calls.mount.at(-1)[0].children[2].children;
+// Each open starts from a closed trigger state, as a fresh click on another button would.
+const openChooser = (ui, kind) => { ui.setTrigger(null); ui.openTargetPopover(kind); };
+const markOf = (button) => button.querySelector('kc-choice-check')?.textContent ?? button.children[1]?.textContent;
+
+test('the lazy session-id migration applies only to the first assignment of the same Hermes identity', () => {
+  const current = { backend: 'hermes', selectedBotId: null, selectedSessionId: null, identity: { botName: '', cwd: '/tmp/a', profile: 'default' } };
+  const next = { ...current, selectedSessionId: 's1' };
+  assert.equal(isInitialSessionAssignment(current, next, targetKey(next)), true, '首次分配会话 id 应迁移草稿');
+  assert.equal(isInitialSessionAssignment({ ...current, selectedSessionId: 'x' }, { ...next, selectedSessionId: 'y' }, targetKey({ ...next, selectedSessionId: 'y' })), false, '非首次切换会话 id 不属于首次分配');
+  assert.equal(isInitialSessionAssignment({ ...current, backend: 'orca' }, { ...next, backend: 'orca' }, targetKey({ ...next, backend: 'orca' })), false, 'Orca 不走首次分配迁移');
+  assert.equal(isInitialSessionAssignment(current, { ...next, identity: { ...current.identity, cwd: '/tmp/b' } }, targetKey({ ...next, identity: { ...current.identity, cwd: '/tmp/b' } })), false, 'identity 变化时不能迁移');
+  assert.equal(isInitialSessionAssignment(current, { ...current, selectedSessionId: '' }, targetKey(current)), false, '目标仍无会话 id 时不迁移');
+  assert.equal(isInitialSessionAssignment(current, next, 'hermes|default|/tmp/a|other'), false, '传入的 key 与目标不一致时不迁移');
+  assert.equal(targetKey(next), 'hermes|default|/tmp/a|s1');
+});
+
+test('the backend segment never re-selects the active backend and closes overlays before switching', async () => {
+  const ui = await loadChooser();
+  await ui.selectBackend('hermes');
+  assert.deepEqual([ui.calls.invoke.length, ui.calls.lightboxClosed, ui.calls.closed.length, ui.calls.prepared], [0, 0, 0, 0], '点击已激活的 Hermes 分段不应触发任何后端调用或关闭动作');
+  Object.assign(ui.view, { backend: 'orca', switching: 'bot' });
+  await ui.selectBackend('hermes');
+  assert.equal(ui.calls.invoke.length, 0, '切换进行中仍响应了后端切换');
+  Object.assign(ui.view, { backend: 'orca', switching: '' });
+  const switching = ui.selectBackend('hermes');
+  assert.deepEqual([ui.calls.invoke, ui.calls.lightboxClosed, ui.calls.closed, ui.view.switching], [[['local_chat_select_backend', { backend: 'hermes' }]], 1, ['popover'], 'backend'], lost('后端切换没有先收起灯箱与 Popover，或调用参数不对'));
+  const snapshot = { backend: 'hermes', generation: 1, revision: 1, state: 'ready', messages: [] };
+  ui.nextPending().resolve(snapshot);
+  await switching;
+  assert.deepEqual([ui.calls.applySnapshot, ui.calls.prepared, ui.view.switching], [[snapshot], 1, ''], lost('切回 Hermes 后没有 prepare 或切换态没有复位'));
+  ui.view.backend = 'hermes';
+  const toOrca = ui.selectBackend('orca');
+  ui.nextPending().resolve({ ...snapshot, backend: 'orca' });
+  await toOrca;
+  assert.deepEqual([ui.calls.invoke.at(-1), ui.calls.prepared], [['local_chat_select_backend', { backend: 'orca' }], 1], lost('切到 Orca 不应调用 Hermes prepare'));
+  ui.view.backend = 'orca';
+  const failing = ui.selectBackend('hermes');
+  ui.nextPending().reject(new Error('busy'));
+  await failing;
+  assert.deepEqual([ui.calls.flash.at(-1), ui.view.switching], [`${ui.copy.failed}：Error: busy`, ''], lost('后端切换失败没有可见反馈或切换态未复位'));
+});
+
+test('the frosted target chooser marks only the selected Bot as running and keeps header and list dots consistent for it', async () => {
+  const ui = await loadChooser();
+  const bots = [{ ...BOT }, { ...BOT, id: 'bot-b', name: '改造人', chatCount: 2 }];
+  const chats = [{ ...CHATS[0], lastTurnState: 'working' }, { ...CHATS[1], lastTurnState: 'working' }];
+  Object.assign(ui.view, { backend: 'orca', bots, chats, selectedBotId: 'bot-a', selectedSessionId: 'chat-a' });
+
+  openChooser(ui, 'bot');
+  let buttons = listButtons(ui);
+  // The current Bot is checked (✓ outranks ●); an unselected Bot never carries a running mark even
+  // while one of its chats is working.
+  assert.deepEqual(buttons.map(markOf), ['✓', ''], lost('Bot 列表：未选中的 Bot 不得带运行标记'));
+  assert.deepEqual(buttons.map((button) => button.children[0].children[0].textContent), ['小马哥', '改造人'], lost('Bot 列表没有按名称列出所有 Bot'));
+  assert.ok(buttons[0].className.includes('is-current') && !buttons[1].className.includes('is-current'), '当前 Bot 没有被标为 is-current');
+  buttons[1].listeners.click[0]();
+  assert.deepEqual(ui.calls.choose, [['bot', 'bot-b']], '选择 Bot 没有走到 selectBot');
+
+  // The header Bot dot follows the selected Bot's selected chat through the same working predicate.
+  openChooser(ui, 'chat');
+  buttons = listButtons(ui);
+  assert.deepEqual(buttons.map(markOf), ['✓', '●'], lost('会话列表：当前会话应为 ✓，其余运行中会话应为 ●'));
+  assert.equal(ui.view.chats.filter((chat) => chat.lastTurnState === 'working').length, 2, '夹具应有两个运行中的会话');
+  Object.assign(ui.view, { selectedSessionId: 'chat-b' });
+  openChooser(ui, 'chat');
+  assert.deepEqual(listButtons(ui).map(markOf), ['●', '✓'], '切换会话后 ✓ 没有跟随当前会话');
+
+  // Paused outranks every other mark, and an idle unselected Bot has none.
+  Object.assign(ui.view, { bots: [{ ...BOT, paused: true }, bots[1]], chats: [{ ...CHATS[0], lastTurnState: 'settled' }], selectedSessionId: 'chat-a' });
+  openChooser(ui, 'bot');
+  buttons = listButtons(ui);
+  assert.deepEqual(buttons.map(markOf), ['Ⅱ', ''], lost('暂停 Bot 应优先显示 Ⅱ'));
+  assert.equal(buttons[0].toggles.get('is-paused'), true);
+
+  // Recent sessions: the current one is checked; archived ones are plain.
+  Object.assign(ui.view, { backend: 'hermes', recentSessions: [{ id: 's1', title: 'Archived', updatedAt: 1, current: false }, { id: 's2', title: 'Current', updatedAt: 2, current: true }] });
+  openChooser(ui, 'recent');
+  buttons = listButtons(ui);
+  assert.deepEqual(buttons.map(markOf), ['', '✓'], lost('最近会话列表：仅当前会话带 ✓'));
+  assert.equal(ui.calls.mount.at(-1)[0].attrs.role, 'dialog');
+  assert.equal(ui.calls.mount.at(-1)[0].attrs['aria-label'], ui.copy.recentSessions);
+  assert.equal(ui.calls.mount.at(-1)[1], ui.recentSessionButton, '最近会话 Popover 的触发按钮不对');
+  // A disabled trigger never opens, and the same trigger toggles closed.
+  ui.recentSessionButton.disabled = true;
+  const beforeDisabled = ui.calls.mount.length;
+  openChooser(ui, 'recent');
+  assert.equal(ui.calls.mount.length, beforeDisabled, '禁用的触发按钮仍打开了 Popover');
+  ui.recentSessionButton.disabled = false;
+  openChooser(ui, 'recent');
+  const mounted = ui.calls.mount.length;
+  ui.openTargetPopover('recent');
+  assert.deepEqual([ui.calls.mount.length, ui.calls.closed.at(-1)], [mounted, 'popover'], '再次点击同一触发按钮应收起 Popover');
+  // Searching filters the list by name and detail.
+  openChooser(ui, 'recent');
+  const panel = ui.calls.mount.at(-1)[0];
+  panel.children[0].value = 'arch';
+  panel.children[0].listeners.input[0]();
+  assert.equal(panel.children[2].children.length, 1, '搜索没有按标题过滤');
+  panel.children[0].value = 'nothing-matches';
+  panel.children[0].listeners.input[0]();
+  assert.equal(panel.children[2].children[0].className, 'kc-empty', '无匹配时没有空态提示');
+
+  // Header summaries and dots use the same selected-Bot predicate as the list.
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  const summary = view.slice(view.indexOf('function renderTargetSummary('), view.indexOf('\n}', view.indexOf('function renderTargetSummary(')));
+  assert.match(summary, /setTargetSummary\(botSelect, bot\?\.name \?\? copy\.noBots, bot\?\.agent \?\? copy\.selectBot, Boolean\(bot\?\.paused\), Boolean\(chat\?\.lastTurnState === 'working'\)\);/, '头部 Bot 摘要的运行判定变了');
+  assert.match(view, /running: bot\.id === view\.selectedBotId && view\.chats\.some\(\(chat\) => chat\.lastTurnState === 'working'\)/, '列表项的运行判定变了');
+  assert.match(view, /dot\?\.classList\.toggle\('is-paused', paused\);\s*dot\?\.classList\.toggle\('is-idle', !running && !paused\);/, '运行圆点的 idle/paused 切换丢了');
+});
+
+test('header buttons are excluded from dragging and double-click reset, and locale changes reach the header at once', async () => {
+  const ui = await loadChooser();
+  // A real <button class="…"> matches the `button` selector and any of its class names.
+  const target = (className) => ({ closest: (selector) => selector.split(',').some((part) => part.trim() === 'button' || className.split(' ').includes(part.trim().slice(1))) });
+  for (const className of ['kc-backend-option', 'kc-target-button kc-bot-select', 'kc-target-button kc-chat-select', 'kc-target-button kc-recent-session', 'kc-hermes-refresh', 'kc-orca-refresh']) {
+    assert.equal(ui.isHeaderInteractive(target(className)), true, lost(`${className} 没有被排除出拖拽/双击重置`));
+  }
+  assert.equal(ui.isHeaderInteractive(null), false, '空目标不应被当作交互控件');
+  assert.equal(ui.isHeaderInteractive({ closest: () => null }), false, '顶栏空白区域不应被当作交互控件');
+  const html = read('agent-chat.html');
+  const header = html.slice(html.indexOf('<header class="kc-header">'), html.indexOf('</header>'));
+  assert.match(header, /<div class="kc-backend-segment" role="group" aria-label="Hermes \/ Orca">\s*<button type="button" class="kc-backend-option" data-backend="hermes" aria-pressed="true">Hermes<\/button>\s*<button type="button" class="kc-backend-option" data-backend="orca" aria-pressed="false">Orca<\/button>/, lost('顶栏缺少 Hermes/Orca 双段胶囊'));
+  for (const className of ['kc-recent-session', 'kc-bot-select', 'kc-chat-select']) assert.match(header, new RegExp(`<button[^>]*class="[^"]*\\b${className}\\b`), lost(`顶栏缺少按钮 ${className}`));
+  assert.match(html, /<div class="kc-target-row kc-orca-targets" hidden>/, 'Orca 目标行初始应隐藏');
+  assert.doesNotMatch(header, /<select/, '顶栏仍有原生 select');
+
+  // The summaries are rebuilt from the current copy on every composer update.
+  Object.assign(ui.view, { backend: 'orca', bots: [{ ...BOT, paused: true }], chats: CHATS, selectedBotId: 'bot-a', selectedSessionId: 'chat-a' });
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  const update = view.slice(view.indexOf('function updateComposer('), view.indexOf('\n}', view.indexOf('function updateComposer(')));
+  assert.match(update, /renderTargetSummary\(\);/, 'updateComposer 没有刷新顶栏摘要');
+  const staticCopy = view.slice(view.indexOf('function applyStaticCopy('), view.indexOf('\n}', view.indexOf('function applyStaticCopy(')));
+  for (const assignment of ['recentSessionButton.title = copy.recentSessions;', 'hermesRefreshButton.title = copy.reconnect;', 'orcaRefreshButton.title = copy.refreshChats;', 'botSelect.title = copy.selectBot;', 'chatSelect.title = copy.selectChat;']) {
+    assert.ok(staticCopy.includes(assignment), lost(`切换语言后没有同步顶栏文案：${assignment}`));
+  }
+  assert.match(update, /newButton\.textContent = view\.armed \? copy\.confirmClear : copy\.newChat;/, 'Hermes 新对话按钮文案没有跟随语言');
+  const setSummary = view.slice(view.indexOf('function setTargetSummary('), view.indexOf('\n}', view.indexOf('function setTargetSummary(')));
+  assert.match(setSummary, /metaNode\.textContent = paused \? copy\.paused : meta;/, '暂停标记文案没有跟随语言');
+  assert.equal(chatCopy('en-US').recentSessions, 'Recent sessions');
+  assert.equal(chatCopy('zh-CN').recentSessions, '最近会话');
+});
+
+test('hidden rules, frosted popovers and the Orca read-only menu summaries are locked in styles and markup', () => {
+  const css = read('src/local/chat/agentChat.css');
+  assert.match(css, /#agent-chat-root \.kc-target-row\[hidden\], #agent-chat-root \.is-hidden \{ display: none !important; \}/, lost('目标行/隐藏态的 display 规则丢了'));
+  assert.match(css, /#agent-chat-root \.kc-btn\[hidden\] \{ display: none !important; \}/, lost('Hermes 新对话按钮的 hidden 规则丢了'));
+  assert.match(css, /#agent-chat-root \.kc-lightbox\.is-hidden \{ display: none; \}/, lost('灯箱隐藏规则丢了'));
+  assert.match(css, /\.kc-popover \{[^}]*-webkit-backdrop-filter: blur\(22px\);[^}]*[^-]backdrop-filter: blur\(22px\);/, lost('Popover 不再是磨砂层'));
+  assert.match(css, /#agent-chat-root \.kc-backend-option\.is-active \{ background: rgba\(198,244,50,\.15\); color: var\(--kc-lime\);/, lost('后端分段激活态样式丢了'));
+  assert.match(css, /#agent-chat-root \.kc-run-dot\.is-idle \{ background: var\(--kc-dim\); box-shadow: none; \}/, lost('空闲圆点样式丢了'));
+  const menuCss = read('src/local/menu-overrides.css');
+  assert.match(menuCss, /#hermes-chat-control \.hermes-chat-select\[hidden\] \{ display: none; \}/, lost('设置页 select 的 hidden 规则丢了'));
+  assert.match(menuCss, /#hermes-chat-control \.hermes-chat-target-summary\[hidden\] \{ display: none; \}/, lost('设置页只读摘要的 hidden 规则丢了'));
 });

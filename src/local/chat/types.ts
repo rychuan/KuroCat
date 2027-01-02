@@ -70,6 +70,13 @@ export interface ChatWindowConfig {
   height?: number | null;
 }
 
+export interface HermesSessionSummary {
+  id: string;
+  title: string;
+  updatedAt: number;
+  current: boolean;
+}
+
 export interface ChatState {
   backend: ChatBackend;
   generation: number;
@@ -91,6 +98,7 @@ export interface ChatState {
   window: ChatWindowConfig;
   recentModels: string[];
   recentCwds: string[];
+  recentSessions: HermesSessionSummary[];
   chats: OrcaChat[];
   selectedBotId: string | null;
   selectedSessionId: string | null;
@@ -257,6 +265,7 @@ export class ChatModel {
       }
       case 'error':
         this.lastError = event.message;
+        this.permission = null;
         return 'messages';
     }
   }
@@ -363,6 +372,12 @@ export interface ChatCopy {
   revealInFinder: string;
   copyPath: string;
   pathUnavailable: string;
+  currentSession: string;
+  archivedSession: string;
+  recentSessions: string;
+  searchTargets: string;
+  imageUnavailable: string;
+  closePreview: string;
 }
 
 const ZH: ChatCopy = {
@@ -381,7 +396,7 @@ const ZH: ChatCopy = {
   modeDetails: { default: '编辑前询问', accept_edits: '自动允许工作区/临时目录编辑', dont_ask: '本会话尽量不询问编辑' }, sensitiveNote: '敏感路径仍询问',
   largeFile: '大文件：仅内联前 512 KiB 或按路径读取', binaryFile: '仅路径 / 不内联', folderDrop: '拖入文件夹请从左下角目录芯片切换工作目录', duplicateAttachment: '这个文件已经在附件里了', fileCount: '最多附带 8 个普通文件', resetSize: '已恢复 408px 默认宽度与自动长高', cachedControls: '连接后刷新',
   hermesTool: 'Hermes', orcaTool: 'Orca', refreshChats: '↻ 刷新', openInOrca: '在 Orca 打开', selectBot: '选择 Orca Bot', selectChat: '选择已有会话', paused: '已暂停', noBots: '未发现 Orca Bot', noChats: '没有未关闭会话', orcaPlaceholder: '给 Orca Bot 发消息；附件以本地路径发送…', orcaDrop: '松开以本地路径附带文件', pathOnly: '仅发送本地路径', externalBusy: 'Orca 正在执行；可刷新进度或在 Orca 打开', stoppedWaiting: '（已停止等待；Orca 侧可能仍在运行）',
-  newContent: (count) => `↓ ${count ? `${count} 条` : ''}新内容`, allow: '允许', deny: '拒绝', answerPermissionFailed: '审批已失效或已处理', usageTitle: (used, size) => `上下文 ${used}/${size}`, escBusy: '生成或审批中，Esc 不收起窗口', escDraft: '有草稿：3 秒内再按 Esc 才收起，草稿不会清空', revealInFinder: '在 Finder 显示', copyPath: '复制路径', pathUnavailable: '本地路径不存在或不可读',
+  newContent: (count) => `↓ ${count ? `${count} 条` : ''}新内容`, allow: '允许', deny: '拒绝', answerPermissionFailed: '审批已失效或已处理', usageTitle: (used, size) => `上下文 ${used}/${size}`, escBusy: '生成或审批中，Esc 不收起窗口', escDraft: '有草稿：3 秒内再按 Esc 才收起，草稿不会清空', revealInFinder: '在 Finder 显示', copyPath: '复制路径', pathUnavailable: '本地路径不存在或不可读', currentSession: '当前', archivedSession: '归档', recentSessions: '最近会话', searchTargets: '搜索 Bot、会话或标题…', imageUnavailable: '图片路径不存在或不可读', closePreview: '关闭原图预览',
 };
 
 const EN: ChatCopy = {
@@ -400,7 +415,7 @@ const EN: ChatCopy = {
   modeDetails: { default: 'Ask before edits', accept_edits: 'Allow workspace and temporary edits', dont_ask: 'Minimize edit questions this session' }, sensitiveNote: 'Sensitive paths still require approval',
   largeFile: 'Large file: first 512 KiB inline or read by path', binaryFile: 'Path only / not inlined', folderDrop: 'To use a folder, switch the working directory from the directory chip', duplicateAttachment: 'This file is already attached', fileCount: 'At most 8 regular files', resetSize: 'Restored 408px width and automatic height', cachedControls: 'Refresh after connecting',
   hermesTool: 'Hermes', orcaTool: 'Orca', refreshChats: '↻ Refresh', openInOrca: 'Open in Orca', selectBot: 'Select an Orca Bot', selectChat: 'Select an existing chat', paused: 'Paused', noBots: 'No Orca Bots found', noChats: 'No open chats', orcaPlaceholder: 'Message an Orca Bot; attachments are sent as local paths…', orcaDrop: 'Drop to attach local file paths', pathOnly: 'Local path only', externalBusy: 'Orca is working; refresh or open in Orca', stoppedWaiting: '(stopped waiting; Orca may still be running)',
-  newContent: (count) => `↓ ${count ? `${count} ` : ''}new`, allow: 'Allow', deny: 'Deny', answerPermissionFailed: 'Approval is stale or already resolved', usageTitle: (used, size) => `Context ${used}/${size}`, escBusy: 'Busy: Escape will not hide this window', escDraft: 'Draft kept: press Escape again within 3s to hide', revealInFinder: 'Reveal in Finder', copyPath: 'Copy path', pathUnavailable: 'Local path is missing or unreadable',
+  newContent: (count) => `↓ ${count ? `${count} ` : ''}new`, allow: 'Allow', deny: 'Deny', answerPermissionFailed: 'Approval is stale or already resolved', usageTitle: (used, size) => `Context ${used}/${size}`, escBusy: 'Busy: Escape will not hide this window', escDraft: 'Draft kept: press Escape again within 3s to hide', revealInFinder: 'Reveal in Finder', copyPath: 'Copy path', pathUnavailable: 'Local path is missing or unreadable', currentSession: 'Current', archivedSession: 'Archived', recentSessions: 'Recent sessions', searchTargets: 'Search bots, chats or titles…', imageUnavailable: 'Image path is missing or unreadable', closePreview: 'Close image preview',
 };
 
 export function chatCopy(language: string): ChatCopy { return language.toLowerCase().startsWith('zh') ? ZH : EN; }

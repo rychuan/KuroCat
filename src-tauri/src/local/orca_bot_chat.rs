@@ -1,5 +1,5 @@
 use crate::local::hermes_acp::{
-    self, stored_attachments, validate_files, ChatConfig, FileDescriptor, HermesChatState,
+    self, validate_files, ChatConfig, FileDescriptor, HermesChatState,
     HermesChatStatus, ImageAttachment, StoredMessage, StoredTool,
 };
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,7 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
+use crate::local::chat_attachments::{cleanup_temp, decode_base64, materialize_images, temp_root};
 use tauri::AppHandle;
 
 pub(crate) const ORCA_AGENT_SESSION: &str = "sess_0c0ab07c4a70";
@@ -23,8 +24,6 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const FIRST_POLL_DELAY: Duration = Duration::from_millis(800);
 const WAIT_TIMEOUT: Duration = Duration::from_secs(600);
 const TEMP_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-const MAX_TEMP_FILES: usize = 64;
-const MAX_TEMP_BYTES: u64 = 128 * 1024 * 1024;
 static NEXT_ACTIVE: AtomicU64 = AtomicU64::new(1);
 static REFRESH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -100,7 +99,7 @@ pub struct CliError {
 }
 
 impl CliError {
-    fn new(code: &str, message: &str) -> Self {
+    pub(crate) fn new(code: &str, message: &str) -> Self {
         Self { code: code.into(), message: message.into() }
     }
 }
@@ -383,12 +382,14 @@ pub(crate) fn map_history(session_id: &str, value: &Value) -> Result<(Vec<Stored
                     last_assistant = None;
                 }
                 let tools = if role == "assistant" { std::mem::take(&mut pending_tools) } else { Vec::new() };
+                let raw_text = entry.get("text").and_then(Value::as_str).unwrap_or("");
+                let (text, attachments, image_count) = if role == "user" { split_orca_prompt(raw_text) } else { (raw_text.to_string(), Vec::new(), 0) };
                 messages.push(StoredMessage {
                     id: format!("{role}-{id}"),
                     role: role.into(),
-                    text: entry.get("text").and_then(Value::as_str).unwrap_or("").into(),
-                    image_count: 0,
-                    attachments: Vec::new(),
+                    text,
+                    image_count,
+                    attachments,
                     thought: None,
                     tools,
                     at: 0,
@@ -415,6 +416,8 @@ pub(crate) fn map_history(session_id: &str, value: &Value) -> Result<(Vec<Stored
     Ok((messages, value.get("state").and_then(Value::as_str).unwrap_or("").into()))
 }
 
+const ORCA_ATTACHMENT_MARKER: &str = "\n\n本地附件（JSON 数组，请自行读取）：\n";
+
 pub(crate) fn compose_orca_prompt(text: &str, paths: &[String]) -> Result<String, CliError> {
     let mut body = if text.trim().is_empty() && !paths.is_empty() { "请读取并处理以下本地文件。".to_string() } else { text.trim().to_string() };
     if body.is_empty() {
@@ -422,7 +425,7 @@ pub(crate) fn compose_orca_prompt(text: &str, paths: &[String]) -> Result<String
     }
     if !paths.is_empty() {
         let encoded = serde_json::to_string(paths).map_err(|_| CliError::new("attachment_failed", "could not encode attachment paths"))?;
-        body.push_str("\n\n本地附件（JSON 数组，请自行读取）：\n");
+        body.push_str(ORCA_ATTACHMENT_MARKER);
         body.push_str(&encoded);
     }
     if body.contains('\0') {
@@ -431,157 +434,28 @@ pub(crate) fn compose_orca_prompt(text: &str, paths: &[String]) -> Result<String
     Ok(body)
 }
 
-fn decode_base64(text: &str) -> Result<Vec<u8>, CliError> {
-    if text.is_empty() || text.len() % 4 != 0 {
-        return Err(CliError::new("attachment_failed", "invalid base64 image"));
+pub(crate) fn split_orca_prompt(text: &str) -> (String, Vec<hermes_acp::StoredAttachment>, u32) {
+    let original = (text.to_string(), Vec::new(), 0);
+    let Some((prefix, suffix)) = text.rsplit_once(ORCA_ATTACHMENT_MARKER) else { return original };
+    let Ok(paths) = serde_json::from_str::<Vec<String>>(suffix) else { return original };
+    if paths.is_empty() || paths.len() > 12 || paths.iter().any(|path| path.is_empty() || !Path::new(path).is_absolute()) {
+        return original;
     }
-    let mut output = Vec::with_capacity(text.len() / 4 * 3);
-    let chunk_count = text.len() / 4;
-    for (chunk_index, chunk) in text.as_bytes().chunks_exact(4).enumerate() {
-        let mut values = [0u8; 4];
-        let mut padding = 0;
-        for (index, byte) in chunk.iter().copied().enumerate() {
-            values[index] = match byte {
-                b'A'..=b'Z' => byte - b'A',
-                b'a'..=b'z' => byte - b'a' + 26,
-                b'0'..=b'9' => byte - b'0' + 52,
-                b'+' => 62,
-                b'/' => 63,
-                b'=' if chunk_index + 1 == chunk_count && index >= 2 && (index == 3 || chunk[3] == b'=') => {
-                    padding += 1;
-                    0
-                }
-                _ => return Err(CliError::new("attachment_failed", "invalid base64 image")),
-            };
+    let attachments: Vec<hermes_acp::StoredAttachment> = paths.iter().map(|raw| {
+        let path = Path::new(raw);
+        let image = hermes_acp::image_mime_for_path(path).is_some();
+        hermes_acp::StoredAttachment {
+            kind: if image { "image".into() } else { "file".into() },
+            name: path.file_name().and_then(|name| name.to_str()).unwrap_or(raw).to_string(),
+            extension: path.extension().and_then(|extension| extension.to_str()).unwrap_or("").to_string(),
+            size: path.metadata().map(|metadata| metadata.len()).unwrap_or(0),
+            path: Some(raw.clone()),
+            width: None,
+            height: None,
         }
-        if padding > 2 {
-            return Err(CliError::new("attachment_failed", "invalid base64 image"));
-        }
-        let n = (u32::from(values[0]) << 18) | (u32::from(values[1]) << 12) | (u32::from(values[2]) << 6) | u32::from(values[3]);
-        output.push((n >> 16) as u8);
-        if padding < 2 {
-            output.push((n >> 8) as u8);
-        }
-        if padding == 0 {
-            output.push(n as u8);
-        }
-    }
-    Ok(output)
-}
-
-fn valid_magic(mime: &str, bytes: &[u8]) -> bool {
-    match mime {
-        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
-        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-        "image/webp" => bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP",
-        _ => false,
-    }
-}
-
-fn temp_root() -> PathBuf {
-    crate::config::app_data_dir().join("chat-attachments")
-}
-
-fn cleanup_temp(root: &Path, now: SystemTime, protected: &[PathBuf]) {
-    let mut files: Vec<(PathBuf, u64, SystemTime)> = std::fs::read_dir(root)
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let path = entry.path();
-            if protected.contains(&path) {
-                return None;
-            }
-            let metadata = entry.metadata().ok()?;
-            metadata.is_file().then(|| (path, metadata.len(), metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)))
-        })
-        .collect();
-    files.retain(|(path, _, modified)| {
-        let expired = now.duration_since(*modified).unwrap_or_default() > TEMP_RETENTION;
-        if expired {
-            let _ = std::fs::remove_file(path);
-        }
-        !expired
-    });
-    files.sort_by_key(|(_, _, modified)| *modified);
-    let mut total: u64 = files.iter().map(|(_, size, _)| *size).sum();
-    let mut count = files.len();
-    for (path, size, _) in files {
-        if count <= MAX_TEMP_FILES && total <= MAX_TEMP_BYTES {
-            break;
-        }
-        if std::fs::remove_file(path).is_ok() {
-            count -= 1;
-            total = total.saturating_sub(size);
-        }
-    }
-}
-
-fn materialize_images(images: &[ImageAttachment], root: &Path) -> Result<Vec<ImageAttachment>, CliError> {
-    std::fs::create_dir_all(root).map_err(|_| CliError::new("attachment_failed", "could not create attachment directory"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700));
-    }
-    cleanup_temp(root, SystemTime::now(), &[]);
-    let mut created = Vec::new();
-    let attempt = |created: &mut Vec<PathBuf>| -> Result<Vec<ImageAttachment>, CliError> {
-        let mut result = Vec::new();
-        for (index, image) in images.iter().enumerate() {
-            if let Some(raw) = image.path.as_deref() {
-                let descriptor = hermes_acp::describe_file(raw).map_err(|_| CliError::new("attachment_failed", "image path is not readable"))?;
-                if hermes_acp::image_mime_for_path(Path::new(&descriptor.path)) != Some(image.mime_type.as_str()) {
-                    return Err(CliError::new("attachment_failed", "image MIME does not match its path"));
-                }
-                if descriptor.size > hermes_acp::MAX_IMAGE_BYTES as u64 {
-                    return Err(CliError::new("attachment_failed", "image is larger than 8 MB"));
-                }
-                let mut resolved = image.clone();
-                resolved.path = Some(descriptor.path);
-                result.push(resolved);
-                continue;
-            }
-            let bytes = decode_base64(&image.data)?;
-            if bytes.len() > hermes_acp::MAX_IMAGE_BYTES || !valid_magic(&image.mime_type, &bytes) {
-                return Err(CliError::new("attachment_failed", "image bytes do not match their MIME type"));
-            }
-            let extension = match image.mime_type.as_str() {
-                "image/png" => "png",
-                "image/jpeg" => "jpg",
-                "image/gif" => "gif",
-                "image/webp" => "webp",
-                _ => return Err(CliError::new("attachment_failed", "unsupported image MIME")),
-            };
-            let id = NEXT_ACTIVE.fetch_add(1, Ordering::Relaxed);
-            let path = root.join(format!("{}-{id}-{index}.{extension}", crate::mcp::now_epoch_ms()));
-            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
-                .map_err(|_| CliError::new("attachment_failed", "could not create pasted image"))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
-            }
-            if std::io::Write::write_all(&mut file, &bytes).is_err() {
-                let _ = std::fs::remove_file(&path);
-                return Err(CliError::new("attachment_failed", "could not write pasted image"));
-            }
-            created.push(path.clone());
-            let mut resolved = image.clone();
-            resolved.path = Some(path.to_string_lossy().into_owned());
-            result.push(resolved);
-        }
-        Ok(result)
-    };
-    let result = attempt(&mut created);
-    if result.is_err() {
-        for path in created {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-    result
+    }).collect();
+    let image_count = attachments.iter().filter(|attachment| attachment.kind == "image").count() as u32;
+    (prefix.to_string(), attachments, image_count)
 }
 
 fn expanded_legacy_path(cwd: &str, home: &Path) -> PathBuf {
@@ -672,6 +546,7 @@ pub(crate) fn snapshot(app: &AppHandle) -> HermesChatState {
             window: state.config.window.clone(),
             recent_models: Vec::new(),
             recent_cwds: state.config.recent_cwds.clone(),
+            recent_sessions: Vec::new(),
             chats: state.orca.chats.clone(),
             selected_bot_id: state.config.orca_bot_id.clone(),
             selected_session_id: state.config.orca_session_id.clone(),
@@ -1044,12 +919,13 @@ pub(crate) fn send(app: &AppHandle, text: String, images: Vec<ImageAttachment>, 
         let cancel = Arc::new(AtomicBool::new(false));
         let now = crate::mcp::now_epoch_ms();
         let optimistic_ids = (format!("orca-user-{now}"), format!("orca-assistant-{now}"));
+        let (display_text, display_attachments, display_image_count) = split_orca_prompt(&body);
         let user = StoredMessage {
             id: optimistic_ids.0.clone(),
             role: "user".into(),
-            text: body.clone(),
-            image_count: images.len() as u32,
-            attachments: stored_attachments(&images, &files),
+            text: display_text,
+            image_count: display_image_count,
+            attachments: display_attachments,
             thought: None,
             tools: Vec::new(),
             at: now,
@@ -1377,6 +1253,32 @@ mod tests {
         let only = compose_orca_prompt("", &paths).unwrap();
         assert!(only.starts_with("请读取并处理以下本地文件。"));
         assert!(compose_orca_prompt("", &[]).is_err());
+    }
+
+    #[test]
+    fn orca_attachment_suffix_round_trips_without_exposing_json_or_swallowing_prose() {
+        let prompt = compose_orca_prompt("read these", &["/tmp/a.png".into(), "/tmp/b.rs".into()]).unwrap();
+        let (clean, attachments, image_count) = split_orca_prompt(&prompt);
+        assert_eq!(clean, "read these");
+        assert_eq!(image_count, 1);
+        assert_eq!(attachments.len(), 2);
+        assert_eq!(attachments[0].kind, "image");
+        assert_eq!(attachments[1].kind, "file");
+        let history = map_history("s", &json!({"entries":[{"kind":"message","role":"user","text":prompt}]})).unwrap().0;
+        assert_eq!(history[0].text, "read these");
+        assert_eq!(history[0].attachments.len(), 2);
+        for malformed in [
+            "prefix\n\n本地附件（JSON 数组，请自行读取）：\nnot-json",
+            "prefix\n\n本地附件（JSON 数组，请自行读取）：\n[]",
+            "prefix\n\n本地附件（JSON 数组，请自行读取）：\n[\"relative.rs\"]",
+            "prefix\n\n本地附件（JSON 数组，请自行读取）：\n[\"/tmp/a.rs\"]\ntrailing",
+        ] {
+            let (text, attachments, _) = split_orca_prompt(malformed);
+            assert_eq!(text, malformed);
+            assert!(attachments.is_empty());
+        }
+        let middle = "本地附件（JSON 数组，请自行读取）：\n[\"/tmp/a.rs\"]";
+        assert_eq!(split_orca_prompt(middle).0, middle);
     }
 
     #[test]

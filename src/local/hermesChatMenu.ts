@@ -20,8 +20,8 @@ export const CUSTOM_IDENTITY = '__custom__';
 interface MenuElements {
   control: HTMLElement; title: HTMLElement; refresh: HTMLButtonElement; state: HTMLElement;
   backendKey: HTMLElement; backend: HTMLSelectElement;
-  identityKey: HTMLElement; identity: HTMLSelectElement; custom: HTMLElement; path: HTMLInputElement; apply: HTMLButtonElement;
-  profileItem: HTMLElement; profileKey: HTMLElement; profile: HTMLSelectElement;
+  identityKey: HTMLElement; identity: HTMLSelectElement; identitySummary: HTMLElement; custom: HTMLElement; path: HTMLInputElement; apply: HTMLButtonElement;
+  profileItem: HTMLElement; profileKey: HTMLElement; profile: HTMLSelectElement; profileSummary: HTMLElement;
   hotkeyKey: HTMLElement; hotkeyInput: HTMLInputElement; hotkeyApply: HTMLButtonElement;
   blurLabel: HTMLElement; blurSwitch: HTMLButtonElement; message: HTMLElement; openOrca: HTMLButtonElement; open: HTMLButtonElement; tip: HTMLElement;
 }
@@ -84,9 +84,9 @@ function mount(handlers: Handlers): MenuElements | null {
       control: existing,
       title: byId('hermes-chat-title'), refresh: byId('hermes-chat-refresh') as HTMLButtonElement, state: byId('hermes-chat-state'),
       backendKey: byId('hermes-chat-backend-key'), backend: byId('hermes-chat-backend') as HTMLSelectElement,
-      identityKey: byId('hermes-chat-identity-key'), identity: byId('hermes-chat-identity') as HTMLSelectElement,
+      identityKey: byId('hermes-chat-identity-key'), identity: byId('hermes-chat-identity') as HTMLSelectElement, identitySummary: byId('hermes-chat-identity-summary'),
       custom: byId('hermes-chat-custom'), path: byId('hermes-chat-path') as HTMLInputElement, apply: byId('hermes-chat-apply') as HTMLButtonElement,
-      profileItem: byId('hermes-chat-profile-item'), profileKey: byId('hermes-chat-profile-key'), profile: byId('hermes-chat-profile') as HTMLSelectElement,
+      profileItem: byId('hermes-chat-profile-item'), profileKey: byId('hermes-chat-profile-key'), profile: byId('hermes-chat-profile') as HTMLSelectElement, profileSummary: byId('hermes-chat-profile-summary'),
       hotkeyKey: byId('hermes-chat-hotkey-key'), hotkeyInput: byId('hermes-chat-hotkey-input') as HTMLInputElement,
       hotkeyApply: byId('hermes-chat-hotkey-apply') as HTMLButtonElement,
       blurLabel: byId('hermes-chat-blur-label'), blurSwitch: byId('sw-hermes-chat-blur') as HTMLButtonElement,
@@ -117,11 +117,13 @@ function mount(handlers: Handlers): MenuElements | null {
   const identityKey = makeEl('span', 'hermes-chat-key', copy.identityLabel); identityKey.id = 'hermes-chat-identity-key';
   const identity = makeEl('select', 'hermes-chat-select') as HTMLSelectElement;
   identity.id = 'hermes-chat-identity'; identity.addEventListener('change', handlers.identity);
-  const identityItem = makeEl('label', 'hermes-chat-item'); identityItem.append(identityKey, identity);
+  const identitySummary = makeEl('output', 'hermes-chat-target-summary'); identitySummary.id = 'hermes-chat-identity-summary';
+  const identityItem = makeEl('label', 'hermes-chat-item'); identityItem.append(identityKey, identity, identitySummary);
   const profileKey = makeEl('span', 'hermes-chat-key', copy.profileLabel); profileKey.id = 'hermes-chat-profile-key';
   const profile = makeEl('select', 'hermes-chat-select') as HTMLSelectElement;
   profile.id = 'hermes-chat-profile'; profile.addEventListener('change', handlers.profile);
-  const profileItem = makeEl('label', 'hermes-chat-item'); profileItem.id = 'hermes-chat-profile-item'; profileItem.append(profileKey, profile);
+  const profileSummary = makeEl('output', 'hermes-chat-target-summary'); profileSummary.id = 'hermes-chat-profile-summary';
+  const profileItem = makeEl('label', 'hermes-chat-item'); profileItem.id = 'hermes-chat-profile-item'; profileItem.append(profileKey, profile, profileSummary);
   grid.append(backendItem, identityItem, profileItem);
   const custom = makeEl('div', 'hermes-chat-custom'); custom.id = 'hermes-chat-custom';
   const path = makeEl('input', 'nametag-input hermes-chat-path') as HTMLInputElement;
@@ -152,7 +154,7 @@ function mount(handlers: Handlers): MenuElements | null {
   const tip = makeEl('p', 'hermes-chat-tip', copy.tip); tip.id = 'hermes-chat-tip';
   control.append(head, grid, custom, hotkeyWrap, blurSwitch, message, openOrca, open, tip);
   body.insertBefore(control, anchor.nextSibling);
-  return { control, title, refresh, state, backendKey, backend, identityKey, identity, custom, path, apply, profileItem, profileKey, profile, hotkeyKey, hotkeyInput, hotkeyApply, blurLabel, blurSwitch, message, openOrca, open, tip };
+  return { control, title, refresh, state, backendKey, backend, identityKey, identity, identitySummary, custom, path, apply, profileItem, profileKey, profile, profileSummary, hotkeyKey, hotkeyInput, hotkeyApply, blurLabel, blurSwitch, message, openOrca, open, tip };
 }
 
 export function renderHermesChatMenu(el: MenuElements, status: HermesChatStatus, selectionOverride = ''): void {
@@ -186,6 +188,14 @@ export function renderHermesChatMenu(el: MenuElements, status: HermesChatStatus,
     ? [...status.chats.map((chat) => ({ value: chat.id, text: chat.title })), ...(!status.chats.length ? [{ value: '', text: copy.noChats }] : [])]
     : [{ value: '', text: copy.profileDefault }, ...status.profiles.map((profile) => ({ value: profile.id, text: profile.name }))],
   orca ? (status.selectedSessionId ?? '') : (status.identity.profile === 'default' ? '' : status.identity.profile));
+  const bot = status.bots.find((item) => item.id === status.selectedBotId) ?? null;
+  const chat = status.chats.find((item) => item.id === status.selectedSessionId) ?? null;
+  el.identity.hidden = orca;
+  el.identitySummary.hidden = !orca;
+  el.profile.hidden = orca;
+  el.profileSummary.hidden = !orca;
+  el.identitySummary.textContent = bot ? `${bot.name} · [${bot.agent}]${bot.paused ? ` · ${copy.paused}` : ''}` : copy.noBots;
+  el.profileSummary.textContent = chat?.title ?? copy.noChats;
   el.blurSwitch.setAttribute('aria-checked', String(status.hideOnBlur)); el.blurSwitch.classList.toggle('is-on', status.hideOnBlur);
   const disabled = !available || localBusy;
   el.backend.disabled = disabled; el.identity.disabled = disabled;

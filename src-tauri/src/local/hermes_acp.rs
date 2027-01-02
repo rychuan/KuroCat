@@ -103,6 +103,8 @@ pub struct StoredSession {
     #[serde(default)]
     pub id: String,
     #[serde(default)]
+    pub title: String,
+    #[serde(default)]
     pub messages: Vec<StoredMessage>,
     #[serde(default)]
     pub updated_at: u64,
@@ -118,6 +120,7 @@ impl Default for StoredSession {
     fn default() -> Self {
         Self {
             id: String::new(),
+            title: String::new(),
             messages: Vec::new(),
             updated_at: 0,
             current_model_id: String::new(),
@@ -169,6 +172,8 @@ pub struct ChatConfig {
     #[serde(default)]
     pub sessions: BTreeMap<String, StoredSession>,
     #[serde(default)]
+    pub session_archives: BTreeMap<String, Vec<StoredSession>>,
+    #[serde(default)]
     pub window: ChatWindowConfig,
     #[serde(default)]
     pub recent_models: Vec<String>,
@@ -200,6 +205,7 @@ impl Default for ChatConfig {
             hide_on_blur: true,
             hotkey: default_hotkey(),
             sessions: BTreeMap::new(),
+            session_archives: BTreeMap::new(),
             window: ChatWindowConfig::default(),
             recent_models: Vec::new(),
             recent_cwds: Vec::new(),
@@ -306,6 +312,15 @@ pub struct IdentityView {
     pub profile: String,
 }
 
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesSessionSummary {
+    pub id: String,
+    pub title: String,
+    pub updated_at: u64,
+    pub current: bool,
+}
+
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct HermesChatState {
@@ -329,6 +344,7 @@ pub struct HermesChatState {
     pub window: ChatWindowConfig,
     pub recent_models: Vec<String>,
     pub recent_cwds: Vec<String>,
+    pub recent_sessions: Vec<HermesSessionSummary>,
     pub chats: Vec<crate::local::orca_bot_chat::OrcaChat>,
     pub selected_bot_id: Option<String>,
     pub selected_session_id: Option<String>,
@@ -390,6 +406,10 @@ pub(crate) fn identity_key(profile: Option<&str>, cwd: &str) -> String {
     format!("{}|{}", profile.unwrap_or("default"), cwd)
 }
 
+fn next_generation(current: u64) -> u64 {
+    current.saturating_add(1)
+}
+
 pub(crate) fn is_valid_profile_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -402,6 +422,54 @@ fn truncate_chars(raw: &str, max: usize) -> String {
         out.push('…');
     }
     out
+}
+
+const MAX_ARCHIVED_SESSIONS: usize = 7;
+
+fn session_title(session: &StoredSession) -> String {
+    if !session.title.trim().is_empty() {
+        return session.title.trim().to_string();
+    }
+    session.messages.iter().find(|message| message.role == "user" && !message.text.trim().is_empty())
+        .map(|message| truncate_chars(message.text.trim(), 60))
+        .unwrap_or_else(|| "未命名会话".into())
+}
+
+fn archive_active_session(config: &mut ChatConfig, key: &str) {
+    let Some(active) = config.sessions.get(key).cloned() else { return };
+    if active.id.is_empty() || active.messages.is_empty() {
+        return;
+    }
+    let archives = config.session_archives.entry(key.to_string()).or_default();
+    archives.retain(|session| session.id != active.id);
+    archives.push(active);
+    archives.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    archives.truncate(MAX_ARCHIVED_SESSIONS);
+}
+
+fn recent_sessions(config: &ChatConfig, key: &str) -> Vec<HermesSessionSummary> {
+    let mut sessions: Vec<(StoredSession, bool)> = config.sessions.get(key).cloned().map(|session| (session, true)).into_iter().collect();
+    sessions.extend(config.session_archives.get(key).into_iter().flatten().cloned().map(|session| (session, false)));
+    let mut seen = std::collections::HashSet::new();
+    sessions.retain(|(session, _)| !session.id.is_empty() && seen.insert(session.id.clone()));
+    sessions.sort_by(|a, b| b.0.updated_at.cmp(&a.0.updated_at));
+    sessions.truncate(MAX_ARCHIVED_SESSIONS + 1);
+    sessions.into_iter().map(|(session, current)| HermesSessionSummary {
+        id: session.id.clone(),
+        title: session_title(&session),
+        updated_at: session.updated_at,
+        current,
+    }).collect()
+}
+
+fn swap_active_with_archive(config: &mut ChatConfig, key: &str, session_id: &str) -> bool {
+    let Some(index) = config.session_archives.get(key).and_then(|archives| archives.iter().position(|session| session.id == session_id)) else { return false };
+    let target = config.session_archives.get_mut(key).map(|archives| archives.remove(index));
+    if let Some(target) = target {
+        archive_active_session(config, key);
+        config.sessions.insert(key.to_string(), target);
+    }
+    true
 }
 
 pub(crate) fn is_valid_image(mime: &str, data: &str) -> bool {
@@ -2147,6 +2215,8 @@ pub fn local_hermes_state(app: AppHandle) -> HermesChatState {
     };
     let general = cwd == home_dir().to_string_lossy().as_ref();
     let locale = crate::i18n::effective_locale(&crate::config::load_settings().language).to_string();
+    let recent_sessions = with_state(|s| recent_sessions(&s.config, &key));
+    let selected_session_id = with_state(|s| s.config.sessions.get(&key).map(|session| session.id.clone()).filter(|id| !id.is_empty()));
     HermesChatState {
         backend: "hermes".into(),
         generation: with_state(|s| s.generation),
@@ -2168,9 +2238,10 @@ pub fn local_hermes_state(app: AppHandle) -> HermesChatState {
         window,
         recent_models,
         recent_cwds,
+        recent_sessions,
         chats: Vec::new(),
         selected_bot_id: None,
-        selected_session_id: None,
+        selected_session_id,
         can_cancel: false,
         notice: with_state(|s| s.notice.clone()),
     }
@@ -2200,6 +2271,7 @@ pub fn local_hermes_send(app: AppHandle, text: String, images: Vec<ImageAttachme
     if text.trim().is_empty() && images.is_empty() && files.is_empty() {
         return Err("nothing to send".into());
     }
+    let images = crate::local::chat_attachments::materialize_images(&images, &crate::local::chat_attachments::temp_root()).map_err(|error| error.message)?;
     let stored_attachments = stored_attachments(&images, &files);
     let claimed = with_state(|s| {
         if s.turn.is_some() {
@@ -2230,6 +2302,9 @@ pub fn local_hermes_send(app: AppHandle, text: String, images: Vec<ImageAttachme
         };
         let session = s.config.sessions.entry(key.clone()).or_default();
         session.messages.push(user.clone());
+        if session.title.is_empty() {
+            session.title = session_title(session);
+        }
         trim_messages(&mut session.messages);
         session.updated_at = now;
         s.turn = Some(assistant.clone());
@@ -2593,9 +2668,11 @@ pub async fn local_hermes_new_session(app: AppHandle) -> Result<HermesChatState,
             if s.generation != generation {
                 return Err("discarded stale new session".to_string());
             }
+            archive_active_session(&mut s.config, &key);
             let session = s.config.sessions.entry(key.clone()).or_default();
             session.messages.clear();
             session.id = fresh.clone();
+            session.title.clear();
             session.updated_at = crate::mcp::now_epoch_ms();
             s.turn_prompt_id = None;
             s.permission = None;
@@ -2610,6 +2687,58 @@ pub async fn local_hermes_new_session(app: AppHandle) -> Result<HermesChatState,
     })
     .await
     .map_err(|e| format!("new session task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn local_hermes_select_session(app: AppHandle, session_id: String) -> Result<HermesChatState, String> {
+    if with_state(|s| s.config.backend == "orca") {
+        return Err("recent sessions are only available for Hermes".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        ensure_switch_idle(with_state(|s| s.turn.is_some()))?;
+        let cwd = resolve_cwd(&with_state(|s| s.config.cwd.clone()));
+        let profile = with_state(|s| s.config.profile.clone());
+        let key = identity_key(profile.as_deref(), &cwd);
+        if with_state(|s| s.config.sessions.get(&key).is_some_and(|session| session.id == session_id)) {
+            return Ok(local_hermes_state(app));
+        }
+        if !with_state(|s| s.config.session_archives.get(&key).is_some_and(|archives| archives.iter().any(|session| session.id == session_id))) {
+            return Err("unknown archived session".into());
+        }
+        let (client, _) = connect(&app).map_err(|error| {
+            set_state(&app, "offline");
+            error
+        })?;
+        let previous_generation = with_state(|s| s.generation);
+        let generation = next_generation(previous_generation);
+        with_state(|s| s.generation = generation);
+        client.generation.store(generation, Ordering::SeqCst);
+        let reply = {
+            client.replaying.store(true, Ordering::SeqCst);
+            let _guard = ReplayGuard(&client.replaying);
+            client.request("session/load", json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": [] }), SESSION_TIMEOUT)
+        };
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(error) => {
+                emit_state_sync(&app);
+                return Err(error);
+            }
+        };
+        with_state(|s| {
+            if s.generation != generation || !swap_active_with_archive(&mut s.config, &key, &session_id) {
+                return Err("discarded stale archived session".to_string());
+            }
+            Ok(())
+        })?;
+        *client.loaded_session.lock().unwrap_or_else(|e| e.into_inner()) = Some((key.clone(), session_id));
+        commit_controls(&client, &key, generation, parse_controls(&reply))?;
+        persist();
+        emit_state_sync(&app);
+        Ok(local_hermes_state(app))
+    })
+    .await
+    .map_err(|e| format!("archived session switch task failed: {e}"))?
 }
 
 #[cfg(test)]
@@ -3038,6 +3167,60 @@ mod tests {
         assert!(!client.alive.load(Ordering::SeqCst));
         assert!(client.stdin.lock().unwrap().is_none());
         assert!(client.child.lock().unwrap().try_wait().unwrap().is_some(), "stop must reap the child, not only request a kill");
+    }
+
+    fn archived_session(id: &str, updated_at: u64) -> StoredSession {
+        StoredSession {
+            id: id.into(),
+            title: String::new(),
+            messages: vec![StoredMessage { id: format!("u-{id}"), role: "user".into(), text: format!("task {id}"), image_count: 0, attachments: Vec::new(), thought: None, tools: Vec::new(), at: updated_at }],
+            updated_at,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn old_chat_json_gains_archive_defaults_and_derives_titles() {
+        let mut config: ChatConfig = serde_json::from_value(json!({
+            "backend": "hermes",
+            "sessions": { "default|/tmp": { "id": "s1", "messages": [{ "id": "u1", "role": "user", "text": "fix approval", "imageCount": 0, "tools": [] }] } }
+        })).unwrap();
+        assert!(config.session_archives.is_empty());
+        assert_eq!(session_title(config.sessions.get("default|/tmp").unwrap()), "fix approval");
+        config.sessions.get_mut("default|/tmp").unwrap().messages.clear();
+        assert_eq!(session_title(config.sessions.get("default|/tmp").unwrap()), "未命名会话");
+    }
+
+    #[test]
+    fn archived_session_generation_never_rolls_back_on_load_failure() {
+        assert_eq!(next_generation(7), 8);
+        assert_eq!(next_generation(u64::MAX), u64::MAX);
+        let after_failed_load = next_generation(7);
+        assert!(after_failed_load >= 7, "a failed session/load must not make snapshots stale");
+    }
+
+    #[test]
+    fn recent_sessions_cap_at_eight_and_swaps_only_inside_the_archive() {
+        let key = "default|/tmp";
+        let mut config = ChatConfig::default();
+        for index in 1..=9 {
+            config.sessions.insert(key.into(), archived_session(&format!("s{index}"), index));
+            archive_active_session(&mut config, key);
+        }
+        config.sessions.insert(key.into(), archived_session("s10", 10));
+        let recent = recent_sessions(&config, key);
+        assert_eq!(recent.len(), 8);
+        assert_eq!(recent[0].id, "s10");
+        assert!(recent[0].current);
+        assert!(!recent.iter().any(|session| session.id == "s1"));
+        let before = serde_json::to_value(&config).unwrap();
+        assert!(!swap_active_with_archive(&mut config, key, "missing"));
+        assert_eq!(serde_json::to_value(&config).unwrap(), before);
+        assert!(swap_active_with_archive(&mut config, key, "s8"));
+        assert_eq!(config.sessions.get(key).unwrap().id, "s8");
+        assert_eq!(config.sessions.get(key).unwrap().messages[0].text, "task s8");
+        assert!(config.session_archives.get(key).unwrap().iter().any(|session| session.id == "s9"));
+        assert!(!config.session_archives.get(key).unwrap().iter().any(|session| session.id == "s8"));
     }
 
     #[test]

@@ -149,7 +149,7 @@ export function parseMarkdown(source: string): MdNode[] {
   return out;
 }
 
-const LOCAL_PATH_IN_TEXT = /(^|[\s(（\[{，,；;：:])((?:~\/|\/)[^\s<>"']+)/g;
+const LOCAL_PATH_IN_TEXT = /(^|[\s(（\[{，,；;：:])((?:~\/|\/)[^\s<>"'，。；：！？）、】》」』]+)/g;
 const LOCAL_ROOT = /^\/(?:Users|tmp|var|opt|home|Applications|Volumes|etc|usr|bin|sbin)(?:\/|$)/;
 
 export function isLocalPathToken(raw: string): boolean {
@@ -172,7 +172,7 @@ export function localPathSpans(text: string): LocalPathSpan[] {
   const spans: LocalPathSpan[] = [];
   for (const match of text.matchAll(LOCAL_PATH_IN_TEXT)) {
     const raw = match[2];
-    const path = raw.replace(/[.,;:!?)\]}]+$/, '');
+    const path = raw.replace(/[.,;:!?)\]}，。；：！？）、】》」』]+$/, '');
     if (!isLocalPathToken(path)) continue;
     const start = (match.index ?? 0) + match[1].length;
     spans.push({ path, start, end: start + path.length });

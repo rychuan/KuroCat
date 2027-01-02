@@ -10,7 +10,7 @@ import {
   type HermesChatState, type HermesModeChoice, type HermesModelChoice, type HermesSessionControls,
   type IdentityView, type ImageAttachment, type OrcaBot, type PendingAttachment, type StoredAttachment, type StoredMessage,
 } from './types.ts';
-import { assistantTaskStatus, escapeAction, hasVisibleMessageContent, isActiveConn, isLocalBusy, latestUserText, sameMessages, shouldAcceptSnapshot, shouldPollExternalWorking, targetKey, targetOptionsSignature, usagePercent } from './chatTarget.ts';
+import { assistantTaskStatus, escapeAction, hasVisibleMessageContent, isActiveConn, isInitialSessionAssignment, isLocalBusy, latestUserText, sameMessages, shouldAcceptSnapshot, shouldPollExternalWorking, targetKey, usagePercent } from './chatTarget.ts';
 import './agentChat.css';
 
 type ChatResizeDirection = 'North' | 'South' | 'East' | 'West' | 'NorthEast' | 'NorthWest' | 'SouthEast' | 'SouthWest';
@@ -46,6 +46,7 @@ const view = {
   window: { width: 408, heightMode: 'auto', height: null } as ChatWindowConfig,
   recentModels: [] as string[],
   recentCwds: [] as string[],
+  recentSessions: [] as HermesChatState['recentSessions'],
   pending: [] as PendingAttachment[],
   armed: false,
   armTimer: 0,
@@ -59,7 +60,6 @@ const view = {
   externalPollTimer: 0,
   externalPollInFlight: false,
   externalPollFailures: 0,
-  targetOptionsSignature: '',
   followResetPending: false,
   hideArmed: false,
   hideArmTimer: 0,
@@ -67,6 +67,8 @@ const view = {
 };
 const drafts = new Map<string, { text: string; pending: PendingAttachment[] }>();
 const submittedDrafts = new Map<string, { text: string; pending: PendingAttachment[] }>();
+const imageCache = new Map<string, ImageAttachment>();
+const imageLoads = new Map<string, Promise<ImageAttachment>>();
 const follow = new FollowController();
 const streamCoalescer = new FrameCoalescer();
 const openThoughts = new Set<string>();
@@ -81,10 +83,14 @@ const root = must<HTMLElement>('#agent-chat-root');
 const card = must<HTMLElement>('.kc-card');
 const header = must<HTMLElement>('.kc-header');
 const statusNode = must<HTMLElement>('.kc-status-label');
-const toolSelect = must<HTMLSelectElement>('.kc-tool-select');
+const backendButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.kc-backend-option'));
+const hermesTarget = must<HTMLElement>('.kc-hermes-target');
+const recentSessionButton = must<HTMLButtonElement>('.kc-recent-session');
+const hermesRefreshButton = must<HTMLButtonElement>('.kc-hermes-refresh');
+const orcaRefreshButton = must<HTMLButtonElement>('.kc-orca-refresh');
 const orcaTargets = must<HTMLElement>('.kc-orca-targets');
-const botSelect = must<HTMLSelectElement>('.kc-bot-select');
-const chatSelect = must<HTMLSelectElement>('.kc-chat-select');
+const botSelect = must<HTMLButtonElement>('.kc-bot-select');
+const chatSelect = must<HTMLButtonElement>('.kc-chat-select');
 const openOrcaButton = must<HTMLButtonElement>('.kc-open-orca');
 const newButton = must<HTMLButtonElement>('.kc-new');
 const pinButton = must<HTMLButtonElement>('.kc-pin');
@@ -99,6 +105,9 @@ const flashText = must<HTMLElement>('.kc-flash-text');
 const newContentButton = must<HTMLButtonElement>('.kc-new-content');
 const pathPopover = must<HTMLElement>('.kc-path-popover');
 const pathValue = must<HTMLElement>('.kc-path-value');
+const lightbox = must<HTMLElement>('.kc-lightbox');
+const lightboxImage = must<HTMLImageElement>('.kc-lightbox-image');
+const lightboxCaption = must<HTMLElement>('.kc-lightbox-caption');
 const attachments = must<HTMLElement>('.kc-attachments');
 const attachButton = must<HTMLButtonElement>('.kc-attach');
 const modeButton = must<HTMLButtonElement>('.kc-mode');
@@ -203,23 +212,25 @@ function updateCwdWidth(): void {
 
 function selectedBot(): OrcaBot | null { return view.bots.find((bot) => bot.id === view.selectedBotId) ?? null; }
 
-function fillTargetSelect(select: HTMLSelectElement, entries: Array<{ id: string; text: string }>, selected: string | null, empty: string): void {
-  const options = entries.length ? entries : [{ id: '', text: empty }];
-  select.replaceChildren(...options.map((entry) => {
-    const option = document.createElement('option');
-    option.value = entry.id;
-    option.textContent = entry.text;
-    return option;
-  }));
-  select.value = selected && entries.some((entry) => entry.id === selected) ? selected : (entries[0]?.id ?? '');
+function setTargetSummary(button: HTMLButtonElement, label: string, meta: string, paused = false, running = true): void {
+  const labelNode = button.querySelector<HTMLElement>('.kc-target-label');
+  const metaNode = button.querySelector<HTMLElement>('.kc-target-meta');
+  const dot = button.querySelector<HTMLElement>('.kc-run-dot');
+  if (labelNode) labelNode.textContent = label;
+  if (metaNode) metaNode.textContent = paused ? copy.paused : meta;
+  dot?.classList.toggle('is-paused', paused);
+  dot?.classList.toggle('is-idle', !running && !paused);
+  button.title = paused ? `${label} · ${copy.paused}` : meta ? `${label} · ${meta}` : label;
+  button.setAttribute('aria-label', button.title);
 }
 
-function renderTargetOptions(): void {
-  const signature = targetOptionsSignature(view);
-  if (signature === view.targetOptionsSignature) return;
-  view.targetOptionsSignature = signature;
-  fillTargetSelect(botSelect, view.bots.map((bot) => ({ id: bot.id, text: `${bot.name} · [${bot.agent}]${bot.paused ? ` · ${copy.paused}` : ''}` })), view.selectedBotId, copy.noBots);
-  fillTargetSelect(chatSelect, view.chats.map((chat) => ({ id: chat.id, text: chat.title })), view.selectedSessionId, copy.noChats);
+function renderTargetSummary(): void {
+  const bot = selectedBot();
+  const chat = view.chats.find((item) => item.id === view.selectedSessionId) ?? null;
+  const recent = view.recentSessions.find((item) => item.current) ?? view.recentSessions[0] ?? null;
+  setTargetSummary(botSelect, bot?.name ?? copy.noBots, bot?.agent ?? copy.selectBot, Boolean(bot?.paused), Boolean(chat?.lastTurnState === 'working'));
+  setTargetSummary(chatSelect, chat?.title ?? copy.noChats, chat?.lastTurnState === 'working' ? copy.states.working : copy.selectChat, false, chat?.lastTurnState === 'working');
+  setTargetSummary(recentSessionButton, recent?.title ?? copy.newChat, recent?.current ? copy.currentSession : copy.archivedSession, false, Boolean(recent?.current));
 }
 
 function updateComposer(): void {
@@ -227,7 +238,6 @@ function updateComposer(): void {
   const localBusy = isLocallyBusy();
   const switching = view.switching !== '';
   const orca = view.backend === 'orca';
-  toolSelect.value = view.backend;
   const canStop = busy && (!orca || view.canCancel);
   sendButton.classList.toggle('is-stop', canStop);
   sendButton.textContent = canStop ? '■' : '↑';
@@ -238,17 +248,26 @@ function updateComposer(): void {
   sendButton.disabled = busy ? !canStop : (!hasContent || !view.supported || Boolean(noTarget));
   attachButton.disabled = busy || !view.supported;
   for (const remove of attachments.querySelectorAll<HTMLButtonElement>('.kc-remove')) remove.disabled = busy;
-  toolSelect.disabled = localBusy || switching || !view.supported;
+  for (const button of backendButtons) {
+    button.disabled = localBusy || switching || !view.supported;
+    button.setAttribute('aria-pressed', String(button.dataset.backend === view.backend));
+    button.classList.toggle('is-active', button.dataset.backend === view.backend);
+  }
   botSelect.disabled = localBusy || switching || !view.supported;
   chatSelect.disabled = localBusy || switching || !view.supported || !view.selectedSessionId;
+  recentSessionButton.disabled = localBusy || switching || !view.supported || !view.recentSessions.length;
   openOrcaButton.disabled = !view.selectedSessionId;
   newButton.disabled = switching || (!orca && busy);
-  newButton.textContent = orca ? copy.refreshChats : (view.armed ? copy.confirmClear : copy.newChat);
-  newButton.title = orca ? copy.refreshChats : copy.newChat;
+  newButton.hidden = orca;
+  newButton.textContent = view.armed ? copy.confirmClear : copy.newChat;
+  newButton.title = copy.newChat;
   newButton.classList.toggle('is-armed', !orca && view.armed);
   orcaTargets.hidden = !orca;
+  hermesTarget.hidden = orca;
+  orcaRefreshButton.disabled = switching;
+  hermesRefreshButton.disabled = switching || busy;
   root.dataset.backend = view.backend;
-  renderTargetOptions();
+  renderTargetSummary();
   for (const button of [modelButton, modeButton, cwdButton]) button.classList.toggle('is-hidden', orca);
   modelButton.disabled = busy || switching || !view.supported;
   modeButton.disabled = busy || switching || !view.supported || view.controls.source !== 'live';
@@ -385,6 +404,24 @@ function renderAssistant(row: HTMLElement, message: StoredMessage): void {
 }
 
 function storedAttachmentRow(item: StoredAttachment): HTMLElement {
+  if (item.kind === 'image' && item.path) {
+    const path = item.path;
+    const button = el('button', 'kc-history-thumb', '▧') as HTMLButtonElement;
+    button.type = 'button';
+    button.title = item.name;
+    button.setAttribute('aria-label', item.name);
+    button.addEventListener('click', () => { void openLightbox({ mimeType: '', data: '', name: item.name, path }); });
+    void loadImage(path).then((image) => {
+      const thumb = document.createElement('img');
+      thumb.alt = item.name;
+      thumb.src = `data:${image.mimeType};base64,${image.data}`;
+      button.replaceChildren(thumb);
+    }).catch(() => {
+      button.textContent = '⚠';
+      button.title = `${copy.imageUnavailable} · ${item.name}`;
+    });
+    return button;
+  }
   const row = el('div', 'kc-message-file');
   row.title = item.path || item.name;
   row.append(el('span', '', item.kind === 'image' ? '▧' : `[${item.extension || 'FILE'}]`), el('span', '', `${item.name}${item.size ? ` · ${formatBytes(item.size)}` : ''}`));
@@ -489,11 +526,16 @@ function renderAttachments(): void {
     const chip = el('div', `kc-chip${warning ? ' is-large' : ''}`);
     chip.title = item.path || item.name;
     if (item.kind === 'image') {
+      const button = el('button', 'kc-thumb-button') as HTMLButtonElement;
+      button.type = 'button';
+      button.title = item.name;
       const thumb = document.createElement('img');
       thumb.className = 'kc-thumb';
       thumb.alt = item.name;
       thumb.src = `data:${item.mimeType};base64,${item.data}`;
-      chip.appendChild(thumb);
+      button.appendChild(thumb);
+      button.addEventListener('click', () => { void openLightbox(item); });
+      chip.appendChild(button);
     } else chip.appendChild(el('div', 'kc-ext', item.extension || 'FILE'));
     const meta = el('div', 'kc-chip-meta');
     const dimensions = item.kind === 'image' && item.width && item.height ? `${item.width}×${item.height} · ` : '';
@@ -521,8 +563,22 @@ function applySnapshot(snapshot: HermesChatState): void {
   if (!shouldAcceptSnapshot(view, snapshot)) return;
   const previousTarget = targetKey(view);
   const nextTarget = targetKey(snapshot);
-  const targetChanged = previousTarget !== nextTarget;
+  let targetChanged = previousTarget !== nextTarget;
+  if (targetChanged && isInitialSessionAssignment(view, snapshot, nextTarget)) {
+    targetChanged = false;
+    const draft = drafts.get(previousTarget);
+    if (draft) {
+      drafts.set(nextTarget, draft);
+      drafts.delete(previousTarget);
+    }
+    const submitted = submittedDrafts.get(previousTarget);
+    if (submitted) {
+      submittedDrafts.set(nextTarget, submitted);
+      submittedDrafts.delete(previousTarget);
+    }
+  }
   if (targetChanged) {
+    closeLightbox();
     drafts.set(previousTarget, { text: input.value, pending: view.pending.map((item) => ({ ...item })) });
   }
   const messagesChanged = !sameMessages(model.messages, snapshot.messages);
@@ -547,6 +603,7 @@ function applySnapshot(snapshot: HermesChatState): void {
   view.window = snapshot.window ?? { width: 408, heightMode: 'auto', height: null };
   view.recentModels = snapshot.recentModels ?? [];
   view.recentCwds = snapshot.recentCwds ?? [];
+  view.recentSessions = snapshot.recentSessions ?? [];
   if (targetChanged) {
     const draft = drafts.get(nextTarget);
     input.value = draft?.text ?? '';
@@ -588,6 +645,7 @@ async function send(): Promise<void> {
   }
   const text = input.value.trim();
   if ((!text && view.pending.length === 0) || !view.supported) return;
+  const sentTarget = targetKey(view);
   const draftText = input.value;
   const draftAttachments = view.pending.map((item) => ({ ...item }));
   const images = view.pending.filter((item) => item.kind === 'image').map((item) => ({
@@ -602,7 +660,7 @@ async function send(): Promise<void> {
   renderAttachments();
   try {
     await invoke('local_hermes_send', { text, images, files });
-    submittedDrafts.set(targetKey(view), { text: draftText, pending: draftAttachments });
+    submittedDrafts.set(sentTarget, { text: draftText, pending: draftAttachments });
     follow.followBottom();
   } catch (error) {
     input.value = draftText;
@@ -640,6 +698,48 @@ async function openPathActions(path: string): Promise<void> {
     scheduleHeight();
   } catch (error) {
     flash(`${copy.pathUnavailable}：${String(error)}`);
+  }
+}
+
+function closeLightbox(): void {
+  lightbox.classList.add('is-hidden');
+  lightboxImage.removeAttribute('src');
+  lightboxCaption.textContent = '';
+}
+
+function loadImage(path: string): Promise<ImageAttachment> {
+  const cached = imageCache.get(path);
+  if (cached) return Promise.resolve(cached);
+  const existing = imageLoads.get(path);
+  if (existing) return existing;
+  const loading = invoke<ImageAttachment>('local_hermes_read_image', { path }).then((image) => {
+    imageCache.set(path, image);
+    if (imageCache.size > 16) {
+      const oldest = imageCache.keys().next().value;
+      if (oldest) imageCache.delete(oldest);
+    }
+    imageLoads.delete(path);
+    return image;
+  }).catch((error) => {
+    imageLoads.delete(path);
+    throw error;
+  });
+  imageLoads.set(path, loading);
+  return loading;
+}
+
+async function openLightbox(attachment: ImageAttachment): Promise<void> {
+  closePopover();
+  lightboxImage.removeAttribute('src');
+  lightboxCaption.textContent = attachment.name ?? 'image';
+  lightbox.classList.remove('is-hidden');
+  try {
+    const image = attachment.data ? attachment : await loadImage(attachment.path ?? '');
+    lightboxImage.src = `data:${image.mimeType};base64,${image.data}`;
+    lightboxImage.alt = attachment.name ?? 'image';
+  } catch (error) {
+    closeLightbox();
+    flash(`${copy.imageUnavailable}：${String(error)}`);
   }
 }
 
@@ -686,6 +786,7 @@ async function newSession(): Promise<void> {
 
 async function selectBackend(backend: 'hermes' | 'orca'): Promise<void> {
   if (view.switching || isLocallyBusy() || backend === view.backend) return;
+  closeLightbox();
   closePopover();
   view.switching = 'backend';
   updateComposer();
@@ -724,6 +825,61 @@ async function refreshOrca(): Promise<void> {
   catch (error) { flash(`${copy.failed}：${String(error)}`); }
   finally { view.switching = ''; updateComposer(); }
 }
+
+async function selectRecentSession(sessionId: string): Promise<void> {
+  if (view.switching || isLocallyBusy() || sessionId === view.selectedSessionId) { closePopover(); return; }
+  closePopover();
+  view.switching = 'chat';
+  updateComposer();
+  try { applySnapshot(await invoke<HermesChatState>('local_hermes_select_session', { sessionId })); }
+  catch (error) { flash(`${copy.failed}：${String(error)}`); }
+  finally { view.switching = ''; updateComposer(); }
+}
+
+type TargetPopoverKind = 'bot' | 'chat' | 'recent';
+interface TargetChoice { id: string; name: string; detail: string; current: boolean; paused: boolean; running: boolean; choose: () => void }
+
+function openTargetPopover(kind: TargetPopoverKind): void {
+  const trigger = kind === 'bot' ? botSelect : kind === 'chat' ? chatSelect : recentSessionButton;
+  if (trigger.disabled) return;
+  if (popoverTrigger === trigger) { closePopover(); return; }
+  const entries: TargetChoice[] = kind === 'bot'
+    ? view.bots.map((bot) => ({ id: bot.id, name: bot.name, detail: `${bot.agent} · ${bot.chatCount} chats`, current: bot.id === view.selectedBotId, paused: bot.paused, running: bot.id === view.selectedBotId && view.chats.some((chat) => chat.lastTurnState === 'working'), choose: () => { void selectBot(bot.id); } }))
+    : kind === 'chat'
+      ? view.chats.map((chat) => ({ id: chat.id, name: chat.title, detail: chat.lastTurnState === 'working' ? copy.states.working : copy.states.ready, current: chat.id === view.selectedSessionId, paused: false, running: chat.lastTurnState === 'working', choose: () => { void selectChat(chat.id); } }))
+      : view.recentSessions.map((session) => ({ id: session.id, name: session.title, detail: `${session.current ? copy.currentSession : copy.archivedSession} · ${new Date(session.updatedAt).toLocaleDateString()}`, current: session.current, paused: false, running: session.current && isBusy(), choose: () => { void selectRecentSession(session.id); } }));
+  const panel = el('section', 'kc-popover kc-target-popover');
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-label', kind === 'recent' ? copy.recentSessions : kind === 'bot' ? copy.selectBot : copy.selectChat);
+  const search = el('input', 'kc-search') as HTMLInputElement;
+  search.type = 'search';
+  search.placeholder = copy.searchTargets;
+  search.setAttribute('aria-label', copy.searchTargets);
+  const caption = el('div', 'kc-popover-current', kind === 'recent' ? copy.recentSessions : kind === 'bot' ? copy.selectBot : copy.selectChat);
+  const list = el('div', 'kc-popover-list');
+  const renderList = (): void => {
+    const query = search.value.trim().toLowerCase();
+    const matches = entries.filter((entry) => `${entry.name} ${entry.detail}`.toLowerCase().includes(query));
+    if (!matches.length) { list.replaceChildren(el('div', 'kc-empty', kind === 'bot' ? copy.noBots : copy.noChats)); return; }
+    list.replaceChildren(...matches.map((entry) => {
+      const button = choiceButton(entry.name, entry.detail, entry.current, entry.choose);
+      button.classList.toggle('is-paused', entry.paused);
+      const mark = button.querySelector<HTMLElement>('.kc-choice-check');
+      if (mark) mark.textContent = entry.paused ? 'Ⅱ' : entry.current ? '✓' : entry.running ? '●' : '';
+      return button;
+    }));
+  };
+  search.addEventListener('input', renderList);
+  renderList();
+  panel.append(search, caption, list);
+  bindChoiceKeyboard(panel, search);
+  mountPopover(panel, trigger);
+  window.setTimeout(() => search.focus(), 0);
+}
+
+function openBotPopover(): void { openTargetPopover('bot'); }
+function openChatPopover(): void { openTargetPopover('chat'); }
+function openRecentSessionPopover(): void { openTargetPopover('recent'); }
 
 function addPending(item: PendingAttachment): boolean {
   const images = view.pending.filter((entry) => entry.kind === 'image').length;
@@ -862,7 +1018,8 @@ function closePopover(restoreHeight = true): void {
 }
 
 async function expandForPopover(trigger: HTMLButtonElement): Promise<void> {
-  if (view.window.heightMode === 'auto' && window.innerHeight < POPOVER_HEIGHT && (trigger === modelButton || trigger === cwdButton)) {
+  const expandable = trigger === modelButton || trigger === cwdButton || trigger === recentSessionButton || trigger === botSelect || trigger === chatSelect;
+  if (view.window.heightMode === 'auto' && window.innerHeight < POPOVER_HEIGHT && expandable) {
     popoverExpanded = true;
     root.classList.add('is-popover-expanded');
     try { await invoke('local_chat_popover_height', { height: POPOVER_HEIGHT }); } catch { /* Chrome stub may not resize. */ }
@@ -870,7 +1027,7 @@ async function expandForPopover(trigger: HTMLButtonElement): Promise<void> {
 }
 
 function mountPopover(node: HTMLElement, trigger: HTMLButtonElement): void {
-  const needsExpansion = trigger === modelButton || trigger === cwdButton;
+  const needsExpansion = trigger === modelButton || trigger === cwdButton || trigger === recentSessionButton || trigger === botSelect || trigger === chatSelect;
   closePopover(popoverExpanded && !needsExpansion);
   popover = node;
   popoverTrigger = trigger;
@@ -1066,7 +1223,10 @@ function applyStaticCopy(): void {
   header.title = copy.dragHint;
   input.placeholder = view.backend === 'orca' ? copy.orcaPlaceholder : copy.placeholder;
   input.setAttribute('aria-label', input.placeholder);
-  toolSelect.title = 'Hermes / Orca';
+  for (const button of backendButtons) button.title = 'Hermes / Orca';
+  recentSessionButton.title = copy.recentSessions;
+  hermesRefreshButton.title = copy.reconnect;
+  orcaRefreshButton.title = copy.refreshChats;
   botSelect.title = copy.selectBot;
   chatSelect.title = copy.selectChat;
   openOrcaButton.title = copy.openInOrca;
@@ -1137,6 +1297,8 @@ function bindDom(): void {
   must<HTMLButtonElement>('.kc-permission-allow').addEventListener('click', () => { void answerPermission(1); });
   must<HTMLButtonElement>('.kc-permission-deny').addEventListener('click', () => { void answerPermission(0); });
   must<HTMLButtonElement>('.kc-path-close').addEventListener('click', closePathActions);
+  must<HTMLButtonElement>('.kc-lightbox-close').addEventListener('click', closeLightbox);
+  lightbox.addEventListener('click', (event) => { if (event.target === lightbox) closeLightbox(); });
   must<HTMLButtonElement>('.kc-path-reveal').addEventListener('click', () => {
     const path = pathPopover.dataset.path;
     if (path) void invoke('local_chat_reveal_path', { path }).catch((error) => flash(String(error)));
@@ -1155,9 +1317,12 @@ function bindDom(): void {
     if (isHeaderInteractive(event.target)) return;
     void resetSize();
   });
-  toolSelect.addEventListener('change', () => { void selectBackend(toolSelect.value as 'hermes' | 'orca'); });
-  botSelect.addEventListener('change', () => { void selectBot(botSelect.value); });
-  chatSelect.addEventListener('change', () => { void selectChat(chatSelect.value); });
+  for (const button of backendButtons) button.addEventListener('click', () => { void selectBackend(button.dataset.backend as 'hermes' | 'orca'); });
+  recentSessionButton.addEventListener('click', openRecentSessionPopover);
+  hermesRefreshButton.addEventListener('click', () => { void prepare(); });
+  orcaRefreshButton.addEventListener('click', () => { void refreshOrca(); });
+  botSelect.addEventListener('click', openBotPopover);
+  chatSelect.addEventListener('click', openChatPopover);
   openOrcaButton.addEventListener('click', () => { void invoke('local_orca_open').catch((error) => flash(String(error))); });
   newButton.addEventListener('click', () => { void newSession(); });
   pinButton.addEventListener('click', togglePin);
@@ -1188,6 +1353,7 @@ function bindDom(): void {
     }
     if (event.key !== 'Escape' || event.isComposing) return;
     event.preventDefault();
+    if (!lightbox.classList.contains('is-hidden')) { closeLightbox(); return; }
     const action = escapeAction({
       pathOpen: !pathPopover.classList.contains('is-hidden'),
       popoverOpen: Boolean(popover),

@@ -1,5 +1,6 @@
 pub mod bubble_hit;
 pub mod chat_window;
+pub mod chat_attachments;
 pub mod decision_mcp;
 pub mod hermes_acp;
 pub mod media_activity;

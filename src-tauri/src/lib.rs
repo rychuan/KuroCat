@@ -14794,6 +14794,7 @@ pub fn run() {
             local::hermes_acp::local_hermes_cancel,
             local::hermes_acp::local_hermes_answer_permission,
             local::hermes_acp::local_hermes_new_session,
+            local::hermes_acp::local_hermes_select_session,
             local::hermes_acp::local_hermes_status,
             local::hermes_acp::local_hermes_connect,
             local::hermes_acp::local_hermes_read_image,
