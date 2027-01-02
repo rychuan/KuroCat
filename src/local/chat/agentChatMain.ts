@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { parseMarkdown, renderMarkdown } from './markdown.ts';
+import { FollowController, FrameCoalescer } from './scrollFollow.ts';
 import {
   ChatModel, FILE_LIMIT, IMAGE_LIMITS, INLINE_FILE_BYTES, attachmentFromDataUrl, chatCopy, formatBytes,
   imageRejection, isBinaryFile, shortCwd, statusLabel,
@@ -9,7 +10,7 @@ import {
   type HermesChatState, type HermesModeChoice, type HermesModelChoice, type HermesSessionControls,
   type IdentityView, type ImageAttachment, type OrcaBot, type PendingAttachment, type StoredAttachment, type StoredMessage,
 } from './types.ts';
-import { assistantTaskStatus, hasVisibleMessageContent, isActiveConn, isLocalBusy, sameMessages, shouldAcceptSnapshot, shouldPollExternalWorking, targetKey } from './chatTarget.ts';
+import { assistantTaskStatus, escapeAction, hasVisibleMessageContent, isActiveConn, isLocalBusy, latestUserText, sameMessages, shouldAcceptSnapshot, shouldPollExternalWorking, targetKey, targetOptionsSignature, usagePercent } from './chatTarget.ts';
 import './agentChat.css';
 
 type ChatResizeDirection = 'North' | 'South' | 'East' | 'West' | 'NorthEast' | 'NorthWest' | 'SouthEast' | 'SouthWest';
@@ -57,9 +58,17 @@ const view = {
   visible: false,
   externalPollTimer: 0,
   externalPollInFlight: false,
+  externalPollFailures: 0,
+  targetOptionsSignature: '',
+  followResetPending: false,
+  hideArmed: false,
+  hideArmTimer: 0,
   switching: '' as '' | 'model' | 'mode' | 'cwd' | 'backend' | 'bot' | 'chat' | 'refresh',
 };
 const drafts = new Map<string, { text: string; pending: PendingAttachment[] }>();
+const submittedDrafts = new Map<string, { text: string; pending: PendingAttachment[] }>();
+const follow = new FollowController();
+const streamCoalescer = new FrameCoalescer();
 const openThoughts = new Set<string>();
 let popover: HTMLElement | null = null;
 let popoverTrigger: HTMLButtonElement | null = null;
@@ -86,6 +95,10 @@ const drawer = must<HTMLElement>('.kc-drawer');
 const scroll = must<HTMLElement>('.kc-scroll');
 const permissionNode = must<HTMLElement>('.kc-permission');
 const flashNode = must<HTMLElement>('.kc-flash');
+const flashText = must<HTMLElement>('.kc-flash-text');
+const newContentButton = must<HTMLButtonElement>('.kc-new-content');
+const pathPopover = must<HTMLElement>('.kc-path-popover');
+const pathValue = must<HTMLElement>('.kc-path-value');
 const attachments = must<HTMLElement>('.kc-attachments');
 const attachButton = must<HTMLButtonElement>('.kc-attach');
 const modeButton = must<HTMLButtonElement>('.kc-mode');
@@ -159,10 +172,17 @@ function scheduleHeight(): void {
   });
 }
 
-function flash(text: string): void {
-  flashNode.textContent = text;
+function hideFlash(): void {
   window.clearTimeout(view.flashTimer);
-  view.flashTimer = window.setTimeout(() => { flashNode.textContent = ''; scheduleHeight(); }, FLASH_MS);
+  flashNode.classList.add('is-hidden');
+  scheduleHeight();
+}
+
+function flash(text: string): void {
+  flashText.textContent = text;
+  flashNode.classList.remove('is-hidden');
+  window.clearTimeout(view.flashTimer);
+  view.flashTimer = window.setTimeout(hideFlash, FLASH_MS);
   scheduleHeight();
 }
 
@@ -194,6 +214,14 @@ function fillTargetSelect(select: HTMLSelectElement, entries: Array<{ id: string
   select.value = selected && entries.some((entry) => entry.id === selected) ? selected : (entries[0]?.id ?? '');
 }
 
+function renderTargetOptions(): void {
+  const signature = targetOptionsSignature(view);
+  if (signature === view.targetOptionsSignature) return;
+  view.targetOptionsSignature = signature;
+  fillTargetSelect(botSelect, view.bots.map((bot) => ({ id: bot.id, text: `${bot.name} · [${bot.agent}]${bot.paused ? ` · ${copy.paused}` : ''}` })), view.selectedBotId, copy.noBots);
+  fillTargetSelect(chatSelect, view.chats.map((chat) => ({ id: chat.id, text: chat.title })), view.selectedSessionId, copy.noChats);
+}
+
 function updateComposer(): void {
   const busy = isBusy();
   const localBusy = isLocallyBusy();
@@ -220,8 +248,7 @@ function updateComposer(): void {
   newButton.classList.toggle('is-armed', !orca && view.armed);
   orcaTargets.hidden = !orca;
   root.dataset.backend = view.backend;
-  fillTargetSelect(botSelect, view.bots.map((bot) => ({ id: bot.id, text: `${bot.name} · [${bot.agent}]${bot.paused ? ` · ${copy.paused}` : ''}` })), view.selectedBotId, copy.noBots);
-  fillTargetSelect(chatSelect, view.chats.map((chat) => ({ id: chat.id, text: chat.title })), view.selectedSessionId, copy.noChats);
+  renderTargetOptions();
   for (const button of [modelButton, modeButton, cwdButton]) button.classList.toggle('is-hidden', orca);
   modelButton.disabled = busy || switching || !view.supported;
   modeButton.disabled = busy || switching || !view.supported || view.controls.source !== 'live';
@@ -263,9 +290,16 @@ function syncExternalPolling(): void {
 async function pollExternalWorking(): Promise<void> {
   if (view.externalPollInFlight || !shouldPollExternalWorking({ visible: view.visible, backend: view.backend, conn: view.conn, canCancel: view.canCancel })) return;
   view.externalPollInFlight = true;
-  try { applySnapshot(await invoke<HermesChatState>('local_orca_poll')); }
-  catch { /* The backend emits its structured error snapshot and applyState stops the timer. */ }
-  finally {
+  try {
+    applySnapshot(await invoke<HermesChatState>('local_orca_poll'));
+    view.externalPollFailures = 0;
+  } catch {
+    view.externalPollFailures += 1;
+    if (view.externalPollFailures >= 3) {
+      view.externalPollFailures = 0;
+      try { applySnapshot(await invoke<HermesChatState>('local_orca_refresh')); } catch { /* The next visible working cycle can retry. */ }
+    }
+  } finally {
     view.externalPollInFlight = false;
     syncExternalPolling();
   }
@@ -283,6 +317,16 @@ function applyState(next: ConnState): void {
   reconnectButton.classList.toggle('is-hidden', next !== 'offline' && next !== 'error');
   updateComposer();
   syncExternalPolling();
+}
+
+function renderInfo(): void {
+  const usage = must<HTMLElement>('.kc-usage');
+  const { used, size } = model.info;
+  const percent = usagePercent(used, size);
+  usage.classList.toggle('is-hidden', percent === null);
+  usage.classList.toggle('is-warn', percent !== null && percent >= 80);
+  usage.textContent = percent === null ? '' : `${percent}%`;
+  usage.title = percent === null || used === null || size === null ? '' : copy.usageTitle(used, size);
 }
 
 function copyCode(text: string, button: HTMLButtonElement): void {
@@ -305,6 +349,14 @@ function latestAssistantId(): string | null {
 
 function renderAssistant(row: HTMLElement, message: StoredMessage): void {
   const live = model.streamingId === message.id;
+  if (message.text.trim()) {
+    const copyButton = el('button', 'kc-copy-message', copy.copy) as HTMLButtonElement;
+    copyButton.type = 'button';
+    copyButton.title = copy.copy;
+    copyButton.setAttribute('aria-label', copy.copy);
+    copyButton.addEventListener('click', () => copyCode(message.text, copyButton));
+    row.appendChild(copyButton);
+  }
   if (message.thought) {
     const block = el('div', `kc-thought${openThoughts.has(message.id) ? ' is-open' : ''}`);
     const toggle = el('button', 'kc-thought-toggle', `${copy.thought} · ${message.thought.length}`) as HTMLButtonElement;
@@ -327,7 +379,7 @@ function renderAssistant(row: HTMLElement, message: StoredMessage): void {
   }
   if (message.text || (live && !taskStatus)) {
     const body = el('div', 'kc-body');
-    renderMarkdown(body, parseMarkdown(message.text), { caret: live, copyLabel: copy.copy, onCopy: copyCode });
+    renderMarkdown(body, parseMarkdown(message.text), { caret: live, copyLabel: copy.copy, onCopy: copyCode, onPath: openPathActions });
     row.appendChild(body);
   }
 }
@@ -357,13 +409,32 @@ function renderRow(message: StoredMessage): HTMLElement {
   return row;
 }
 
-function scrollToBottom(): void { window.requestAnimationFrame(() => { scroll.scrollTop = scroll.scrollHeight; }); }
+function renderNewContent(): void {
+  newContentButton.classList.toggle('is-hidden', follow.isFollowing);
+  newContentButton.textContent = copy.newContent(follow.unreadCount);
+  newContentButton.setAttribute('aria-label', copy.newContent(follow.unreadCount));
+}
+function scrollToBottom(): void {
+  follow.followBottom();
+  renderNewContent();
+  window.requestAnimationFrame(() => { scroll.scrollTop = scroll.scrollHeight; });
+}
 function renderPermission(): void {
-  permissionNode.textContent = model.permission ? copy.permissionFor(model.permission.title) : '';
+  must<HTMLElement>('.kc-permission-text').textContent = model.permission ? copy.permissionFor(model.permission.title) : '';
   permissionNode.classList.toggle('is-hidden', model.permission === null);
+  const allow = must<HTMLButtonElement>('.kc-permission-allow');
+  const deny = must<HTMLButtonElement>('.kc-permission-deny');
+  allow.textContent = copy.allow;
+  deny.textContent = copy.deny;
+  allow.disabled = !model.permission || model.permission.askId === null;
+  deny.disabled = !model.permission || model.permission.askId === null;
   scheduleHeight();
 }
 function renderMessages(): void {
+  if (view.followResetPending) follow.followBottom();
+  view.followResetPending = false;
+  const oldTop = scroll.scrollTop;
+  const wasFollowing = follow.isFollowing;
   const latestId = latestAssistantId();
   const visible = model.messages.filter((message) => hasVisibleMessageContent(message, {
     live: model.streamingId === message.id,
@@ -375,18 +446,31 @@ function renderMessages(): void {
   if (model.lastError) scroll.appendChild(el('p', 'kc-error', model.lastError));
   drawer.classList.toggle('is-open', visible.length > 0 || Boolean(model.lastError));
   renderPermission();
-  scrollToBottom();
+  if (wasFollowing) scrollToBottom();
+  else {
+    scroll.scrollTop = oldTop;
+    renderNewContent();
+  }
   scheduleHeight();
 }
-function renderStream(): void {
+function renderStreamFrame(): void {
   if (model.streamingId === null) { renderMessages(); return; }
   const message = model.messages.find((candidate) => candidate.id === model.streamingId);
   if (!message) return;
+  const oldTop = scroll.scrollTop;
+  const wasFollowing = follow.isFollowing;
   const fresh = renderRow(message);
   const existing = scroll.querySelector(`.kc-msg[data-id="${model.streamingId}"]`);
   if (existing) existing.replaceWith(fresh); else scroll.appendChild(fresh);
-  scrollToBottom();
+  if (wasFollowing) scrollToBottom();
+  else {
+    scroll.scrollTop = oldTop;
+    renderNewContent();
+  }
   scheduleHeight();
+}
+function renderStream(): void {
+  streamCoalescer.schedule((callback) => window.requestAnimationFrame(callback), renderStreamFrame);
 }
 
 function attachmentWarning(item: PendingAttachment): string {
@@ -467,15 +551,17 @@ function applySnapshot(snapshot: HermesChatState): void {
     const draft = drafts.get(nextTarget);
     input.value = draft?.text ?? '';
     view.pending = draft?.pending ?? [];
+    model.info = { title: null, used: null, size: null };
     autoResizeInput();
   }
-  applyStaticCopy();
   model.load(snapshot.messages, snapshot.streamingId ?? null, snapshot.permission ?? null);
+  applyStaticCopy();
   input.disabled = !view.supported;
   if (!view.supported) input.placeholder = copy.unsupported;
   if (targetChanged || messagesChanged || streamingChanged || activityChanged) view.lastHeight = 0;
   renderPinState();
   applyState(snapshot.state);
+  view.followResetPending = targetChanged;
   // Polling Replace snapshots must not destroy a text selection or reset scroll without new content.
   if (targetChanged || messagesChanged || streamingChanged || activityChanged) renderMessages();
   else renderPermission();
@@ -485,6 +571,8 @@ function applySnapshot(snapshot: HermesChatState): void {
 
 function hide(): void {
   view.visible = false;
+  view.hideArmed = false;
+  if (view.hideArmTimer) window.clearTimeout(view.hideArmTimer);
   syncExternalPolling();
   void invoke('local_chat_hide').catch(() => {});
 }
@@ -514,6 +602,8 @@ async function send(): Promise<void> {
   renderAttachments();
   try {
     await invoke('local_hermes_send', { text, images, files });
+    submittedDrafts.set(targetKey(view), { text: draftText, pending: draftAttachments });
+    follow.followBottom();
   } catch (error) {
     input.value = draftText;
     view.pending = draftAttachments;
@@ -521,6 +611,53 @@ async function send(): Promise<void> {
     renderAttachments();
     flash(`${copy.failed}：${String(error)}`);
   }
+}
+
+async function answerPermission(index: 0 | 1): Promise<void> {
+  const askId = model.permission?.askId;
+  if (askId === null || askId === undefined) return;
+  const allow = must<HTMLButtonElement>('.kc-permission-allow');
+  const deny = must<HTMLButtonElement>('.kc-permission-deny');
+  allow.disabled = true;
+  deny.disabled = true;
+  try { await invoke('local_hermes_answer_permission', { askId, index }); }
+  catch (error) { flash(`${copy.answerPermissionFailed}：${String(error)}`); }
+  finally { renderPermission(); }
+}
+
+function closePathActions(): void {
+  pathPopover.classList.add('is-hidden');
+  scheduleHeight();
+}
+
+async function openPathActions(path: string): Promise<void> {
+  closePopover();
+  try {
+    const info = await invoke<{ path: string }>('local_chat_inspect_path', { path });
+    pathValue.textContent = info.path;
+    pathPopover.dataset.path = info.path;
+    pathPopover.classList.remove('is-hidden');
+    scheduleHeight();
+  } catch (error) {
+    flash(`${copy.pathUnavailable}：${String(error)}`);
+  }
+}
+
+function recallSubmittedDraft(): void {
+  const cached = submittedDrafts.get(targetKey(view));
+  if (cached) {
+    input.value = cached.text;
+    view.pending = cached.pending.map((item) => ({ ...item }));
+  } else {
+    const latest = latestUserText(model.messages);
+    if (latest === null) return;
+    input.value = latest;
+    view.pending = [];
+  }
+  autoResizeInput();
+  renderAttachments();
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
 }
 
 function disarm(): void {
@@ -665,6 +802,8 @@ function handleEvent(event: ChatEvent): void {
   }
   const dirty = model.apply(event);
   const wasActive = isActiveConn(view.conn);
+  if (event.type === 'turn') follow.followBottom();
+  if (dirty === 'stream') follow.onNewContent();
   if (event.type === 'status') applyState(event.state);
   const statusActivityChanged = event.type === 'status' && wasActive !== isActiveConn(view.conn);
   if (event.type === 'done' && (event.stopReason === 'cancelled' || event.stopReason === 'detached')) {
@@ -674,6 +813,7 @@ function handleEvent(event: ChatEvent): void {
   if (dirty === 'messages' || statusActivityChanged) renderMessages();
   else if (dirty === 'stream') renderStream();
   else if (dirty === 'permission') renderPermission();
+  else if (dirty === 'info') renderInfo();
   updateComposer();
 }
 
@@ -940,7 +1080,10 @@ function applyStaticCopy(): void {
   reconnectButton.textContent = view.backend === 'orca' ? copy.refreshChats : copy.reconnect;
   must<HTMLElement>('.kc-banner-text').textContent = copy.offline;
   must<HTMLElement>('.kc-drag-overlay').textContent = view.backend === 'orca' ? copy.orcaDrop : copy.dropHere;
+  must<HTMLButtonElement>('.kc-path-reveal').textContent = copy.revealInFinder;
+  must<HTMLButtonElement>('.kc-path-copy').textContent = copy.copyPath;
   renderPinState();
+  renderInfo();
   updateComposer();
 }
 
@@ -980,6 +1123,28 @@ function isHeaderInteractive(target: EventTarget | null): boolean {
 }
 
 function bindDom(): void {
+  scroll.addEventListener('scroll', () => {
+    follow.onScroll(scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight);
+    renderNewContent();
+  }, { passive: true });
+  newContentButton.addEventListener('click', scrollToBottom);
+  flashNode.addEventListener('mouseenter', () => window.clearTimeout(view.flashTimer));
+  flashNode.addEventListener('mouseleave', () => {
+    window.clearTimeout(view.flashTimer);
+    if (!flashNode.classList.contains('is-hidden')) view.flashTimer = window.setTimeout(hideFlash, FLASH_MS);
+  });
+  must<HTMLButtonElement>('.kc-flash-close').addEventListener('click', hideFlash);
+  must<HTMLButtonElement>('.kc-permission-allow').addEventListener('click', () => { void answerPermission(1); });
+  must<HTMLButtonElement>('.kc-permission-deny').addEventListener('click', () => { void answerPermission(0); });
+  must<HTMLButtonElement>('.kc-path-close').addEventListener('click', closePathActions);
+  must<HTMLButtonElement>('.kc-path-reveal').addEventListener('click', () => {
+    const path = pathPopover.dataset.path;
+    if (path) void invoke('local_chat_reveal_path', { path }).catch((error) => flash(String(error)));
+  });
+  must<HTMLButtonElement>('.kc-path-copy').addEventListener('click', (event) => {
+    const path = pathPopover.dataset.path;
+    if (path) copyCode(path, event.currentTarget as HTMLButtonElement);
+  });
   header.addEventListener('mousedown', (event) => {
     if (event.button !== 0 || isHeaderInteractive(event.target)) return;
     event.preventDefault();
@@ -1005,20 +1170,54 @@ function bindDom(): void {
   cwdButton.addEventListener('click', openCwdPopover);
   input.addEventListener('input', () => { autoResizeInput(); updateComposer(); });
   input.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowUp' && !event.isComposing && event.keyCode !== 229 && !isBusy() && !input.value && input.selectionStart === 0 && view.pending.length === 0) {
+      event.preventDefault();
+      recallSubmittedDraft();
+      return;
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); void send(); }
   });
   document.addEventListener('keydown', (event) => {
+    if (event.metaKey && event.key.toLowerCase() === 'k' && !event.isComposing) {
+      event.preventDefault();
+      if (view.backend === 'hermes') {
+        if (modelButton.disabled) flash(copy.busySwitch);
+        else openModelPopover();
+      }
+      return;
+    }
     if (event.key !== 'Escape' || event.isComposing) return;
     event.preventDefault();
-    if (popover) {
+    const action = escapeAction({
+      pathOpen: !pathPopover.classList.contains('is-hidden'),
+      popoverOpen: Boolean(popover),
+      armed: view.armed,
+      busy: isBusy(),
+      hasDraft: Boolean(input.value.trim() || view.pending.length),
+      hideArmed: view.hideArmed,
+    });
+    if (action === 'path') { closePathActions(); return; }
+    if (action === 'popover') {
       const trigger = popoverTrigger;
       closePopover();
       trigger?.focus();
-    } else if (view.armed) disarm();
-    else if (view.hideOnBlur) hide();
+      return;
+    }
+    if (action === 'disarm') { disarm(); return; }
+    if (action === 'busy') { flash(copy.escBusy); return; }
+    if (action === 'arm-hide') {
+      view.hideArmed = true;
+      window.clearTimeout(view.hideArmTimer);
+      view.hideArmTimer = window.setTimeout(() => { view.hideArmed = false; }, ARM_MS);
+      flash(copy.escDraft);
+      return;
+    }
+    hide();
   });
   document.addEventListener('pointerdown', (event) => {
-    if (!popover || popover.contains(event.target as Node) || popoverTrigger?.contains(event.target as Node)) return;
+    const target = event.target as Node;
+    if (!pathPopover.classList.contains('is-hidden') && !pathPopover.contains(target) && !(target as Element).closest?.('.kc-path')) closePathActions();
+    if (!popover || popover.contains(target) || popoverTrigger?.contains(target)) return;
     closePopover();
   });
   document.addEventListener('scroll', queuePopoverPosition, true);

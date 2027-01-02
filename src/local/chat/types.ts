@@ -110,7 +110,7 @@ export type ChatEvent =
   | { type: 'thought'; id: string; text: string }
   | { type: 'tool'; id: string; tool: StoredTool }
   | { type: 'info'; title: string | null; used: number | null; size: number | null }
-  | { type: 'permission'; waiting: boolean; title: string; detail: string }
+  | { type: 'permission'; waiting: boolean; title: string; detail: string; askId: number | null }
   | { type: 'done'; message: StoredMessage; stopReason: string }
   | { type: 'error'; message: string };
 
@@ -182,7 +182,7 @@ export function shortCwd(identity: IdentityView, general: boolean): string {
   return `…/${parts.at(-2)}/${parts.at(-1)}`;
 }
 
-export interface PermissionView { title: string; detail: string }
+export interface PermissionView { title: string; detail: string; askId: number | null }
 export type ChatDirty = 'none' | 'stream' | 'messages' | 'status' | 'permission' | 'info';
 
 export class ChatModel {
@@ -244,7 +244,8 @@ export class ChatModel {
         this.info = { title: event.title, used: event.used, size: event.size };
         return 'info';
       case 'permission':
-        this.permission = event.waiting ? { title: event.title, detail: event.detail } : null;
+        if (event.waiting) this.permission = { title: event.title, detail: event.detail, askId: event.askId ?? null };
+        else if (this.permission && this.permission.askId === (event.askId ?? null)) this.permission = null;
         return 'permission';
       case 'done': {
         const index = this.messages.findIndex((message) => message.id === event.message.id);
@@ -352,6 +353,16 @@ export interface ChatCopy {
   pathOnly: string;
   externalBusy: string;
   stoppedWaiting: string;
+  newContent: (count: number) => string;
+  allow: string;
+  deny: string;
+  answerPermissionFailed: string;
+  usageTitle: (used: number, size: number) => string;
+  escBusy: string;
+  escDraft: string;
+  revealInFinder: string;
+  copyPath: string;
+  pathUnavailable: string;
 }
 
 const ZH: ChatCopy = {
@@ -370,6 +381,7 @@ const ZH: ChatCopy = {
   modeDetails: { default: '编辑前询问', accept_edits: '自动允许工作区/临时目录编辑', dont_ask: '本会话尽量不询问编辑' }, sensitiveNote: '敏感路径仍询问',
   largeFile: '大文件：仅内联前 512 KiB 或按路径读取', binaryFile: '仅路径 / 不内联', folderDrop: '拖入文件夹请从左下角目录芯片切换工作目录', duplicateAttachment: '这个文件已经在附件里了', fileCount: '最多附带 8 个普通文件', resetSize: '已恢复 408px 默认宽度与自动长高', cachedControls: '连接后刷新',
   hermesTool: 'Hermes', orcaTool: 'Orca', refreshChats: '↻ 刷新', openInOrca: '在 Orca 打开', selectBot: '选择 Orca Bot', selectChat: '选择已有会话', paused: '已暂停', noBots: '未发现 Orca Bot', noChats: '没有未关闭会话', orcaPlaceholder: '给 Orca Bot 发消息；附件以本地路径发送…', orcaDrop: '松开以本地路径附带文件', pathOnly: '仅发送本地路径', externalBusy: 'Orca 正在执行；可刷新进度或在 Orca 打开', stoppedWaiting: '（已停止等待；Orca 侧可能仍在运行）',
+  newContent: (count) => `↓ ${count ? `${count} 条` : ''}新内容`, allow: '允许', deny: '拒绝', answerPermissionFailed: '审批已失效或已处理', usageTitle: (used, size) => `上下文 ${used}/${size}`, escBusy: '生成或审批中，Esc 不收起窗口', escDraft: '有草稿：3 秒内再按 Esc 才收起，草稿不会清空', revealInFinder: '在 Finder 显示', copyPath: '复制路径', pathUnavailable: '本地路径不存在或不可读',
 };
 
 const EN: ChatCopy = {
@@ -388,6 +400,7 @@ const EN: ChatCopy = {
   modeDetails: { default: 'Ask before edits', accept_edits: 'Allow workspace and temporary edits', dont_ask: 'Minimize edit questions this session' }, sensitiveNote: 'Sensitive paths still require approval',
   largeFile: 'Large file: first 512 KiB inline or read by path', binaryFile: 'Path only / not inlined', folderDrop: 'To use a folder, switch the working directory from the directory chip', duplicateAttachment: 'This file is already attached', fileCount: 'At most 8 regular files', resetSize: 'Restored 408px width and automatic height', cachedControls: 'Refresh after connecting',
   hermesTool: 'Hermes', orcaTool: 'Orca', refreshChats: '↻ Refresh', openInOrca: 'Open in Orca', selectBot: 'Select an Orca Bot', selectChat: 'Select an existing chat', paused: 'Paused', noBots: 'No Orca Bots found', noChats: 'No open chats', orcaPlaceholder: 'Message an Orca Bot; attachments are sent as local paths…', orcaDrop: 'Drop to attach local file paths', pathOnly: 'Local path only', externalBusy: 'Orca is working; refresh or open in Orca', stoppedWaiting: '(stopped waiting; Orca may still be running)',
+  newContent: (count) => `↓ ${count ? `${count} ` : ''}new`, allow: 'Allow', deny: 'Deny', answerPermissionFailed: 'Approval is stale or already resolved', usageTitle: (used, size) => `Context ${used}/${size}`, escBusy: 'Busy: Escape will not hide this window', escDraft: 'Draft kept: press Escape again within 3s to hide', revealInFinder: 'Reveal in Finder', copyPath: 'Copy path', pathUnavailable: 'Local path is missing or unreadable',
 };
 
 export function chatCopy(language: string): ChatCopy { return language.toLowerCase().startsWith('zh') ? ZH : EN; }

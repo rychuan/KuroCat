@@ -149,9 +149,61 @@ export function parseMarkdown(source: string): MdNode[] {
   return out;
 }
 
-function inlineInto(parent: Node, children: MdInline[]): void {
+const LOCAL_PATH_IN_TEXT = /(^|[\s(（\[{，,；;：:])((?:~\/|\/)[^\s<>"']+)/g;
+const LOCAL_ROOT = /^\/(?:Users|tmp|var|opt|home|Applications|Volumes|etc|usr|bin|sbin)(?:\/|$)/;
+
+export function isLocalPathToken(raw: string): boolean {
+  const text = raw.trim();
+  if (!text || /[\r\n\0]/.test(text) || text.includes('/*') || text.includes('//')) return false;
+  if (LOCAL_ROOT.test(text) || /^~\/.+/.test(text)) return true;
+  if (/^\/[^/\s]+\.[A-Za-z0-9]+$/.test(text)) return true;
+  if (!/^\/[^/\s]+\/[^/\s]+/.test(text)) return false;
+  return text.endsWith('/') || /\/[^/\s]+\.[A-Za-z0-9]+$/.test(text);
+}
+
+export interface LocalPathSpan { path: string; start: number; end: number }
+
+export function localPathSpans(text: string): LocalPathSpan[] {
+  const trimmed = text.trim();
+  if (trimmed && isLocalPathToken(trimmed)) {
+    const start = text.indexOf(trimmed);
+    return [{ path: trimmed, start, end: start + trimmed.length }];
+  }
+  const spans: LocalPathSpan[] = [];
+  for (const match of text.matchAll(LOCAL_PATH_IN_TEXT)) {
+    const raw = match[2];
+    const path = raw.replace(/[.,;:!?)\]}]+$/, '');
+    if (!isLocalPathToken(path)) continue;
+    const start = (match.index ?? 0) + match[1].length;
+    spans.push({ path, start, end: start + path.length });
+  }
+  return spans;
+}
+
+function appendPathButton(parent: Node, raw: string, onPath: ((path: string) => void) | null | undefined): void {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'kc-path';
+  button.textContent = raw;
+  button.title = raw;
+  if (onPath) button.addEventListener('click', () => onPath(raw));
+  parent.appendChild(button);
+}
+
+function appendTextWithPaths(parent: Node, text: string, onPath: ((path: string) => void) | null | undefined): void {
+  if (!onPath) { parent.appendChild(document.createTextNode(text)); return; }
+  let last = 0;
+  for (const span of localPathSpans(text)) {
+    if (span.start > last) parent.appendChild(document.createTextNode(text.slice(last, span.start)));
+    appendPathButton(parent, span.path, onPath);
+    last = span.end;
+  }
+  if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+}
+
+function inlineInto(parent: Node, children: MdInline[], onPath: ((path: string) => void) | null | undefined): void {
   for (const child of children) {
-    if (child.type === 'text') parent.appendChild(document.createTextNode(child.text));
+    if (child.type === 'text') appendTextWithPaths(parent, child.text, onPath);
     else if (child.type === 'link') {
       const a = document.createElement('a');
       a.className = 'kc-link';
@@ -160,6 +212,8 @@ function inlineInto(parent: Node, children: MdInline[]): void {
       a.rel = 'noopener noreferrer';
       a.textContent = child.text;
       parent.appendChild(a);
+    } else if (child.type === 'code' && onPath && isLocalPathToken(child.text)) {
+      appendPathButton(parent, child.text.trim(), onPath);
     } else {
       const tag = child.type === 'code' ? 'code' : child.type === 'strong' ? 'strong' : child.type === 'em' ? 'em' : 'del';
       const el = document.createElement(tag);
@@ -174,6 +228,7 @@ export interface MarkdownRenderOptions {
   caret: boolean;
   copyLabel: string;
   onCopy?: ((text: string, button: HTMLButtonElement) => void) | null;
+  onPath?: ((path: string) => void) | null;
 }
 
 /** Builds the nodes with text content only; nothing from the reply is ever parsed as HTML. */
@@ -195,7 +250,7 @@ export function renderMarkdown(container: HTMLElement, nodes: MdNode[], options:
       head.append(lang, copy);
       const pre = document.createElement('pre');
       pre.className = 'kc-code-body';
-      pre.textContent = node.text;
+      appendTextWithPaths(pre, node.text, options.onPath);
       wrap.append(head, pre);
       container.appendChild(wrap);
       continue;
@@ -204,7 +259,7 @@ export function renderMarkdown(container: HTMLElement, nodes: MdNode[], options:
       const list = document.createElement(node.type);
       for (const item of node.items) {
         const li = document.createElement('li');
-        inlineInto(li, item);
+        inlineInto(li, item, options.onPath);
         list.appendChild(li);
       }
       container.appendChild(list);
@@ -213,14 +268,14 @@ export function renderMarkdown(container: HTMLElement, nodes: MdNode[], options:
     if (node.type === 'heading') {
       const h = document.createElement(`h${Math.min(6, Math.max(1, node.level))}`);
       h.className = 'kc-h';
-      inlineInto(h, node.children);
+      inlineInto(h, node.children, options.onPath);
       container.appendChild(h);
       continue;
     }
     if (node.type === 'quote') {
       const q = document.createElement('blockquote');
       q.className = 'kc-quote';
-      inlineInto(q, node.children);
+      inlineInto(q, node.children, options.onPath);
       container.appendChild(q);
       continue;
     }
@@ -233,7 +288,7 @@ export function renderMarkdown(container: HTMLElement, nodes: MdNode[], options:
       const hr = document.createElement('tr');
       for (const cell of node.headers) {
         const th = document.createElement('th');
-        inlineInto(th, cell);
+        inlineInto(th, cell, options.onPath);
         hr.appendChild(th);
       }
       thead.appendChild(hr);
@@ -242,7 +297,7 @@ export function renderMarkdown(container: HTMLElement, nodes: MdNode[], options:
         const tr = document.createElement('tr');
         for (const cell of row) {
           const td = document.createElement('td');
-          inlineInto(td, cell);
+          inlineInto(td, cell, options.onPath);
           tr.appendChild(td);
         }
         tbody.appendChild(tr);
@@ -253,7 +308,7 @@ export function renderMarkdown(container: HTMLElement, nodes: MdNode[], options:
       continue;
     }
     const p = document.createElement('p');
-    inlineInto(p, node.children);
+    inlineInto(p, node.children, options.onPath);
     container.appendChild(p);
   }
   if (options.caret) {

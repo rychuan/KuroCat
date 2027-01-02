@@ -4,7 +4,7 @@ import { readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { assistantTaskStatus, hasVisibleMessageContent, isLocalBusy, sameMessages, shouldAcceptSnapshot, shouldPollExternalWorking, targetKey } from '../src/local/chat/chatTarget.ts';
+import { assistantTaskStatus, hasVisibleMessageContent, isLocalBusy, sameMessages, shouldAcceptSnapshot, shouldPollExternalWorking, targetKey, targetOptionsSignature } from '../src/local/chat/chatTarget.ts';
 import { stripJsComments } from './strip-js-comments.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -140,7 +140,7 @@ test('header exposes direct selection and Orca never uses new-chat', () => {
 });
 
 // The view functions themselves, lifted out of agentChatMain.ts and run against stub DOM nodes.
-const VIEW_FUNCTIONS = ['isBusy', 'isLocallyBusy', 'currentModel', 'currentMode', 'selectedBot', 'fillTargetSelect', 'updateComposer', 'applySnapshot', 'isHeaderInteractive', 'handleEvent'];
+const VIEW_FUNCTIONS = ['isBusy', 'isLocallyBusy', 'currentModel', 'currentMode', 'selectedBot', 'fillTargetSelect', 'renderTargetOptions', 'updateComposer', 'applySnapshot', 'isHeaderInteractive', 'handleEvent'];
 
 function functionSource(source, name) {
   const start = source.indexOf(`\nfunction ${name}(`);
@@ -169,7 +169,7 @@ async function loadView() {
   const modules = ['chatTarget.ts', 'types.ts'].map((rel) => pathToFileURL(path.join(ROOT, 'src/local/chat', rel)).href);
   const file = path.join(os.tmpdir(), `kc-view-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.mts`);
   writeFileSync(file, `
-import { isActiveConn, isLocalBusy, sameMessages, shouldAcceptSnapshot, targetKey } from '${modules[0]}';
+import { isActiveConn, isLocalBusy, sameMessages, shouldAcceptSnapshot, targetKey, targetOptionsSignature } from '${modules[0]}';
 import { ChatModel, chatCopy, shortCwd } from '${modules[1]}';
 export ${functions.join('\nexport ')}
 const elementStub = ${elementStub.toString()};
@@ -316,6 +316,24 @@ test('Orca drafts and pending attachments are saved and restored per chat, per B
   ui.input.value = '继续写';
   ui.applySnapshot(chat('chat-a', 10, 'bot-a'));
   assert.equal(ui.input.value, '继续写', lost('同 target 的 Replace 清空了正在输入的草稿'));
+});
+
+test('repeated composer updates never rebuild target options until a signature changes', async () => {
+  const ui = await loadView();
+  Object.assign(ui.view, { backend: 'orca', bots: [BOT], chats: CHATS, selectedBotId: 'bot-a', selectedSessionId: 'chat-a' });
+  ui.updateComposer();
+  let botRebuilds = 0;
+  let chatRebuilds = 0;
+  ui.botSelect.replaceChildren = (...children) => { botRebuilds += 1; ui.botSelect.children = children; };
+  ui.chatSelect.replaceChildren = (...children) => { chatRebuilds += 1; ui.chatSelect.children = children; };
+  for (let index = 0; index < 100; index += 1) ui.updateComposer();
+  assert.deepEqual([botRebuilds, chatRebuilds], [0, 0], 'continuous input must not rebuild native options');
+  ui.view.chats = CHATS.map((chat, index) => index === 0 ? { ...chat, lastTurnState: 'working' } : chat);
+  ui.updateComposer();
+  assert.deepEqual([botRebuilds, chatRebuilds], [1, 1], 'a real chats signature change must rebuild each target list exactly once');
+  ui.view.selectedSessionId = 'chat-b';
+  ui.updateComposer();
+  assert.deepEqual([botRebuilds, chatRebuilds], [2, 2], 'a selection change must rebuild each target list exactly once');
 });
 
 test('an unchanged Replace snapshot does not rebuild the message list; new content does', async () => {
@@ -541,4 +559,21 @@ test('an Orca RestoreDraft restores text, four images and eight files without re
   assert.equal(shouldPollExternalWorking({ visible: true, backend: 'orca', conn: 'working', canCancel: false }), true);
   ui.handleEvent({ type: 'restoreDraft', text: '旧后端', images: [], files: [], message: 'old' });
   assert.equal(ui.model.streamingId, 'm-9', lost('缺少 rollbackIds 的 RestoreDraft 清掉了 streamingId'));
+});
+
+// ---- Batch 2 (item 192): target option signature ----
+
+test('the target option signature changes only when bots, chats or the selection change', () => {
+  const base = { bots: [BOT], chats: CHATS, selectedBotId: 'bot-a', selectedSessionId: 'chat-a' };
+  assert.equal(targetOptionsSignature(base), targetOptionsSignature({ ...base }), '同一组目标得到了不同签名');
+  assert.notEqual(targetOptionsSignature(base), targetOptionsSignature({ ...base, chats: [...CHATS, { ...CHATS[0], id: 'chat-c' }] }), '新增会话没有改变签名');
+  assert.notEqual(targetOptionsSignature(base), targetOptionsSignature({ ...base, bots: [{ ...BOT, paused: true }] }), 'Bot 暂停状态没有改变签名');
+  assert.notEqual(targetOptionsSignature(base), targetOptionsSignature({ ...base, selectedSessionId: 'chat-b' }), '切换会话没有改变签名');
+  assert.notEqual(targetOptionsSignature(base), targetOptionsSignature({ ...base, selectedBotId: 'bot-b' }), '切换 Bot 没有改变签名');
+  assert.equal(targetOptionsSignature({ chats: CHATS }), targetOptionsSignature({ bots: [], chats: CHATS, selectedBotId: null, selectedSessionId: null }), '缺省字段没有归一化');
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  const render = view.slice(view.indexOf('function renderTargetOptions('), view.indexOf('\n}', view.indexOf('function renderTargetOptions(')));
+  assert.match(render, /const signature = targetOptionsSignature\(view\);\s*if \(signature === view\.targetOptionsSignature\) return;\s*view\.targetOptionsSignature = signature;\s*fillTargetSelect\(botSelect,[\s\S]*?fillTargetSelect\(chatSelect,/, '目标下拉没有按签名决定是否重建');
+  assert.match(view, /function updateComposer\(\): void \{[\s\S]*?renderTargetOptions\(\);/, 'updateComposer 没有经过签名判定');
+  assert.doesNotMatch(view, /fillTargetSelect\(botSelect[\s\S]{0,80}\n\s*fillTargetSelect\(chatSelect[^)]*\);\s*\n\s*\}\s*\n\s*for \(const button/, 'updateComposer 仍无条件重建目标下拉');
 });

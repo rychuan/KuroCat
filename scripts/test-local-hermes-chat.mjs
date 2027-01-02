@@ -6,8 +6,9 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripJsComments } from './strip-js-comments.mjs';
 import { HEAD_CHAT_TAP, HeadTapTracker } from '../src/local/headChatTap.ts';
-import { shouldPollExternalWorking } from '../src/local/chat/chatTarget.ts';
-import { parseInline, parseMarkdown } from '../src/local/chat/markdown.ts';
+import { escapeAction, latestUserText, shouldPollExternalWorking, targetKey, usagePercent } from '../src/local/chat/chatTarget.ts';
+import { isLocalPathToken, localPathSpans, parseInline, parseMarkdown } from '../src/local/chat/markdown.ts';
+import { FOLLOW_BOTTOM_THRESHOLD_PX, FollowController, FrameCoalescer } from '../src/local/chat/scrollFollow.ts';
 import { ChatModel, FILE_LIMIT, IMAGE_LIMITS, INLINE_FILE_BYTES, attachmentFromDataUrl, chatCopy, formatBytes, identityLabel, imageRejection, isBinaryFile, shortCwd, statusLabel } from '../src/local/chat/types.ts';
 
 // The Hermes chat window: a double-click on the cat's head opens it, a resident `hermes acp`
@@ -305,7 +306,7 @@ test('streamed updates fold into the message that is streaming', () => {
   assert.equal(model.messages[2].tools.length, 2);
 
   assert.equal(model.apply({ type: 'permission', waiting: true, title: 'Bash · run', detail: 'ls' }), 'permission');
-  assert.deepEqual(model.permission, { title: 'Bash · run', detail: 'ls' });
+  assert.deepEqual(model.permission, { title: 'Bash · run', detail: 'ls', askId: null });
   assert.equal(model.apply({ type: 'permission', waiting: false, title: '', detail: '' }), 'permission');
   assert.equal(model.permission, null);
 
@@ -678,11 +679,13 @@ test('ChatModel.rollback removes exactly the listed messages and treats an empty
   assert.deepEqual([model.messages.length, model.streamingId], [2, 'm-2'], lost('无关 ID 的回滚动了消息或 streamingId'));
 });
 
-// The window functions lifted out of agentChatMain.ts and run against stub nodes and a controllable timer.
-const LIFTED = ['syncExternalPolling', 'pollExternalWorking', 'applyState', 'handleEvent', 'hide'];
+// The window functions lifted out of agentChatMain.ts and run against stub nodes, a controllable timer
+// and a frame queue. Batch 2 widens the set to permission, follow, flash, usage and path surfaces.
+const LIFTED = ['syncExternalPolling', 'pollExternalWorking', 'applyState', 'handleEvent', 'hide', 'renderInfo', 'renderPermission', 'renderNewContent', 'scrollToBottom',
+  'renderStream', 'renderStreamFrame', 'latestAssistantId', 'renderAssistant', 'flash', 'hideFlash', 'recallSubmittedDraft', 'answerPermission'];
 
 function windowFunctionSource(source, name) {
-  const start = source.search(new RegExp(`\n(?:async )?function ${name}\\(`));
+  const start = source.search(new RegExp(`\\n(?:async )?function ${name}\\(`));
   assert.ok(start >= 0, lost(`agentChatMain.ts 没有 ${name}`));
   const firstLine = source.slice(start + 1, source.indexOf('\n', start + 1));
   if (firstLine.trimEnd().endsWith('}') && (firstLine.match(/\{/g) ?? []).length === (firstLine.match(/\}/g) ?? []).length) return firstLine;
@@ -691,41 +694,70 @@ function windowFunctionSource(source, name) {
 
 async function loadWindow() {
   const source = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  const flashMs = Number(/const FLASH_MS = (\d+);/.exec(source)?.[1]);
+  assert.equal(flashMs, 4000, lost('flash 倒计时时长变了'));
   const functions = LIFTED.map((name) => windowFunctionSource(source, name));
-  const modules = ['chatTarget.ts', 'types.ts'].map((rel) => pathToFileURL(path.join(ROOT, 'src/local/chat', rel)).href);
+  const modules = ['chatTarget.ts', 'types.ts', 'scrollFollow.ts'].map((rel) => pathToFileURL(path.join(ROOT, 'src/local/chat', rel)).href);
   const file = path.join(os.tmpdir(), `kc-window-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.mts`);
   writeFileSync(file, `
-import { isActiveConn, shouldPollExternalWorking } from '${modules[0]}';
+import { isActiveConn, assistantTaskStatus, hasVisibleMessageContent, latestUserText, shouldPollExternalWorking, targetKey, usagePercent } from '${modules[0]}';
 import { ChatModel, chatCopy, statusLabel } from '${modules[1]}';
+import { FollowController, FrameCoalescer, FOLLOW_BOTTOM_THRESHOLD_PX } from '${modules[2]}';
 ${functions.join('\nexport ')}
-export const timers = { cleared: [], intervals: new Map(), next: 1, lastMs: 0 };
+const FLASH_MS = ${flashMs};
+export const timers = { cleared: [], timeouts: new Map(), intervals: new Map(), next: 1, lastMs: 0, frames: [], frameCount: 0 };
 export const window = {
   setInterval: (callback, ms) => { timers.lastMs = ms; const id = timers.next++; timers.intervals.set(id, callback); return id; },
   clearInterval: (id) => { timers.cleared.push(id); timers.intervals.delete(id); },
+  setTimeout: (callback, ms) => { const id = timers.next++; timers.timeouts.set(id, { callback, ms }); return id; },
+  clearTimeout: (id) => { timers.timeouts.delete(id); },
+  requestAnimationFrame: (callback) => { timers.frames.push(callback); timers.frameCount += 1; return timers.frameCount; },
 };
-export const calls = { renderMessages: 0, renderPermission: 0, renderAttachments: 0, renderStream: 0, flash: [], applySnapshot: [], updateComposer: 0, invoke: [] };
+export const runFrames = () => { const pending = timers.frames.splice(0); for (const callback of pending) callback(); return pending.length; };
+export const calls = { renderMessages: 0, renderPermission: 0, renderAttachments: 0, renderStream: 0, renderStreamFrame: 0, renderRow: 0, renderNewContent: 0, renderInfo: 0, scheduleHeight: 0,
+  copyCode: [], paths: [], markdown: [], focus: 0, applySnapshot: [], updateComposer: 0, invoke: [], sent: [] };
 export const model = new ChatModel();
 export const drafts = new Map();
-export const input = { value: '', disabled: false, placeholder: '', style: {} };
-export const view = { backend: 'hermes', conn: 'offline', identity: { botName: '', cwd: '', profile: 'default' }, notice: null, canCancel: false,
-  visible: false, externalPollTimer: 0, externalPollInFlight: false, pending: [], supported: true };
+export const submittedDrafts = new Map();
+export const follow = new FollowController();
+export const streamCoalescer = new FrameCoalescer();
+export const openThoughts = new Set();
+export const input = { value: '', disabled: false, placeholder: '', style: {}, selectionStart: 0, scrollHeight: 40, focus() { calls.focus += 1; }, setSelectionRange(a, b) { calls.sent.push(['range', a, b]); } };
+export const view = { backend: 'hermes', conn: 'offline', identity: { botName: '', cwd: '', profile: 'default' }, notice: null, canCancel: false, followResetPending: false,
+  visible: false, externalPollTimer: 0, externalPollInFlight: false, externalPollFailures: 0, pending: [], supported: true, flashTimer: 0 };
 export let copy = chatCopy('zh-CN');
-const element = () => { const toggles = new Map(); return { dataset: {}, toggles, textContent: '', title: '', classList: { toggle: (name, on) => toggles.set(name, Boolean(on)) } }; };
+const element = () => { const toggles = new Map(); return { dataset: {}, toggles, textContent: '', title: '', disabled: false, scrollTop: 0, scrollHeight: 0, clientHeight: 0,
+  classList: { toggle: (name, on) => toggles.set(name, Boolean(on)), add: (name) => toggles.set(name, true), remove: (name) => toggles.set(name, false), contains: (name) => toggles.get(name) === true },
+  setAttribute(name, value) { this.attrs[name] = String(value); }, attrs: {},
+  querySelector: () => null, appendChild() {}, replaceWith() {} }; };
 const elements = {};
 const named = (selector) => (elements[selector] ??= element());
 export const must = named;
 export const root = named('#agent-chat-root'); export const statusNode = named('.kc-status');
 export const banner = named('.kc-banner'); export const bannerText = named('.kc-banner-text'); export const reconnectButton = named('.kc-reconnect');
-export let settlePoll = null;
-const invoke = (command) => { calls.invoke.push(command); return new Promise((resolve, reject) => { settlePoll = { resolve, reject }; }); };
+export const permissionNode = named('.kc-permission'); export const permissionText = named('.kc-permission-text');
+export const permissionAllow = named('.kc-permission-allow'); export const permissionDeny = named('.kc-permission-deny');
+export const flashNode = named('.kc-flash'); export const flashText = named('.kc-flash-text'); export const usage = named('.kc-usage');
+export const newContentButton = named('.kc-new-content'); export const scroll = named('.kc-scroll');
+export const nodes = [];
+export const el = (tag, className = '', text = '') => { const node = element(); node.tag = tag; node.className = String(className); node.textContent = text; node.children = []; node.listeners = {}; node.attrs = {};
+  node.appendChild = (child) => { node.children.push(child); return child; }; node.append = (...children) => { node.children.push(...children); };
+  node.addEventListener = (type, listener) => { (node.listeners[type] ??= []).push(listener); }; node.setAttribute = (name, value) => { node.attrs[name] = String(value); };
+  nodes.push(node); return node; };
+const renderMarkdown = (container, parsed, options) => { calls.markdown.push({ container, parsed, options }); };
+const parseMarkdown = (text) => [{ type: 'p', children: [{ type: 'text', text }] }];
+const openPathActions = (path) => { calls.paths.push(path); };
+const applySnapshot = (snapshot) => { calls.applySnapshot.push(snapshot); };
+export let pending = [];
+const invoke = (command, args) => { calls.invoke.push(args === undefined ? command : [command, args]); return new Promise((resolve, reject) => pending.push({ command, resolve, reject })); };
+export const nextPending = () => pending.shift();
 const updateComposer = () => { calls.updateComposer += 1; };
 const autoResizeInput = () => {};
 const renderAttachments = () => { calls.renderAttachments += 1; };
 const renderMessages = () => { calls.renderMessages += 1; };
-const renderPermission = () => { calls.renderPermission += 1; };
-const renderStream = () => { calls.renderStream += 1; };
-const flash = (text) => { calls.flash.push(text); };
-const applySnapshot = (snapshot) => { calls.applySnapshot.push(snapshot); };
+const scheduleHeight = () => { calls.scheduleHeight += 1; };
+const renderRow = (message) => { calls.renderRow += 1; return el('div', 'kc-msg', message.id); };
+const copyCode = (text, button) => { calls.copyCode.push([text, button]); };
 `);
   try {
     return await import(pathToFileURL(file).href);
@@ -759,7 +791,7 @@ test('restoreDraft removes the optimistic pair and brings back the text, four im
   assert.deepEqual(images.map((item) => item.name), ['p0.png', 'p1.png', 'p2.png', 'p3.png']);
   assert.ok(files.every((item) => item.kind === 'file' && item.path.startsWith('/tmp/f')), lost('恢复的文件附件形态不对'));
   assert.deepEqual(files.map((item) => item.path), DRAFT_FILES.map((item) => item.path), lost('八个文件没有按原顺序恢复'));
-  assert.equal(ui.calls.flash.at(-1), `${ui.copy.failed}：connect failed`, lost('恢复草稿后没有提示失败原因'));
+  assert.equal(ui.flashText.textContent, `${ui.copy.failed}：connect failed`, lost('恢复草稿后没有提示失败原因'));
   assert.equal(ui.calls.renderStream, before.renderStream, lost('回滚后还在给被移除的消息画流式增量'));
 });
 
@@ -932,18 +964,18 @@ test('poll ticks are single-flight, re-check the inputs and apply the returned s
   await Promise.resolve();
   assert.deepEqual([ui.calls.invoke, ui.view.externalPollInFlight], [['local_orca_poll'], true], lost('上一个轮询未返回时又发出了新的轮询'));
   const snapshot = { backend: 'orca', generation: 1, revision: 5, state: 'ready', messages: [] };
-  ui.settlePoll.resolve(snapshot);
+  ui.nextPending().resolve(snapshot);
   await Promise.all([first, second, third]);
   assert.deepEqual([ui.calls.applySnapshot, ui.calls.invoke.length, ui.view.externalPollInFlight], [[snapshot], 1, false], lost('轮询结果没有交给 applySnapshot，或 in-flight 标记没有复位'));
 
   // A rejected poll is swallowed; the flag resets so the next tick can run.
   const rejected = ui.pollExternalWorking();
-  ui.settlePoll.reject(new Error('not orca'));
+  ui.nextPending().reject(new Error('not orca'));
   await rejected;
   assert.equal(ui.view.externalPollInFlight, false, lost('轮询失败后 in-flight 标记没有复位'));
   const again = ui.pollExternalWorking();
   assert.equal(ui.calls.invoke.length, 3, lost('轮询失败后再也没有发出下一次轮询'));
-  ui.settlePoll.resolve(snapshot);
+  ui.nextPending().resolve(snapshot);
   await again;
 });
 
@@ -1010,4 +1042,437 @@ test('the picker returns focus only while the chat is visible, and persisted sna
   assert.match(rust, /fn newer_persisted_snapshot_cannot_be_overwritten_by_a_slow_old_write\(\) \{[\s\S]*?write_config_bytes\(&path, br#"\{"recentCwds":\["new"\]\}"#, 2, &written, &write_lock\);\s*write_config_bytes\(&path, br#"\{"recentCwds":\["old"\]\}"#, 1, &written, &write_lock\);[\s\S]*?assert!\(body\.contains\("new"\) && !body\.contains\("old"\)\);/, lost('Rust 侧旧写不覆盖新写的单测丢了'));
   // persist_locked (write while holding STATE) must not come back.
   assert.doesNotMatch(rust, /fn persist_locked\(/, lost('persist 又改回锁内写文件了'));
+});
+
+// ---- Batch 2 (item 192): in-window approvals, follow scrolling, usage, flash, paths and keyboard ----
+
+const permissionEvent = (waiting, askId, title = 'Bash · run') => ({ type: 'permission', waiting, title, detail: 'ls', askId });
+const turnEvent = (id = 'm-1') => ({ type: 'turn', user: { ...stored(`u-${id.slice(2)}`, 'user') }, assistant: { ...stored(id), text: '' } });
+
+test('a stale permission release never clears a newer approval, and ending a turn always clears it', () => {
+  const model = new ChatModel();
+  assert.equal(model.apply(permissionEvent(true, null)), 'permission');
+  assert.deepEqual(model.permission, { title: 'Bash · run', detail: 'ls', askId: null }, lost('审批横幅没有携带 askId 字段'));
+  model.apply(permissionEvent(true, 42));
+  assert.deepEqual(model.permission, { title: 'Bash · run', detail: 'ls', askId: 42 }, lost('observer 回填的 askId 没有更新横幅'));
+  model.apply(permissionEvent(true, 43, 'Read · open'));
+  assert.deepEqual(model.permission, { title: 'Read · open', detail: 'ls', askId: 43 }, lost('同轮次的新审批没有替换旧横幅'));
+  model.apply(permissionEvent(false, 43));
+  assert.equal(model.permission, null, lost('同 askId 的释放没有清掉横幅'));
+
+  // The required wire sequence: waiting(null) → waiting(42) → waiting:false(41) → waiting:false(42).
+  model.load([], null, null);
+  model.apply(permissionEvent(true, null));
+  model.apply(permissionEvent(true, 42));
+  assert.equal(model.apply(permissionEvent(false, 41)), 'permission');
+  assert.deepEqual(model.permission, { title: 'Bash · run', detail: 'ls', askId: 42 }, lost('过期 askId 41 的释放清掉了审批 42'));
+  assert.equal(model.apply(permissionEvent(false, 42)), 'permission');
+  assert.equal(model.permission, null, lost('审批 42 的释放没有清掉横幅'));
+  // A release naming another ask leaves a null-askId banner alone; only a null release clears it.
+  model.apply(permissionEvent(true, null));
+  model.apply(permissionEvent(false, 44));
+  assert.deepEqual(model.permission, { title: 'Bash · run', detail: 'ls', askId: null }, lost('带 askId 的释放清掉了尚未绑定 askId 的横幅'));
+  model.apply(permissionEvent(false, null));
+  assert.equal(model.permission, null, lost('askId 为空的释放没有清掉横幅'));
+  // A release with no askId field at all (old backend) is treated as null.
+  model.apply(permissionEvent(true, null));
+  model.apply({ type: 'permission', waiting: false, title: '', detail: '' });
+  assert.equal(model.permission, null, lost('缺少 askId 字段的释放没有清掉横幅'));
+
+  // A new turn, Done and Error never leave an approval behind.
+  model.apply(permissionEvent(true, 7));
+  model.apply(turnEvent('m-1'));
+  assert.equal(model.permission, null, lost('新一轮 turn 没有清掉上一轮的审批'));
+  model.apply(permissionEvent(true, 7));
+  model.apply({ type: 'done', message: { ...stored('m-1'), text: 'x' }, stopReason: 'end_turn' });
+  assert.equal(model.permission, null, lost('done 事件没有清掉审批'));
+  model.apply(turnEvent('m-2'));
+  model.apply(permissionEvent(true, 9));
+  // Both Rust emitters send Done immediately before Error, so the pair always ends with no approval.
+  model.apply({ type: 'done', message: { ...stored('m-2') }, stopReason: 'error' });
+  model.apply({ type: 'error', message: 'hermes acp exited' });
+  assert.deepEqual([model.permission, model.streamingId, model.lastError], [null, null, 'hermes acp exited'], lost('done+error 之后审批或流式状态没有清掉'));
+
+  // Context usage rides on Info events only.
+  assert.equal(model.apply({ type: 'info', title: 'T', used: 5, size: 10 }), 'info');
+  assert.deepEqual(model.info, { title: 'T', used: 5, size: 10 });
+  assert.equal(model.apply({ type: 'info', title: null, used: null, size: null }), 'info');
+  assert.deepEqual(model.info, { title: null, used: null, size: null });
+});
+
+test('approvals are owned by their turn and client on the Rust side; chat answers resolve the broker by id', () => {
+  const rust = stripJsComments(read('src-tauri/src/local/hermes_acp.rs'));
+  const { head, body } = chatEventEnum(rust);
+  assert.match(head, /#\[serde\(tag = "type", rename_all = "camelCase"\)\]\s*$/);
+  assert.match(body, /#\[serde\(rename_all = "camelCase"\)\]\s*Permission \{ waiting: bool, title: String, detail: String, ask_id: Option<u64> \},/, lost('Permission 事件没有按 camelCase 携带 ask_id'));
+  assert.match(rust, /fn permission_wire_format_uses_ask_id_in_camel_case\(\) \{[\s\S]*?payload\["askId"\], json!\(42\)\)[\s\S]*?payload\.get\("ask_id"\)\.is_none\(\)/, lost('Rust 侧 askId 序列化单测丢了'));
+  assert.match(rust, /struct PermissionOwner \{\s*generation: u64,\s*turn_id: String,\s*client: Arc<Client>,\s*\}/, lost('PermissionOwner 没有同时绑定 generation、turn_id 与 client'));
+  assert.match(rust, /fn permission_owner_matches\(s: &State, owner: &PermissionOwner\) -> bool \{\s*s\.generation == owner\.generation\s*&& s\.turn\.as_ref\(\)\.is_some_and\(\|turn\| turn\.id == owner\.turn_id\)\s*&& s\.client\.as_ref\(\)\.is_some_and\(\|client\| Arc::ptr_eq\(client, &owner\.client\)\)\s*\}/, lost('审批归属校验没有同时比较 generation、turn 与 client 指针'));
+  assert.match(rust, /fn permission_owner_requires_generation_turn_and_exact_client\(\) \{[\s\S]*?state\.generation = 8;\s*assert!\(!permission_owner_matches\(&state, &owner\)\);/, lost('Rust 侧审批归属单测丢了'));
+
+  const handler = rust.slice(rust.indexOf('fn handle_server_request('), rust.indexOf('fn mark_waiting_tool('));
+  assert.match(handler, /let owner = with_state\(\|s\| \{\s*if event_key_locked\(s, &client, &params\)\.is_none\(\) \{\s*return None;\s*\}\s*Some\(PermissionOwner \{ generation: s\.generation, turn_id: s\.turn\.as_ref\(\)\?\.id\.clone\(\), client: client\.clone\(\) \}\)\s*\}\);\s*let Some\(owner\) = owner else \{[\s\S]*?\};/, lost('审批请求没有先绑定到当前轮次与 client'));
+  assert.match(handler, /s\.permission = Some\(banner\);\s*s\.permission_owner = Some\(owner\.clone\(\)\);/, lost('横幅与归属没有成对登记'));
+  assert.match(handler, /emit_chat\(&app, &ChatEvent::Permission \{ waiting: true, title: title\.clone\(\), detail: detail\.clone\(\), ask_id: None \}\);/, lost('首个审批事件没有以 askId=null 发出'));
+  assert.match(handler, /execute_ask_blocking_observed\(&ask_request\(&tool_call, zh\), move \|ask_id\| \{\s*let assigned = with_state\(\|s\| \{\s*if !permission_owner_matches\(s, &owner_for_observer\) \{\s*return false;\s*\}\s*let Some\(permission\) = s\.permission\.as_mut\(\) else \{ return false \};\s*permission\.ask_id = Some\(ask_id\);\s*true\s*\}\);\s*if assigned \{\s*emit_chat\(&app_for_observer, &ChatEvent::Permission \{ waiting: true, title: title_for_observer, detail: detail_for_observer, ask_id: Some\(ask_id\) \}\);/, lost('observer 没有在校验归属后回填 askId 并广播'));
+  assert.match(handler, /let cleared_ask_id = with_state\(\|s\| \{\s*if !permission_owner_matches\(s, &owner\) \{\s*return None;\s*\}\s*let ask_id = s\.permission\.as_ref\(\)\.and_then\(\|permission\| permission\.ask_id\);\s*s\.permission = None;\s*s\.permission_owner = None;\s*Some\(ask_id\)\s*\}\);\s*if let Some\(ask_id\) = cleared_ask_id \{\s*emit_chat\(&app, &ChatEvent::Permission \{ waiting: false, title, detail, ask_id \}\);\s*\}/, lost('审批清理没有按归属校验，陈旧线程会误清新一轮审批'));
+  assert.doesNotMatch(handler, /with_state\(\|s\| s\.permission = None\);\s*emit_chat\(&app, &ChatEvent::Permission \{ waiting: false, title, detail \}\)/, lost('审批清理退回了无条件清空'));
+  // Every path that ends or replaces a turn also forgets the owner.
+  const paths = ['fn fail_turn(', 'fn rollback_unsent_turn(', 'pub fn local_hermes_send(', 'pub async fn local_hermes_set_cwd(', 'pub async fn local_hermes_set_profile(', 'pub async fn local_hermes_new_session('];
+  for (const path of paths) {
+    const start = rust.indexOf(path);
+    assert.ok(start >= 0 && rust.slice(start, rust.indexOf('\n}', start)).includes('s.permission_owner = None;'), lost(`${path.replace('(', '')} 没有清空 permission_owner`));
+  }
+  assert.match(rust, /fn should_emit_silence\(last_event_at: u64, now: u64, permission_active: bool\) -> bool \{\s*!permission_active && silence_due\(last_event_at, now\)\s*\}/, lost('等待审批期间仍会叠加静默横幅'));
+  assert.match(rust, /let permission_active = with_state\(\|s\| s\.permission\.is_some\(\)\);\s*if should_emit_silence\(last_event_at, now, permission_active\) \{/, lost('静默看门狗没有接入审批豁免'));
+  assert.match(rust, /fn silence_notice_uses_the_exact_180_second_boundary\(\) \{[\s\S]*?assert!\(!should_emit_silence\(1_000, 1_000 \+ SILENCE_TIMEOUT_MS, true\), "waiting for approval must not stack a silence banner"\);\s*assert!\(should_emit_silence\(1_000, 1_000 \+ SILENCE_TIMEOUT_MS, false\)\);/, lost('Rust 侧审批豁免静默单测丢了'));
+
+  const answer = rust.slice(rust.indexOf('#[tauri::command]\npub fn local_hermes_answer_permission('), rust.indexOf('fn status_for('));
+  assert.match(answer, /#\[tauri::command\]\s*pub fn local_hermes_answer_permission\(app: AppHandle, ask_id: u64, index: usize\) -> Result<\(\), String> \{/, lost('缺少窗内审批命令'));
+  assert.match(answer, /let owner = with_state\(\|s\| \{\s*let owner = s\.permission_owner\.clone\(\)\.filter\(\|owner\| permission_owner_matches\(s, owner\)\)\?;\s*\(s\.permission\.as_ref\(\)\.and_then\(\|permission\| permission\.ask_id\) == Some\(ask_id\)\)\.then_some\(owner\)\s*\}\);\s*let Some\(_owner\) = owner else \{ return Err\("this approval is no longer pending"\.into\(\)\) \};\s*if crate::local::decision_mcp::resolve_ask_from_chat\(&app, ask_id, index\) \{/, lost('窗内审批没有校验归属与 askId 就直接放行'));
+  assert.ok(read('src-tauri/src/lib.rs').includes('local::hermes_acp::local_hermes_answer_permission,'), lost('lib.rs 没有注册 local_hermes_answer_permission'));
+
+  const broker = stripJsComments(read('src-tauri/src/local/decision_mcp.rs'));
+  assert.match(broker, /let \(ask_id, rx\) = broker\.enqueue\(prompt\)[^\n]*\n\s*on_enqueued\(ask_id\);\s*return Ok\(match rx\.recv_timeout\(/, lost('observer 没有在 enqueue 之后、阻塞等待之前同步回填 ask_id'));
+  assert.match(broker, /pub\(crate\) fn execute_ask_blocking\(parsed: &Value\) -> Result<Value, String> \{\s*execute_ask_with_observer\(parsed, \|_\| \{\}\)\s*\}/, lost('桌宠确认卡路径被改写'));
+  assert.match(broker, /pub\(crate\) fn execute_ask_blocking_observed\(parsed: &Value, on_enqueued: impl FnOnce\(u64\)\) -> Result<Value, String> \{\s*execute_ask_with_observer\(parsed, on_enqueued\)\s*\}/);
+  assert.match(broker, /pub\(crate\) fn resolve_ask_from_chat\(app: &AppHandle, ask_id: u64, index: usize\) -> bool \{\s*if index > 1 \|\| !crate::mcp::resolve_ask\(ask_id, index\) \{\s*return false;\s*\}\s*let _ = app\.emit_to\("main", "kuro-ask-cancel", &crate::mcp::AskCancelEvent \{ id: ask_id, reason: "resolved"\.into\(\) \}\);\s*true\s*\}/, lost('窗内放行没有按 id 解决 broker 并用同一 id 收起桌宠确认卡'));
+  // The broker resolves by id, so releasing B leaves A pending; mcp.rs itself stays untouched.
+  const mcp = stripJsComments(read('src-tauri/src/mcp.rs'));
+  assert.match(mcp, /pub fn resolve_ask\(id: u64, index: usize\) -> bool \{\s*ask_broker\(\)\.resolve\(id, index\)\s*\}/);
+  assert.match(mcp, /fn resolve\(&self, id: u64, index: usize\) -> bool \{\s*if index > 1 \{\s*return false;\s*\}\s*let \(resolved_tx, answer, next_prompt\) = \{\s*let mut q = self\.queue\.lock\(\)\.unwrap\(\);\s*let Some\(pos\) = q\.iter\(\)\.position\(\|e\| e\.prompt\.id == id\) else \{\s*return false;\s*\};\s*let entry = q\.remove\(pos\)\.unwrap\(\);/, lost('broker 不再按 id 移除队首以外的请求'));
+  assert.doesNotMatch(mcp, /resolve_ask_from_chat|hermes_acp|execute_ask_with_observer/, lost('mcp.rs 被写入了窗内审批定制'));
+});
+
+test('the approval row enables Allow/Deny only for a bound askId and answers through the backend', async () => {
+  const ui = await loadWindow();
+  ui.model.load([], null, { title: 'Bash · run', detail: 'ls', askId: null });
+  ui.renderPermission();
+  assert.deepEqual([ui.permissionNode.toggles.get('is-hidden'), ui.permissionAllow.disabled, ui.permissionDeny.disabled], [false, true, true], lost('askId 未绑定时允许/拒绝按钮可点'));
+  assert.equal(ui.permissionText.textContent, ui.copy.permissionFor('Bash · run'), lost('审批文案不对'));
+  assert.deepEqual([ui.permissionAllow.textContent, ui.permissionDeny.textContent], [ui.copy.allow, ui.copy.deny]);
+  ui.model.permission = { title: 'Bash · run', detail: 'ls', askId: 42 };
+  ui.renderPermission();
+  assert.deepEqual([ui.permissionAllow.disabled, ui.permissionDeny.disabled], [false, false], lost('askId 绑定后允许/拒绝按钮仍禁用'));
+  ui.model.permission = null;
+  ui.renderPermission();
+  assert.deepEqual([ui.permissionNode.toggles.get('is-hidden'), ui.permissionText.textContent, ui.permissionAllow.disabled], [true, '', true], lost('没有审批时审批区没有隐藏'));
+
+  // Answering with no bound askId never reaches the backend.
+  ui.model.permission = { title: 'Bash · run', detail: 'ls', askId: null };
+  await ui.answerPermission(1);
+  assert.deepEqual(ui.calls.invoke, [], lost('askId 未绑定时仍向后端发送了审批'));
+
+  ui.model.permission = { title: 'Bash · run', detail: 'ls', askId: 42 };
+  const answering = ui.answerPermission(1);
+  assert.deepEqual([ui.calls.invoke, ui.permissionAllow.disabled, ui.permissionDeny.disabled], [[['local_hermes_answer_permission', { askId: 42, index: 1 }]], true, true], lost('允许没有以 {askId, index:1} 发给后端，或在途时按钮未禁用'));
+  ui.nextPending().resolve();
+  await answering;
+  assert.deepEqual([ui.permissionAllow.disabled, ui.permissionDeny.disabled], [false, false], lost('后端答复后按钮状态没有恢复'));
+  const denying = ui.answerPermission(0);
+  assert.deepEqual(ui.calls.invoke[1], ['local_hermes_answer_permission', { askId: 42, index: 0 }], lost('拒绝没有以 index:0 发给后端'));
+  ui.nextPending().reject('this approval is no longer pending');
+  await denying;
+  assert.equal(ui.flashText.textContent, `${ui.copy.answerPermissionFailed}：this approval is no longer pending`, lost('审批失效时没有可见反馈'));
+});
+
+test('following pauses only when the reader is more than 32px from the bottom and unread content adds up', () => {
+  assert.equal(FOLLOW_BOTTOM_THRESHOLD_PX, 32);
+  const controller = new FollowController();
+  assert.equal(controller.isFollowing, true, lost('初始没有贴底'));
+  controller.onScroll(FOLLOW_BOTTOM_THRESHOLD_PX);
+  assert.equal(controller.isFollowing, true, lost('正好 32px 时没有继续跟随'));
+  controller.onScroll(FOLLOW_BOTTOM_THRESHOLD_PX + 1);
+  assert.equal(controller.isFollowing, false, lost('超过 32px 时仍抢滚动'));
+  controller.onNewContent(3);
+  controller.onNewContent(2);
+  controller.onNewContent(0);
+  controller.onNewContent(-4);
+  assert.equal(controller.unreadCount, 5, lost('暂停期间的未读条数累计不对'));
+  // A programmatic scroll to the bottom reports a distance of zero and resumes following.
+  controller.onScroll(0);
+  assert.deepEqual([controller.isFollowing, controller.unreadCount], [true, 0], lost('程序化贴底被误判为暂停，或未读没有清零'));
+  controller.onNewContent(4);
+  assert.equal(controller.unreadCount, 0, lost('跟随时仍累计未读'));
+  controller.onScroll(120);
+  controller.onNewContent(2);
+  controller.followBottom();
+  assert.deepEqual([controller.isFollowing, controller.unreadCount], [true, 0], lost('点击回底胶囊后没有恢复贴底'));
+});
+
+test('many stream deltas in one frame render once, and a paused reader keeps their scroll position', async () => {
+  const ui = await loadWindow();
+  const coalescer = new FrameCoalescer();
+  let requested = 0;
+  let runs = 0;
+  const queue = [];
+  const accepted = [1, 2, 3].map(() => coalescer.schedule((callback) => { requested += 1; queue.push(callback); }, () => { runs += 1; }));
+  assert.deepEqual(accepted, [true, false, false], lost('同一帧的后续请求没有合并'));
+  for (const callback of queue.splice(0)) callback();
+  assert.deepEqual([requested, runs], [1, 1]);
+  assert.equal(coalescer.schedule((callback) => { requested += 1; queue.push(callback); }, () => { runs += 1; }), true, lost('下一帧的请求被错误地合并掉了'));
+  assert.deepEqual([requested, runs], [2, 1]);
+
+  // Through the real renderStream: five deltas in one frame cost one frame request and one row render.
+  Object.assign(ui.view, { conn: 'busy', backend: 'hermes' });
+  ui.model.load([{ ...stored('m-1'), text: '' }], 'm-1');
+  const before = { frames: ui.timers.frameCount, rows: ui.calls.renderRow, newContent: ui.calls.renderNewContent };
+  for (const piece of ['a', 'b', 'c', 'd', 'e']) ui.handleEvent({ type: 'delta', id: 'm-1', text: piece });
+  assert.equal(ui.model.messages[0].text, 'abcde');
+  assert.deepEqual([ui.timers.frameCount - before.frames, ui.calls.renderRow - before.rows], [1, 0], lost('同一帧的多个 delta 没有合并成一次渲染'));
+  ui.runFrames();
+  assert.equal(ui.calls.renderRow - before.rows, 1, lost('本帧的流式渲染不是恰好一次'));
+  // The only frame left is the one scroll-to-bottom step that follows the render.
+  assert.equal(ui.runFrames(), 1, lost('贴底跟随本应只再排一帧滚动'));
+  assert.equal(ui.runFrames(), 0, lost('帧队列里残留了多余渲染'));
+
+  // Paused reader: the streaming row is replaced but the scroll top is kept and the unread pill is offered.
+  ui.follow.onScroll(200);
+  ui.scroll.scrollTop = 480;
+  const framesBefore = ui.timers.frameCount;
+  ui.renderStream();
+  ui.runFrames();
+  // Exactly one frame: the render itself. A paused reader must not get a second, scroll-to-bottom frame.
+  assert.deepEqual([ui.follow.isFollowing, ui.scroll.scrollTop, ui.timers.frameCount - framesBefore], [false, 480, 1], lost('暂停阅读时流式渲染抢了滚动或排了贴底帧'));
+  assert.equal(ui.newContentButton.toggles.get('is-hidden'), false, lost('暂停阅读时有新内容却没有显示未读胶囊'));
+  // Following reader: the frame scrolls to the bottom.
+  ui.follow.followBottom();
+  ui.scroll.scrollHeight = 900;
+  ui.scroll.scrollTop = 100;
+  ui.renderStream();
+  assert.equal(ui.runFrames(), 1, lost('贴底时的流式渲染帧没有执行'));
+  assert.equal(ui.runFrames(), 1, lost('贴底时没有再排一帧滚动'));
+  assert.equal(ui.scroll.scrollTop, 900, lost('贴底时流式渲染没有滚到底'));
+  assert.equal(ui.runFrames(), 0);
+  // A finished stream renders the full list instead of a row.
+  ui.model.streamingId = null;
+  ui.renderStream();
+  ui.runFrames();
+  assert.equal(ui.calls.renderMessages, 1, lost('流式结束后没有改为整表渲染'));
+
+  // The new-content pill follows the follow state and the click handler is the scroll-to-bottom.
+  assert.match(stripJsComments(read('src/local/chat/agentChatMain.ts')), /newContentButton\.addEventListener\('click', scrollToBottom\);/, lost('回底胶囊没有绑定贴底'));
+  ui.follow.onScroll(200);
+  ui.follow.onNewContent(3);
+  ui.renderNewContent();
+  assert.deepEqual([ui.newContentButton.toggles.get('is-hidden'), ui.newContentButton.textContent, ui.newContentButton.attrs['aria-label']], [false, ui.copy.newContent(3), ui.copy.newContent(3)], lost('暂停时的未读胶囊文案不对'));
+  ui.scroll.scrollHeight = 900;
+  ui.scrollToBottom();
+  assert.deepEqual([ui.newContentButton.toggles.get('is-hidden'), ui.newContentButton.textContent, ui.timers.frameCount], [true, ui.copy.newContent(0), ui.timers.frameCount], lost('回底后胶囊没有隐藏或未排贴底帧'));
+  assert.equal(ui.runFrames(), 1, lost('回底没有排入贴底帧'));
+});
+
+test('context usage shows below 80% as normal and from 80% as a warning, and clears when the target changes', async () => {
+  assert.equal(usagePercent(5, 10), 50);
+  assert.equal(usagePercent(79, 100), 79);
+  assert.equal(usagePercent(8, 10), 80);
+  assert.equal(usagePercent(15, 10), 100, lost('超过上限的用量没有夹到 100'));
+  assert.equal(usagePercent(-1, 10), 0);
+  for (const [used, size] of [[null, 10], [5, null], [null, null], [5, 0], [5, -1]]) assert.equal(usagePercent(used, size), null, lost(`${used}/${size} 应当不显示用量`));
+  const ui = await loadWindow();
+  ui.model.info = { title: 'T', used: 79, size: 100 };
+  ui.renderInfo();
+  assert.deepEqual([ui.usage.toggles.get('is-hidden'), ui.usage.toggles.get('is-warn'), ui.usage.textContent, ui.usage.title], [false, false, '79%', ui.copy.usageTitle(79, 100)], lost('低于 80% 的用量显示不对'));
+  ui.model.info = { title: 'T', used: 80, size: 100 };
+  ui.renderInfo();
+  assert.deepEqual([ui.usage.toggles.get('is-hidden'), ui.usage.toggles.get('is-warn'), ui.usage.textContent], [false, true, '80%'], lost('达到 80% 时没有进入琥珀预警'));
+  ui.model.info = { title: null, used: null, size: null };
+  ui.renderInfo();
+  assert.deepEqual([ui.usage.toggles.get('is-hidden'), ui.usage.textContent, ui.usage.title], [true, '', ''], lost('没有用量数据时仍显示用量'));
+  ui.handleEvent({ type: 'info', title: 'T', used: 9, size: 10 });
+  assert.deepEqual([ui.usage.toggles.get('is-warn'), ui.usage.textContent], [true, '90%'], lost('Info 事件没有刷新用量'));
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  const snapshot = view.slice(view.indexOf('function applySnapshot('), view.indexOf('\n}', view.indexOf('function applySnapshot(')));
+  assert.match(snapshot, /if \(targetChanged\) \{\s*const draft = drafts\.get\(nextTarget\);\s*input\.value = draft\?\.text \?\? '';\s*view\.pending = draft\?\.pending \?\? \[\];\s*model\.info = \{ title: null, used: null, size: null \};/, lost('切换 target 时没有清空上下文用量'));
+  assert.match(view, /function applyStaticCopy\(\): void \{[\s\S]*?renderPinState\(\);\s*renderInfo\(\);\s*updateComposer\(\);/, lost('静态文案刷新时没有同步用量'));
+  assert.match(view, /else if \(dirty === 'info'\) renderInfo\(\);/, lost('info 事件没有触发用量重绘'));
+  assert.match(read('src/local/chat/agentChat.css'), /#agent-chat-root \.kc-usage\.is-warn \{ background: rgba\(245,185,66,\.13\); color: var\(--kc-amber\); \}/, lost('用量预警没有琥珀色'));
+  assert.match(read('src/local/chat/agentChat.css'), /#agent-chat-root \.kc-usage\.is-hidden \{ display: none; \}/, lost('用量隐藏规则丢了'));
+});
+
+test('assistant copy appears only with a body and copies the raw markdown without thought or tools', async () => {
+  const ui = await loadWindow();
+  Object.assign(ui.view, { conn: 'ready', backend: 'hermes' });
+  const row = () => ui.el('div', 'kc-msg');
+  const body = { ...stored('m-1'), text: '**bold** `code`', thought: 'secret thought', tools: [{ id: 't1', name: 'Bash', detail: 'ls', status: 'done' }] };
+  let target = row();
+  ui.renderAssistant(target, body);
+  const copyButton = target.children.find((child) => child.className === 'kc-copy-message');
+  assert.ok(copyButton, lost('有正文时没有复制按钮'));
+  assert.deepEqual([copyButton.tag, copyButton.type, copyButton.textContent, copyButton.attrs['aria-label']], ['button', 'button', ui.copy.copy, ui.copy.copy], lost('复制按钮的形态或无障碍标签不对'));
+  copyButton.listeners.click[0]();
+  assert.deepEqual(ui.calls.copyCode, [['**bold** `code`', copyButton]], lost('复制的不是原始 Markdown 正文，或夹带了 thought/tool'));
+  assert.deepEqual([target.children.some((child) => child.className === 'kc-thought'), target.children.some((child) => child.className === 'kc-task-status'), target.children.some((child) => child.className === 'kc-body')], [true, false, true], lost('正文、思路与任务状态的渲染变了'));
+  const rendered = ui.calls.markdown.at(-1);
+  assert.deepEqual([rendered.parsed[0].children[0].text, rendered.options.caret, rendered.options.copyLabel, rendered.options.onPath === undefined], ['**bold** `code`', false, ui.copy.copy, false], lost('正文没有交给 Markdown 渲染，或路径回调没有接入'));
+  rendered.options.onPath('/tmp/a.txt');
+  assert.deepEqual(ui.calls.paths, ['/tmp/a.txt'], lost('路径点击回调没有到达路径动作'));
+
+  // No body: no copy button, even with a thought or tools.
+  target = row();
+  ui.renderAssistant(target, { ...stored('m-2'), text: '   ', thought: 'only thinking' });
+  assert.equal(target.children.some((child) => child.className === 'kc-copy-message'), false, lost('没有正文时也出现了复制按钮'));
+  assert.equal(target.children.some((child) => child.className === 'kc-thought'), true);
+  target = row();
+  ui.renderAssistant(target, { ...stored('m-3'), text: '' });
+  assert.equal(target.children.some((child) => child.className === 'kc-copy-message'), false, lost('空消息出现了复制按钮'));
+  assert.equal(ui.calls.markdown.length, 2, lost('没有正文时仍渲染了 Markdown'));
+});
+
+test('flash text pauses its countdown while hovered and can be closed; errors and notes stay selectable', async () => {
+  const ui = await loadWindow();
+  ui.flash('已复制');
+  assert.deepEqual([ui.flashText.textContent, ui.flashNode.toggles.get('is-hidden'), ui.timers.timeouts.size, [...ui.timers.timeouts.values()][0].ms], ['已复制', false, 1, 4000], lost('flash 没有显示文本并启动 4 秒倒计时'));
+  ui.flash('第二条');
+  assert.deepEqual([ui.flashText.textContent, ui.timers.timeouts.size], ['第二条', 1], lost('连续 flash 叠加了多个倒计时'));
+  [...ui.timers.timeouts.values()][0].callback();
+  assert.deepEqual([ui.flashNode.toggles.get('is-hidden'), ui.timers.timeouts.size], [true, 0], lost('倒计时结束后 flash 没有隐藏'));
+  ui.flash('hover me');
+  // hover: the countdown is cleared; leave: it restarts for the full duration.
+  ui.window.clearTimeout(ui.view.flashTimer);
+  assert.equal(ui.timers.timeouts.size, 0);
+  ui.window.clearTimeout(ui.view.flashTimer);
+  ui.view.flashTimer = ui.window.setTimeout(ui.hideFlash, 4000);
+  assert.deepEqual([ui.flashNode.toggles.get('is-hidden'), ui.timers.timeouts.size], [false, 1], lost('鼠标移出后倒计时没有恢复'));
+  ui.hideFlash();
+  assert.deepEqual([ui.flashNode.toggles.get('is-hidden'), ui.timers.timeouts.size], [true, 0], lost('关闭按钮没有隐藏 flash 并取消倒计时'));
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  const bind = view.slice(view.indexOf('function bindDom(): void {'));
+  assert.match(bind, /flashNode\.addEventListener\('mouseenter', \(\) => window\.clearTimeout\(view\.flashTimer\)\);\s*flashNode\.addEventListener\('mouseleave', \(\) => \{\s*window\.clearTimeout\(view\.flashTimer\);\s*if \(!flashNode\.classList\.contains\('is-hidden'\)\) view\.flashTimer = window\.setTimeout\(hideFlash, FLASH_MS\);\s*\}\);\s*must<HTMLButtonElement>\('\.kc-flash-close'\)\.addEventListener\('click', hideFlash\);/, lost('flash 没有悬停暂停与 × 关闭'));
+  const css = read('src/local/chat/agentChat.css');
+  assert.match(css, /#agent-chat-root \.kc-error, #agent-chat-root \.kc-banner, #agent-chat-root \.kc-note \{ -webkit-user-select: text; user-select: text; \}/, lost('报错、横幅与提示没有开放文本选择'));
+  assert.match(css, /#agent-chat-root \.kc-flash\.is-hidden \{ display: none; \}/, lost('flash 的 is-hidden 没有对应 display:none'));
+  const html = read('agent-chat.html');
+  assert.match(html, /<div class="kc-note kc-flash is-hidden" role="status">\s*<span class="kc-flash-text"><\/span>\s*<button type="button" class="kc-flash-close" aria-label="关闭提示">×<\/button>/, lost('flash 的文本节点或关闭按钮丢了'));
+});
+
+test('ArrowUp on an empty composer recalls the full submitted draft, falling back to the last sent text', async () => {
+  const ui = await loadWindow();
+  const file = { kind: 'file', path: '/tmp/a.txt', name: 'a.txt', extension: 'txt', size: 1 };
+  ui.submittedDrafts.set(targetKey(ui.view), { text: '上一条完整草稿', pending: [file] });
+  ui.input.value = '';
+  ui.view.pending = [];
+  ui.recallSubmittedDraft();
+  assert.deepEqual([ui.input.value, ui.view.pending, ui.calls.focus, ui.calls.sent.at(-1)], ['上一条完整草稿', [file], 1, ['range', 7, 7]], lost('↑ 没有召回带附件的完整草稿'));
+  // Nothing submitted yet: the last user message is recalled with no attachments.
+  ui.submittedDrafts.clear();
+  ui.model.load([{ ...stored('u-1', 'user'), text: 'first' }, { ...stored('u-2', 'user'), text: 'second' }, stored('m-2')]);
+  ui.view.pending = [file];
+  ui.recallSubmittedDraft();
+  assert.deepEqual([ui.input.value, ui.view.pending], ['second', []], lost('没有已提交草稿时没有回退到最近一条用户消息'));
+  // No user message at all: the composer is left alone.
+  ui.model.load([]);
+  ui.input.value = 'keep me';
+  ui.recallSubmittedDraft();
+  assert.equal(ui.input.value, 'keep me', lost('没有任何历史时 ↑ 清空了输入框'));
+  assert.equal(latestUserText([stored('m-1'), { ...stored('u-1', 'user'), text: '' }]), '', lost('空的用户消息也算作可召回文本'));
+  assert.equal(latestUserText([stored('m-1')]), null);
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  assert.match(view, /if \(event\.key === 'ArrowUp' && !event\.isComposing && event\.keyCode !== 229 && !isBusy\(\) && !input\.value && input\.selectionStart === 0 && view\.pending\.length === 0\) \{\s*event\.preventDefault\(\);\s*recallSubmittedDraft\(\);\s*return;\s*\}/, lost('↑ 召回的触发条件变了'));
+  assert.match(view, /await invoke\('local_hermes_send', \{ text, images, files \}\);\s*submittedDrafts\.set\(targetKey\(view\), \{ text: draftText, pending: draftAttachments \}\);\s*follow\.followBottom\(\);/, lost('发送成功后没有记录已提交草稿并贴底'));
+});
+
+test('Escape resolves one layer at a time, Cmd+K toggles model search, and a draft arms instead of hiding', async () => {
+  const ui0 = await loadWindow();
+  const table = [
+    [{ pathOpen: true, popoverOpen: true, armed: true, busy: true, hasDraft: true, hideArmed: true }, 'path'],
+    [{ pathOpen: false, popoverOpen: true, armed: true, busy: false, hasDraft: false, hideArmed: false }, 'popover'],
+    [{ pathOpen: false, popoverOpen: false, armed: true, busy: false, hasDraft: false, hideArmed: false }, 'disarm'],
+    [{ pathOpen: false, popoverOpen: false, armed: false, busy: true, hasDraft: false, hideArmed: false }, 'busy'],
+    [{ pathOpen: false, popoverOpen: false, armed: true, busy: true, hasDraft: true, hideArmed: false }, 'disarm'],
+    [{ pathOpen: false, popoverOpen: false, armed: false, busy: false, hasDraft: true, hideArmed: false }, 'arm-hide'],
+    [{ pathOpen: false, popoverOpen: false, armed: false, busy: false, hasDraft: true, hideArmed: true }, 'hide'],
+    [{ pathOpen: false, popoverOpen: false, armed: false, busy: false, hasDraft: false, hideArmed: true }, 'hide'],
+    [{ pathOpen: false, popoverOpen: false, armed: false, busy: false, hasDraft: false, hideArmed: false }, 'hide'],
+  ];
+  for (const [input, expected] of table) assert.equal(escapeAction(input), expected, lost(`Escape 分级 ${JSON.stringify(input)} 应为 ${expected}`));
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  const keys = view.slice(view.indexOf("document.addEventListener('keydown'"));
+  assert.match(keys, /if \(event\.metaKey && event\.key\.toLowerCase\(\) === 'k' && !event\.isComposing\) \{\s*event\.preventDefault\(\);\s*if \(view\.backend === 'hermes'\) \{\s*if \(modelButton\.disabled\) flash\(copy\.busySwitch\);\s*else openModelPopover\(\);\s*\}\s*return;\s*\}/, lost('Cmd+K 没有开关模型搜索'));
+  assert.match(keys, /const action = escapeAction\(\{\s*pathOpen: !pathPopover\.classList\.contains\('is-hidden'\),\s*popoverOpen: Boolean\(popover\),\s*armed: view\.armed,\s*busy: isBusy\(\),\s*hasDraft: Boolean\(input\.value\.trim\(\) \|\| view\.pending\.length\),\s*hideArmed: view\.hideArmed,\s*\}\);\s*if \(action === 'path'\) \{ closePathActions\(\); return; \}/, lost('Escape 没有按分级动作处理'));
+  assert.match(keys, /if \(action === 'arm-hide'\) \{\s*view\.hideArmed = true;\s*window\.clearTimeout\(view\.hideArmTimer\);\s*view\.hideArmTimer = window\.setTimeout\(\(\) => \{ view\.hideArmed = false; \}, ARM_MS\);\s*flash\(copy\.escDraft\);\s*return;\s*\}/, lost('有草稿时 Esc 没有进入 3 秒确认态'));
+  assert.doesNotMatch(keys, /else if \(view\.hideOnBlur\) hide\(\)/, lost('Esc 退回了旧的直接收起逻辑'));
+  // hide() forgets the armed state so the next window does not hide on a single Escape.
+  Object.assign(ui0.view, { hideArmed: true, hideArmTimer: 0 });
+  ui0.view.hideArmTimer = ui0.window.setTimeout(() => {}, 3000);
+  ui0.hide();
+  assert.deepEqual([ui0.view.hideArmed, ui0.timers.timeouts.size], [false, 0], lost('hide() 没有清掉 Esc 确认态'));
+  assert.match(read('src/local/chat/agentChatMain.ts'), /const ARM_MS = 3000;/, lost('Esc 二次确认窗口不再是 3 秒'));
+});
+
+test('local paths become safe text-only buttons, and path actions accept only absolute or home-relative paths', async () => {
+  for (const token of ['/Users/me/a b.rs', '/tmp/x', '~/Documents', '/opt/tool/bin', '/bin/ls', '/etc/hosts', '/Applications', '/Volumes/Disk']) {
+    assert.equal(isLocalPathToken(token), true, lost(`${token} 应当识别为本地路径`));
+  }
+  for (const token of ['https://example.com/a', 'http://x/y', 'a/b', '3/4', 'and/or', '/foo', '/foo bar', '', '   ', '/a\n/b', '/a/*glob', 'N/A', '/usr//bin']) {
+    assert.equal(isLocalPathToken(token), false, lost(`${token} 不应识别为本地路径`));
+  }
+  assert.deepEqual(localPathSpans('~/Documents'), [{ path: '~/Documents', start: 0, end: 11 }]);
+  assert.deepEqual(localPathSpans('see /Users/me/a.rs and /tmp/b/c.log, plus https://x.io/p and 3/4'), [
+    { path: '/Users/me/a.rs', start: 4, end: 18 }, { path: '/tmp/b/c.log', start: 23, end: 35 },
+  ], lost('整段路径识别误判了 URL、普通斜杠或标点'));
+  assert.equal(localPathSpans('路径（/tmp/a.txt）结束').length, 1, lost('全角括号内的路径没有识别'));
+  assert.equal(localPathSpans('已写入 /var/log/app.log，请查看').length, 1, lost('中文逗号紧跟的路径没有识别'));
+  assert.deepEqual(localPathSpans('no paths here'), []);
+  assert.equal(localPathSpans('check /a/b').length, 0, lost('没有扩展名且不以 / 结尾的短路径被误判'));
+  // Raw source: stripJsComments would treat the literal '/*' inside isLocalPathToken as a comment opener.
+  const md = read('src/local/chat/markdown.ts');
+  assert.match(md, /button\.className = 'kc-path';\s*button\.textContent = raw;\s*button\.title = raw;/, lost('路径按钮没有用 textContent 构造'));
+  assert.doesNotMatch(md, /innerHTML|insertAdjacentHTML/, lost('markdown.ts 开始拼 HTML'));
+  assert.match(md, /if \(!onPath\) \{ parent\.appendChild\(document\.createTextNode\(text\)\); return; \}/, lost('没有路径回调时文本没有原样输出'));
+
+  const actions = stripJsComments(read('src-tauri/src/local/path_actions.rs'));
+  assert.match(actions, /fn expand_path\(raw: &str\) -> Result<PathBuf, String> \{\s*let raw = raw\.trim\(\);\s*if let Some\(rest\) = raw\.strip_prefix\("~\/"\) \{/, lost('路径展开的写法变了'));
+  assert.match(actions, /if !raw\.starts_with\('\/'\) \{\s*return Err\("path must be absolute or start with ~\/"\.into\(\)\);\s*\}/, lost('相对路径没有被拒绝'));
+  assert.match(actions, /let path = candidate\.canonicalize\(\)\.map_err\(/, lost('路径没有先 canonicalize'));
+  assert.match(actions, /fn finder_arguments\(path: &Path\) -> \[String; 2\] \{\s*\["-R"\.into\(\), path\.to_string_lossy\(\)\.into_owned\(\)\]\s*\}/, lost('Finder 参数没有把路径作为单个参数'));
+  assert.match(actions, /Command::new\("open"\)\s*\.args\(finder_arguments\(path\)\)\s*\.status\(\)/, lost('open -R 没有直接执行，可能经过了 shell'));
+  assert.doesNotMatch(actions, /sh"\s*\)|"-c"|\bshell\b|format!\("open /, lost('路径动作经由 shell 执行'));
+  assert.match(actions, /fn finder_arguments_pass_one_opaque_path_without_a_shell\(\)/, lost('Rust 侧无 shell 单测丢了'));
+  assert.match(actions, /assert!\(inspect\("Cargo\.toml"\)\.is_err\(\), "an existing relative path must still be rejected"\);/, lost('Rust 侧相对路径拒绝单测丢了'));
+  assert.match(stripJsComments(read('src-tauri/src/local/mod.rs')), /pub mod path_actions;/);
+  const lib = read('src-tauri/src/lib.rs');
+  assert.ok(lib.includes('local::path_actions::local_chat_inspect_path,') && lib.includes('local::path_actions::local_chat_reveal_path,'), lost('lib.rs 没有注册路径命令'));
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  assert.match(view, /const info = await invoke<\{ path: string \}>\('local_chat_inspect_path', \{ path \}\);\s*pathValue\.textContent = info\.path;\s*pathPopover\.dataset\.path = info\.path;/, lost('路径动作没有先向后端校验路径'));
+  assert.match(view, /invoke\('local_chat_reveal_path', \{ path \}\)/, lost('Finder 显示没有经过后端'));
+  assert.match(view, /must<HTMLButtonElement>\('\.kc-path-reveal'\)\.addEventListener\('click', \(\) => \{\s*const path = pathPopover\.dataset\.path;\s*if \(path\) void invoke\('local_chat_reveal_path', \{ path \}\)/, lost('Finder 按钮没有校验路径存在'));
+});
+
+test('the chat window freezes its anchor while shown and forgets it when hidden', () => {
+  const rust = stripJsComments(read('src-tauri/src/local/chat_window.rs'));
+  assert.match(rust, /struct FrozenGeometry \{\s*anchor: \(f64, f64\),\s*area: Rect,\s*scale: f64,\s*\}/, lost('开窗时没有冻结锚点、工作区与缩放'));
+  assert.match(rust, /fn geometry_for_position\(custom: bool, frozen: Option<FrozenGeometry>, current: \(f64, Rect\)\) -> \(f64, Rect\) \{\s*if !custom \{\s*if let Some\(frozen\) = frozen \{\s*return \(frozen\.scale, frozen\.area\);\s*\}\s*\}\s*current\s*\}/, lost('非自定义位置时没有沿用冻结的工作区与缩放'));
+  const show = rust.slice(rust.indexOf('fn show('), rust.indexOf('pub fn toggle('));
+  assert.match(show, /\*frozen_geometry_store\(\)\.lock\(\)\.unwrap_or_else\(\|e\| e\.into_inner\(\)\) = Some\(FrozenGeometry \{ anchor: resolved_anchor, area, scale \}\);/, lost('开窗时没有记录冻结锚点'));
+  const position = rust.slice(rust.indexOf('fn position('), rust.indexOf('fn show('));
+  assert.match(position, /let anchor = if let Some\(frozen\) = frozen \{\s*frozen\.anchor\s*\} else \{/, lost('重排位置时没有使用冻结锚点，窗口会随猫移动'));
+  const hide = rust.slice(rust.indexOf('pub fn hide('), rust.indexOf('#[tauri::command]'));
+  assert.match(hide, /window\.hide\(\)\.map_err\(\|e\| e\.to_string\(\)\)\?;[\s\S]*?\*frozen_geometry_store\(\)\.lock\(\)\.unwrap_or_else\(\|e\| e\.into_inner\(\)\) = None;/, lost('隐藏时没有清空冻结锚点'));
+  assert.match(rust, /fn shown_geometry_stays_frozen_until_a_custom_drag_takes_over\(\) \{[\s\S]*?assert_eq!\(custom_scale, 2\.0\);\s*assert_eq!\(custom_area, current_area\);/, lost('Rust 侧锚点冻结单测丢了'));
+});
+
+test('three failed external polls fall back to one refresh before resuming the 3-second cadence', async () => {
+  const ui = await loadWindow();
+  Object.assign(ui.view, { visible: true, backend: 'orca', conn: 'working', canCancel: false });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const tick = ui.pollExternalWorking();
+    assert.deepEqual(ui.calls.invoke.at(-1), 'local_orca_poll');
+    ui.nextPending().reject(new Error('discarded stale Orca read'));
+    await tick;
+  }
+  assert.deepEqual([ui.calls.invoke, ui.view.externalPollFailures, ui.view.externalPollInFlight], [['local_orca_poll', 'local_orca_poll'], 2, false], lost('前两次失败没有累计，或提前触发了刷新'));
+  const third = ui.pollExternalWorking();
+  ui.nextPending().reject(new Error('discarded stale Orca read'));
+  await Promise.resolve();
+  assert.deepEqual([ui.calls.invoke, ui.view.externalPollFailures], [['local_orca_poll', 'local_orca_poll', 'local_orca_poll', 'local_orca_refresh'], 0], lost('连续三次失败后没有改用一次完整刷新'));
+  const snapshot = { backend: 'orca', generation: 1, revision: 6, state: 'ready', messages: [] };
+  ui.nextPending().resolve(snapshot);
+  await third;
+  assert.deepEqual([ui.calls.applySnapshot, ui.view.externalPollInFlight], [[snapshot], false], lost('刷新结果没有应用或 in-flight 标记没有复位'));
+  // A successful poll resets the failure counter.
+  const ok = ui.pollExternalWorking();
+  ui.nextPending().resolve(snapshot);
+  await ok;
+  assert.equal(ui.view.externalPollFailures, 0);
 });

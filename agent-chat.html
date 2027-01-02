@@ -43,9 +43,19 @@
         </div>
         <div class="kc-drawer">
           <div class="kc-scroll" aria-live="polite"></div>
+          <button type="button" class="kc-new-content is-hidden"></button>
         </div>
-        <p class="kc-note kc-permission is-hidden"></p>
-        <p class="kc-note kc-flash" role="status"></p>
+        <section class="kc-note kc-permission is-hidden" aria-label="Hermes 权限审批">
+          <p class="kc-permission-text"></p>
+          <div class="kc-permission-actions">
+            <button type="button" class="kc-btn kc-permission-deny"></button>
+            <button type="button" class="kc-btn kc-permission-allow"></button>
+          </div>
+        </section>
+        <div class="kc-note kc-flash is-hidden" role="status">
+          <span class="kc-flash-text"></span>
+          <button type="button" class="kc-flash-close" aria-label="关闭提示">×</button>
+        </div>
         <section class="kc-composer" aria-label="消息输入区">
           <div class="kc-attachments"></div>
           <div class="kc-composer-box">
@@ -68,9 +78,18 @@
                   <span class="kc-model-name"></span>
                   <span class="kc-chevron" aria-hidden="true">▾</span>
                 </button>
+                <span class="kc-usage is-hidden" aria-live="polite"></span>
                 <button type="button" class="kc-send" disabled>↑</button>
               </div>
             </div>
+          </div>
+        </section>
+        <section class="kc-path-popover is-hidden" aria-label="本地路径操作">
+          <div class="kc-path-value"></div>
+          <div class="kc-path-actions">
+            <button type="button" class="kc-btn kc-path-reveal"></button>
+            <button type="button" class="kc-btn kc-path-copy"></button>
+            <button type="button" class="kc-btn kc-path-close" aria-label="关闭路径操作">×</button>
           </div>
         </section>
         <div class="kc-resize" data-direction="North" aria-hidden="true"></div>

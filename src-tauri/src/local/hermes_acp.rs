@@ -210,8 +210,16 @@ impl Default for ChatConfig {
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionBanner {
+    pub ask_id: Option<u64>,
     pub title: String,
     pub detail: String,
+}
+
+#[derive(Clone)]
+struct PermissionOwner {
+    generation: u64,
+    turn_id: String,
+    client: Arc<Client>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -363,7 +371,8 @@ pub enum ChatEvent {
     Thought { id: String, text: String },
     Tool { id: String, tool: StoredTool },
     Info { title: Option<String>, used: Option<u64>, size: Option<u64> },
-    Permission { waiting: bool, title: String, detail: String },
+    #[serde(rename_all = "camelCase")]
+    Permission { waiting: bool, title: String, detail: String, ask_id: Option<u64> },
     Done { message: StoredMessage, stop_reason: String },
     Error { message: String },
 }
@@ -1007,6 +1016,7 @@ pub(crate) struct State {
     turn_key: Option<String>,
     turn_prompt_id: Option<u64>,
     permission: Option<PermissionBanner>,
+    permission_owner: Option<PermissionOwner>,
     cancel_requested: bool,
     notice: Option<crate::local::orca_bot_chat::ChatNotice>,
     chat_visible: bool,
@@ -1048,6 +1058,7 @@ fn state() -> &'static Mutex<State> {
         turn_key: None,
         turn_prompt_id: None,
         permission: None,
+        permission_owner: None,
         cancel_requested: false,
         notice: None,
         chat_visible: false,
@@ -1214,6 +1225,10 @@ fn silence_due(last_event_at: u64, now: u64) -> bool {
     now.saturating_sub(last_event_at) >= SILENCE_TIMEOUT_MS
 }
 
+fn should_emit_silence(last_event_at: u64, now: u64, permission_active: bool) -> bool {
+    !permission_active && silence_due(last_event_at, now)
+}
+
 fn touch_client(app: &AppHandle, client: &Client) {
     client.last_event_at.store(crate::mcp::now_epoch_ms(), Ordering::SeqCst);
     let should_clear = with_state(|s| s.notice.as_ref().is_some_and(|notice| notice.code == "hermes_silence"));
@@ -1234,7 +1249,8 @@ fn spawn_silence_watcher(app: AppHandle, client: Arc<Client>, turn_id: String, p
         if !active {
             return;
         }
-        if silence_due(last_event_at, now) {
+        let permission_active = with_state(|s| s.permission.is_some());
+        if should_emit_silence(last_event_at, now, permission_active) {
             set_hermes_notice(&app, Some(crate::local::orca_bot_chat::ChatNotice {
                 code: "hermes_silence".into(),
                 message: "180 秒未收到 Hermes 事件，仍在等待；可停止后重连。".into(),
@@ -1524,6 +1540,12 @@ fn result_of(message: Value) -> Result<Value, String> {
     }
 }
 
+fn permission_owner_matches(s: &State, owner: &PermissionOwner) -> bool {
+    s.generation == owner.generation
+        && s.turn.as_ref().is_some_and(|turn| turn.id == owner.turn_id)
+        && s.client.as_ref().is_some_and(|client| Arc::ptr_eq(client, &owner.client))
+}
+
 fn handle_server_request(app: &AppHandle, client: &Arc<Client>, message: &Value) {
     let Some(id) = message.get("id").cloned() else { return };
     if message.get("method").and_then(Value::as_str) != Some("session/request_permission") {
@@ -1540,28 +1562,62 @@ fn handle_server_request(app: &AppHandle, client: &Arc<Client>, message: &Value)
             let _ = client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
             return;
         }
-        let valid_turn = with_state(|s| event_key_locked(s, &client, &params).is_some() && s.turn.is_some());
-        if !valid_turn {
+        let owner = with_state(|s| {
+            if event_key_locked(s, &client, &params).is_none() {
+                return None;
+            }
+            Some(PermissionOwner { generation: s.generation, turn_id: s.turn.as_ref()?.id.clone(), client: client.clone() })
+        });
+        let Some(owner) = owner else {
             let _ = client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
             return;
-        }
+        };
         touch_client(&app, &client);
         let detail = truncate_chars(&tool_detail(&tool_call), ASK_DETAIL_MAX_CHARS);
         let title = tool_name(&tool_call);
-        let banner = PermissionBanner { title: title.clone(), detail: detail.clone() };
-        with_state(|s| s.permission = Some(banner));
+        let banner = PermissionBanner { ask_id: None, title: title.clone(), detail: detail.clone() };
+        with_state(|s| {
+            s.permission = Some(banner);
+            s.permission_owner = Some(owner.clone());
+        });
         mark_waiting_tool(&app, &tool_call, "pending");
         set_state(&app, "waiting");
         emit_agent(&app, "waiting", Some(&title));
-        emit_chat(&app, &ChatEvent::Permission { waiting: true, title: title.clone(), detail: detail.clone() });
+        emit_chat(&app, &ChatEvent::Permission { waiting: true, title: title.clone(), detail: detail.clone(), ask_id: None });
         let zh = crate::i18n::effective_locale(&crate::config::load_settings().language).to_ascii_lowercase().starts_with("zh");
-        let reply = crate::local::decision_mcp::execute_ask_blocking(&ask_request(&tool_call, zh));
+        let app_for_observer = app.clone();
+        let owner_for_observer = owner.clone();
+        let title_for_observer = title.clone();
+        let detail_for_observer = detail.clone();
+        let reply = crate::local::decision_mcp::execute_ask_blocking_observed(&ask_request(&tool_call, zh), move |ask_id| {
+            let assigned = with_state(|s| {
+                if !permission_owner_matches(s, &owner_for_observer) {
+                    return false;
+                }
+                let Some(permission) = s.permission.as_mut() else { return false };
+                permission.ask_id = Some(ask_id);
+                true
+            });
+            if assigned {
+                emit_chat(&app_for_observer, &ChatEvent::Permission { waiting: true, title: title_for_observer, detail: detail_for_observer, ask_id: Some(ask_id) });
+            }
+        });
         touch_client(&app, &client);
         let outcome = permission_outcome(&reply.unwrap_or(Value::Null), allow.as_deref(), deny.as_deref());
         let allowed = outcome.pointer("/outcome/outcome").and_then(Value::as_str) == Some("selected")
             && outcome.pointer("/outcome/optionId").and_then(Value::as_str) == allow.as_deref();
-        with_state(|s| s.permission = None);
-        emit_chat(&app, &ChatEvent::Permission { waiting: false, title, detail });
+        let cleared_ask_id = with_state(|s| {
+            if !permission_owner_matches(s, &owner) {
+                return None;
+            }
+            let ask_id = s.permission.as_ref().and_then(|permission| permission.ask_id);
+            s.permission = None;
+            s.permission_owner = None;
+            Some(ask_id)
+        });
+        if let Some(ask_id) = cleared_ask_id {
+            emit_chat(&app, &ChatEvent::Permission { waiting: false, title, detail, ask_id });
+        }
         if with_state(|s| s.turn.is_some()) {
             mark_waiting_tool(&app, &tool_call, if allowed { "running" } else { "denied" });
             set_state(&app, if allowed { "working" } else { "busy" });
@@ -1859,6 +1915,7 @@ fn prepare_blocking(app: &AppHandle) -> Result<HermesChatState, String> {
 fn fail_turn(app: &AppHandle, message: &str) {
     let (turn, key) = with_state(|s| {
         s.permission = None;
+        s.permission_owner = None;
         s.cancel_requested = false;
         s.turn_prompt_id = None;
         (s.turn.take(), s.turn_key.take())
@@ -1882,6 +1939,7 @@ fn fail_turn(app: &AppHandle, message: &str) {
 fn finish_turn(app: &AppHandle, reply: Result<Value, String>) {
     let (turn, key) = with_state(|s| {
         s.permission = None;
+        s.permission_owner = None;
         s.cancel_requested = false;
         s.turn_prompt_id = None;
         (s.turn.take(), s.turn_key.take())
@@ -1929,6 +1987,7 @@ fn rollback_unsent_turn(app: &AppHandle, turn_id: &str, text: String, images: Ve
         s.turn_key = None;
         s.turn_prompt_id = None;
         s.permission = None;
+        s.permission_owner = None;
         s.cancel_requested = false;
         true
     });
@@ -2177,6 +2236,7 @@ pub fn local_hermes_send(app: AppHandle, text: String, images: Vec<ImageAttachme
         s.turn_key = Some(key);
         s.turn_prompt_id = None;
         s.permission = None;
+        s.permission_owner = None;
         s.cancel_requested = false;
         s.state = "busy";
         Ok((user, assistant))
@@ -2234,6 +2294,20 @@ pub fn local_hermes_cancel(app: AppHandle) {
                 set_state(&app_for_wd, "offline");
             }
         });
+    }
+}
+
+#[tauri::command]
+pub fn local_hermes_answer_permission(app: AppHandle, ask_id: u64, index: usize) -> Result<(), String> {
+    let owner = with_state(|s| {
+        let owner = s.permission_owner.clone().filter(|owner| permission_owner_matches(s, owner))?;
+        (s.permission.as_ref().and_then(|permission| permission.ask_id) == Some(ask_id)).then_some(owner)
+    });
+    let Some(_owner) = owner else { return Err("this approval is no longer pending".into()) };
+    if crate::local::decision_mcp::resolve_ask_from_chat(&app, ask_id, index) {
+        Ok(())
+    } else {
+        Err("this approval is no longer pending".into())
     }
 }
 
@@ -2324,6 +2398,7 @@ pub async fn local_hermes_set_cwd(app: AppHandle, cwd: Option<String>) -> Result
             s.turn_key = None;
             s.turn_prompt_id = None;
             s.permission = None;
+            s.permission_owner = None;
             s.client_profile = None;
             s.client_cwd = None;
             s.client.take()
@@ -2364,6 +2439,7 @@ pub async fn local_hermes_set_profile(app: AppHandle, profile: Option<String>) -
             s.turn_key = None;
             s.turn_prompt_id = None;
             s.permission = None;
+            s.permission_owner = None;
         });
         let old = with_state(|s| s.client.take());
         if let Some(old) = old {
@@ -2523,6 +2599,7 @@ pub async fn local_hermes_new_session(app: AppHandle) -> Result<HermesChatState,
             session.updated_at = crate::mcp::now_epoch_ms();
             s.turn_prompt_id = None;
             s.permission = None;
+            s.permission_owner = None;
             Ok(())
         })?;
         *client.loaded_session.lock().unwrap_or_else(|e| e.into_inner()) = Some((key.clone(), fresh));
@@ -2795,6 +2872,77 @@ mod tests {
     }
 
     #[test]
+    fn permission_wire_format_uses_ask_id_in_camel_case() {
+        let event = ChatEvent::Permission { waiting: true, title: "Bash".into(), detail: "ls".into(), ask_id: Some(42) };
+        let payload = serde_json::to_value(event).unwrap();
+        assert_eq!(payload["type"], json!("permission"));
+        assert_eq!(payload["askId"], json!(42));
+        assert!(payload.get("ask_id").is_none());
+    }
+
+    #[cfg(unix)]
+    fn owner_test_client() -> Client {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Client {
+            child: Mutex::new(child),
+            stdin: Mutex::new(None),
+            pending: Mutex::new(HashMap::new()),
+            early_updates: Mutex::new(Vec::new()),
+            prompt_id: AtomicU64::new(42),
+            generation: AtomicU64::new(7),
+            last_event_at: AtomicU64::new(0),
+            loaded_session: Mutex::new(None),
+            replaying: Arc::new(AtomicBool::new(false)),
+            alive: Arc::new(AtomicBool::new(true)),
+            stderr_tail: Arc::new(Mutex::new(String::new())),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permission_owner_requires_generation_turn_and_exact_client() {
+        let client = Arc::new(owner_test_client());
+        let turn = StoredMessage { id: "m1".into(), role: "assistant".into(), text: String::new(), image_count: 0, attachments: Vec::new(), thought: None, tools: Vec::new(), at: 0 };
+        let owner = PermissionOwner { generation: 7, turn_id: "m1".into(), client: client.clone() };
+        let mut state = State {
+            app: None,
+            config: ChatConfig::default(),
+            orca: Default::default(),
+            client: Some(client.clone()),
+            client_profile: None,
+            client_cwd: None,
+            controls: HashMap::new(),
+            generation: 7,
+            read_revision: 0,
+            applied_revision: 0,
+            turn: Some(turn),
+            turn_key: None,
+            turn_prompt_id: Some(42),
+            permission: None,
+            permission_owner: None,
+            cancel_requested: false,
+            notice: None,
+            chat_visible: true,
+            state: "waiting",
+        };
+        assert!(permission_owner_matches(&state, &owner));
+        state.generation = 8;
+        assert!(!permission_owner_matches(&state, &owner));
+        state.generation = 7;
+        state.turn.as_mut().unwrap().id = "other".into();
+        assert!(!permission_owner_matches(&state, &owner));
+        state.turn.as_mut().unwrap().id = "m1".into();
+        state.client = None;
+        assert!(!permission_owner_matches(&state, &owner));
+    }
+
+    #[test]
     fn prompt_binding_rejects_zero_and_mismatched_request_ids() {
         assert!(!prompt_matches(None, 0));
         assert!(!prompt_matches(Some(41), 0));
@@ -2808,6 +2956,8 @@ mod tests {
         assert!(!silence_due(1_000, 1_000 + SILENCE_TIMEOUT_MS - 1));
         assert!(silence_due(1_000, 1_000 + SILENCE_TIMEOUT_MS));
         assert!(silence_due(1_000, u64::MAX));
+        assert!(!should_emit_silence(1_000, 1_000 + SILENCE_TIMEOUT_MS, true), "waiting for approval must not stack a silence banner");
+        assert!(should_emit_silence(1_000, 1_000 + SILENCE_TIMEOUT_MS, false));
     }
 
     #[test]

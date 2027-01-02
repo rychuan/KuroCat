@@ -42,6 +42,13 @@ pub(crate) struct Rect {
     pub h: f64,
 }
 
+#[derive(Clone, Copy)]
+struct FrozenGeometry {
+    anchor: (f64, f64),
+    area: Rect,
+    scale: f64,
+}
+
 pub(crate) fn resolve_anchor(
     origin: (f64, f64),
     main_size: (f64, f64),
@@ -79,6 +86,11 @@ pub(crate) fn clamp_pos_to_area(pos: (f64, f64), size: (f64, f64), area: Rect, s
 fn anchor_store() -> &'static Mutex<Option<(f64, f64)>> {
     static ANCHOR: OnceLock<Mutex<Option<(f64, f64)>>> = OnceLock::new();
     ANCHOR.get_or_init(|| Mutex::new(None))
+}
+
+fn frozen_geometry_store() -> &'static Mutex<Option<FrozenGeometry>> {
+    static GEOMETRY: OnceLock<Mutex<Option<FrozenGeometry>>> = OnceLock::new();
+    GEOMETRY.get_or_init(|| Mutex::new(None))
 }
 
 fn custom_pos_store() -> &'static Mutex<Option<(i32, i32)>> {
@@ -250,20 +262,34 @@ fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     Ok(window)
 }
 
+fn geometry_for_position(custom: bool, frozen: Option<FrozenGeometry>, current: (f64, Rect)) -> (f64, Rect) {
+    if !custom {
+        if let Some(frozen) = frozen {
+            return (frozen.scale, frozen.area);
+        }
+    }
+    current
+}
+
 fn position(app: &AppHandle, window: &WebviewWindow, height: Option<f64>) -> Result<(), String> {
-    let (scale, area) = window_work_area(app, window)?;
+    let custom = *custom_pos_store().lock().unwrap_or_else(|e| e.into_inner());
+    let frozen = *frozen_geometry_store().lock().unwrap_or_else(|e| e.into_inner());
+    let (scale, area) = geometry_for_position(custom.is_some(), frozen, window_work_area(app, window)?);
     let config = crate::local::hermes_acp::window_config();
     let current = window.outer_size().map(|size| size.height as f64 / scale).unwrap_or(COMPACT_HEIGHT);
     let requested = height.unwrap_or(current);
     let (width, height) = clamp_dimensions(config.width, requested, &config.height_mode, area, scale);
-    let custom = *custom_pos_store().lock().unwrap_or_else(|e| e.into_inner());
     if let Some((cx, cy)) = custom {
         let (x, y) = clamp_pos_to_area((cx as f64, cy as f64), (width * scale, height * scale), area, scale);
         return set_window_pos(window, x.round() as i32, y.round() as i32);
     }
-    let (origin, main_size, _, _) = main_geometry(app)?;
-    let offset = *anchor_store().lock().unwrap_or_else(|e| e.into_inner());
-    let anchor = resolve_anchor((origin.x as f64, origin.y as f64), main_size, scale, offset);
+    let anchor = if let Some(frozen) = frozen {
+        frozen.anchor
+    } else {
+        let (origin, main_size, _, _) = main_geometry(app)?;
+        let offset = *anchor_store().lock().unwrap_or_else(|e| e.into_inner());
+        resolve_anchor((origin.x as f64, origin.y as f64), main_size, scale, offset)
+    };
     let ((x, y), _) = place_dialog(anchor, (width * scale, height * scale), area, scale);
     set_window_pos(window, x.round() as i32, y.round() as i32)
 }
@@ -276,6 +302,10 @@ fn show(app: &AppHandle, window: &WebviewWindow, anchor: Option<(f64, f64)>) -> 
         *anchor_store().lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     let (scale, area) = window_work_area(app, window)?;
+    let (origin, main_size, _, _) = main_geometry(app)?;
+    let offset = *anchor_store().lock().unwrap_or_else(|e| e.into_inner());
+    let resolved_anchor = resolve_anchor((origin.x as f64, origin.y as f64), main_size, scale, offset);
+    *frozen_geometry_store().lock().unwrap_or_else(|e| e.into_inner()) = Some(FrozenGeometry { anchor: resolved_anchor, area, scale });
     let config = crate::local::hermes_acp::window_config();
     let current = window.outer_size().map(|size| size.height as f64 / scale).unwrap_or(COMPACT_HEIGHT);
     let requested = if config.height_mode == "manual" { config.height.unwrap_or(current) } else { current };
@@ -313,6 +343,7 @@ pub fn hide(app: &AppHandle) -> Result<(), String> {
             window.hide().map_err(|e| e.to_string())?;
             crate::local::hermes_acp::note_window_visibility(app, false);
             let _ = app.emit_to(CHAT_WINDOW_LABEL, CHAT_HIDDEN_EVENT, ());
+            *frozen_geometry_store().lock().unwrap_or_else(|e| e.into_inner()) = None;
             Ok(())
         }
         None => Ok(()),
@@ -434,6 +465,19 @@ mod tests {
         assert_eq!(CHAT_WIDTH, 408.0);
         assert_eq!(resolve_anchor((100.0, 200.0), (300.0, 400.0), 2.0, Some((50.0, 60.0))), (200.0, 320.0));
         assert_eq!(resolve_anchor((100.0, 200.0), (300.0, 400.0), 1.0, None), (250.0, 440.0));
+    }
+
+    #[test]
+    fn shown_geometry_stays_frozen_until_a_custom_drag_takes_over() {
+        let frozen = FrozenGeometry { anchor: (100.0, 200.0), area: AREA, scale: 1.0 };
+        let current_area = Rect { x: 500.0, y: 500.0, w: 800.0, h: 600.0 };
+        let (scale, area) = geometry_for_position(false, Some(frozen), (2.0, current_area));
+        assert_eq!(scale, 1.0);
+        assert_eq!(area, AREA);
+        assert_eq!(frozen.anchor, (100.0, 200.0));
+        let (custom_scale, custom_area) = geometry_for_position(true, Some(frozen), (2.0, current_area));
+        assert_eq!(custom_scale, 2.0);
+        assert_eq!(custom_area, current_area);
     }
 
     #[test]

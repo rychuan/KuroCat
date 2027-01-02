@@ -31,6 +31,40 @@ export function shouldPollExternalWorking({ visible, backend, conn, canCancel }:
   return visible && backend === 'orca' && conn === 'working' && !canCancel;
 }
 
+export function usagePercent(used: number | null, size: number | null): number | null {
+  if (used === null || size === null || size <= 0) return null;
+  return Math.max(0, Math.min(100, Math.round((used / size) * 100)));
+}
+
+export function targetOptionsSignature(target: Pick<ChatState, 'bots' | 'chats' | 'selectedBotId' | 'selectedSessionId'>): string {
+  return JSON.stringify([target.bots ?? [], target.chats, target.selectedBotId, target.selectedSessionId]);
+}
+
+export interface EscapeInputs {
+  pathOpen: boolean;
+  popoverOpen: boolean;
+  armed: boolean;
+  busy: boolean;
+  hasDraft: boolean;
+  hideArmed: boolean;
+}
+export type EscapeAction = 'path' | 'popover' | 'disarm' | 'busy' | 'arm-hide' | 'hide';
+export function escapeAction(input: EscapeInputs): EscapeAction {
+  if (input.pathOpen) return 'path';
+  if (input.popoverOpen) return 'popover';
+  if (input.armed) return 'disarm';
+  if (input.busy) return 'busy';
+  if (input.hasDraft && !input.hideArmed) return 'arm-hide';
+  return 'hide';
+}
+
+export function latestUserText(messages: readonly StoredMessage[]): string | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === 'user') return messages[index].text;
+  }
+  return null;
+}
+
 export function sameMessages(left: readonly StoredMessage[], right: readonly StoredMessage[]): boolean {
   if (left.length !== right.length) return false;
   return left.every((message, index) => {

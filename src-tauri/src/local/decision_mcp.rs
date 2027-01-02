@@ -7,6 +7,7 @@ use crate::mcp::{
 };
 use serde_json::{json, Value};
 use std::time::Duration;
+use tauri::{AppHandle, Emitter};
 
 const PLATE_TEXT_MAX_CHARS: usize = 16;
 const PLATE_DEFAULT_TTL_MS: u64 = 15_000;
@@ -134,13 +135,14 @@ pub(crate) fn try_execute_tool(name: &str, args: &Value, on_agent_event: &dyn Fn
     }
 }
 
-pub(crate) fn execute_ask_blocking(parsed: &Value) -> Result<Value, String> {
+fn execute_ask_with_observer(parsed: &Value, on_enqueued: impl FnOnce(u64)) -> Result<Value, String> {
     let prompt = parse_ask_request(parsed).map_err(str::to_string)?;
     let timeout_ms = prompt.timeout_ms;
     let broker = ask_broker();
     if broker.has_frontend_handler() {
         if !is_ask_enabled() { return Ok(disabled_ask()); }
         let (ask_id, rx) = broker.enqueue(prompt).map_err(|c| if c == "busy" { "Too many pending confirmation bubbles (max 3)".to_string() } else { c.to_string() })?;
+        on_enqueued(ask_id);
         return Ok(match rx.recv_timeout(Duration::from_millis(timeout_ms)) {
             Ok(AskResolution::Answered { index, answer }) => json!({ "ok": true, "id": ask_id, "index": index, "answer": answer }),
             Ok(AskResolution::Cancelled { reason }) if reason == "disabled" => json!({ "ok": false, "id": ask_id, "disabled": true }),
@@ -153,6 +155,22 @@ pub(crate) fn execute_ask_blocking(parsed: &Value) -> Result<Value, String> {
     let port = if settings.mcp_port == 0 { 27420 } else { settings.mcp_port };
     post_loopback_json_with_response(port, "/ask", parsed, timeout_ms.saturating_add(3_000))
         .ok_or_else(|| "Could not reach running KuroCat desktop confirmation UI on loopback /ask".into())
+}
+
+pub(crate) fn execute_ask_blocking(parsed: &Value) -> Result<Value, String> {
+    execute_ask_with_observer(parsed, |_| {})
+}
+
+pub(crate) fn execute_ask_blocking_observed(parsed: &Value, on_enqueued: impl FnOnce(u64)) -> Result<Value, String> {
+    execute_ask_with_observer(parsed, on_enqueued)
+}
+
+pub(crate) fn resolve_ask_from_chat(app: &AppHandle, ask_id: u64, index: usize) -> bool {
+    if index > 1 || !crate::mcp::resolve_ask(ask_id, index) {
+        return false;
+    }
+    let _ = app.emit_to("main", "kuro-ask-cancel", &crate::mcp::AskCancelEvent { id: ask_id, reason: "resolved".into() });
+    true
 }
 
 #[cfg(test)]
