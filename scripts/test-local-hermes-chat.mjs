@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripJsComments } from './strip-js-comments.mjs';
 import { HEAD_CHAT_TAP, HeadTapTracker } from '../src/local/headChatTap.ts';
+import { shouldPollExternalWorking } from '../src/local/chat/chatTarget.ts';
 import { parseInline, parseMarkdown } from '../src/local/chat/markdown.ts';
 import { ChatModel, FILE_LIMIT, IMAGE_LIMITS, INLINE_FILE_BYTES, attachmentFromDataUrl, chatCopy, formatBytes, identityLabel, imageRejection, isBinaryFile, shortCwd, statusLabel } from '../src/local/chat/types.ts';
 
@@ -614,4 +616,398 @@ test('busy turns lock model, shield and cwd, and the shield speaks three distinc
   assert.match(zh.sensitiveNote, /敏感路径仍询问/);
   assert.equal(IMAGE_LIMITS.maxImages, 4);
   assert.equal(IMAGE_LIMITS.maxBytes, 8 * 1024 * 1024);
+});
+
+// ---- Item 192: unsent-turn draft rollback, the 180 s silence notice, external polling follow-up ----
+
+const chatEventEnum = (rust) => {
+  const start = rust.indexOf('pub enum ChatEvent {');
+  assert.ok(start >= 0, lost('hermes_acp.rs 没有 ChatEvent'));
+  return { head: rust.slice(Math.max(0, start - 80), start), body: rust.slice(start, rust.indexOf('\n}', start)) };
+};
+
+test('RestoreDraft carries camelCase rollbackIds on the wire from both backends', () => {
+  const rust = stripJsComments(read('src-tauri/src/local/hermes_acp.rs'));
+  const { head, body } = chatEventEnum(rust);
+  assert.match(head, /#\[serde\(tag = "type", rename_all = "camelCase"\)\]\s*$/, lost('ChatEvent 的 tag 没有 camelCase'));
+  assert.match(body, /#\[serde\(rename_all = "camelCase"\)\]\s*RestoreDraft \{ text: String, images: Vec<ImageAttachment>, files: Vec<FileDescriptor>, message: String, rollback_ids: Vec<String> \}/, lost('RestoreDraft 没有按 camelCase 序列化 rollback_ids 字段'));
+  assert.doesNotMatch(body, /rollbackIds|rename = "rollbackIds"/, lost('Rust 字段名被直接改成了 camelCase'));
+  // Every construction of the event names rollback_ids: the Hermes path passes the optimistic pair, the Orca path an empty list.
+  const constructions = rust.slice(0, rust.indexOf('\nmod tests {')).split('ChatEvent::RestoreDraft {').slice(1).filter((rest) => !rest.startsWith(' text: String'));
+  assert.equal(constructions.length, 1, lost('Hermes 路径构造 RestoreDraft 的次数变了'));
+  const orca = stripJsComments(read('src-tauri/src/local/orca_bot_chat.rs'));
+  const orcaDraft = orca.slice(orca.indexOf('ChatEvent::RestoreDraft {'));
+  assert.match(orcaDraft.slice(0, 200), /message: error\.message, rollback_ids: Vec::new\(\) \}/, lost('Orca 路径的 RestoreDraft 没有带空 rollback_ids'));
+  assert.match(rust, /emit_chat\(app, &ChatEvent::RestoreDraft \{ text, images, files, message, rollback_ids \}\);/, lost('Hermes 路径的 RestoreDraft 没有带 rollback_ids'));
+  assert.match(rust, /fn optimistic_rollback_ids\(turn_id: &str\) -> Vec<String> \{\s*let user_id = turn_id\.strip_prefix\("m-"\)\.map\(\|suffix\| format!\("u-\{suffix\}"\)\)\.unwrap_or_default\(\);/, lost('回滚 ID 不再按 u-/m- 成对推导'));
+  assert.match(rust, /id: format!\("u-\{now\}"\),[\s\S]{0,400}id: format!\("m-\{now\}"\),/, lost('local_hermes_send 的乐观消息 ID 不再共用同一个时间戳'));
+  // rollback only happens when the prompt was never written; a failed write goes through fail_turn instead.
+  const flow = rust.slice(rust.indexOf('fn send_flow('), rust.indexOf('fn can_recycle_client('));
+  assert.match(flow, /Err\(error\) => \{\s*rollback_unsent_turn\(&app, &turn_id, text, images, files, error\);/, lost('connect 失败没有回滚乐观消息并恢复草稿'));
+  assert.match(flow, /Ok\(id\) => id,\s*Err\(error\) => \{\s*fail_turn\(&app, &error\);\s*set_state\(&app, "offline"\);/, lost('begin_prompt 写失败路径被改成回填草稿，可能重复发送'));
+  assert.match(read('src-tauri/src/local/hermes_acp.rs'), /\/\/ A write was attempted: delivery is unknown, so never restore a draft here\./, lost('写失败不回填草稿的原因说明丢了'));
+  // The Rust serialization itself is covered by a unit test that must stay.
+  assert.match(rust, /fn restore_draft_serializes_rollback_ids_as_camel_case\(\)[\s\S]*?payload\["rollbackIds"\], json!\(\["u-123", "m-123"\]\)\)[\s\S]*?payload\.get\("rollback_ids"\)\.is_none\(\)/, lost('Rust 侧 camelCase 序列化单测丢了'));
+  const types = read('src/local/chat/types.ts');
+  assert.match(types, /\| \{ type: 'restoreDraft'; text: string; images: ImageAttachment\[\]; files: FileDescriptor\[\]; message: string; rollbackIds: string\[\] \}/, lost('前端 ChatEvent 的 restoreDraft 没有 rollbackIds'));
+});
+
+test('ChatModel.rollback removes exactly the listed messages and treats an empty list as a no-op', () => {
+  const message = (id, role) => ({ id, role, text: id, imageCount: 0, attachments: [], thought: null, tools: [], at: 0 });
+  const model = new ChatModel();
+  model.load([message('u-7', 'user'), message('m-7', 'assistant'), message('older', 'assistant')], 'm-7', { title: 'Bash', detail: 'ls' });
+  assert.equal(model.rollback(['u-7', 'm-7']), true, lost('乐观消息对没有被移除'));
+  assert.deepEqual(model.messages.map((item) => item.id), ['older'], lost('回滚误删了历史消息'));
+  assert.equal(model.streamingId, null, lost('被回滚消息的 streamingId 没有清掉'));
+  assert.equal(model.permission, null, lost('回滚后审批横幅没有清掉'));
+  assert.equal(model.rollback(['u-7', 'm-7']), false, lost('重复回滚没有保持幂等'));
+  assert.deepEqual(model.messages.map((item) => item.id), ['older']);
+
+  // An unrelated streaming turn survives a rollback of other ids.
+  model.load([message('u-1', 'user'), message('m-1', 'assistant'), message('m-9', 'assistant')], 'm-9');
+  assert.equal(model.rollback(['u-1', 'm-1']), true);
+  assert.equal(model.streamingId, 'm-9', lost('回滚清掉了无关的 streamingId'));
+  assert.deepEqual(model.messages.map((item) => item.id), ['m-9']);
+
+  // Empty list (the Orca path): nothing is removed, nothing is cleared.
+  model.load([message('u-2', 'user'), message('m-2', 'assistant')], 'm-2', { title: 'Read', detail: 'a' });
+  assert.equal(model.rollback([]), false, lost('空回滚列表返回了 true'));
+  assert.deepEqual([model.messages.length, model.streamingId, model.permission], [2, 'm-2', { title: 'Read', detail: 'a' }], lost('空回滚列表动了消息、streamingId 或审批'));
+  // Unknown ids remove nothing and leave the streaming owner alone.
+  assert.equal(model.rollback(['nope']), false);
+  assert.deepEqual([model.messages.length, model.streamingId], [2, 'm-2'], lost('无关 ID 的回滚动了消息或 streamingId'));
+});
+
+// The window functions lifted out of agentChatMain.ts and run against stub nodes and a controllable timer.
+const LIFTED = ['syncExternalPolling', 'pollExternalWorking', 'applyState', 'handleEvent', 'hide'];
+
+function windowFunctionSource(source, name) {
+  const start = source.search(new RegExp(`\n(?:async )?function ${name}\\(`));
+  assert.ok(start >= 0, lost(`agentChatMain.ts 没有 ${name}`));
+  const firstLine = source.slice(start + 1, source.indexOf('\n', start + 1));
+  if (firstLine.trimEnd().endsWith('}') && (firstLine.match(/\{/g) ?? []).length === (firstLine.match(/\}/g) ?? []).length) return firstLine;
+  return source.slice(start + 1, source.indexOf('\n}', start) + 2);
+}
+
+async function loadWindow() {
+  const source = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  const functions = LIFTED.map((name) => windowFunctionSource(source, name));
+  const modules = ['chatTarget.ts', 'types.ts'].map((rel) => pathToFileURL(path.join(ROOT, 'src/local/chat', rel)).href);
+  const file = path.join(os.tmpdir(), `kc-window-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.mts`);
+  writeFileSync(file, `
+import { isActiveConn, shouldPollExternalWorking } from '${modules[0]}';
+import { ChatModel, chatCopy, statusLabel } from '${modules[1]}';
+${functions.join('\nexport ')}
+export const timers = { cleared: [], intervals: new Map(), next: 1, lastMs: 0 };
+export const window = {
+  setInterval: (callback, ms) => { timers.lastMs = ms; const id = timers.next++; timers.intervals.set(id, callback); return id; },
+  clearInterval: (id) => { timers.cleared.push(id); timers.intervals.delete(id); },
+};
+export const calls = { renderMessages: 0, renderPermission: 0, renderAttachments: 0, renderStream: 0, flash: [], applySnapshot: [], updateComposer: 0, invoke: [] };
+export const model = new ChatModel();
+export const drafts = new Map();
+export const input = { value: '', disabled: false, placeholder: '', style: {} };
+export const view = { backend: 'hermes', conn: 'offline', identity: { botName: '', cwd: '', profile: 'default' }, notice: null, canCancel: false,
+  visible: false, externalPollTimer: 0, externalPollInFlight: false, pending: [], supported: true };
+export let copy = chatCopy('zh-CN');
+const element = () => { const toggles = new Map(); return { dataset: {}, toggles, textContent: '', title: '', classList: { toggle: (name, on) => toggles.set(name, Boolean(on)) } }; };
+const elements = {};
+const named = (selector) => (elements[selector] ??= element());
+export const must = named;
+export const root = named('#agent-chat-root'); export const statusNode = named('.kc-status');
+export const banner = named('.kc-banner'); export const bannerText = named('.kc-banner-text'); export const reconnectButton = named('.kc-reconnect');
+export let settlePoll = null;
+const invoke = (command) => { calls.invoke.push(command); return new Promise((resolve, reject) => { settlePoll = { resolve, reject }; }); };
+const updateComposer = () => { calls.updateComposer += 1; };
+const autoResizeInput = () => {};
+const renderAttachments = () => { calls.renderAttachments += 1; };
+const renderMessages = () => { calls.renderMessages += 1; };
+const renderPermission = () => { calls.renderPermission += 1; };
+const renderStream = () => { calls.renderStream += 1; };
+const flash = (text) => { calls.flash.push(text); };
+const applySnapshot = (snapshot) => { calls.applySnapshot.push(snapshot); };
+`);
+  try {
+    return await import(pathToFileURL(file).href);
+  } finally {
+    unlinkSync(file);
+  }
+}
+
+const stored = (id, role = 'assistant') => ({ id, role, text: id, imageCount: 0, attachments: [], thought: null, tools: [], at: 0 });
+const DRAFT_IMAGES = Array.from({ length: 4 }, (_, index) => ({ mimeType: 'image/png', data: 'AAAA', name: `p${index}.png`, size: 10 }));
+const DRAFT_FILES = Array.from({ length: 8 }, (_, index) => ({ name: `f${index}.txt`, extension: 'txt', size: 1, mimeType: 'text/plain', path: `/tmp/f${index}.txt`, uri: `file:///tmp/f${index}.txt` }));
+const restoreDraft = (overrides) => ({ type: 'restoreDraft', text: '请看这些文件', images: DRAFT_IMAGES, files: DRAFT_FILES, message: 'connect failed', ...overrides });
+
+test('restoreDraft removes the optimistic pair and brings back the text, four images and eight files', async () => {
+  const ui = await loadWindow();
+  ui.view.conn = 'working';
+  ui.model.load([stored('older'), stored('u-7', 'user'), stored('m-7')], 'm-7', { title: 'Bash', detail: 'ls' });
+  ui.input.value = '';
+  ui.view.pending = [];
+  const before = { ...ui.calls };
+  ui.handleEvent(restoreDraft({ rollbackIds: ['u-7', 'm-7'] }));
+  assert.deepEqual(ui.model.messages.map((item) => item.id), ['older'], lost('Hermes 回滚没有原子移除乐观消息对'));
+  assert.equal(ui.model.streamingId, null, lost('回滚后 streamingId 仍指向被移除的消息'));
+  assert.equal(ui.calls.renderMessages, before.renderMessages + 1, lost('移除乐观消息后没有重绘消息列表'));
+  assert.equal(ui.calls.renderAttachments, before.renderAttachments + 1, lost('恢复草稿后没有重画附件区'));
+  assert.equal(ui.input.value, '请看这些文件', lost('草稿文字没有恢复'));
+  assert.equal(ui.view.pending.length, 12, lost('草稿附件没有完整恢复（应为 4 图 + 8 文件）'));
+  const images = ui.view.pending.slice(0, 4);
+  const files = ui.view.pending.slice(4);
+  assert.ok(images.every((item) => item.kind === 'image' && item.name.endsWith('.png')), lost('恢复的图片附件形态不对'));
+  assert.deepEqual(images.map((item) => item.name), ['p0.png', 'p1.png', 'p2.png', 'p3.png']);
+  assert.ok(files.every((item) => item.kind === 'file' && item.path.startsWith('/tmp/f')), lost('恢复的文件附件形态不对'));
+  assert.deepEqual(files.map((item) => item.path), DRAFT_FILES.map((item) => item.path), lost('八个文件没有按原顺序恢复'));
+  assert.equal(ui.calls.flash.at(-1), `${ui.copy.failed}：connect failed`, lost('恢复草稿后没有提示失败原因'));
+  assert.equal(ui.calls.renderStream, before.renderStream, lost('回滚后还在给被移除的消息画流式增量'));
+});
+
+test('restoreDraft with an empty rollbackIds neither redraws nor clears the streaming message', async () => {
+  const ui = await loadWindow();
+  ui.view.conn = 'working';
+  ui.model.load([stored('u-7', 'user'), stored('m-7'), stored('older')], 'm-7', { title: 'Bash', detail: 'ls' });
+  const before = { ...ui.calls };
+  ui.handleEvent(restoreDraft({ rollbackIds: [] }));
+  assert.equal(ui.calls.renderMessages, before.renderMessages, lost('Orca 的空回滚也重绘了消息列表'));
+  assert.equal(ui.calls.renderStream, before.renderStream, lost('空回滚触发了流式重绘'));
+  assert.equal(ui.model.streamingId, 'm-7', lost('空回滚清掉了正在生成的 streamingId'));
+  assert.deepEqual(ui.model.messages.map((item) => item.id), ['u-7', 'm-7', 'older'], lost('空回滚动了已有消息'));
+  assert.deepEqual(ui.model.permission, { title: 'Bash', detail: 'ls' }, lost('空回滚清掉了审批横幅'));
+  assert.equal(ui.input.value, '请看这些文件', lost('空回滚时草稿文字没有恢复'));
+  assert.equal(ui.view.pending.length, 12, lost('空回滚时附件没有恢复'));
+  assert.equal(ui.calls.renderAttachments, before.renderAttachments + 1, lost('空回滚时没有重画附件区'));
+  // A rollback naming ids that are not on screen changes nothing either.
+  ui.handleEvent(restoreDraft({ rollbackIds: ['u-404', 'm-404'] }));
+  assert.equal(ui.calls.renderMessages, before.renderMessages, lost('没有命中任何消息的回滚也重绘了列表'));
+  assert.equal(ui.model.streamingId, 'm-7', lost('没有命中的回滚清掉了 streamingId'));
+  // Missing rollbackIds (an old backend) is treated like an empty list.
+  ui.handleEvent({ type: 'restoreDraft', text: 'x', images: [], files: [], message: 'old backend' });
+  assert.equal(ui.model.streamingId, 'm-7', lost('缺少 rollbackIds 的事件清掉了 streamingId'));
+});
+
+test('the silence notice keeps the banner up in every connection state and the notice event repaints', async () => {
+  const ui = await loadWindow();
+  const notice = { code: 'hermes_silence', message: '180 秒未收到 Hermes 事件，仍在等待；可停止后重连。', canOpen: false };
+  const hidden = () => ui.banner.toggles.get('is-hidden');
+  for (const state of ['ready', 'busy', 'working', 'waiting', 'connecting']) {
+    ui.applyState(state);
+    assert.equal(hidden(), true, lost(`${state} 且没有 notice 时横幅没有隐藏`));
+  }
+  assert.equal(ui.bannerText.textContent, ui.copy.offline, lost('Hermes 没有提示时的横幅文案不对'));
+
+  ui.view.notice = notice;
+  for (const state of ['ready', 'busy', 'working', 'waiting', 'connecting', 'offline', 'error']) {
+    ui.applyState(state);
+    assert.equal(hidden(), false, lost(`${state} 下 notice 没有取消横幅的 is-hidden`));
+    assert.equal(ui.bannerText.textContent, notice.message, lost('横幅没有显示 notice 的原文'));
+    assert.equal(ui.root.dataset.state, state, lost('notice 事件的 state 写错了'));
+    assert.equal(ui.statusNode.textContent, ui.copy.states[state], lost(`状态节点没有跟随连接状态 ${state}`));
+  }
+  // Offline and error show the banner without any notice; the reconnect button follows only those two states.
+  ui.view.notice = null;
+  for (const state of ['offline', 'error']) {
+    ui.applyState(state);
+    assert.deepEqual([hidden(), ui.reconnectButton.toggles.get('is-hidden'), ui.bannerText.textContent], [false, false, ui.copy.offline], lost(`${state} 没有显示横幅与重连按钮`));
+  }
+  ui.applyState('ready');
+  assert.equal(ui.reconnectButton.toggles.get('is-hidden'), true, lost('ready 状态仍显示重连按钮'));
+
+  // The notice event only updates the banner through applyState at the current state.
+  ui.view.conn = 'busy';
+  ui.view.notice = null;
+  ui.applyState('busy');
+  ui.handleEvent({ type: 'notice', notice });
+  assert.deepEqual([ui.view.notice, hidden(), ui.bannerText.textContent, ui.root.dataset.state], [notice, false, notice.message, 'busy'], lost('notice 事件没有在当前状态上重画横幅'));
+  ui.handleEvent({ type: 'notice', notice: null });
+  assert.deepEqual([ui.view.notice, hidden()], [null, true], lost('notice=null 事件没有重新隐藏横幅'));
+  // The banner class really hides: the stylesheet rule must exist, or the class alone proves nothing.
+  const css = read('src/local/chat/agentChat.css');
+  assert.match(css, /#agent-chat-root \.kc-banner\.is-hidden \{ display: none; \}/, lost('横幅 is-hidden 没有对应的 display:none 规则'));
+  assert.match(read('agent-chat.html'), /<div class="kc-banner is-hidden" role="status">\s*<span class="kc-banner-text"><\/span>/, lost('横幅初始没有隐藏'));
+});
+
+test('the 180 s silence watchdog, its notice and the cancel watchdog are locked in the backend', () => {
+  const rust = stripJsComments(read('src-tauri/src/local/hermes_acp.rs'));
+  assert.match(rust, /const SILENCE_TIMEOUT_MS: u64 = 180_000;/, lost('静默看门狗不再是 180 秒'));
+  assert.match(rust, /fn silence_due\(last_event_at: u64, now: u64\) -> bool \{\s*now\.saturating_sub\(last_event_at\) >= SILENCE_TIMEOUT_MS\s*\}/, lost('静默判定没有用 >= 180 秒'));
+  assert.match(rust, /fn spawn_silence_watcher\(app: AppHandle, client: Arc<Client>, turn_id: String, prompt_id: u64\)/, lost('静默看门狗没有绑定 turn 与 prompt'));
+  const watcher = rust.slice(rust.indexOf('fn spawn_silence_watcher('), rust.indexOf('fn is_trusted_hooks_cwd_in('));
+  assert.match(watcher, /s\.turn\.as_ref\(\)\.is_some_and\(\|turn\| turn\.id == turn_id\)\s*&& s\.turn_prompt_id == Some\(prompt_id\)\s*&& s\.client\.as_ref\(\)\.is_some_and\(\|current\| Arc::ptr_eq\(current, &client\)\)/, lost('静默看门狗没有同时校验 turn、prompt_id 与 client 身份'));
+  assert.match(watcher, /code: "hermes_silence"\.into\(\),\s*message: "180 秒未收到 Hermes 事件，仍在等待；可停止后重连。"\.into\(\),\s*can_open: false,/, lost('静默 notice 的 code/文案/可打开标记变了'));
+  assert.match(watcher, /std::thread::sleep\(Duration::from_secs\(1\)\)/, lost('静默看门狗不再是每秒检查'));
+  assert.match(rust, /spawn_silence_watcher\(app, client, turn_id, prompt_id\);/, lost('send_flow 绑定 prompt 后没有启动静默看门狗'));
+  assert.match(rust, /fn touch_client\(app: &AppHandle, client: &Client\) \{[\s\S]{0,260}notice\.code == "hermes_silence"\)[\s\S]{0,80}set_hermes_notice\(app, None\)/, lost('收到 Hermes 事件后没有清掉静默 notice'));
+  assert.match(rust, /touch_client\(app, client\);\s*finish_turn\(app, result_of\(message\)\);/, lost('prompt 收尾时没有先刷新事件时间'));
+  const finish = rust.slice(rust.indexOf('fn finish_turn('), rust.indexOf('fn optimistic_rollback_ids('));
+  assert.match(finish, /set_state\(app, "ready"\);\s*set_hermes_notice\(app, None\);/, lost('轮次结束后没有清除 notice'));
+  const fail = rust.slice(rust.indexOf('fn fail_turn('), rust.indexOf('fn finish_turn('));
+  assert.match(fail, /emit_agent\(app, "error", None\);\s*set_hermes_notice\(app, None\);/, lost('失败轮次没有清除 notice'));
+  assert.match(rust, /fn set_hermes_notice\(app: &AppHandle, notice: Option<crate::local::orca_bot_chat::ChatNotice>\) \{[\s\S]{0,160}if s\.notice == notice \{\s*return false;/, lost('notice 没有变化时仍在重复广播'));
+
+  // Notice serializes as {type:'notice', notice:{code,message,canOpen}} and as null when absent.
+  const { head, body } = chatEventEnum(rust);
+  assert.match(head, /#\[serde\(tag = "type", rename_all = "camelCase"\)\]\s*$/);
+  assert.match(body, /\n\s*Notice \{ notice: Option<crate::local::orca_bot_chat::ChatNotice> \},/, lost('ChatEvent 没有 Notice 变体'));
+  assert.doesNotMatch(body, /skip_serializing_if|serde\(with/, lost('Notice 变体加了跳过序列化，notice=null 时字段会消失'));
+  const orca = stripJsComments(read('src-tauri/src/local/orca_bot_chat.rs'));
+  assert.match(orca, /#\[derive\(Serialize, Clone, Debug, PartialEq, Eq\)\]\s*#\[serde\(rename_all = "camelCase"\)\]\s*pub struct ChatNotice \{\s*pub code: String,\s*pub message: String,\s*pub can_open: bool,\s*\}/, lost('ChatNotice 没有按 camelCase 序列化 code/message/canOpen'));
+  assert.match(rust, /notice: with_state\(\|s\| s\.notice\.clone\(\)\),/, lost('local_hermes_state 没有带回 notice'));
+  const types = read('src/local/chat/types.ts');
+  assert.match(types, /export interface ChatNotice \{ code: string; message: string; canOpen: boolean \}/);
+  assert.match(types, /\| \{ type: 'notice'; notice: ChatNotice \| null \}/, lost('前端 ChatEvent 没有 notice 事件'));
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  assert.match(view, /if \(event\.type === 'notice'\) \{\s*view\.notice = event\.notice;\s*applyState\(view\.conn\);\s*return;\s*\}/, lost('前端 notice 事件没有走 applyState 重画'));
+
+  // Prompt binding: a non-zero request id that equals the turn's prompt id.
+  assert.match(rust, /fn prompt_matches\(turn_prompt_id: Option<u64>, client_prompt_id: u64\) -> bool \{\s*client_prompt_id != 0 && turn_prompt_id == Some\(client_prompt_id\)\s*\}/, lost('prompt 绑定没有同时要求非零且与 turn_prompt_id 相等'));
+  assert.match(rust, /fn event_key_locked\(s: &State, client: &Arc<Client>, params: &Value\) -> Option<String> \{\s*if !prompt_matches\(s\.turn_prompt_id, client\.prompt_id\.load\(Ordering::SeqCst\)\) \{\s*return None;\s*\}\s*session_key_locked\(s, client, params\)/, lost('事件没有先过 prompt 绑定'));
+  assert.match(rust, /s\.turn\.is_some\(\)\s*&& s\.turn_prompt_id\.is_none\(\)[\s\S]{0,200}&& client\.prompt_id\.load\(Ordering::SeqCst\) != 0/, lost('prompt 绑定前的提前事件没有缓冲'));
+  assert.match(rust, /s\.turn_prompt_id = Some\(prompt_id\);/, lost('send_flow 没有记录本轮的 prompt_id'));
+
+  // The cancel watchdog claims the client under the lock and stops the child outside it.
+  const cancel = rust.slice(rust.indexOf('pub fn local_hermes_cancel('), rust.indexOf('fn status_for('));
+  assert.match(cancel, /&& s\.client\.as_ref\(\)\.is_some_and\(\|current\| Arc::ptr_eq\(current, &client_for_wd\)\);\s*if claimed \{\s*client_for_wd\.prompt_id\.store\(0, Ordering::SeqCst\);\s*s\.turn_prompt_id = None;\s*s\.client = None;\s*s\.client_profile = None;\s*s\.client_cwd = None;\s*\}\s*claimed\s*\}\);\s*if claimed \{\s*client_for_wd\.stop\(\);\s*finish_turn\(&app_for_wd, Ok\(json!\(\{ "stopReason": "cancelled" \}\)\)\);\s*set_state\(&app_for_wd, "offline"\);/, lost('取消看门狗没有在锁内认领 client、在锁外 stop 子进程并收尾'));
+  const claim = cancel.indexOf('s.client = None;');
+  const stop = cancel.indexOf('client_for_wd.stop();');
+  const lockEnd = cancel.indexOf('claimed\n            });');
+  assert.ok(claim >= 0 && lockEnd > claim && stop > lockEnd, lost('client.stop() 被挪进了 STATE 锁内'));
+});
+
+test('external working polling requires all four inputs; any other combination stops and clears the timer', () => {
+  const inputs = ['visible', 'backend', 'conn', 'canCancel'];
+  const values = { visible: [true, false], backend: ['orca', 'hermes'], conn: ['working', 'ready', 'error', 'offline', 'busy', 'waiting', 'connecting'], canCancel: [false, true] };
+  let combinations = 0;
+  for (const visible of values.visible) for (const backend of values.backend) for (const conn of values.conn) for (const canCancel of values.canCancel) {
+    combinations += 1;
+    const expected = visible && backend === 'orca' && conn === 'working' && !canCancel;
+    assert.equal(shouldPollExternalWorking({ visible, backend, conn, canCancel }), expected, lost(`${visible}/${backend}/${conn}/${canCancel} 的跟进判定不对`));
+  }
+  assert.equal(combinations, 56);
+  // A pinned but unfocused window is still visible: only native visibility decides.
+  assert.equal(shouldPollExternalWorking({ visible: true, backend: 'orca', conn: 'working', canCancel: false }), true, lost('钉住失焦（visible=true）时没有继续跟进'));
+});
+
+test('polling starts once, survives state repaints, and applyState clears the timer on ready, error or offline', async () => {
+  const ui = await loadWindow();
+  Object.assign(ui.view, { visible: true, backend: 'orca', canCancel: false });
+  ui.applyState('working');
+  const timer = ui.view.externalPollTimer;
+  assert.deepEqual([timer !== 0, ui.timers.intervals.size, ui.timers.lastMs], [true, 1, 3000], lost('可见的 Orca working 没有启动 3 秒跟进'));
+  ui.applyState('working');
+  assert.deepEqual([ui.view.externalPollTimer, ui.timers.intervals.size, ui.timers.cleared.length], [timer, 1, 0], lost('重复 applyState 叠加了第二个定时器'));
+
+  for (const state of ['ready', 'error', 'offline', 'busy', 'waiting', 'connecting']) {
+    ui.applyState('working');
+    const running = ui.view.externalPollTimer;
+    assert.deepEqual([running !== 0, ui.timers.intervals.size], [true, 1], lost(`${state} 之前没有重新启动定时器`));
+    const clearedBefore = ui.timers.cleared.length;
+    ui.applyState(state);
+    assert.deepEqual([ui.view.externalPollTimer, ui.timers.intervals.size, ui.timers.cleared.length], [0, 0, clearedBefore + 1], lost(`${state} 时没有清掉 externalPollTimer`));
+    assert.equal(ui.timers.cleared.at(-1), running, lost(`${state} 时 clearInterval 的不是当前定时器`));
+  }
+  // Any one of the other three inputs turning false stops the timer as well.
+  for (const change of [{ visible: false }, { backend: 'hermes' }, { canCancel: true }]) {
+    Object.assign(ui.view, { visible: true, backend: 'orca', canCancel: false });
+    ui.applyState('working');
+    assert.notEqual(ui.view.externalPollTimer, 0, lost('复位后定时器没有重启'));
+    Object.assign(ui.view, change);
+    ui.applyState('working');
+    assert.deepEqual([ui.view.externalPollTimer, ui.timers.intervals.size], [0, 0], lost(`${JSON.stringify(change)} 时定时器仍在跑`));
+  }
+});
+
+test('poll ticks are single-flight, re-check the inputs and apply the returned snapshot once', async () => {
+  const ui = await loadWindow();
+  Object.assign(ui.view, { visible: true, backend: 'orca', conn: 'working', canCancel: false });
+  // Not wanted: the tick never reaches the backend.
+  ui.view.visible = false;
+  await ui.pollExternalWorking();
+  assert.deepEqual([ui.calls.invoke.length, ui.view.externalPollInFlight], [0, false], lost('窗口不可见时轮询仍调用了后端'));
+  ui.view.visible = true;
+
+  const first = ui.pollExternalWorking();
+  const second = ui.pollExternalWorking();
+  const third = ui.pollExternalWorking();
+  await Promise.resolve();
+  assert.deepEqual([ui.calls.invoke, ui.view.externalPollInFlight], [['local_orca_poll'], true], lost('上一个轮询未返回时又发出了新的轮询'));
+  const snapshot = { backend: 'orca', generation: 1, revision: 5, state: 'ready', messages: [] };
+  ui.settlePoll.resolve(snapshot);
+  await Promise.all([first, second, third]);
+  assert.deepEqual([ui.calls.applySnapshot, ui.calls.invoke.length, ui.view.externalPollInFlight], [[snapshot], 1, false], lost('轮询结果没有交给 applySnapshot，或 in-flight 标记没有复位'));
+
+  // A rejected poll is swallowed; the flag resets so the next tick can run.
+  const rejected = ui.pollExternalWorking();
+  ui.settlePoll.reject(new Error('not orca'));
+  await rejected;
+  assert.equal(ui.view.externalPollInFlight, false, lost('轮询失败后 in-flight 标记没有复位'));
+  const again = ui.pollExternalWorking();
+  assert.equal(ui.calls.invoke.length, 3, lost('轮询失败后再也没有发出下一次轮询'));
+  ui.settlePoll.resolve(snapshot);
+  await again;
+});
+
+test('native visibility alone drives polling: blur hiding stops it, shown and hidden events set it', async () => {
+  const ui = await loadWindow();
+  Object.assign(ui.view, { visible: true, backend: 'orca', conn: 'working', canCancel: false });
+  ui.applyState('working');
+  assert.equal(ui.view.externalPollTimer !== 0, true);
+  ui.hide();
+  assert.deepEqual([ui.view.visible, ui.view.externalPollTimer, ui.timers.intervals.size, ui.calls.invoke], [false, 0, 0, ['local_chat_hide']], lost('hide() 没有先停止跟进再调用 local_chat_hide'));
+
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  assert.deepEqual([...view.matchAll(/view\.visible = (true|false);/g)].map((match) => match[1]), ['false', 'true', 'false'], lost('view.visible 的赋值点变了'));
+  const blur = view.slice(view.indexOf('function maybeHideOnBlur('), view.indexOf('async function send('));
+  assert.doesNotMatch(blur, /view\.visible\s*=/, lost('失焦处理直接改了 view.visible：钉住失焦会停止跟进'));
+  assert.match(view, /await listenQuiet<null>\('kuro-chat-shown', async \(\) => \{\s*view\.visible = true;/, lost('开窗事件没有先标记可见'));
+  assert.match(view, /await listenQuiet<null>\('kuro-chat-hidden', \(\) => \{\s*view\.visible = false;\s*syncExternalPolling\(\);/, lost('窗口隐藏事件没有停止跟进'));
+  assert.match(view, /await listenQuiet<boolean>\('kuro-chat-focus', \(focused\) => \{\s*if \(focused\) window\.setTimeout\(\(\) => input\.focus\(\), 60\); else maybeHideOnBlur\(\);\s*\}\);/, lost('失焦路径没有经过 maybeHideOnBlur'));
+  assert.match(view, /function syncExternalPolling\(\): void \{[\s\S]{0,200}window\.clearInterval\(view\.externalPollTimer\);\s*view\.externalPollTimer = 0;\s*return;\s*\}\s*if \(view\.externalPollTimer\) return;\s*view\.externalPollTimer = window\.setInterval\(\(\) => \{ void pollExternalWorking\(\); \}, 3000\);/, lost('syncExternalPolling 的启停逻辑变了'));
+  assert.match(view, /function pollExternalWorking\(\): Promise<void> \{\s*if \(view\.externalPollInFlight \|\| !shouldPollExternalWorking\(/, lost('轮询没有单飞防重入或没有重查四个条件'));
+  assert.match(view, /finally \{\s*view\.externalPollInFlight = false;\s*syncExternalPolling\(\);\s*\}/, lost('轮询收尾没有复位并重新评估跟进'));
+  const windowRust = stripJsComments(read('src-tauri/src/local/chat_window.rs'));
+  assert.match(windowRust, /pub const CHAT_HIDDEN_EVENT: &str = "kuro-chat-hidden";/, lost('后端没有定义窗口隐藏事件'));
+  const show = windowRust.slice(windowRust.indexOf('fn show('), windowRust.indexOf('pub fn toggle('));
+  assert.match(show, /window\.set_focus\(\)\.map_err\(\|e\| e\.to_string\(\)\)\?;\s*crate::local::hermes_acp::note_window_visibility\(app, true\);\s*let _ = app\.emit_to\(CHAT_WINDOW_LABEL, CHAT_SHOWN_EVENT, \(\)\);/, lost('show 没有先登记可见再发开窗事件'));
+  const hideFn = windowRust.slice(windowRust.indexOf('pub fn hide('), windowRust.indexOf('#[tauri::command]'));
+  assert.match(hideFn, /window\.hide\(\)\.map_err\(\|e\| e\.to_string\(\)\)\?;\s*crate::local::hermes_acp::note_window_visibility\(app, false\);\s*let _ = app\.emit_to\(CHAT_WINDOW_LABEL, CHAT_HIDDEN_EVENT, \(\)\);/, lost('hide 没有登记不可见并通知前端'));
+});
+
+test('switching to Orca recycles the Hermes client, and a hidden idle window recycles it after twenty minutes', () => {
+  const orca = stripJsComments(read('src-tauri/src/local/orca_bot_chat.rs'));
+  assert.match(orca, /begin_target\(&backend\)\?;\s*if backend == "orca" \{\s*hermes_acp::recycle_client\(app, "backend_orca"\);\s*\}\s*hermes_acp::persist\(\);/, lost('切到 Orca 没有回收 Hermes client'));
+  assert.match(orca, /fn poll\(app: &AppHandle\) -> Result<HermesChatState, String> \{\s*require_orca_backend\(\)\?;\s*let generation = hermes_acp::with_state\(\|state\| state\.generation\);\s*read_and_commit\(app, generation, None\)/, lost('local_orca_poll 没有按当前 generation 读取'));
+  assert.match(orca, /pub async fn local_orca_poll\(app: AppHandle\) -> Result<HermesChatState, String> \{\s*tauri::async_runtime::spawn_blocking\(move \|\| poll\(&app\)\)/, lost('local_orca_poll 没有放到阻塞线程执行'));
+  assert.ok(read('src-tauri/src/lib.rs').includes('local::orca_bot_chat::local_orca_poll,'), lost('lib.rs 没有注册 local_orca_poll'));
+
+  const rust = stripJsComments(read('src-tauri/src/local/hermes_acp.rs'));
+  assert.match(rust, /const HIDDEN_RECYCLE_MS: u64 = 20 \* 60 \* 1000;/, lost('隐藏回收不再是 20 分钟'));
+  assert.match(rust, /fn can_recycle_client\(turn_active: bool, permission_active: bool\) -> bool \{\s*!turn_active && !permission_active\s*\}/, lost('有在途轮次或审批时仍会回收 client'));
+  assert.match(rust, /fn should_recycle_hidden\(visible: bool, turn_active: bool, permission_active: bool, hidden_ms: u64\) -> bool \{\s*!visible && hidden_ms >= HIDDEN_RECYCLE_MS && can_recycle_client\(turn_active, permission_active\)\s*\}/, lost('隐藏回收没有用 >= 20 分钟并且要求窗口不可见、轮次空闲'));
+  assert.match(rust, /fn hidden_recycling_requires_twenty_minutes_and_an_idle_turn\(\) \{\s*assert!\(!should_recycle_hidden\(false, false, false, HIDDEN_RECYCLE_MS - 1\)\);\s*assert!\(should_recycle_hidden\(false, false, false, HIDDEN_RECYCLE_MS\)\);/, lost('Rust 侧 20 分钟边界单测丢了'));
+  assert.match(rust, /fn prompt_binding_rejects_zero_and_mismatched_request_ids\(\) \{\s*assert!\(!prompt_matches\(None, 0\)\);\s*assert!\(!prompt_matches\(Some\(41\), 0\)\);\s*assert!\(!prompt_matches\(Some\(41\), 42\)\);\s*assert!\(!prompt_matches\(None, 42\)\);\s*assert!\(prompt_matches\(Some\(42\), 42\)\);/, lost('Rust 侧 prompt 绑定单测丢了'));
+  const recycle = rust.slice(rust.indexOf('pub(crate) fn recycle_client('), rust.indexOf('fn should_recycle_hidden('));
+  assert.match(recycle, /if !can_recycle_client\(s\.turn\.is_some\(\), s\.permission\.is_some\(\)\) \{\s*return None;\s*\}\s*s\.turn_prompt_id = None;\s*s\.client_profile = None;\s*s\.client_cwd = None;\s*s\.client\.take\(\)\s*\}\);\s*let Some\(client\) = client else \{ return false \};\s*client\.prompt_id\.store\(0, Ordering::SeqCst\);\s*client\.stop\(\);\s*if with_state\(\|s\| s\.config\.backend == "hermes"\) \{\s*set_state\(app, "offline"\);\s*emit_state_sync\(app\);/, lost('recycle_client 没有在空闲时摘下 client、锁外停进程，并在 Hermes 后端下回到 offline'));
+  const visibility = rust.slice(rust.indexOf('pub(crate) fn note_window_visibility('), rust.indexOf('pub fn shutdown('));
+  assert.match(visibility, /with_state\(\|s\| s\.chat_visible = visible\);\s*let token = CHAT_VISIBILITY_SEQ\.fetch_add\(1, Ordering::SeqCst\) \+ 1;\s*if visible \{\s*return;\s*\}/, lost('可见性登记没有推进序号以作废旧计时'));
+  assert.match(visibility, /std::thread::sleep\(Duration::from_millis\(HIDDEN_RECYCLE_MS\)\);\s*if CHAT_VISIBILITY_SEQ\.load\(Ordering::SeqCst\) != token \{\s*return;\s*\}/, lost('隐藏满 20 分钟后没有先确认期间没有再次显隐'));
+  assert.match(visibility, /window\.is_visible\(\)\.ok\(\)\)\s*\.unwrap_or\(false\);\s*let should_recycle = with_state\(\|s\| should_recycle_hidden\(native_visible \|\| s\.chat_visible,/, lost('回收前没有同时核对原生窗口可见性与登记状态'));
+  assert.match(rust, /pub fn shutdown\(\) \{\s*CHAT_VISIBILITY_SEQ\.fetch_add\(1, Ordering::SeqCst\);/, lost('退出时没有作废隐藏回收计时'));
+});
+
+test('the picker returns focus only while the chat is visible, and persisted snapshots cannot be overwritten by an older write', () => {
+  const picker = stripJsComments(read('src-tauri/src/local/native_picker.rs'));
+  assert.match(picker, /fn should_restore_picker_focus\(window_visible: bool\) -> bool \{\s*window_visible\s*\}/, lost('焦点归还的判定不再只看窗口可见'));
+  assert.match(picker, /if should_restore_picker_focus\(window\.is_visible\(\)\.unwrap_or\(false\)\) \{\s*let _ = window\.set_focus\(\);\s*\}/, lost('面板关闭后没有仅在聊天窗可见时归还焦点'));
+  assert.match(picker, /fn picker_focus_is_restored_only_while_chat_is_visible\(\) \{\s*assert!\(should_restore_picker_focus\(true\)\);\s*assert!\(!should_restore_picker_focus\(false\)\);/, lost('Rust 侧焦点归还单测丢了'));
+
+  const rust = stripJsComments(read('src-tauri/src/local/hermes_acp.rs'));
+  assert.match(rust, /fn should_write_snapshot\(seq: u64, written: u64\) -> bool \{\s*seq >= written\s*\}/, lost('旧序号的快照又可以覆盖新快照了'));
+  const write = rust.slice(rust.indexOf('fn write_config_bytes('), rust.indexOf('pub(crate) fn persist():'));
+  assert.match(write, /let _guard = write_lock\.lock\(\)\.unwrap_or_else\(\|e\| e\.into_inner\(\)\);\s*if !should_write_snapshot\(seq, written\.load\(Ordering::SeqCst\)\) \{\s*return;\s*\}/, lost('写文件前没有在写锁内按序号拒绝旧快照'));
+  assert.match(write, /if std::fs::write\(&tmp, body\)\.is_ok\(\) && std::fs::rename\(&tmp, &path\)\.is_ok\(\) \{\s*written\.store\(seq, Ordering::SeqCst\);/, lost('只有写成功并 rename 后才能推进已写序号'));
+  assert.match(rust, /let \(seq, snapshot\) = with_state\(\|s\| \(PERSIST_SEQ\.fetch_add\(1, Ordering::SeqCst\) \+ 1, s\.config\.clone\(\)\)\);\s*let body = serde_json::to_vec\(&snapshot\)\.unwrap_or_default\(\);\s*write_config_bytes\(&state_path\(\), &body, seq, &PERSIST_WRITTEN, PERSIST_WRITE\.get_or_init\(\|\| Mutex::new\(\(\)\)\)\);/, lost('persist 没有在同一把 STATE 锁内取序号与快照'));
+  assert.match(rust, /fn newer_persisted_snapshot_cannot_be_overwritten_by_a_slow_old_write\(\) \{[\s\S]*?write_config_bytes\(&path, br#"\{"recentCwds":\["new"\]\}"#, 2, &written, &write_lock\);\s*write_config_bytes\(&path, br#"\{"recentCwds":\["old"\]\}"#, 1, &written, &write_lock\);[\s\S]*?assert!\(body\.contains\("new"\) && !body\.contains\("old"\)\);/, lost('Rust 侧旧写不覆盖新写的单测丢了'));
+  // persist_locked (write while holding STATE) must not come back.
+  assert.doesNotMatch(rust, /fn persist_locked\(/, lost('persist 又改回锁内写文件了'));
 });

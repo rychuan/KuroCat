@@ -102,7 +102,8 @@ export type HermesChatState = ChatState;
 
 export type ChatEvent =
   | { type: 'replace'; snapshot: ChatState }
-  | { type: 'restoreDraft'; text: string; images: ImageAttachment[]; files: FileDescriptor[]; message: string }
+  | { type: 'restoreDraft'; text: string; images: ImageAttachment[]; files: FileDescriptor[]; message: string; rollbackIds: string[] }
+  | { type: 'notice'; notice: ChatNotice | null }
   | { type: 'status'; state: ConnState }
   | { type: 'turn'; user: StoredMessage; assistant: StoredMessage }
   | { type: 'delta'; id: string; text: string }
@@ -201,9 +202,20 @@ export class ChatModel {
 
   public get busy(): boolean { return this.streamingId !== null; }
 
+  public rollback(ids: readonly string[]): boolean {
+    if (!ids.length) return false;
+    const rollback = new Set(ids);
+    const previousLength = this.messages.length;
+    this.messages = this.messages.filter((message) => !rollback.has(message.id));
+    if (this.streamingId && rollback.has(this.streamingId)) this.streamingId = null;
+    this.permission = null;
+    return this.messages.length !== previousLength;
+  }
+
   public apply(event: ChatEvent): ChatDirty {
     switch (event.type) {
       case 'replace':
+      case 'notice':
       case 'restoreDraft': return 'none';
       case 'status': return 'status';
       case 'turn':

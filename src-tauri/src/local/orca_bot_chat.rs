@@ -768,6 +768,9 @@ pub(crate) fn select_backend(app: &AppHandle, backend: String) -> Result<HermesC
         return Err("unknown chat backend".into());
     }
     begin_target(&backend)?;
+    if backend == "orca" {
+        hermes_acp::recycle_client(app, "backend_orca");
+    }
     hermes_acp::persist();
     set_ready(app);
     if backend == "hermes" {
@@ -790,6 +793,12 @@ fn require_orca_backend() -> Result<(), String> {
 pub(crate) fn prepare(app: &AppHandle) -> Result<HermesChatState, String> {
     require_orca_backend()?;
     refresh(app)
+}
+
+pub(crate) fn poll(app: &AppHandle) -> Result<HermesChatState, String> {
+    require_orca_backend()?;
+    let generation = hermes_acp::with_state(|state| state.generation);
+    read_and_commit(app, generation, None)
 }
 
 fn set_ready(app: &AppHandle) {
@@ -1100,7 +1109,7 @@ fn restore_failed_draft(app: &AppHandle, id: u64, generation: u64, error: CliErr
     if restored {
         emit_agent(app, "error", None);
         emit(app);
-        hermes_acp::emit_chat(app, &hermes_acp::ChatEvent::RestoreDraft { text: draft.0, images: draft.1, files: draft.2, message: error.message });
+        hermes_acp::emit_chat(app, &hermes_acp::ChatEvent::RestoreDraft { text: draft.0, images: draft.1, files: draft.2, message: error.message, rollback_ids: Vec::new() });
     }
 }
 
@@ -1277,6 +1286,13 @@ pub async fn local_orca_refresh(app: AppHandle) -> Result<HermesChatState, Strin
     tauri::async_runtime::spawn_blocking(move || refresh(&app))
         .await
         .map_err(|error| format!("Orca refresh task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn local_orca_poll(app: AppHandle) -> Result<HermesChatState, String> {
+    tauri::async_runtime::spawn_blocking(move || poll(&app))
+        .await
+        .map_err(|error| format!("Orca poll task failed: {error}"))?
 }
 
 #[tauri::command]

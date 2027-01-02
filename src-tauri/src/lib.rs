@@ -14805,6 +14805,7 @@ pub fn run() {
             local::orca_bot_chat::local_orca_select_bot,
             local::orca_bot_chat::local_orca_select_chat,
             local::orca_bot_chat::local_orca_refresh,
+            local::orca_bot_chat::local_orca_poll,
             local::orca_bot_chat::local_orca_open,
             obs::load_local_whale_avatar,
             get_settings,

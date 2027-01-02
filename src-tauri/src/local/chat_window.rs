@@ -10,6 +10,7 @@ use tauri::{
 pub const CHAT_WINDOW_LABEL: &str = "agent-chat";
 pub const CHAT_FOCUS_EVENT: &str = "kuro-chat-focus";
 pub const CHAT_SHOWN_EVENT: &str = "kuro-chat-shown";
+pub const CHAT_HIDDEN_EVENT: &str = "kuro-chat-hidden";
 pub const CHAT_WIDTH: f64 = 408.0;
 pub const COMPACT_HEIGHT: f64 = 132.0;
 pub const AUTO_MAX_HEIGHT: f64 = 520.0;
@@ -285,6 +286,7 @@ fn show(app: &AppHandle, window: &WebviewWindow, anchor: Option<(f64, f64)>) -> 
     crate::macos_window::configure_chat_window(window);
     window.show().map_err(|e| e.to_string())?;
     window.set_focus().map_err(|e| e.to_string())?;
+    crate::local::hermes_acp::note_window_visibility(app, true);
     let _ = app.emit_to(CHAT_WINDOW_LABEL, CHAT_SHOWN_EVENT, ());
     Ok(())
 }
@@ -307,7 +309,12 @@ pub fn toggle(app: &AppHandle, anchor_x: Option<f64>, anchor_y: Option<f64>) -> 
 
 pub fn hide(app: &AppHandle) -> Result<(), String> {
     match app.get_webview_window(CHAT_WINDOW_LABEL) {
-        Some(window) => window.hide().map_err(|e| e.to_string()),
+        Some(window) => {
+            window.hide().map_err(|e| e.to_string())?;
+            crate::local::hermes_acp::note_window_visibility(app, false);
+            let _ = app.emit_to(CHAT_WINDOW_LABEL, CHAT_HIDDEN_EVENT, ());
+            Ok(())
+        }
         None => Ok(()),
     }
 }

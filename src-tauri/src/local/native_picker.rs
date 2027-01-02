@@ -7,6 +7,10 @@ pub fn is_open() -> bool {
     PICKER_OPEN.load(Ordering::Acquire)
 }
 
+fn should_restore_picker_focus(window_visible: bool) -> bool {
+    window_visible
+}
+
 struct PickerGuard;
 
 impl PickerGuard {
@@ -64,7 +68,9 @@ async fn pick(app: AppHandle, initial_directory: Option<String>, directory: bool
                 Vec::new()
             };
             if let Some(window) = app_for_callback.get_webview_window(super::chat_window::CHAT_WINDOW_LABEL) {
-                let _ = window.set_focus();
+                if should_restore_picker_focus(window.is_visible().unwrap_or(false)) {
+                    let _ = window.set_focus();
+                }
             }
             PICKER_OPEN.store(false, Ordering::Release);
             if let Some(sender) = sender.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -107,5 +113,11 @@ mod tests {
         drop(guard);
         assert!(!is_open());
         assert!(PickerGuard::acquire().is_ok());
+    }
+
+    #[test]
+    fn picker_focus_is_restored_only_while_chat_is_visible() {
+        assert!(should_restore_picker_focus(true));
+        assert!(!should_restore_picker_focus(false));
     }
 }

@@ -20,6 +20,17 @@ export function isLocalBusy(backend: ChatBackend, busy: boolean, canCancel: bool
   return busy && (backend !== 'orca' || canCancel);
 }
 
+export interface ExternalPollingInputs {
+  visible: boolean;
+  backend: ChatBackend;
+  conn: ConnState;
+  canCancel: boolean;
+}
+
+export function shouldPollExternalWorking({ visible, backend, conn, canCancel }: ExternalPollingInputs): boolean {
+  return visible && backend === 'orca' && conn === 'working' && !canCancel;
+}
+
 export function sameMessages(left: readonly StoredMessage[], right: readonly StoredMessage[]): boolean {
   if (left.length !== right.length) return false;
   return left.every((message, index) => {

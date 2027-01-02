@@ -4,7 +4,7 @@ import { readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { assistantTaskStatus, hasVisibleMessageContent, isLocalBusy, sameMessages, shouldAcceptSnapshot, targetKey } from '../src/local/chat/chatTarget.ts';
+import { assistantTaskStatus, hasVisibleMessageContent, isLocalBusy, sameMessages, shouldAcceptSnapshot, shouldPollExternalWorking, targetKey } from '../src/local/chat/chatTarget.ts';
 import { stripJsComments } from './strip-js-comments.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -81,7 +81,7 @@ test('safe CLI argv, polling, errors and all new commands are locked in the back
   assert.match(rust, /WAIT_TIMEOUT: Duration = Duration::from_secs\(600\)/);
   assert.match(rust, /can_apply_read\(state\.generation, generation, revision, state\.applied_revision\)/);
   assert.match(rust, /local_orca_open/);
-  for (const command of ['local_chat_select_backend', 'local_orca_select_bot', 'local_orca_select_chat', 'local_orca_refresh', 'local_orca_open']) {
+  for (const command of ['local_chat_select_backend', 'local_orca_select_bot', 'local_orca_select_chat', 'local_orca_refresh', 'local_orca_open', 'local_orca_poll']) {
     assert.ok(read('src-tauri/src/lib.rs').includes(`local::orca_bot_chat::${command},`), `${command} 未注册`);
   }
   assert.match(read('src-tauri/src/local/mod.rs'), /pub mod orca_bot_chat;/);
@@ -479,4 +479,66 @@ test('chat renderer uses one task status and no static tool list', () => {
   assert.doesNotMatch(css, /\.kc-tools\b|\.kc-tool-label|\.kc-tool-state|\.kc-tool\[/);
   assert.match(css, /\.kc-task-status/);
   assert.match(css, /\.kc-task-dot/);
+});
+
+// ---- Item 192: external working follow-up polling and the Orca-side draft restore ----
+
+test('local_orca_poll is a registered blocking command that reads the current target and refuses other backends', () => {
+  const rust = stripJsComments(read('src-tauri/src/local/orca_bot_chat.rs'));
+  assert.match(rust, /fn require_orca_backend\(\) -> Result<\(\), String> \{\s*hermes_acp::with_state\(\|state\| \{\s*if state\.config\.backend == "orca" \{ Ok\(\(\)\) \} else \{ Err\("Orca backend is not selected"\.into\(\)\) \}\s*\}\)\s*\}/, lost('poll 没有拒绝非 Orca 后端'));
+  const poll = rust.slice(rust.indexOf('pub(crate) fn poll('), rust.indexOf('fn set_ready('));
+  assert.match(poll, /require_orca_backend\(\)\?;\s*let generation = hermes_acp::with_state\(\|state\| state\.generation\);\s*read_and_commit\(app, generation, None\)/, lost('poll 没有按当前 generation 做一次可丢弃的读取'));
+  assert.match(rust, /pub async fn local_orca_poll\(app: AppHandle\) -> Result<HermesChatState, String> \{\s*tauri::async_runtime::spawn_blocking\(move \|\| poll\(&app\)\)\s*\.await\s*\.map_err\(\|error\| format!\("Orca poll task failed: \{error\}"\)\)\?/, lost('local_orca_poll 没有放到阻塞线程'));
+  assert.equal(rust.match(/local_orca_poll\(/g).length, 1, lost('local_orca_poll 不止定义了一次'));
+  assert.ok(read('src-tauri/src/lib.rs').includes('local::orca_bot_chat::local_orca_poll,'), lost('lib.rs 没有注册 local_orca_poll'));
+  const view = stripJsComments(read('src/local/chat/agentChatMain.ts'));
+  assert.equal(view.match(/invoke<HermesChatState>\('local_orca_poll'\)/g).length, 1, lost('前端调用 local_orca_poll 的地方不是恰好一处'));
+  assert.match(view, /if \(view\.externalPollTimer\) return;\s*view\.externalPollTimer = window\.setInterval\(\(\) => \{ void pollExternalWorking\(\); \}, 3000\);/, lost('外部跟进不是 3 秒一次'));
+  assert.doesNotMatch(view, /local_orca_refresh[\s\S]{0,200}setInterval|setInterval\([^\n]*local_orca_refresh/, lost('定时器改成了走 refresh 而不是 poll'));
+});
+
+test('selecting the Orca backend recycles an idle Hermes client before persisting', () => {
+  const orca = stripJsComments(read('src-tauri/src/local/orca_bot_chat.rs'));
+  const select = orca.slice(orca.indexOf('pub(crate) fn select_backend('), orca.indexOf('fn require_orca_backend('));
+  assert.match(select, /begin_target\(&backend\)\?;\s*if backend == "orca" \{\s*hermes_acp::recycle_client\(app, "backend_orca"\);\s*\}\s*hermes_acp::persist\(\);\s*set_ready\(app\);/, lost('切到 Orca 时没有回收 Hermes client'));
+  const rust = stripJsComments(read('src-tauri/src/local/hermes_acp.rs'));
+  const recycle = rust.slice(rust.indexOf('pub(crate) fn recycle_client('), rust.indexOf('fn should_recycle_hidden('));
+  const claim = recycle.indexOf('s.client.take()');
+  const stop = recycle.indexOf('client.stop();');
+  assert.ok(claim >= 0 && stop > recycle.indexOf('let Some(client) = client else { return false };') && recycle.indexOf('let Some(client)') > claim, lost('recycle_client 在 STATE 锁内 stop 子进程或没有先摘下 client'));
+  assert.match(recycle, /if with_state\(\|s\| s\.config\.backend == "hermes"\) \{\s*set_state\(app, "offline"\);\s*emit_state_sync\(app\);\s*\}/, lost('回收后 Hermes 后端没有回到 offline'));
+  assert.match(recycle, /if !can_recycle_client\(s\.turn\.is_some\(\), s\.permission\.is_some\(\)\) \{\s*return None;/, lost('有在途轮次或审批时也回收了 client'));
+});
+
+test('a failed Orca send publishes the corrected snapshot before the draft event, which carries no rollback ids', () => {
+  const rust = stripJsComments(read('src-tauri/src/local/orca_bot_chat.rs'));
+  const restoreStart = rust.indexOf('fn restore_failed_draft(');
+  assert.ok(restoreStart >= 0, lost('没有 restore_failed_draft'));
+  const restore = rust.slice(restoreStart, rust.indexOf('\n}', restoreStart) + 2);
+  assert.match(restore, /if state\.generation != generation \{\s*return false;\s*\}/, lost('过期的草稿恢复没有按 generation 丢弃'));
+  assert.match(restore, /let Some\(active\) = state\.orca\.active\.take\(\)\.filter\(\|active\| active\.id == id\) else \{\s*return false;\s*\};\s*remove_optimistic\(&mut state\.orca\.messages, &active\.optimistic_ids\);/, lost('恢复草稿前没有移除乐观消息'));
+  assert.match(restore, /emit_agent\(app, "error", None\);\s*emit\(app\);\s*hermes_acp::emit_chat\(app, &hermes_acp::ChatEvent::RestoreDraft \{ text: draft\.0, images: draft\.1, files: draft\.2, message: error\.message, rollback_ids: Vec::new\(\) \}\);/, lost('Orca 路径没有先发 Replace 快照再发带空 rollback_ids 的 RestoreDraft'));
+  assert.equal(rust.match(/rollback_ids: Vec::new\(\)/g).length, 1, lost('Orca 路径开始传非空回滚 ID'));
+});
+
+test('an Orca RestoreDraft restores text, four images and eight files without redrawing or touching the streaming message', async () => {
+  const ui = await loadView();
+  Object.assign(ui.view, { backend: 'orca', conn: 'working' });
+  ui.model.load([{ ...message('u-1'), role: 'user' }, message('m-1'), message('m-9')], 'm-9', { title: 'Bash', detail: 'ls' });
+  const images = Array.from({ length: 4 }, (_, index) => ({ mimeType: 'image/png', data: 'AAAA', name: `p${index}.png`, size: 10 }));
+  const files = Array.from({ length: 8 }, (_, index) => ({ name: `f${index}.txt`, extension: 'txt', size: 1, mimeType: 'text/plain', path: `/tmp/f${index}.txt`, uri: `file:///tmp/f${index}.txt` }));
+  const before = { ...ui.calls };
+  ui.handleEvent({ type: 'restoreDraft', text: '草稿', images, files, message: 'cli failed', rollbackIds: [] });
+  assert.equal(ui.calls.renderMessages, before.renderMessages, lost('空 rollbackIds 的 RestoreDraft 重绘了消息列表'));
+  assert.equal(ui.calls.renderStream, before.renderStream, lost('空 rollbackIds 的 RestoreDraft 触发了流式重绘'));
+  assert.deepEqual([ui.model.streamingId, ui.model.messages.length], ['m-9', 3], lost('空 rollbackIds 的 RestoreDraft 动了 streamingId 或消息'));
+  assert.deepEqual([ui.input.value, ui.view.pending.length], ['草稿', 12], lost('RestoreDraft 没有恢复文字与 4 图 + 8 文件'));
+  assert.deepEqual(ui.view.pending.slice(0, 4).map((item) => item.kind), ['image', 'image', 'image', 'image']);
+  assert.deepEqual(ui.view.pending.slice(4).map((item) => item.path), files.map((item) => item.path));
+  assert.equal(ui.calls.renderAttachments, before.renderAttachments + 1, lost('RestoreDraft 没有重画附件区'));
+  assert.equal(ui.calls.flash, before.flash + 1, lost('RestoreDraft 没有提示失败'));
+  // Orca never hands rollback ids to the view; the view treats a missing field like an empty list.
+  assert.equal(shouldPollExternalWorking({ visible: true, backend: 'orca', conn: 'working', canCancel: false }), true);
+  ui.handleEvent({ type: 'restoreDraft', text: '旧后端', images: [], files: [], message: 'old' });
+  assert.equal(ui.model.streamingId, 'm-9', lost('缺少 rollbackIds 的 RestoreDraft 清掉了 streamingId'));
 });

@@ -9,7 +9,7 @@ import {
   type HermesChatState, type HermesModeChoice, type HermesModelChoice, type HermesSessionControls,
   type IdentityView, type ImageAttachment, type OrcaBot, type PendingAttachment, type StoredAttachment, type StoredMessage,
 } from './types.ts';
-import { assistantTaskStatus, hasVisibleMessageContent, isActiveConn, isLocalBusy, sameMessages, shouldAcceptSnapshot, targetKey } from './chatTarget.ts';
+import { assistantTaskStatus, hasVisibleMessageContent, isActiveConn, isLocalBusy, sameMessages, shouldAcceptSnapshot, shouldPollExternalWorking, targetKey } from './chatTarget.ts';
 import './agentChat.css';
 
 type ChatResizeDirection = 'North' | 'South' | 'East' | 'West' | 'NorthEast' | 'NorthWest' | 'SouthEast' | 'SouthWest';
@@ -54,6 +54,9 @@ const view = {
   lastHeight: 0,
   heightQueued: false,
   resizing: false,
+  visible: false,
+  externalPollTimer: 0,
+  externalPollInFlight: false,
   switching: '' as '' | 'model' | 'mode' | 'cwd' | 'backend' | 'bot' | 'chat' | 'refresh',
 };
 const drafts = new Map<string, { text: string; pending: PendingAttachment[] }>();
@@ -246,6 +249,28 @@ function updateComposer(): void {
   updateCwdWidth();
 }
 
+function syncExternalPolling(): void {
+  const wanted = shouldPollExternalWorking({ visible: view.visible, backend: view.backend, conn: view.conn, canCancel: view.canCancel });
+  if (!wanted) {
+    window.clearInterval(view.externalPollTimer);
+    view.externalPollTimer = 0;
+    return;
+  }
+  if (view.externalPollTimer) return;
+  view.externalPollTimer = window.setInterval(() => { void pollExternalWorking(); }, 3000);
+}
+
+async function pollExternalWorking(): Promise<void> {
+  if (view.externalPollInFlight || !shouldPollExternalWorking({ visible: view.visible, backend: view.backend, conn: view.conn, canCancel: view.canCancel })) return;
+  view.externalPollInFlight = true;
+  try { applySnapshot(await invoke<HermesChatState>('local_orca_poll')); }
+  catch { /* The backend emits its structured error snapshot and applyState stops the timer. */ }
+  finally {
+    view.externalPollInFlight = false;
+    syncExternalPolling();
+  }
+}
+
 function applyState(next: ConnState): void {
   view.conn = next;
   root.dataset.state = next;
@@ -257,6 +282,7 @@ function applyState(next: ConnState): void {
   reconnectButton.textContent = view.backend === 'orca' ? copy.refreshChats : copy.reconnect;
   reconnectButton.classList.toggle('is-hidden', next !== 'offline' && next !== 'error');
   updateComposer();
+  syncExternalPolling();
 }
 
 function copyCode(text: string, button: HTMLButtonElement): void {
@@ -457,7 +483,11 @@ function applySnapshot(snapshot: HermesChatState): void {
   else updateComposer();
 }
 
-function hide(): void { void invoke('local_chat_hide').catch(() => {}); }
+function hide(): void {
+  view.visible = false;
+  syncExternalPolling();
+  void invoke('local_chat_hide').catch(() => {});
+}
 function maybeHideOnBlur(): void {
   const quiet = !isBusy() && input.value.trim().length === 0 && view.pending.length === 0;
   if (view.hideOnBlur && quiet && !view.nativePickerOpen && !popover && Date.now() >= view.hideSuppressedUntil) hide();
@@ -615,7 +645,13 @@ function handlePastedFiles(files: File[]): void {
 
 function handleEvent(event: ChatEvent): void {
   if (event.type === 'replace') { applySnapshot(event.snapshot); return; }
+  if (event.type === 'notice') {
+    view.notice = event.notice;
+    applyState(view.conn);
+    return;
+  }
   if (event.type === 'restoreDraft') {
+    const rolledBack = model.rollback(event.rollbackIds ?? []);
     input.value = event.text;
     view.pending = [
       ...event.images.map((image) => ({ ...image, kind: 'image' as const, name: image.name ?? 'image', size: image.size ?? Math.floor(image.data.length * 0.75), extension: (image.name ?? '').split('.').pop() || image.mimeType.split('/')[1] || 'png' })),
@@ -623,6 +659,7 @@ function handleEvent(event: ChatEvent): void {
     ];
     autoResizeInput();
     renderAttachments();
+    if (rolledBack) renderMessages();
     flash(`${copy.failed}：${event.message}`);
     return;
   }
@@ -1050,10 +1087,15 @@ async function bindBackend(): Promise<void> {
     if (focused) window.setTimeout(() => input.focus(), 60); else maybeHideOnBlur();
   });
   await listenQuiet<null>('kuro-chat-shown', async () => {
+    view.visible = true;
     view.lastHeight = 0;
     try { applySnapshot(await invoke<HermesChatState>('local_hermes_state')); } catch { return; }
     window.setTimeout(() => input.focus(), 60);
     void prepare();
+  });
+  await listenQuiet<null>('kuro-chat-hidden', () => {
+    view.visible = false;
+    syncExternalPolling();
   });
   await listenQuiet<boolean>('kuro-privacy', (active) => { if (active) hide(); });
   await listenQuiet<null>('tauri://drag-enter', () => { view.hideSuppressedUntil = Date.now() + 1500; card.classList.add('is-dragover'); });

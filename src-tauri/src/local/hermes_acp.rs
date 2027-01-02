@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub const CHAT_EVENT: &str = "kuro-chat-event";
 
@@ -21,6 +21,8 @@ const SOURCE: &str = "Hermes";
 const AGENT_SESSION: &str = "hermes-chat";
 const STATE_FILE: &str = "hermes-chat.json";
 const ASK_TIMEOUT_MS: u64 = 60_000;
+const SILENCE_TIMEOUT_MS: u64 = 180_000;
+const HIDDEN_RECYCLE_MS: u64 = 20 * 60 * 1000;
 const MAX_STORED_MESSAGES: usize = 200;
 pub const MAX_IMAGES: usize = 4;
 pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
@@ -352,7 +354,9 @@ pub struct HermesChatStatus {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ChatEvent {
     Replace { snapshot: Box<HermesChatState> },
-    RestoreDraft { text: String, images: Vec<ImageAttachment>, files: Vec<FileDescriptor>, message: String },
+    #[serde(rename_all = "camelCase")]
+    RestoreDraft { text: String, images: Vec<ImageAttachment>, files: Vec<FileDescriptor>, message: String, rollback_ids: Vec<String> },
+    Notice { notice: Option<crate::local::orca_bot_chat::ChatNotice> },
     Status { state: String },
     Turn { user: StoredMessage, assistant: StoredMessage },
     Delta { id: String, text: String },
@@ -1001,13 +1005,20 @@ pub(crate) struct State {
     pub(crate) applied_revision: u64,
     pub(crate) turn: Option<StoredMessage>,
     turn_key: Option<String>,
+    turn_prompt_id: Option<u64>,
     permission: Option<PermissionBanner>,
     cancel_requested: bool,
+    notice: Option<crate::local::orca_bot_chat::ChatNotice>,
+    chat_visible: bool,
     pub(crate) state: &'static str,
 }
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 static CONNECT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static PERSIST_WRITE: OnceLock<Mutex<()>> = OnceLock::new();
+static PERSIST_SEQ: AtomicU64 = AtomicU64::new(0);
+static PERSIST_WRITTEN: AtomicU64 = AtomicU64::new(0);
+static CHAT_VISIBILITY_SEQ: AtomicU64 = AtomicU64::new(0);
 static NEXT_ID: AtomicU64 = AtomicU64::new(10);
 
 fn state() -> &'static Mutex<State> {
@@ -1035,8 +1046,11 @@ fn state() -> &'static Mutex<State> {
         applied_revision: 0,
         turn: None,
         turn_key: None,
+        turn_prompt_id: None,
         permission: None,
         cancel_requested: false,
+        notice: None,
+        chat_visible: false,
         state: "offline",
         })
     })
@@ -1059,22 +1073,31 @@ fn load_config() -> Option<ChatConfig> {
     serde_json::from_str(&std::fs::read_to_string(state_path()).ok()?).ok()
 }
 
-fn persist_locked(config: &ChatConfig) {
-    let path = state_path();
+fn should_write_snapshot(seq: u64, written: u64) -> bool {
+    seq >= written
+}
+
+fn write_config_bytes(path: &Path, body: &[u8], seq: u64, written: &AtomicU64, write_lock: &Mutex<()>) {
+    let _guard = write_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if !should_write_snapshot(seq, written.load(Ordering::SeqCst)) {
+        return;
+    }
     if let Some(dir) = path.parent() {
         if std::fs::create_dir_all(dir).is_err() {
             return;
         }
     }
     let tmp = path.with_extension("json.tmp");
-    let body = serde_json::to_string_pretty(config).unwrap_or_default();
-    if std::fs::write(&tmp, body).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        written.store(seq, Ordering::SeqCst);
     }
 }
 
 pub(crate) fn persist() {
-    with_state(|s| persist_locked(&s.config));
+    // Sequence and clone share the STATE lock so sequence order is also snapshot recency order.
+    let (seq, snapshot) = with_state(|s| (PERSIST_SEQ.fetch_add(1, Ordering::SeqCst) + 1, s.config.clone()));
+    let body = serde_json::to_vec(&snapshot).unwrap_or_default();
+    write_config_bytes(&state_path(), &body, seq, &PERSIST_WRITTEN, PERSIST_WRITE.get_or_init(|| Mutex::new(())));
 }
 
 pub(crate) fn persist_chat_config() {
@@ -1174,6 +1197,54 @@ pub(crate) fn emit_chat(app: &AppHandle, event: &ChatEvent) {
     let _ = app.emit_to(crate::local::chat_window::CHAT_WINDOW_LABEL, CHAT_EVENT, event);
 }
 
+fn set_hermes_notice(app: &AppHandle, notice: Option<crate::local::orca_bot_chat::ChatNotice>) {
+    let changed = with_state(|s| {
+        if s.notice == notice {
+            return false;
+        }
+        s.notice = notice.clone();
+        true
+    });
+    if changed {
+        emit_chat(app, &ChatEvent::Notice { notice });
+    }
+}
+
+fn silence_due(last_event_at: u64, now: u64) -> bool {
+    now.saturating_sub(last_event_at) >= SILENCE_TIMEOUT_MS
+}
+
+fn touch_client(app: &AppHandle, client: &Client) {
+    client.last_event_at.store(crate::mcp::now_epoch_ms(), Ordering::SeqCst);
+    let should_clear = with_state(|s| s.notice.as_ref().is_some_and(|notice| notice.code == "hermes_silence"));
+    if should_clear {
+        set_hermes_notice(app, None);
+    }
+}
+
+fn spawn_silence_watcher(app: AppHandle, client: Arc<Client>, turn_id: String, prompt_id: u64) {
+    std::thread::spawn(move || loop {
+        let last_event_at = client.last_event_at.load(Ordering::SeqCst);
+        let now = crate::mcp::now_epoch_ms();
+        let active = with_state(|s| {
+            s.turn.as_ref().is_some_and(|turn| turn.id == turn_id)
+                && s.turn_prompt_id == Some(prompt_id)
+                && s.client.as_ref().is_some_and(|current| Arc::ptr_eq(current, &client))
+        });
+        if !active {
+            return;
+        }
+        if silence_due(last_event_at, now) {
+            set_hermes_notice(&app, Some(crate::local::orca_bot_chat::ChatNotice {
+                code: "hermes_silence".into(),
+                message: "180 秒未收到 Hermes 事件，仍在等待；可停止后重连。".into(),
+                can_open: false,
+            }));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    });
+}
+
 fn is_trusted_hooks_cwd_in(cwd: &str, home: &Path) -> bool {
     Path::new(cwd) == home
 }
@@ -1245,8 +1316,10 @@ struct Client {
     child: Mutex<Child>,
     stdin: Mutex<Option<ChildStdin>>,
     pending: Mutex<HashMap<u64, SyncSender<Result<Value, String>>>>,
+    early_updates: Mutex<Vec<Value>>,
     prompt_id: AtomicU64,
     generation: AtomicU64,
+    last_event_at: AtomicU64,
     loaded_session: Mutex<Option<(String, String)>>,
     replaying: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
@@ -1290,10 +1363,14 @@ impl Client {
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }))
     }
 
-    fn begin_prompt(&self, session_id: &str, prompt: Value) -> Result<(), String> {
+    fn begin_prompt(&self, session_id: &str, prompt: Value) -> Result<u64, String> {
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
         self.prompt_id.store(id, Ordering::SeqCst);
-        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": { "sessionId": session_id, "prompt": prompt } }))
+        if let Err(error) = self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": { "sessionId": session_id, "prompt": prompt } })) {
+            self.prompt_id.store(0, Ordering::SeqCst);
+            return Err(error);
+        }
+        Ok(id)
     }
 
     fn stop(&self) {
@@ -1343,8 +1420,10 @@ fn launch(app: Option<AppHandle>, profile: Option<&str>, cwd: &str) -> Result<Ar
         child: Mutex::new(child),
         stdin: Mutex::new(Some(stdin)),
         pending: Mutex::new(HashMap::new()),
+        early_updates: Mutex::new(Vec::new()),
         prompt_id: AtomicU64::new(0),
         generation: AtomicU64::new(0),
+        last_event_at: AtomicU64::new(crate::mcp::now_epoch_ms()),
         loaded_session: Mutex::new(None),
         replaying: Arc::new(AtomicBool::new(false)),
         alive: Arc::new(AtomicBool::new(true)),
@@ -1426,6 +1505,7 @@ fn dispatch_response(app: Option<&AppHandle>, client: &Client, id: u64, message:
     if id == client.prompt_id.load(Ordering::SeqCst) && id != 0 {
         client.prompt_id.store(0, Ordering::SeqCst);
         if let Some(app) = app {
+            touch_client(app, client);
             finish_turn(app, result_of(message));
         }
         return;
@@ -1460,6 +1540,12 @@ fn handle_server_request(app: &AppHandle, client: &Arc<Client>, message: &Value)
             let _ = client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
             return;
         }
+        let valid_turn = with_state(|s| event_key_locked(s, &client, &params).is_some() && s.turn.is_some());
+        if !valid_turn {
+            let _ = client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
+            return;
+        }
+        touch_client(&app, &client);
         let detail = truncate_chars(&tool_detail(&tool_call), ASK_DETAIL_MAX_CHARS);
         let title = tool_name(&tool_call);
         let banner = PermissionBanner { title: title.clone(), detail: detail.clone() };
@@ -1470,6 +1556,7 @@ fn handle_server_request(app: &AppHandle, client: &Arc<Client>, message: &Value)
         emit_chat(&app, &ChatEvent::Permission { waiting: true, title: title.clone(), detail: detail.clone() });
         let zh = crate::i18n::effective_locale(&crate::config::load_settings().language).to_ascii_lowercase().starts_with("zh");
         let reply = crate::local::decision_mcp::execute_ask_blocking(&ask_request(&tool_call, zh));
+        touch_client(&app, &client);
         let outcome = permission_outcome(&reply.unwrap_or(Value::Null), allow.as_deref(), deny.as_deref());
         let allowed = outcome.pointer("/outcome/outcome").and_then(Value::as_str) == Some("selected")
             && outcome.pointer("/outcome/optionId").and_then(Value::as_str) == allow.as_deref();
@@ -1498,7 +1585,7 @@ fn mark_waiting_tool(app: &AppHandle, tool_call: &Value, status: &str) {
     }
 }
 
-fn event_key_locked(s: &State, client: &Arc<Client>, params: &Value) -> Option<String> {
+fn session_key_locked(s: &State, client: &Arc<Client>, params: &Value) -> Option<String> {
     if client.generation.load(Ordering::SeqCst) != s.generation
         || !s.client.as_ref().is_some_and(|current| Arc::ptr_eq(current, client))
     {
@@ -1513,12 +1600,23 @@ fn event_key_locked(s: &State, client: &Arc<Client>, params: &Value) -> Option<S
     (session_id == expected).then_some(key)
 }
 
+fn prompt_matches(turn_prompt_id: Option<u64>, client_prompt_id: u64) -> bool {
+    client_prompt_id != 0 && turn_prompt_id == Some(client_prompt_id)
+}
+
+fn event_key_locked(s: &State, client: &Arc<Client>, params: &Value) -> Option<String> {
+    if !prompt_matches(s.turn_prompt_id, client.prompt_id.load(Ordering::SeqCst)) {
+        return None;
+    }
+    session_key_locked(s, client, params)
+}
+
 fn handle_update(app: &AppHandle, client: &Arc<Client>, params: &Value) {
     let Some(update) = params.get("update") else { return };
     let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or("");
     if kind == "config_option_update" || kind == "current_mode_update" {
         let changed = with_state(|s| {
-            let Some(key) = event_key_locked(s, client, params) else { return false };
+            let Some(key) = session_key_locked(s, client, params) else { return false };
             let controls = s.controls.get(&key).cloned().unwrap_or_else(|| s.config.sessions.get(&key).map(cached_controls).unwrap_or_default());
             let mut controls = controls;
             if !apply_control_update(&mut controls, update) {
@@ -1533,9 +1631,20 @@ fn handle_update(app: &AppHandle, client: &Arc<Client>, params: &Value) {
             true
         });
         if changed {
+            touch_client(app, client);
             persist();
             emit_state_sync(app);
         }
+        return;
+    }
+    let buffer_until_bound = with_state(|s| {
+        s.turn.is_some()
+            && s.turn_prompt_id.is_none()
+            && s.client.as_ref().is_some_and(|current| Arc::ptr_eq(current, client))
+            && client.prompt_id.load(Ordering::SeqCst) != 0
+    });
+    if buffer_until_bound {
+        client.early_updates.lock().unwrap_or_else(|e| e.into_inner()).push(params.clone());
         return;
     }
     let title = update.get("title").and_then(Value::as_str).map(str::to_string);
@@ -1560,6 +1669,7 @@ fn handle_update(app: &AppHandle, client: &Arc<Client>, params: &Value) {
     if turn_id.is_empty() {
         return;
     }
+    touch_client(app, client);
     match effect {
         UpdateEffect::Message => {
             let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1750,6 +1860,7 @@ fn fail_turn(app: &AppHandle, message: &str) {
     let (turn, key) = with_state(|s| {
         s.permission = None;
         s.cancel_requested = false;
+        s.turn_prompt_id = None;
         (s.turn.take(), s.turn_key.take())
     });
     let Some(turn) = turn else { return };
@@ -1765,12 +1876,14 @@ fn fail_turn(app: &AppHandle, message: &str) {
     emit_chat(app, &ChatEvent::Done { message: turn, stop_reason: "error".into() });
     emit_chat(app, &ChatEvent::Error { message: message.into() });
     emit_agent(app, "error", None);
+    set_hermes_notice(app, None);
 }
 
 fn finish_turn(app: &AppHandle, reply: Result<Value, String>) {
     let (turn, key) = with_state(|s| {
         s.permission = None;
         s.cancel_requested = false;
+        s.turn_prompt_id = None;
         (s.turn.take(), s.turn_key.take())
     });
     let Some(turn) = turn else { return };
@@ -1792,25 +1905,138 @@ fn finish_turn(app: &AppHandle, reply: Result<Value, String>) {
         emit_agent(app, "done", None);
     }
     set_state(app, "ready");
+    set_hermes_notice(app, None);
 }
 
-fn send_flow(app: AppHandle, text: String, images: Vec<ImageAttachment>, files: Vec<FileDescriptor>) {
-    let connected = connect(&app);
+fn optimistic_rollback_ids(turn_id: &str) -> Vec<String> {
+    let user_id = turn_id.strip_prefix("m-").map(|suffix| format!("u-{suffix}")).unwrap_or_default();
+    vec![user_id, turn_id.to_string()].into_iter().filter(|id| !id.is_empty()).collect()
+}
+
+fn rollback_unsent_turn(app: &AppHandle, turn_id: &str, text: String, images: Vec<ImageAttachment>, files: Vec<FileDescriptor>, message: String) {
+    let rollback_ids = optimistic_rollback_ids(turn_id);
+    let rolled_back = with_state(|s| {
+        if !s.turn.as_ref().is_some_and(|turn| turn.id == turn_id) {
+            return false;
+        }
+        if let Some(key) = s.turn_key.as_ref() {
+            if let Some(session) = s.config.sessions.get_mut(key) {
+                session.messages.retain(|stored| !rollback_ids.contains(&stored.id));
+                session.updated_at = crate::mcp::now_epoch_ms();
+            }
+        }
+        s.turn = None;
+        s.turn_key = None;
+        s.turn_prompt_id = None;
+        s.permission = None;
+        s.cancel_requested = false;
+        true
+    });
+    if !rolled_back {
+        return;
+    }
+    persist();
+    emit_chat(app, &ChatEvent::RestoreDraft { text, images, files, message, rollback_ids });
+    emit_agent(app, "error", None);
+    set_state(app, "offline");
+    set_hermes_notice(app, None);
+    emit_menu_status(app);
+}
+
+fn send_flow(app: AppHandle, turn_id: String, text: String, images: Vec<ImageAttachment>, files: Vec<FileDescriptor>) {
+    let (client, session_id) = match connect(&app) {
+        Ok(connected) => connected,
+        Err(error) => {
+            rollback_unsent_turn(&app, &turn_id, text, images, files, error);
+            return;
+        }
+    };
     if with_state(|s| s.cancel_requested) {
         finish_turn(&app, Ok(json!({ "stopReason": "cancelled" })));
         return;
     }
-    let sent = match &connected {
-        Ok((client, session_id)) => client.begin_prompt(session_id, prompt_blocks(&text, &images, &files)),
-        Err(error) => Err(error.clone()),
+    let prompt_id = match client.begin_prompt(&session_id, prompt_blocks(&text, &images, &files)) {
+        Ok(id) => id,
+        Err(error) => {
+            // A write was attempted: delivery is unknown, so never restore a draft here.
+            fail_turn(&app, &error);
+            set_state(&app, "offline");
+            return;
+        }
     };
-    if let Err(error) = sent {
-        fail_turn(&app, &error);
-        set_state(&app, "offline");
+    let bound = with_state(|s| {
+        if !s.turn.as_ref().is_some_and(|turn| turn.id == turn_id) {
+            return false;
+        }
+        s.turn_prompt_id = Some(prompt_id);
+        true
+    });
+    if !bound {
+        client.prompt_id.store(0, Ordering::SeqCst);
+        client.early_updates.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        return;
     }
+    touch_client(&app, &client);
+    let early_updates = std::mem::take(&mut *client.early_updates.lock().unwrap_or_else(|e| e.into_inner()));
+    for params in early_updates {
+        handle_update(&app, &client, &params);
+    }
+    spawn_silence_watcher(app, client, turn_id, prompt_id);
+}
+
+fn can_recycle_client(turn_active: bool, permission_active: bool) -> bool {
+    !turn_active && !permission_active
+}
+
+pub(crate) fn recycle_client(app: &AppHandle, reason: &str) -> bool {
+    let client = with_state(|s| {
+        if !can_recycle_client(s.turn.is_some(), s.permission.is_some()) {
+            return None;
+        }
+        s.turn_prompt_id = None;
+        s.client_profile = None;
+        s.client_cwd = None;
+        s.client.take()
+    });
+    let Some(client) = client else { return false };
+    client.prompt_id.store(0, Ordering::SeqCst);
+    client.stop();
+    if with_state(|s| s.config.backend == "hermes") {
+        set_state(app, "offline");
+        emit_state_sync(app);
+    }
+    let _ = reason;
+    true
+}
+
+fn should_recycle_hidden(visible: bool, turn_active: bool, permission_active: bool, hidden_ms: u64) -> bool {
+    !visible && hidden_ms >= HIDDEN_RECYCLE_MS && can_recycle_client(turn_active, permission_active)
+}
+
+pub(crate) fn note_window_visibility(app: &AppHandle, visible: bool) {
+    with_state(|s| s.chat_visible = visible);
+    let token = CHAT_VISIBILITY_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    if visible {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(HIDDEN_RECYCLE_MS));
+        if CHAT_VISIBILITY_SEQ.load(Ordering::SeqCst) != token {
+            return;
+        }
+        let native_visible = app.get_webview_window(crate::local::chat_window::CHAT_WINDOW_LABEL)
+            .and_then(|window| window.is_visible().ok())
+            .unwrap_or(false);
+        let should_recycle = with_state(|s| should_recycle_hidden(native_visible || s.chat_visible, s.turn.is_some(), s.permission.is_some(), HIDDEN_RECYCLE_MS));
+        if should_recycle {
+            recycle_client(&app, "hidden_idle");
+        }
+    });
 }
 
 pub fn shutdown() {
+    CHAT_VISIBILITY_SEQ.fetch_add(1, Ordering::SeqCst);
     if let Some(app) = with_state(|s| s.app.clone()) {
         crate::local::orca_bot_chat::cancel(&app);
     }
@@ -1887,7 +2113,7 @@ pub fn local_hermes_state(app: AppHandle) -> HermesChatState {
         selected_bot_id: None,
         selected_session_id: None,
         can_cancel: false,
-        notice: None,
+        notice: with_state(|s| s.notice.clone()),
     }
 }
 
@@ -1949,6 +2175,7 @@ pub fn local_hermes_send(app: AppHandle, text: String, images: Vec<ImageAttachme
         session.updated_at = now;
         s.turn = Some(assistant.clone());
         s.turn_key = Some(key);
+        s.turn_prompt_id = None;
         s.permission = None;
         s.cancel_requested = false;
         s.state = "busy";
@@ -1957,9 +2184,10 @@ pub fn local_hermes_send(app: AppHandle, text: String, images: Vec<ImageAttachme
     let (user, assistant) = claimed;
     persist();
     emit_chat(&app, &ChatEvent::Status { state: "busy".into() });
-    emit_chat(&app, &ChatEvent::Turn { user, assistant });
+    emit_chat(&app, &ChatEvent::Turn { user, assistant: assistant.clone() });
     emit_agent(&app, "thinking", None);
-    std::thread::spawn(move || send_flow(app, text, images, files));
+    set_hermes_notice(&app, None);
+    std::thread::spawn(move || send_flow(app, assistant.id, text, images, files));
     Ok(())
 }
 
@@ -1986,12 +2214,24 @@ pub fn local_hermes_cancel(app: AppHandle) {
         let client_for_wd = client.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(5));
-            let stale = with_state(|s| {
-                s.cancel_requested && s.turn.as_ref().is_some_and(|t| t.id == turn_id)
+            let claimed = with_state(|s| {
+                let claimed = s.cancel_requested
+                    && s.turn.as_ref().is_some_and(|turn| turn.id == turn_id)
+                    && s.client.as_ref().is_some_and(|current| Arc::ptr_eq(current, &client_for_wd));
+                if claimed {
+                    client_for_wd.prompt_id.store(0, Ordering::SeqCst);
+                    s.turn_prompt_id = None;
+                    s.client = None;
+                    s.client_profile = None;
+                    s.client_cwd = None;
+                }
+                claimed
             });
-            if stale {
-                client_for_wd.prompt_id.store(0, Ordering::SeqCst);
+            if claimed {
+                // The child lock and wait stay outside STATE; the reader cannot claim this client now.
+                client_for_wd.stop();
                 finish_turn(&app_for_wd, Ok(json!({ "stopReason": "cancelled" })));
+                set_state(&app_for_wd, "offline");
             }
         });
     }
@@ -2082,6 +2322,7 @@ pub async fn local_hermes_set_cwd(app: AppHandle, cwd: Option<String>) -> Result
             s.config.cwd = (canonical != home_dir().to_string_lossy().as_ref()).then_some(canonical.clone());
             s.turn = None;
             s.turn_key = None;
+            s.turn_prompt_id = None;
             s.permission = None;
             s.client_profile = None;
             s.client_cwd = None;
@@ -2121,6 +2362,7 @@ pub async fn local_hermes_set_profile(app: AppHandle, profile: Option<String>) -
             s.config.profile = profile;
             s.turn = None;
             s.turn_key = None;
+            s.turn_prompt_id = None;
             s.permission = None;
         });
         let old = with_state(|s| s.client.take());
@@ -2279,6 +2521,7 @@ pub async fn local_hermes_new_session(app: AppHandle) -> Result<HermesChatState,
             session.messages.clear();
             session.id = fresh.clone();
             session.updated_at = crate::mcp::now_epoch_ms();
+            s.turn_prompt_id = None;
             s.permission = None;
             Ok(())
         })?;
@@ -2549,6 +2792,102 @@ mod tests {
         assert_eq!(image_mime_for_path(Path::new("/a/b.jpeg")), Some("image/jpeg"));
         assert_eq!(image_mime_for_path(Path::new("/a/b.svg")), None);
         assert_eq!(image_mime_for_path(Path::new("/a/b")), None);
+    }
+
+    #[test]
+    fn prompt_binding_rejects_zero_and_mismatched_request_ids() {
+        assert!(!prompt_matches(None, 0));
+        assert!(!prompt_matches(Some(41), 0));
+        assert!(!prompt_matches(Some(41), 42));
+        assert!(!prompt_matches(None, 42));
+        assert!(prompt_matches(Some(42), 42));
+    }
+
+    #[test]
+    fn silence_notice_uses_the_exact_180_second_boundary() {
+        assert!(!silence_due(1_000, 1_000 + SILENCE_TIMEOUT_MS - 1));
+        assert!(silence_due(1_000, 1_000 + SILENCE_TIMEOUT_MS));
+        assert!(silence_due(1_000, u64::MAX));
+    }
+
+    #[test]
+    fn hidden_recycling_requires_twenty_minutes_and_an_idle_turn() {
+        assert!(!should_recycle_hidden(false, false, false, HIDDEN_RECYCLE_MS - 1));
+        assert!(should_recycle_hidden(false, false, false, HIDDEN_RECYCLE_MS));
+        assert!(!should_recycle_hidden(true, false, false, HIDDEN_RECYCLE_MS));
+        assert!(!should_recycle_hidden(false, true, false, HIDDEN_RECYCLE_MS));
+        assert!(!should_recycle_hidden(false, false, true, HIDDEN_RECYCLE_MS));
+        assert!(can_recycle_client(false, false));
+        assert!(!can_recycle_client(true, false));
+        assert!(!can_recycle_client(false, true));
+    }
+
+    #[test]
+    fn unsent_rollback_ids_cover_only_the_optimistic_pair() {
+        assert_eq!(optimistic_rollback_ids("m-123"), vec!["u-123".to_string(), "m-123".to_string()]);
+        assert_eq!(optimistic_rollback_ids("assistant-custom"), vec!["assistant-custom".to_string()]);
+    }
+
+    #[test]
+    fn restore_draft_serializes_rollback_ids_as_camel_case() {
+        let event = ChatEvent::RestoreDraft {
+            text: "draft".into(),
+            images: Vec::new(),
+            files: Vec::new(),
+            message: "connect failed".into(),
+            rollback_ids: optimistic_rollback_ids("m-123"),
+        };
+        let payload = serde_json::to_value(event).unwrap();
+        assert_eq!(payload["type"], json!("restoreDraft"));
+        assert_eq!(payload["rollbackIds"], json!(["u-123", "m-123"]));
+        assert!(payload.get("rollback_ids").is_none());
+    }
+
+    #[test]
+    fn newer_persisted_snapshot_cannot_be_overwritten_by_a_slow_old_write() {
+        let root = std::env::temp_dir().join(format!("kurocat-item192-persist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let path = root.join("hermes-chat.json");
+        let written = AtomicU64::new(0);
+        let write_lock = Mutex::new(());
+        write_config_bytes(&path, br#"{"recentCwds":["new"]}"#, 2, &written, &write_lock);
+        write_config_bytes(&path, br#"{"recentCwds":["old"]}"#, 1, &written, &write_lock);
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert!(body.contains("new") && !body.contains("old"));
+        assert!(!body.contains('\n'), "persisted JSON should be compact");
+        assert_eq!(written.load(Ordering::SeqCst), 2);
+        assert!(should_write_snapshot(3, 2));
+        assert!(!should_write_snapshot(1, 2));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_cleanup_kills_and_waits_for_the_child_process() {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let client = Client {
+            child: Mutex::new(child),
+            stdin: Mutex::new(None),
+            pending: Mutex::new(HashMap::new()),
+            early_updates: Mutex::new(Vec::new()),
+            prompt_id: AtomicU64::new(42),
+            generation: AtomicU64::new(0),
+            last_event_at: AtomicU64::new(0),
+            loaded_session: Mutex::new(None),
+            replaying: Arc::new(AtomicBool::new(false)),
+            alive: Arc::new(AtomicBool::new(true)),
+            stderr_tail: Arc::new(Mutex::new(String::new())),
+        };
+        client.stop();
+        assert!(!client.alive.load(Ordering::SeqCst));
+        assert!(client.stdin.lock().unwrap().is_none());
+        assert!(client.child.lock().unwrap().try_wait().unwrap().is_some(), "stop must reap the child, not only request a kill");
     }
 
     #[test]
